@@ -29,6 +29,7 @@ theorem pos_of_lt {a b : Nat} (h : a < b) : 0 < b := by omega
 theorem eq_zero_or_pos (n : Nat) : n = 0 ∨ 0 < n := by omega
 theorem le_total (a b : Nat) : a ≤ b ∨ b ≤ a := by omega
 theorem lt_or_eq_of_le {a b : Nat} (h : a ≤ b) : a < b ∨ a = b := by omega
+theorem sub_zero (n : Nat) : n - 0 = n := rfl
 theorem add_sub_cancel_left (n m : Nat) : n + m - n = m := by omega
 theorem sub_add_cancel' {n m : Nat} (h : m ≤ n) : m + (n - m) = n := by omega
 theorem sub_lt_self {a b : Nat} (h₁ : 0 < a) (h₂ : a ≤ b) : b - a < b := by omega
@@ -424,6 +425,35 @@ theorem mod_two_pow_mod_two_pow {m n : Nat} (x : Nat) (h : m ≤ n) : x % 2 ^ n 
   rw [two_pow_sub_add h, mod_mul_right_mod]
 
 theorem mod_two_pow_lt (x n : Nat) : x % 2 ^ n < 2 ^ n := mod_lt x (two_pow_pos n)
+
+/-- Bits `s` to `s + l` of `x` do not depend on the bits from `v ≥ s + l` on. -/
+theorem mod_two_pow_shiftRight_mod {s l v : Nat} (x : Nat) (h : s + l ≤ v) :
+    x % 2 ^ v / 2 ^ s % 2 ^ l = x / 2 ^ s % 2 ^ l := by
+  have d := mod_add_div x (2 ^ v)
+  have e1 : 2 ^ v = 2 ^ s * (2 ^ l * 2 ^ (v - s - l)) := by
+    rw [← pow_add, ← pow_add]
+    have : s + (l + (v - s - l)) = v := by omega
+    rw [this]
+  have e2 : x = x % 2 ^ v + 2 ^ s * (2 ^ l * (2 ^ (v - s - l) * (x / 2 ^ v))) := by
+    rw [← mul_assoc (2 ^ l), ← mul_assoc (2 ^ s), ← e1]
+    omega
+  have e3 : x / 2 ^ s = x % 2 ^ v / 2 ^ s + 2 ^ l * (2 ^ (v - s - l) * (x / 2 ^ v)) := by
+    have : x / 2 ^ s = (x % 2 ^ v + 2 ^ s * (2 ^ l * (2 ^ (v - s - l) * (x / 2 ^ v)))) / 2 ^ s :=
+      congrArg (fun y => y / 2 ^ s) e2
+    rw [this, add_mul_div_left _ _ (two_pow_pos s)]
+  rw [e3, add_mul_mod_self_left]
+
+/-- `decide` respects `↔`. -/
+theorem decide_eq_decide {p q : Prop} {dp : Decidable p} {dq : Decidable q} (h : p ↔ q) : decide p = decide q := by
+  cases dp with
+  | isFalse hp =>
+    cases dq with
+    | isFalse hq => rfl
+    | isTrue hq => exact absurd (h.2 hq) hp
+  | isTrue hp =>
+    cases dq with
+    | isFalse hq => exact absurd (h.1 hp) hq
+    | isTrue hq => rfl
 
 /-! ## Shifts -/
 

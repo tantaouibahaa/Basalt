@@ -74,6 +74,10 @@ impl<'s> Parser<'s> {
         if t.eof || self.is_closer(t) || self.is_command_start(t) {
             return true;
         }
+        // `(by tac : T)`: inside brackets a `:` ends the tactic block.
+        if self.bracket_depth > 0 && t.kind == TokenKind::Symbol && self.text(t) == ":" {
+            return true;
+        }
         matches!(t.kind, TokenKind::Symbol | TokenKind::Keyword)
             && matches!(
                 self.text(t),

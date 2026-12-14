@@ -304,4 +304,355 @@ example : rotateRight (0x1 : BitVec 64) 1 = 0x8000000000000000 := by decide
 example : signExtend 64 (0x80 : BitVec 8) = 0xffffffffffffff80 := by decide
 example : (adc (5 : BitVec 64) (~~~5) true).2 = ⟨false, true, true, false⟩ := by decide
 
+/-! ## Values of the operations -/
+
+section Lemmas
+
+variable {w : Nat}
+
+theorem toNat_add (x y : BitVec w) : (x + y).toNat = (x.toNat + y.toNat) % 2 ^ w := rfl
+theorem toNat_sub (x y : BitVec w) : (x - y).toNat = (2 ^ w - y.toNat + x.toNat) % 2 ^ w := rfl
+theorem toNat_neg (x : BitVec w) : (-x).toNat = (2 ^ w - x.toNat) % 2 ^ w := rfl
+theorem toNat_mul (x y : BitVec w) : (x * y).toNat = (x.toNat * y.toNat) % 2 ^ w := rfl
+theorem toNat_udiv (x y : BitVec w) : (x / y).toNat = x.toNat / y.toNat := rfl
+theorem toNat_umod (x y : BitVec w) : (x % y).toNat = x.toNat % y.toNat := rfl
+theorem toNat_and (x y : BitVec w) : (x &&& y).toNat = x.toNat &&& y.toNat := rfl
+theorem toNat_or (x y : BitVec w) : (x ||| y).toNat = x.toNat ||| y.toNat := rfl
+theorem toNat_xor (x y : BitVec w) : (x ^^^ y).toNat = x.toNat ^^^ y.toNat := rfl
+theorem toNat_not (x : BitVec w) : (~~~x).toNat = 2 ^ w - 1 - x.toNat := rfl
+theorem toNat_shiftLeft (x : BitVec w) (n : Nat) : (x <<< n).toNat = (x.toNat <<< n) % 2 ^ w := rfl
+theorem toNat_shiftRight (x : BitVec w) (n : Nat) : (x >>> n).toNat = x.toNat >>> n := rfl
+theorem toNat_shiftLeft_bv {v : Nat} (x : BitVec w) (y : BitVec v) : (x <<< y).toNat = (x.toNat <<< y.toNat) % 2 ^ w := rfl
+theorem toNat_shiftRight_bv {v : Nat} (x : BitVec w) (y : BitVec v) : (x >>> y).toNat = x.toNat >>> y.toNat := rfl
+theorem toNat_setWidth (v : Nat) (x : BitVec w) : (setWidth v x).toNat = x.toNat % 2 ^ v := rfl
+theorem toNat_extractLsb' (s l : Nat) (x : BitVec w) : (extractLsb' s l x).toNat = (x.toNat >>> s) % 2 ^ l := rfl
+theorem toNat_append {m : Nat} (x : BitVec w) (y : BitVec m) : (x ++ y).toNat = x.toNat * 2 ^ m + y.toNat := rfl
+theorem toNat_allOnes' : (allOnes w).toNat = 2 ^ w - 1 := rfl
+theorem toNat_one_of_pos (h : 0 < w) : (1 : BitVec w).toNat = 1 := by
+  apply toNat_ofNat_of_lt
+  have := Nat.pow_le_pow_right h
+  rw [Nat.pow_succ, Nat.pow_zero] at this
+  omega
+
+theorem toNat_setWidth_of_le {v : Nat} (x : BitVec w) (h : w ≤ v) : (setWidth v x).toNat = x.toNat :=
+  Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right h))
+
+/-! ## Ring laws -/
+
+theorem add_comm (x y : BitVec w) : x + y = y + x := by
+  apply eq_of_toNat_eq
+  rw [toNat_add, toNat_add, Nat.add_comm]
+
+theorem add_assoc (x y z : BitVec w) : x + y + z = x + (y + z) := by
+  apply eq_of_toNat_eq
+  rw [toNat_add, toNat_add, toNat_add, toNat_add, Nat.mod_add_mod, Nat.add_mod_mod, Nat.add_assoc]
+
+theorem add_zero (x : BitVec w) : x + 0 = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_add, toNat_zero, Nat.add_zero, toNat_mod]
+
+theorem zero_add (x : BitVec w) : 0 + x = x := by rw [add_comm]; exact add_zero x
+
+theorem add_neg_cancel (x : BitVec w) : x + -x = 0 := by
+  apply eq_of_toNat_eq
+  rw [toNat_add, toNat_neg, Nat.add_mod_mod, toNat_zero]
+  have : x.toNat + (2 ^ w - x.toNat) = 2 ^ w := by have := x.isLt; omega
+  rw [this, Nat.mod_self]
+
+theorem neg_add_cancel (x : BitVec w) : -x + x = 0 := by rw [add_comm]; exact add_neg_cancel x
+
+theorem sub_eq_add_neg (x y : BitVec w) : x - y = x + -y := by
+  apply eq_of_toNat_eq
+  rw [toNat_sub, toNat_add, toNat_neg, Nat.add_mod_mod, Nat.add_comm]
+
+theorem sub_self (x : BitVec w) : x - x = 0 := by rw [sub_eq_add_neg]; exact add_neg_cancel x
+
+theorem sub_add_cancel (x y : BitVec w) : x - y + y = x := by
+  rw [sub_eq_add_neg, add_assoc, neg_add_cancel, add_zero]
+
+theorem add_sub_cancel (x y : BitVec w) : x + y - y = x := by
+  rw [sub_eq_add_neg, add_assoc, add_neg_cancel, add_zero]
+
+theorem neg_zero : -(0 : BitVec w) = 0 := by
+  apply eq_of_toNat_eq
+  rw [toNat_neg, toNat_zero, Nat.sub_zero, Nat.mod_self]
+
+theorem neg_neg (x : BitVec w) : -(-x) = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_neg, toNat_neg]
+  have hx := x.isLt
+  cases Nat.eq_zero_or_pos x.toNat with
+  | inl h => rw [h, Nat.sub_zero, Nat.mod_self, Nat.sub_zero, Nat.mod_self]
+  | inr h =>
+    rw [Nat.mod_eq_of_lt (by omega : 2 ^ w - x.toNat < 2 ^ w)]
+    have : 2 ^ w - (2 ^ w - x.toNat) = x.toNat := by omega
+    rw [this, toNat_mod]
+
+theorem mul_comm (x y : BitVec w) : x * y = y * x := by
+  apply eq_of_toNat_eq
+  rw [toNat_mul, toNat_mul, Nat.mul_comm]
+
+theorem mul_assoc (x y z : BitVec w) : x * y * z = x * (y * z) := by
+  apply eq_of_toNat_eq
+  rw [toNat_mul, toNat_mul, toNat_mul, toNat_mul, Nat.mod_mul_mod, Nat.mul_mod_mod, Nat.mul_assoc]
+
+theorem mul_one (x : BitVec w) : x * 1 = x := by
+  apply eq_of_toNat_eq
+  show (x.toNat * (1 % 2 ^ w)) % 2 ^ w = x.toNat
+  rw [Nat.mul_mod_mod, Nat.mul_one, toNat_mod]
+
+theorem one_mul (x : BitVec w) : 1 * x = x := by rw [mul_comm]; exact mul_one x
+
+theorem mul_zero (x : BitVec w) : x * 0 = 0 := by
+  apply eq_of_toNat_eq
+  rw [toNat_mul, toNat_zero, Nat.mul_zero, Nat.zero_mod]
+
+theorem zero_mul (x : BitVec w) : 0 * x = 0 := by rw [mul_comm]; exact mul_zero x
+
+theorem left_distrib (x y z : BitVec w) : x * (y + z) = x * y + x * z := by
+  apply eq_of_toNat_eq
+  rw [toNat_mul, toNat_add, toNat_add, toNat_mul, toNat_mul, Nat.mul_mod_mod, Nat.mod_add_mod,
+    Nat.add_mod_mod, Nat.left_distrib]
+
+theorem right_distrib (x y z : BitVec w) : (x + y) * z = x * z + y * z := by
+  rw [mul_comm, left_distrib, mul_comm z x, mul_comm z y]
+
+theorem neg_eq_zero_sub (x : BitVec w) : -x = 0 - x := by
+  rw [sub_eq_add_neg, zero_add]
+
+theorem neg_add (x y : BitVec w) : -(x + y) = -x + -y := by
+  have h : x + y + (-x + -y) = 0 := by
+    rw [add_assoc, ← add_assoc y, add_comm y (-x), add_assoc, add_neg_cancel, add_zero, add_neg_cancel]
+  have h2 : -(x + y) = -(x + y) + (x + y + (-x + -y)) := by rw [h, add_zero]
+  rw [h2, ← add_assoc, neg_add_cancel, zero_add]
+
+theorem neg_mul (x y : BitVec w) : -x * y = -(x * y) := by
+  have h : x * y + -x * y = 0 := by rw [← right_distrib, add_neg_cancel, zero_mul]
+  have h2 : -x * y = -(x * y) + (x * y + -x * y) := by rw [← add_assoc, neg_add_cancel, zero_add]
+  rw [h2, h, add_zero]
+
+/-! ## Bitwise laws -/
+
+theorem and_comm (x y : BitVec w) : x &&& y = y &&& x := by
+  apply eq_of_toNat_eq
+  rw [toNat_and, toNat_and, Nat.land_comm]
+
+theorem and_assoc (x y z : BitVec w) : x &&& y &&& z = x &&& (y &&& z) := by
+  apply eq_of_toNat_eq
+  rw [toNat_and, toNat_and, toNat_and, toNat_and, Nat.land_assoc]
+
+theorem or_comm (x y : BitVec w) : x ||| y = y ||| x := by
+  apply eq_of_toNat_eq
+  rw [toNat_or, toNat_or, Nat.lor_comm]
+
+theorem or_assoc (x y z : BitVec w) : x ||| y ||| z = x ||| (y ||| z) := by
+  apply eq_of_toNat_eq
+  rw [toNat_or, toNat_or, toNat_or, toNat_or, Nat.lor_assoc]
+
+theorem xor_comm (x y : BitVec w) : x ^^^ y = y ^^^ x := by
+  apply eq_of_toNat_eq
+  rw [toNat_xor, toNat_xor, Nat.xor_comm]
+
+theorem xor_assoc (x y z : BitVec w) : x ^^^ y ^^^ z = x ^^^ (y ^^^ z) := by
+  apply eq_of_toNat_eq
+  rw [toNat_xor, toNat_xor, toNat_xor, toNat_xor, Nat.xor_assoc]
+
+theorem and_zero (x : BitVec w) : x &&& 0 = 0 := by
+  apply eq_of_toNat_eq
+  rw [toNat_and, toNat_zero, Nat.land_zero]
+
+theorem zero_and (x : BitVec w) : 0 &&& x = 0 := by rw [and_comm]; exact and_zero x
+
+theorem or_zero (x : BitVec w) : x ||| 0 = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_or, toNat_zero, Nat.lor_zero]
+
+theorem xor_zero (x : BitVec w) : x ^^^ 0 = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_xor, toNat_zero, Nat.xor_zero]
+
+theorem xor_self (x : BitVec w) : x ^^^ x = 0 := by
+  apply eq_of_toNat_eq
+  rw [toNat_xor, toNat_zero, Nat.xor_self]
+
+theorem not_not (x : BitVec w) : ~~~(~~~x) = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_not, toNat_not]
+  have := x.isLt
+  omega
+
+theorem not_eq_allOnes_sub (x : BitVec w) : ~~~x = allOnes w - x := by
+  apply eq_of_toNat_eq
+  rw [toNat_not, toNat_sub, toNat_allOnes']
+  have := x.isLt
+  have := Nat.two_pow_pos w
+  have e : 2 ^ w - x.toNat + (2 ^ w - 1) = (2 ^ w - 1 - x.toNat) + 2 ^ w * 1 := by omega
+  rw [e, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (by omega : 2 ^ w - 1 - x.toNat < 2 ^ w)]
+
+theorem getLsbD_and (x y : BitVec w) (i : Nat) : (x &&& y).getLsbD i = (x.getLsbD i && y.getLsbD i) :=
+  Nat.testBit_land x.toNat y.toNat i
+
+theorem getLsbD_or (x y : BitVec w) (i : Nat) : (x ||| y).getLsbD i = (x.getLsbD i || y.getLsbD i) :=
+  Nat.testBit_lor x.toNat y.toNat i
+
+theorem getLsbD_xor (x y : BitVec w) (i : Nat) : (x ^^^ y).getLsbD i = _root_.xor (x.getLsbD i) (y.getLsbD i) :=
+  Nat.testBit_xor x.toNat y.toNat i
+
+theorem getLsbD_ge (x : BitVec w) {i : Nat} (h : w ≤ i) : x.getLsbD i = false :=
+  Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right h))
+
+/-! ## Width changes -/
+
+theorem setWidth_eq (x : BitVec w) : setWidth w x = x := eq_of_toNat_eq (toNat_mod x)
+
+theorem setWidth_setWidth_of_le {v : Nat} (x : BitVec w) (h : w ≤ v) : setWidth w (setWidth v x) = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_setWidth, toNat_setWidth_of_le x h, toNat_mod]
+
+theorem setWidth_setWidth {u v : Nat} (x : BitVec w) (h : u ≤ v) : setWidth u (setWidth v x) = setWidth u x := by
+  apply eq_of_toNat_eq
+  rw [toNat_setWidth, toNat_setWidth, toNat_setWidth, Nat.mod_two_pow_mod_two_pow _ h]
+
+/-- Extracting bits below the new width commutes with zero extension
+(or truncation). -/
+theorem extractLsb'_setWidth {s l v : Nat} (x : BitVec w) (h : s + l ≤ v) :
+    extractLsb' s l (setWidth v x) = extractLsb' s l x := by
+  apply eq_of_toNat_eq
+  rw [toNat_extractLsb', toNat_extractLsb', toNat_setWidth, Nat.shiftRight_eq, Nat.shiftRight_eq,
+    Nat.mod_two_pow_shiftRight_mod x.toNat h]
+
+theorem extractLsb_setWidth {hi lo v : Nat} (x : BitVec w) (hl : lo ≤ hi) (h : hi < v) :
+    extractLsb hi lo (zeroExtend v x) = extractLsb hi lo x :=
+  extractLsb'_setWidth x (by omega)
+
+theorem toNat_extractLsb (hi lo : Nat) (x : BitVec w) :
+    (extractLsb hi lo x).toNat = (x.toNat >>> lo) % 2 ^ (hi - lo + 1) := rfl
+
+/-! ## Signed values -/
+
+theorem toInt_of_lt {x : BitVec w} (h : 2 * x.toNat < 2 ^ w) : x.toInt = Int.ofNat x.toNat := by
+  unfold toInt
+  rw [if_pos h]
+
+theorem toInt_of_ge {x : BitVec w} (h : ¬2 * x.toNat < 2 ^ w) : x.toInt = Int.ofNat x.toNat - Int.ofNat (2 ^ w) := by
+  unfold toInt
+  rw [if_neg h]
+
+theorem msb_eq_decide {n : Nat} (x : BitVec n) : x.msb = decide (2 ^ n ≤ 2 * x.toNat) := by
+  cases n with
+  | zero =>
+    have := x.isLt
+    rw [Nat.pow_zero] at this
+    have e : x.toNat = 0 := by omega
+    rw [e]
+    rfl
+  | succ k =>
+    show (decide (0 < k + 1) && Nat.testBit x.toNat (k + 1 - 1 - 0)) = _
+    have hx := x.isLt
+    rw [Nat.two_pow_succ] at hx
+    have e : k + 1 - 1 - 0 = k := by omega
+    rw [e]
+    have hk : decide (0 < k + 1) = true := decide_eq_true (Nat.succ_pos k)
+    rw [hk, Bool.true_and]
+    unfold Nat.testBit
+    rw [Nat.shiftRight_eq, Nat.two_pow_succ]
+    have hq : x.toNat / 2 ^ k < 2 := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hx)
+    rw [Nat.mod_eq_of_lt hq]
+    apply Nat.decide_eq_decide
+    have h1 := (Nat.le_div_iff_mul_le (Nat.two_pow_pos k) (x := x.toNat) (y := 1))
+    rw [Nat.mul_one] at h1
+    constructor
+    · intro h; have := h1.1 (by omega); omega
+    · intro h; have := h1.2 (by omega); omega
+
+/-- Sign extension preserves the signed value. -/
+theorem toInt_signExtend {v : Nat} (x : BitVec w) (h : w ≤ v) : (signExtend v x).toInt = x.toInt := by
+  have hx := x.isLt
+  have hp : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right h
+  unfold signExtend
+  cases Decidable.em (2 * x.toNat < 2 ^ w) with
+  | inl hlt =>
+    rw [if_pos hlt, toInt_of_lt hlt]
+    have e : (BitVec.ofNat v x.toNat).toNat = x.toNat := toNat_ofNat_of_lt (by omega)
+    have h2 : 2 * (BitVec.ofNat v x.toNat).toNat < 2 ^ v := by rw [e]; omega
+    rw [toInt_of_lt h2, e]
+  | inr hge =>
+    rw [if_neg hge, toInt_of_ge hge]
+    have e : (BitVec.ofNat v (x.toNat + 2 ^ v - 2 ^ w)).toNat = x.toNat + 2 ^ v - 2 ^ w :=
+      toNat_ofNat_of_lt (by omega)
+    have h2 : ¬2 * (BitVec.ofNat v (x.toNat + 2 ^ v - 2 ^ w)).toNat < 2 ^ v := by rw [e]; omega
+    rw [toInt_of_ge h2, e, ← Int.subNatNat_eq_sub, ← Int.subNatNat_eq_sub]
+    apply Int.subNatNat_congr
+    omega
+
+theorem signExtend_eq_setWidth_of_lt {v : Nat} (x : BitVec w) (h : 2 * x.toNat < 2 ^ w) :
+    signExtend v x = setWidth v x := by
+  unfold signExtend
+  rw [if_pos h]
+  rfl
+
+/-! ## Add with carry -/
+
+theorem adc_fst (x y : BitVec w) (c : Bool) : (adc x y c).1 = x + y + .ofNat w (Bool.toNat c) := by
+  apply eq_of_toNat_eq
+  show (x.toNat + y.toNat + Bool.toNat c) % 2 ^ w = ((x.toNat + y.toNat) % 2 ^ w + Bool.toNat c % 2 ^ w) % 2 ^ w
+  rw [Nat.mod_add_mod, Nat.add_mod_mod]
+
+theorem adc_false_fst (x y : BitVec w) : (adc x y false).1 = x + y := rfl
+
+theorem adc_sub_fst (x y : BitVec w) : (adc x (~~~y) true).1 = x - y := by
+  apply eq_of_toNat_eq
+  show (x.toNat + (2 ^ w - 1 - y.toNat) + 1) % 2 ^ w = (2 ^ w - y.toNat + x.toNat) % 2 ^ w
+  have := y.isLt
+  have e : x.toNat + (2 ^ w - 1 - y.toNat) + 1 = 2 ^ w - y.toNat + x.toNat := by omega
+  rw [e]
+
+/-- The carry of `adds`: unsigned overflow. -/
+theorem adc_false_c (x y : BitVec w) : (adc x y false).2.c = decide (2 ^ w ≤ x.toNat + y.toNat) := by
+  show decide ((x.toNat + y.toNat + 0) % 2 ^ w ≠ x.toNat + y.toNat + 0) = _
+  apply Nat.decide_eq_decide
+  have hx := x.isLt
+  have hy := y.isLt
+  rw [Nat.add_zero]
+  constructor
+  · intro h
+    cases Nat.lt_or_ge (x.toNat + y.toNat) (2 ^ w) with
+    | inl hl => exact absurd (Nat.mod_eq_of_lt hl) h
+    | inr hl => exact hl
+  · intro h e
+    have := Nat.mod_lt (x.toNat + y.toNat) (Nat.two_pow_pos w)
+    omega
+
+/-- The carry of `subs`/`cmp x y` is "no borrow": `y ≤ x` unsigned. -/
+theorem adc_sub_c (x y : BitVec w) : (adc x (~~~y) true).2.c = decide (y.toNat ≤ x.toNat) := by
+  show decide ((x.toNat + (2 ^ w - 1 - y.toNat) + 1) % 2 ^ w ≠ x.toNat + (2 ^ w - 1 - y.toNat) + 1) = _
+  apply Nat.decide_eq_decide
+  have hx := x.isLt
+  have hy := y.isLt
+  have e : x.toNat + (2 ^ w - 1 - y.toNat) + 1 = (x.toNat - y.toNat) + 2 ^ w * 1 ∨
+      x.toNat + (2 ^ w - 1 - y.toNat) + 1 < 2 ^ w := by omega
+  constructor
+  · intro h
+    cases Nat.lt_or_ge (x.toNat + (2 ^ w - 1 - y.toNat) + 1) (2 ^ w) with
+    | inl hl => exact absurd (Nat.mod_eq_of_lt hl) h
+    | inr hl => omega
+  · intro h e2
+    have e3 : x.toNat + (2 ^ w - 1 - y.toNat) + 1 = (x.toNat - y.toNat) + 2 ^ w * 1 := by omega
+    rw [e3, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (by omega : x.toNat - y.toNat < 2 ^ w)] at e2
+    omega
+
+/-- The zero flag of `subs`/`cmp x y` is `x = y`. -/
+theorem adc_sub_z (x y : BitVec w) : (adc x (~~~y) true).2.z = decide (x = y) := by
+  show decide ((adc x (~~~y) true).1.toNat = 0) = _
+  rw [adc_sub_fst]
+  apply Nat.decide_eq_decide
+  constructor
+  · intro h
+    have : x - y = 0 := eq_of_toNat_eq (by rw [h, toNat_zero])
+    rw [← sub_add_cancel x y, this, zero_add]
+  · intro h
+    rw [h, sub_self, toNat_zero]
+
+end Lemmas
+
 end BitVec
