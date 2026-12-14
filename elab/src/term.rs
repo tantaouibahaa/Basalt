@@ -415,6 +415,15 @@ impl<'a> Elab<'a> {
             );
             return Ok(Some(eq));
         }
+        // `Nat → Int` (Lean's `NatCast Int` coercion, elaborated directly
+        // to the constructor `Int.ofNat`).
+        let int_of_nat = Name::from_dotted("Int.ofNat");
+        if ty_w.is_const_named(&Name::from("Nat"))
+            && exp_w.is_const_named(&Name::from("Int"))
+            && self.env().contains(&int_of_nat)
+        {
+            return Ok(Some(Expr::app(Expr::cnst(int_of_nat, Vec::new()), e.clone())));
+        }
         let decide = Name::from_dotted("Decidable.decide");
         if is_prop(&ty_w) && exp_w.is_const_named(&bool_n) && self.env().contains(&decide) {
             let cls = Expr::app(Expr::cnst(Name::from("Decidable"), Vec::new()), e.clone());
@@ -593,6 +602,14 @@ impl<'a> Elab<'a> {
             TermKind::Sort { kind, level, star } => self.elab_sort(*kind, level.as_ref(), *star),
             TermKind::Binop { op, lhs, rhs } => {
                 self.elab_notation(t, NotationKey::Binop(op.clone()), vec![lhs, rhs], expected)
+            }
+            TermKind::Prefix { op, arg } if op == "↑" => {
+                // `↑e`: elaborate `e` on its own, then coerce to the expected type.
+                let e = self.elab_term(arg, None)?;
+                match expected {
+                    Some(exp) => self.ensure_has_type_coe(exp, &e, t.span),
+                    None => Ok(e),
+                }
             }
             TermKind::Prefix { op, arg } => self.elab_notation(t, NotationKey::Prefix(op.clone()), vec![arg], expected),
             TermKind::Postfix { op, arg } => {
