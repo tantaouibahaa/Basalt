@@ -269,6 +269,7 @@ version = "0.0.1"
 dependencies = [
  "num-bigint",
  "prover-kernel",
+ "prover-sexp",
 ]
 
 [[package]]

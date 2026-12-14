@@ -15,3 +15,6 @@ path = "src/main.rs"
 [dependencies]
 prover-kernel.workspace = true
 num-bigint.workspace = true
+
+[dev-dependencies]
+prover-sexp = { path = "../sexp" }

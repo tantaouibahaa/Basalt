@@ -119,6 +119,8 @@ pub struct Driver {
     env: Environment,
     /// Canonical paths of files already run or imported.
     seen: HashSet<PathBuf>,
+    /// Declarations accepted so far, in order (for export).
+    accepted: Vec<kernel::Declaration>,
 }
 
 impl Driver {
@@ -128,6 +130,11 @@ impl Driver {
 
     pub fn env(&self) -> &Environment {
         &self.env
+    }
+
+    /// Declarations accepted so far, in the order they were added.
+    pub fn accepted(&self) -> &[kernel::Declaration] {
+        &self.accepted
     }
 
     /// Run a file. Its imports are resolved relative to it; a file already
@@ -199,8 +206,11 @@ impl Driver {
                 Command::Import(rel) => self.import(file, &rel, s.pos, report),
                 Command::Decl(d) => {
                     let name = d.name().to_string();
-                    let kind = match self.env.add(d) {
-                        Ok(()) => OutcomeKind::Ok,
+                    let kind = match self.env.add(d.clone()) {
+                        Ok(()) => {
+                            self.accepted.push(d);
+                            OutcomeKind::Ok
+                        }
                         Err(e) => OutcomeKind::UnexpectedError {
                             code: e.code().to_string(),
                             msg: e.to_string(),
