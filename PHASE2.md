@@ -8,7 +8,7 @@ usable. Its target is pt-os (the `preemptive-threads` repository):
 
 ## Prerequisites (end of Phase 1, or Phase 1.5)
 
-1. **Tactics (`tactic/`):** `intro`, `exact`, `apply`, `refine`, `rfl`,
+1. **Tactics (`tactic/`)**, mostly **done**: everything listed below exists, with `omega` covering Nat only and done by Fourier–Motzkin over the rationals (no integer-only reasoning yet). The `prover` CLI lives in `tactic/`. `intro`, `exact`, `apply`, `refine`, `rfl`,
    `rw`, `induction`/`cases`, `simp` (rewriting with a lemma set and
    congruence), `constructor`, `exists`, `decide`, plus an `omega`-style
    decision procedure for linear Nat/Int arithmetic. Every tactic produces

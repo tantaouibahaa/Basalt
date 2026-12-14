@@ -132,7 +132,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let g = self.main_goal()?;
                 self.calc_tac(g, c)
             }
-            TacticKind::Match { discrs, alts } => {
+            TacticKind::Match { discrs, alts, motive } => {
                 let g = self.main_goal()?;
                 let alts: Vec<MatchAlt> = alts
                     .iter()
@@ -142,7 +142,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                         span: a.span,
                     })
                     .collect();
-                let term = Term::new(TermKind::Match { discrs: discrs.clone(), alts }, span);
+                let term = Term::new(TermKind::Match { discrs: discrs.clone(), alts, motive: motive.clone().map(Box::new) }, span);
                 self.exact(g, &term, NewMVars::None)
             }
             TacticKind::If { .. } => err(span, "tactic `if … then … else` is not supported (use `by_cases`)"),
