@@ -458,6 +458,39 @@ impl<'e, 'a> TacM<'e, 'a> {
                     any = true;
                 }
             }
+            // `a / k` and `a % k` for a literal `k > 0`:
+            // `k * (a / k) + a % k = a ∧ a % k < k` (`Nat.div_mod_facts`).
+            for x in st.norm.atoms.clone() {
+                let (f, args) = x.get_app_fn_args();
+                let is_div = f.is_const_named(&Name::from("Nat.div"));
+                if !(is_div || f.is_const_named(&Name::from("Nat.mod"))) || args.len() != 2 || !self.has_const("Nat.div_mod_facts") {
+                    continue;
+                }
+                let Some(k) = crate::linnorm::nat_lit_value(&args[1]) else { continue };
+                if k.is_zero() {
+                    continue;
+                }
+                let (a, kl) = (args[0].clone(), crate::linnorm::lit(&k));
+                let key = Expr::apps(c0("Nat.div"), [a.clone(), kl.clone()]);
+                if cx.subs.contains(&key) {
+                    continue;
+                }
+                cx.subs.push(key.clone());
+                let _ = is_div;
+                let md = Expr::apps(c0("Nat.mod"), [a.clone(), kl.clone()]);
+                let eq = Expr::apps(
+                    Expr::cnst(Name::from("Eq"), vec![Level::one()]),
+                    [nat(), add(Expr::apps(c0("Nat.mul"), [kl.clone(), key]), md.clone()), a.clone()],
+                );
+                let lt = Expr::apps(c0("Nat.lt"), [md, kl.clone()]);
+                let pos = Expr::apps(
+                    c0("Nat.le_of_ble_eq_true"),
+                    [crate::linnorm::lit(&BigUint::one()), kl.clone(), Expr::apps(Expr::cnst(Name::from_dotted("Eq.refl"), vec![Level::one()]), [c0("Bool"), c0("Bool.true")])],
+                );
+                let pf = Expr::apps(c0("Nat.div_mod_facts"), [a, kl, pos]);
+                pending.push((Expr::apps(c0("And"), [eq, lt]), pf));
+                any = true;
+            }
             if !any || pending.is_empty() {
                 break;
             }

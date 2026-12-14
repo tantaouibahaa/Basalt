@@ -47,6 +47,7 @@ struct WfCtx {
     rec: Expr,
     n: Expr,
     tactics: TacticSeq,
+    user_tactic: bool,
     span: Span,
 }
 
@@ -232,7 +233,7 @@ impl<'a> Elab<'a> {
         let rec = self.meta.push_local(Name::from("rec✝"), BinderInfo::Default, rec_ty);
         let mu_lam = self.meta.mk_lambda_fvars(args, mu).map_err(|e| self.merr(span, e))?;
         let fid = f.as_fvar().expect("local");
-        let mut cx = WfCtx { f: fid, nargs: args.len(), mu_lam, rec: rec.clone(), n: n.clone(), tactics: tactics.clone(), span };
+        let mut cx = WfCtx { f: fid, nargs: args.len(), mu_lam, rec: rec.clone(), n: n.clone(), tactics: tactics.clone(), user_tactic: d.decreasing_by.is_some(), span };
         let body2 = self.wf_replace(&mut cx, &body)?;
         let body2 = self.instantiate(&body2);
         if has_any_fvar(&body2, &[fid]) {
@@ -414,13 +415,17 @@ impl<'a> Elab<'a> {
         let r = runner.run(self, gid, &cx.tactics);
         let failed = r.as_ref().err().map(|e| e.msg.clone());
         if failed.is_some() || !self.meta.mctx.is_assigned(gid) || self.errors.len() > nerr {
-            let msg = failed.or_else(|| self.errors.get(nerr).map(|e| e.msg.clone())).unwrap_or_default();
+            let msg = if cx.user_tactic {
+                failed.or_else(|| self.errors.get(nerr).map(|e| e.msg.clone())).unwrap_or_default()
+            } else {
+                String::new()
+            };
             self.errors.truncate(nerr);
             let goal = self.pp(&goal_ty);
             let hyps = self.pp_hyps();
             return Err(ElabError::new(
                 cx.span,
-                format!("failed to prove termination, could not show\n{hyps}⊢ {goal}\n{msg}"),
+                format!("failed to prove termination, could not show\n{hyps}⊢ {goal}{}{msg}", if msg.is_empty() { "" } else { "\n" }),
             ));
         }
         let q = self.instantiate(&g);

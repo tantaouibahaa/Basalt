@@ -957,7 +957,7 @@ instance decLe (n m : Nat) : Decidable (n ≤ m) :=
 instance decLt (n m : Nat) : Decidable (n < m) := decLe (succ n) m
 
 attribute [simp] add_zero zero_add mul_zero zero_mul mul_one one_mul succ_ne_zero succ.injEq zero_le le_refl lt_irrefl
-  add_one_ne_zero add_right_cancel_iff add_left_cancel_iff
+  add_one_ne_zero add_right_cancel_iff add_left_cancel_iff add_sub_cancel
 
 end Nat
 
@@ -1058,6 +1058,53 @@ theorem mod_lt (a : Nat) {b : Nat} (h : 0 < b) : a % b < b :=
   Or.elim (modLoop_inv a b h a) (fun hl => hl)
     (fun hl => le_trans (succ_le_succ (le_of_add_le_add_right a
       (Eq.subst (motive := fun x => modLoop a b a + a ≤ x) (Eq.symm (zero_add a)) hl))) h)
+
+/-- One step of the `Nat.div` loop. -/
+def divStep (m n q : Nat) : Nat := Bool.rec (motive := fun _ => Nat) q (succ q) (ble (Nat.mul (succ q) m) n)
+
+/-- The `Nat.div` loop after `k` steps. -/
+def divLoop (n m k : Nat) : Nat := Nat.rec (motive := fun _ => Nat) zero (fun _ q => divStep m n q) k
+
+theorem succ_mul_eq (q m : Nat) : succ q * m = m * q + m :=
+  Eq.trans (succ_mul q m) (congrArg (fun x => x + m) (mul_comm q m))
+
+/-- The division and modulus loops advance together. -/
+theorem divLoop_modLoop (n m : Nat) : (k : Nat) → m * divLoop n m k + modLoop n m k = n
+  | .zero => zero_add n
+  | .succ k =>
+    Decidable.byCases (p := m ≤ modLoop n m k)
+      (fun hle =>
+        Eq.subst (motive := fun x => m * x + modLoop n m (succ k) = n)
+          (Eq.symm (congrArg (fun b => Bool.rec (motive := fun _ => Nat) (divLoop n m k) (succ (divLoop n m k)) b)
+            (ble_eq_true_of_le _ n
+              (Eq.subst (motive := fun x => succ (divLoop n m k) * m ≤ x) (divLoop_modLoop n m k)
+                (Eq.subst (motive := fun x => x ≤ m * divLoop n m k + modLoop n m k)
+                  (Eq.symm (succ_mul_eq (divLoop n m k) m))
+                  (add_le_add_left (m * divLoop n m k) hle))))))
+          (Eq.subst (motive := fun x => m * succ (divLoop n m k) + x = n) (Eq.symm (modStep_of_le hle))
+            (Eq.trans (add_assoc (m * divLoop n m k) m (modLoop n m k - m))
+              (Eq.trans
+                (congrArg (fun x => m * divLoop n m k + x)
+                  (Eq.trans (add_comm m (modLoop n m k - m)) (sub_add_cancel hle)))
+                (divLoop_modLoop n m k)))))
+      (fun hnle =>
+        Eq.subst (motive := fun x => m * x + modLoop n m (succ k) = n)
+          (Eq.symm (congrArg (fun b => Bool.rec (motive := fun _ => Nat) (divLoop n m k) (succ (divLoop n m k)) b)
+            (ble_eq_false_of_not_le _ n (fun h => hnle (le_of_add_le_add_left
+              (Eq.subst (motive := fun x => x ≤ m * divLoop n m k + modLoop n m k)
+                (succ_mul_eq (divLoop n m k) m)
+                (Eq.subst (motive := fun x => succ (divLoop n m k) * m ≤ x)
+                  (Eq.symm (divLoop_modLoop n m k)) h)))))))
+          (Eq.subst (motive := fun x => m * divLoop n m k + x = n) (Eq.symm (modStep_of_not_le hnle))
+            (divLoop_modLoop n m k)))
+
+theorem div_add_mod (n : Nat) : (m : Nat) → 0 < m → m * (n / m) + n % m = n
+  | .zero, h => absurd h (lt_irrefl 0)
+  | .succ m, _ => divLoop_modLoop n (succ m) n
+
+/-- The facts `omega` uses about `n / k` and `n % k` for a literal `k`. -/
+theorem div_mod_facts (n k : Nat) (h : 0 < k) : k * (n / k) + n % k = n ∧ n % k < k :=
+  ⟨div_add_mod n k h, mod_lt n h⟩
 
 end Nat
 
