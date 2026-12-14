@@ -111,6 +111,15 @@ impl<'a> Meta<'a> {
         if let Some(r) = self.flex(&t, &s)? {
             return Ok(r);
         }
+        // Same constant: unify the levels rather than unfolding (which could
+        // lose the level constraint). If they do not unify, the constant
+        // may still be unfolded below.
+        if let (ExprKind::Const(n1, l1), ExprKind::Const(n2, l2)) = (t.kind(), s.kind())
+            && n1 == n2
+            && self.is_levels_def_eq(l1, l2)?
+        {
+            return Ok(true);
+        }
         if let Some(r) = self.proof_irrel(&t, &s)? {
             return Ok(r);
         }

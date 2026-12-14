@@ -611,3 +611,99 @@ fn unification_under_let_locals() {
     assert_eq!(m.instantiate_mvars(&k), lam("x", nat(), add(lit(3), lit(1))));
     kcheck(&mut m, &k, &arrow(nat(), nat()));
 }
+
+#[test]
+fn same_constant_unifies_levels() {
+    let mut m = Meta::new(env());
+    let u = m.mk_fresh_level_mvar();
+    let lhs = app(cl("id", vec![u.clone()]), [nat(), lit(5)]);
+    let rhs = app(cl("id", vec![Level::one()]), [nat(), lit(5)]);
+    unify_ok(&mut m, &lhs, &rhs);
+    assert_eq!(m.instantiate_level_mvars(&u), Level::one());
+    let w = m.mk_fresh_level_mvar();
+    unify_ok(&mut m, &cl("List", vec![w.clone()]), &cl("List", vec![Level::zero()]));
+    assert_eq!(m.instantiate_level_mvars(&w), Level::zero());
+    assert!(!unify(&mut m, &cl("List", vec![Level::one()]), &cl("List", vec![Level::zero()])));
+}
+
+#[test]
+fn natural_mvars_are_assigned_before_synthetic_ones() {
+    let mut m = Meta::new(env());
+    let s = m.mk_fresh_expr_mvar(nat(), MVarKind::Synthetic);
+    let n = m.mk_fresh_expr_mvar(nat(), MVarKind::Natural);
+    assert!(unify(&mut m, &s, &n));
+    assert!(m.mctx.is_assigned(mvar_id(&n)));
+    assert!(!m.mctx.is_assigned(mvar_id(&s)));
+    // A synthetic metavariable is still assignable by unification.
+    unify_ok(&mut m, &s, &lit(2));
+    kcheck(&mut m, &n, &nat());
+    assert_eq!(m.instantiate_mvars(&n), lit(2));
+}
+
+#[test]
+fn elaborate_refl_against_expected_type() {
+    // `Eq.refl _ : Nat.add 2 ?n = 5`, as the elaborator would do it: the
+    // implicit arguments become metavariables and the inferred type is
+    // unified with the expected one.
+    let mut m = Meta::new(env());
+    let n = m.mk_fresh_expr_mvar(nat(), MVarKind::Natural);
+    let expected = app(cl("Eq", vec![Level::one()]), [nat(), add(lit(2), n.clone()), lit(5)]);
+    let u = m.mk_fresh_level_mvar();
+    let alpha = m.mk_fresh_expr_mvar(Expr::sort(u.clone()), MVarKind::Natural);
+    let a = m.mk_fresh_expr_mvar(alpha.clone(), MVarKind::Natural);
+    let refl = app(cl("Eq.refl", vec![u.clone()]), [alpha.clone(), a.clone()]);
+    let inferred = m.infer_type(&refl).unwrap();
+    unify_ok(&mut m, &inferred, &expected);
+    m.synthesize_postponed(true).unwrap();
+    assert_eq!(m.instantiate_mvars(&n), lit(3));
+    assert_eq!(m.instantiate_level_mvars(&u), Level::one());
+    kcheck(&mut m, &refl, &expected);
+}
+
+#[test]
+fn elaborate_list_literal_with_implicit_type() {
+    // [1] : List ?γ, with List.cons.{?u} ?α 1 (List.nil.{?v} ?β).
+    let mut m = Meta::new(env());
+    let (u, v, w) = (m.mk_fresh_level_mvar(), m.mk_fresh_level_mvar(), m.mk_fresh_level_mvar());
+    let alpha = m.mk_fresh_expr_mvar(Expr::sort(u.succ()), MVarKind::Natural);
+    let beta = m.mk_fresh_expr_mvar(Expr::sort(v.succ()), MVarKind::Natural);
+    let gamma = m.mk_fresh_expr_mvar(Expr::sort(w.succ()), MVarKind::Natural);
+    let nil = app(cl("List.nil", vec![v.clone()]), [beta.clone()]);
+    let cons = app(cl("List.cons", vec![u.clone()]), [alpha.clone(), lit(1), nil.clone()]);
+    // Argument types against parameter types, as an app elaborator would.
+    let one_ty = m.infer_type(&lit(1)).unwrap();
+    unify_ok(&mut m, &alpha, &one_ty);
+    let nil_ty = m.infer_type(&nil).unwrap();
+    let tail_ty = app(cl("List", vec![u.clone()]), [alpha.clone()]);
+    unify_ok(&mut m, &nil_ty, &tail_ty);
+    let cons_ty = m.infer_type(&cons).unwrap();
+    let expected = app(cl("List", vec![w.clone()]), [gamma.clone()]);
+    unify_ok(&mut m, &cons_ty, &expected);
+    m.synthesize_postponed(true).unwrap();
+    kcheck(&mut m, &cons, &expected);
+    assert_eq!(m.instantiate_mvars(&gamma), nat());
+}
+
+#[test]
+fn nat_add_offsets_agree_with_the_kernel() {
+    for a in 0..6u32 {
+        for k in 0..8u32 {
+            let mut m = Meta::new(env());
+            let n = m.mk_fresh_expr_mvar(nat(), MVarKind::Natural);
+            let lhs = add(lit(a), n.clone());
+            let ok = unify(&mut m, &lhs, &lit(k));
+            assert_eq!(ok, a <= k, "{a} + ?n =?= {k}");
+            if ok {
+                kcheck_eq(&mut m, &lhs, &lit(k));
+            }
+            let n2 = m.mk_fresh_expr_mvar(nat(), MVarKind::Natural);
+            let lhs2 = add(n2.clone(), lit(a));
+            let ok2 = unify(&mut m, &lhs2, &lit(k));
+            assert_eq!(ok2, a <= k, "?n + {a} =?= {k}");
+            if ok2 {
+                kcheck_eq(&mut m, &lhs2, &lit(k));
+            }
+            assert!(m.mctx.postponed().is_empty());
+        }
+    }
+}

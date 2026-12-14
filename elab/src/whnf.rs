@@ -378,6 +378,13 @@ impl<'a> Meta<'a> {
         }
     }
 
+    /// `whnf`, and the metavariable blocking further reduction, if any.
+    pub fn whnf_stuck(&mut self, e: &Expr) -> (Expr, Option<MVarId>) {
+        let w = self.whnf(e);
+        let m = self.get_stuck_mvar(&w);
+        (w, m)
+    }
+
     fn delayed_root(&self, m: MVarId) -> MVarId {
         match self.mctx.delayed_assignment(m) {
             Some(da) => self.delayed_root(da.pending),
