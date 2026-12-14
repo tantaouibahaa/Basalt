@@ -132,7 +132,27 @@ impl<'a> Elab<'a> {
         Ok(Expr::cnst(n.clone(), ls))
     }
 
+    /// [`Elab::resolve_ident_core`], reporting the resolved head to
+    /// [`crate::info`].
     fn resolve_ident(
+        &mut self,
+        name: &syntax::Name,
+        univs: Option<&Vec<syntax::Level>>,
+        span: Span,
+    ) -> EResult<(Expr, Vec<FieldLV>)> {
+        let r = self.resolve_ident_core(name, univs, span);
+        if let Ok((head, fields)) = &r {
+            // Narrow the span to the head when trailing parts are fields.
+            let k = name.parts.len().saturating_sub(fields.len());
+            let len = name.parts[..k].join(".").len() as u32;
+            let head_span =
+                if fields.is_empty() || len >= span.len() { span } else { Span::new(span.start, span.start + len) };
+            crate::info::record(self, head_span, head);
+        }
+        r
+    }
+
+    fn resolve_ident_core(
         &mut self,
         name: &syntax::Name,
         univs: Option<&Vec<syntax::Level>>,

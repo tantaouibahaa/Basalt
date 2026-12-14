@@ -22,7 +22,9 @@
 //! - [`synth`]: synthesis of pending metavariables;
 //! - [`command`], [`inductive`]: commands, definitions, inductive types and
 //!   structures; [`command::Frontend`] is the entry point;
-//! - [`tactic_hook`]: the interface a tactic framework implements.
+//! - [`tactic_hook`]: the interface a tactic framework implements;
+//! - [`info`]: opt-in recording of what identifiers resolved to, for
+//!   editor tooling.
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +37,7 @@ pub mod diag;
 pub mod error;
 pub mod inductive;
 pub mod infer;
+pub mod info;
 pub mod instance;
 pub mod lctx;
 pub mod level;

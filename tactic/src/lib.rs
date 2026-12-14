@@ -7,6 +7,7 @@
 //!   `injection`, `contradiction`;
 //! * [`rewrite`]: `rw` (`kabstract` + `Eq.mpr`);
 //! * [`simp`]: the simplifier and `unfold`;
+//! * [`info`]: opt-in goal states per tactic, for the goal view;
 //! * [`decide`]: `decide` (kernel evaluation of a `Decidable` instance);
 //! * [`linnorm`], [`omega`]: linear arithmetic over `Nat` with
 //!   certificate-based proofs.
@@ -20,6 +21,7 @@
 pub mod cases;
 pub mod core;
 pub mod decide;
+pub mod info;
 pub mod linnorm;
 pub mod omega;
 pub mod raw;
@@ -38,8 +40,13 @@ pub struct Runner;
 impl TacticRunner for Runner {
     fn run(&self, el: &mut Elab<'_>, goal: MVarId, tactics: &TacticSeq) -> EResult<()> {
         let mut tm = tacm::TacM::new(el, vec![goal], tactics.span);
-        tm.eval_seq(tactics)?;
+        let rec = info::before(&mut tm, tactics.span);
+        let r = tm.eval_seq(tactics);
         tm.prune();
+        if let Some(before) = rec {
+            info::after(&mut tm, tactics.span, "by".to_string(), true, before, &r);
+        }
+        r?;
         if !tm.goals.is_empty() {
             let gs = tm.goals.clone();
             let s = tm.pp_goals(&gs);

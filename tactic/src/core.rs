@@ -56,12 +56,16 @@ impl<'e, 'a> TacM<'e, 'a> {
             return err(t.span, "maximum tactic recursion depth reached");
         }
         self.depth += 1;
+        let rec = crate::info::before(self, t.span);
         let saved = self.span;
         self.span = t.span;
         let r = self.eval_core(t);
         self.span = saved;
         self.depth -= 1;
         self.prune();
+        if let Some(before) = rec {
+            crate::info::after(self, t.span, t.name(), false, before, &r);
+        }
         r
     }
 

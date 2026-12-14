@@ -42,7 +42,9 @@ impl<'a> Elab<'a> {
                 continue;
             }
             for n in &b.names {
-                xs.push(self.meta.push_local(binder_name(n), bi, ty.clone()));
+                let x = self.meta.push_local(binder_name(n), bi, ty.clone());
+                crate::info::record(self, n.span, &x);
+                xs.push(x);
             }
         }
         Ok(xs)
@@ -142,7 +144,7 @@ impl<'a> Elab<'a> {
                     } else {
                         b.names.iter().map(binder_name).collect()
                     };
-                    for n in names {
+                    for (j, n) in names.into_iter().enumerate() {
                         let (de, rest) = self.split_pi(&exp);
                         let dom = match (given.clone(), de) {
                             (Some(g), Some(de)) => {
@@ -163,6 +165,9 @@ impl<'a> Elab<'a> {
                             (None, None) => self.fresh_type(),
                         };
                         let x = self.meta.push_local(n, binfo(b.kind), dom);
+                        if let Some(sn) = b.names.get(j) {
+                            crate::info::record(self, sn.span, &x);
+                        }
                         exp = rest.map(|r| r.instantiate1(&x));
                         xs.push(x);
                     }
