@@ -14,8 +14,8 @@ declarations that the kernel re-checks from scratch.
 - **Logic.** A Calculus of Inductive Constructions close to Lean 4's: a
   non-cumulative hierarchy `Sort u` with impredicative, proof-irrelevant
   `Prop = Sort 0`; Pi, lambda, application, let; constants with universe
-  polymorphism; inductive families (mutual now, nested in Phase 1) with
-  generated recursors; projections; Nat literals.
+  polymorphism; inductive families (mutual and nested) with generated
+  recursors; projections; Nat literals.
 - **Axioms.** The kernel itself introduces no axioms. User `axiom`
   declarations are accepted (they're how `propext`, `Classical.choice` and
   `Quot.sound` will enter), but tooling must report every axiom a theorem
@@ -156,8 +156,10 @@ conversion). Both modes have their own caches.
   - `major` is put in whnf;
   - a Nat literal major becomes `Nat.zero` or `Nat.succ (n-1)`;
   - the major must be a constructor application with exactly
-    `nparams + nfields` arguments, and the rule must belong to this
-    recursor;
+    `nparams + nfields` arguments, where `nparams` is the *constructor's*
+    (for the auxiliary recursor `I.rec_1` of a nested block, applied to
+    `List.cons (I ..) a l`, that is `List`'s, not `I`'s), and the rule must
+    belong to this recursor;
   - the rule's RHS (a closed term) is instantiated with the recursor's level
     arguments and applied to `params motives minors fields extra`.
 - **K-like reduction** **[soundness]:** for recursors flagged `k` (Prop,
@@ -267,7 +269,15 @@ See `kernel/src/inductive.rs`. The checks follow Lean 4's `inductive.cpp`:
     params.
   - The constructor returns its own type applied to the params and indices
     that don't mention the block.
-  - Nested occurrences (`List I`) are rejected until Phase 1.
+  - **Uniform occurrences** (Lean's `check_uniform_ind_occs`): before
+    anything else, every *syntactic* occurrence of a type of the block in a
+    constructor type must be applied to exactly the block's universe levels
+    and the constructor's own parameter binders (indices may follow). Later
+    checks look at field types only modulo whnf, which can erase an
+    occurrence (`(fun _ => Unit) (I Nat)`), and nested elimination can drop
+    the parameters of a nested occurrence; this check makes sure no
+    non-uniform occurrence escapes. Rejections are `BadConstructor`.
+  - Nested occurrences (`List I`): see below.
 - **Elimination level** **[soundness]:** large elimination is allowed
   unless the inductive may be a Prop (its level isn't provably ≥ 1) and
   either the block is mutual, or it has two or more constructors, or it has
@@ -285,6 +295,97 @@ See `kernel/src/inductive.rs`. The checks follow Lean 4's `inductive.cpp`:
   against its expected type. A bug in recursor generation therefore surfaces
   as a rejected declaration rather than as an inconsistent iota rule. Lean
   doesn't do this.
+
+### Nested inductives
+
+See `kernel/src/inductive/nested.rs`. We follow Lean 4's
+`elim_nested_inductive` / `restore_nested`:
+
+- **What is nested.** An application `J Ds is` (in a constructor type, after
+  the constructor's parameters) where `J` is an inductive type *already in
+  the environment*, `Ds` are its `J.nparams` parameter arguments and some of
+  them mention a type of the block. The test is syntactic and top-down, as in
+  Lean: `MyList T` with `MyList := List` is not nested (and is then rejected
+  by positivity), and in `List (List T)` the outer occurrence is found first.
+- **Elimination.** For each distinct `J Ds` (compared up to
+  alpha-equivalence, with the block's parameters abstracted), and for every
+  type `J'` of `J`'s own mutual block, an auxiliary type `_nested.J'_k` is
+  added to the block: its type is `Π params, (type of J')[Ds]` and its
+  constructors are `J'`'s constructors with `J'`'s parameters instantiated
+  by `Ds` and the block's parameters bound in front. Every `J Ds is` is
+  replaced by `aux params is`. Auxiliary constructor types are processed in
+  turn (a work queue), so deeper occurrences get their own auxiliary types.
+  The result is an ordinary mutual block, checked by the existing code. The
+  auxiliary names avoid the environment and the block's names.
+- **Rejections** **[soundness]** (all as in Lean):
+  - `Ds` with loose bound variables (they mention a field or other local,
+    e.g. `List (Vec T n)`): `NonPositive`.
+  - An occurrence of the block in an *index* of `J` is not replaced, so it
+    is rejected by positivity (`aux params T` has an index mentioning the
+    block). An occurrence in a function domain (`(List T → Nat) → T`) is
+    negative after replacement.
+  - `J` using its parameter non-positively (`Pred α | mk : (α → Nat) →
+    Pred α`) is caught because the auxiliary copy's constructors are
+    re-checked for positivity *with respect to the block*: we never rely on
+    `J` itself having been checked. Likewise for definitions hiding a
+    negative occurrence inside `Ds` (`List (Neg T)`): positivity whnf's the
+    auxiliary constructor's field.
+  - The auxiliary types must be types in the environment *before* the block
+    and live in the block's universe (the mutual-block checks), so `J`s
+    whose index types depend on `Ds` are rejected, as in Lean.
+- **Parameters that disappear** **[soundness]:** if `J`'s constructors don't
+  use a parameter, the corresponding `D` does not appear anywhere in the
+  auxiliary block. Three checks cover it: the uniform-occurrence check
+  above; the original constructor types are type-checked (in the
+  environment with the block's types as axioms) before the auxiliary block
+  is checked; and at the end every `fun params => J Ds` is type-checked in
+  the final environment (Lean's check of `m_aux2nested`).
+- **Translation back.** In every generated recursor type and rule RHS,
+  `aux As is` becomes `J Ds[As] is`, `aux.c As fields` becomes
+  `J.c Ds[As] fields`, and the auxiliary recursors are renamed `I.rec_1`,
+  `I.rec_2`, ... where `I` is the *first* type of the block and the numbers
+  follow the order in which the auxiliary types were created (Lean's
+  naming, also for mutual blocks). Only the original types, their
+  constructors and all recursors are added: no auxiliary constant survives
+  (checked: a leftover auxiliary name is an internal error).
+  - `InductiveVal.all` and `RecursorVal.all` list the original types only;
+    `InductiveVal.nnested` is the number of auxiliary types; `is_rec` and
+    `is_reflexive` are computed on the auxiliary block (so a nested type is
+    always recursive, hence never structure-like).
+  - The rules of `I.rec_k` are keyed by `J`'s constructor names
+    (`List.nil`, `List.cons`), and `RecursorVal.induct` of `I.rec_k` is `J`.
+    **[soundness]** Our `induct` is what Lean calls `get_major_induct` (the
+    head of the major premise's type): it is what structure eta in iota and
+    K-like reduction are keyed on, so `T.rec_1` on a variable of a nested
+    structure type such as `Prod T T` is eta-expanded exactly as in Lean
+    (tested).
+  - Motives are named `motive_1 … motive_n` (one per type of the auxiliary
+    block), minors after the constructor's last name component, IHs
+    `<field>_ih`, as in Lean. Binder names and infos are irrelevant to
+    checking anyway.
+  - The constructors keep the types the user wrote. We check that they are
+    (alpha-equal to) the translation of the checked auxiliary-block types.
+- **Defense in depth** **[soundness]:** the self-check above runs on the
+  *translated* constants in the final environment (no auxiliary constants):
+  every recursor type, every rule RHS against `I.rec_k params motives
+  minors indices (J.c Ds fields)`, the iota reduction of that application,
+  every constructor type, and every `fun params => J Ds`.
+- **Divergences from Lean** (only the first and the last change what is
+  accepted: we accept user constants under `_nested`, and reject absurdly
+  large nestings):
+  - Lean also rejects any inductive declaration that mentions a constant
+    under the `_nested` prefix. We don't need to: the original constructor
+    types are type-checked without the auxiliary types in scope (so a
+    reference to an auxiliary name is an unknown constant), and auxiliary
+    names are chosen fresh, so a user constant named `_nested.List_1` is
+    simply an unrelated constant (tested).
+  - Lean derives auxiliary constructor names by replacing `J`'s prefix; we
+    keep an explicit map (names are internal and never escape).
+  - Errors are our usual codes; an error in an auxiliary constructor names
+    it (`_nested.List_1.cons`) and says which nested occurrence it copies.
+  - At most 2048 auxiliary types per declaration (Lean has no bound). The
+    elimination always terminates (each auxiliary type copies an older
+    inductive), but the count can grow exponentially.
 
 ## 10a. Quotients **[soundness]**
 
@@ -314,6 +415,9 @@ the types of Lean 4's `quot.cpp`. As in current Lean, `Quot.{u}` lives in
   let, eta, proof irrelevance, and structural errors, each with matching
   rejection cases.
 - `kernel/src/inductive.rs` unit tests: inductive acceptance and rejection.
+- `kernel/tests/nested.rs`: nested inductives (exact recursor shapes,
+  iota through `I.rec_k`, structure eta on a nested `Prod`, mutual and
+  multi-level nesting, and every rejection listed in §10).
 - `tests/corpus/{accept,reject}`: s-expression corpus run through the
   reader. Every rejection test asserts the exact error code.
   **Any reject-corpus acceptance is a P0 soundness bug.**
