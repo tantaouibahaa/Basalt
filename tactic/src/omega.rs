@@ -56,6 +56,8 @@ struct Fact {
 #[derive(Clone, Debug, Default)]
 struct Ctx {
     facts: Vec<Fact>,
+    /// Subtraction atoms `a - b` whose case split has been queued.
+    subs: Vec<Expr>,
     props: Vec<(Expr, Expr)>,
     nprops: Vec<(Expr, Expr)>,
 }
@@ -437,9 +439,29 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// A proof of `False` from the facts and pending hypotheses.
     fn omega_refute(&mut self, st: &mut Omega, mut cx: Ctx, mut pending: Vec<(Expr, Expr)>) -> EResult<Expr> {
         let mut splits = Vec::new();
-        while let Some((p, pf)) = pending.pop() {
-            if let Some(f) = self.omega_classify(st, &p, &pf, &mut cx, &mut pending, &mut splits, true)? {
-                return Ok(f);
+        loop {
+            while let Some((p, pf)) = pending.pop() {
+                if let Some(f) = self.omega_classify(st, &p, &pf, &mut cx, &mut pending, &mut splits, true)? {
+                    return Ok(f);
+                }
+            }
+            // Truncated subtraction `a - b`: split with `Nat.sub_cases a b`.
+            let mut any = false;
+            for x in st.norm.atoms.clone() {
+                let (f, args) = x.get_app_fn_args();
+                if f.is_const_named(&Name::from("Nat.sub")) && args.len() == 2 && !cx.subs.contains(&x) && self.has_const("Nat.sub_cases") {
+                    cx.subs.push(x.clone());
+                    let (a, b) = (args[0].clone(), args[1].clone());
+                    let eq = |l: Expr, r: Expr| Expr::apps(Expr::cnst(Name::from("Eq"), vec![Level::one()]), [nat(), l, r]);
+                    let and = |l: Expr, r: Expr| Expr::apps(c0("And"), [l, r]);
+                    let left = and(le(b.clone(), a.clone()), eq(add(x.clone(), b.clone()), a.clone()));
+                    let right = and(Expr::apps(c0("Nat.lt"), [a.clone(), b.clone()]), eq(x.clone(), crate::linnorm::lit(&BigUint::zero())));
+                    splits.push(Split::Or(left, right, Expr::apps(c0("Nat.sub_cases"), [a, b])));
+                    any = true;
+                }
+            }
+            if !any || pending.is_empty() {
+                break;
             }
         }
         if let Some(pf) = self.omega_fm(st, &cx.facts)? {

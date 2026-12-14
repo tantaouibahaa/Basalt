@@ -19,3 +19,11 @@ example (x : Nat) (h : x < 1) : x = 0 := by omega
 example (p : Prop) (x : Nat) (h : p ∨ x > 5) (hp : ¬p) : x ≥ 6 := by omega
 example (x y : Nat) (h : x + y = 10) (h2 : x = 4) : y = 6 := by omega
 example (x : Nat) : x ≤ x * 1 + 0 := by omega
+
+-- Truncated subtraction (case split with `Nat.sub_cases`).
+example (n : Nat) (h : n > 0) : n - 1 + 1 = n := by omega
+example (a b : Nat) : a - b ≤ a := by omega
+example (a b c : Nat) (h : a - b = c) (h2 : b ≤ a) : a = b + c := by omega
+example (n m : Nat) (h : n - m > 0) : m < n := by omega
+
+theorem sub_le_named (a b : Nat) : a - b ≤ a := by omega

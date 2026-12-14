@@ -348,6 +348,9 @@ fn omega_proves() {
     accepts("theorem t (p : Prop) (x : Nat) (h : p ∨ x > 5) (hp : ¬p) : x ≥ 6 := by omega");
     accepts("theorem t (n : Nat) (h : n > 0) : Nat.succ (n - 1) = n ∨ True := by omega");
     accepts("theorem t (a b : Nat) (h : a = b + 2) : ¬(a < b) := by omega");
+    accepts("theorem t (n : Nat) (h : n > 0) : n - 1 + 1 = n := by omega");
+    accepts("theorem t (a b : Nat) (h : a ≤ b) : a - b = 0 := by omega");
+    accepts("theorem t (a b : Nat) : a - b + b ≥ a := by omega");
 }
 
 #[test]
@@ -355,6 +358,9 @@ fn omega_fails_on_false_goals() {
     rejects("theorem t (x : Nat) (h : x ≤ 3) : x ≤ 2 := by omega", "omega could not prove the goal");
     rejects("theorem t (x y : Nat) : x < y := by omega", "omega could not prove the goal");
     rejects("theorem t (f : Nat → Nat) : f = f := by omega", "omega");
+    rejects("theorem t (a b : Nat) : a - b + b = a := by omega", "omega could not prove the goal");
+    // Integer reasoning beyond the rationals is a known gap.
+    rejects("theorem t (x : Nat) (h : 2 * x = 1) : False := by omega", "omega could not prove the goal");
 }
 
 // ---------------------------------------------------------------- soundness

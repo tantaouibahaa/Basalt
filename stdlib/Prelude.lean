@@ -574,6 +574,43 @@ theorem add_right_cancel_iff (m k n : Nat) : (m + n = k + n) = (m = k) :=
 theorem add_left_cancel_iff (n m k : Nat) : (n + m = n + k) = (m = k) :=
   propext ⟨add_left_cancel, fun h => congrArg (fun x => n + x) h⟩
 
+/-! ### Truncated subtraction -/
+
+theorem succ_sub_succ (n : Nat) : (m : Nat) → succ n - succ m = n - m
+  | .zero => rfl
+  | .succ m => congrArg pred (succ_sub_succ n m)
+
+theorem sub_self : (n : Nat) → n - n = 0
+  | .zero => rfl
+  | .succ n => Eq.trans (succ_sub_succ n n) (sub_self n)
+
+theorem sub_eq_zero_of_le {n m : Nat} : n ≤ m → n - m = 0
+  | .refl => sub_self n
+  | .step h => congrArg pred (sub_eq_zero_of_le h)
+
+theorem exists_eq_add_of_le {m n : Nat} : m ≤ n → ∃ k, n = m + k
+  | .refl => ⟨0, rfl⟩
+  | .step h =>
+    match exists_eq_add_of_le h with
+    | ⟨k, e⟩ => ⟨succ k, congrArg succ e⟩
+
+theorem add_sub_cancel (n : Nat) : (m : Nat) → n + m - m = n
+  | .zero => rfl
+  | .succ m => Eq.trans (succ_sub_succ (n + m) m) (add_sub_cancel n m)
+
+theorem sub_add_cancel {n m : Nat} (h : m ≤ n) : n - m + m = n :=
+  match exists_eq_add_of_le h with
+  | ⟨k, e⟩ =>
+    Eq.subst (motive := fun x => x - m + m = x) (Eq.symm e)
+      (Eq.trans (congrArg (fun x => x - m + m) (add_comm m k))
+        (Eq.trans (congrArg (fun x => x + m) (add_sub_cancel k m)) (add_comm k m)))
+
+/-- The two cases of truncated subtraction (used by `omega`). -/
+theorem sub_cases (a b : Nat) : (b ≤ a ∧ a - b + b = a) ∨ (a < b ∧ a - b = 0) :=
+  Or.elim (lt_or_ge a b)
+    (fun h => Or.inr ⟨h, sub_eq_zero_of_le (le_trans (le_succ a) h)⟩)
+    (fun h => Or.inl ⟨h, sub_add_cancel h⟩)
+
 /-! ### Boolean comparisons and decidability -/
 
 theorem eq_of_beq_eq_true : (n m : Nat) → beq n m = true → n = m
