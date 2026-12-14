@@ -5,6 +5,7 @@
 //! arm64-oracle gen --class CLASS --seed N --count N --out FILE [--qemu]
 //! arm64-oracle check (--refsim | --native | --qemu) FILE...
 //! arm64-oracle classes
+//! arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]
 //! ```
 
 use prover_arm64::oracle::{self, Runner};
@@ -15,7 +16,8 @@ use std::process::ExitCode;
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  arm64-oracle gen --class CLASS --seed N --count N --out FILE [--qemu]\n  \
-         arm64-oracle check (--refsim | --native | --qemu) FILE...\n  arm64-oracle classes"
+         arm64-oracle check (--refsim | --native | --qemu) FILE...\n  arm64-oracle classes\n  \
+         arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]"
     );
     ExitCode::from(2)
 }
@@ -25,6 +27,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("gen") => cmd_gen(&args[1..]),
         Some("check") => check(&args[1..]),
+        Some("subset") => cmd_subset(&args[1..]),
         Some("classes") => {
             println!("integer (native or --qemu): {}", cases::INT_CLASSES.join(" "));
             println!("system (--qemu only): {}", sys::CLASSES.join(" "));
@@ -120,4 +123,44 @@ fn check(args: &[String]) -> ExitCode {
         ok &= rep.ok();
     }
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Annotate `tools/isa-subset.sh` output with oracle coverage.
+fn cmd_subset(args: &[String]) -> ExitCode {
+    let (mut input, mut source, mut out) = (None, String::from("(unknown ELF)"), None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--source" => source = it.next().cloned().unwrap_or_default(),
+            "--out" => out = it.next().cloned(),
+            _ if input.is_none() => input = Some(a.clone()),
+            _ => return usage(),
+        }
+    }
+    let Some(input) = input else { return usage() };
+    let text = match std::fs::read_to_string(&input) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{input}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let subset = match prover_arm64::isa::parse_script_output(&text) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{input}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rendered = prover_arm64::isa::render(&subset, &source);
+    match out {
+        Some(p) => {
+            if let Err(e) = std::fs::write(&p, rendered) {
+                eprintln!("{p}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        None => print!("{rendered}"),
+    }
+    ExitCode::SUCCESS
 }

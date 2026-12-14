@@ -1,0 +1,197 @@
+# pt-os instruction subset: tools/isa-subset.sh pt-os target/virt/aarch64-unknown-none/release/pt-os (2026-11-28 build)
+# Each line: count, mnemonic (or op and system register), and the oracle
+# vector classes that exercise it (`-`: not covered yet).
+instructions 42879
+mnemonic 4932 mov logic
+mnemonic 4273 add alu
+mnemonic 2915 ldr ldst
+mnemonic 2144 b -
+mnemonic 1788 cmp alu
+mnemonic 1699 str ldst
+mnemonic 1642 cbnz -
+mnemonic 1635 stp ldst
+mnemonic 1625 nop -
+mnemonic 1496 cbz -
+mnemonic 1480 bl -
+mnemonic 1203 adrp -
+mnemonic 1131 ldp ldst
+mnemonic 973 ldrb ldst
+mnemonic 942 msr sysreg
+mnemonic 833 sub alu
+mnemonic 612 ldaxrb excl
+mnemonic 608 b.ne -
+mnemonic 576 b.eq -
+mnemonic 571 strb ldst
+mnemonic 562 stxrb excl
+mnemonic 543 mrs sysreg
+mnemonic 503 stlrb excl
+mnemonic 463 ldxr excl
+mnemonic 451 isb -
+mnemonic 418 adr -
+mnemonic 411 subs alu
+mnemonic 369 lsl shift,bitfield
+mnemonic 361 and logic
+mnemonic 343 clrex excl
+mnemonic 331 orr logic
+mnemonic 325 lsr shift,bitfield
+mnemonic 310 csel cond
+mnemonic 299 b.hs -
+mnemonic 285 ret -
+mnemonic 270 stxr excl
+mnemonic 256 strh ldst
+mnemonic 253 tbnz -
+mnemonic 213 stlxr excl
+mnemonic 209 tbz -
+mnemonic 198 b.hi -
+mnemonic 186 dmb -
+mnemonic 154 b.lo -
+mnemonic 152 b.ls -
+mnemonic 142 ldrh ldst
+mnemonic 138 movk movw
+mnemonic 137 cmn alu
+mnemonic 118 cset cond
+mnemonic 96 ldarb excl
+mnemonic 95 ldur ldst
+mnemonic 58 cinc cond
+mnemonic 56 ands logic
+mnemonic 55 ldar excl
+mnemonic 53 mvn logic
+mnemonic 53 ccmp cond
+mnemonic 47 madd muldiv
+mnemonic 45 adds alu
+mnemonic 39 mul muldiv
+mnemonic 38 tst logic
+mnemonic 36 ushr -
+mnemonic 36 udf exc
+mnemonic 36 ldrsb ldst
+mnemonic 35 blr -
+mnemonic 33 brk exc
+mnemonic 32 sturb ldst
+mnemonic 32 dsb -
+mnemonic 30 ubfx bitfield
+mnemonic 29 umulh muldiv
+mnemonic 24 movi -
+mnemonic 24 dup -
+mnemonic 23 stur ldst
+mnemonic 20 ldaxr excl
+mnemonic 19 msub muldiv
+mnemonic 18 csinv cond
+mnemonic 18 br -
+mnemonic 18 b.gt -
+mnemonic 17 eor logic
+mnemonic 17 bfxil bitfield
+mnemonic 16 umaddl muldiv
+mnemonic 16 b.le -
+mnemonic 14 stlr excl
+mnemonic 12 ushll -
+mnemonic 10 stlxrb excl
+mnemonic 10 ldurb ldst
+mnemonic 10 ldrsw ldst
+mnemonic 10 fmov -
+mnemonic 10 csinc cond
+mnemonic 9 ushll2 -
+mnemonic 9 udiv muldiv
+mnemonic 9 neg alu
+mnemonic 9 bfi bitfield
+mnemonic 8 sxtw bitfield
+mnemonic 8 sbc alu
+mnemonic 8 .word -
+mnemonic 7 clz bitfield
+mnemonic 6 wfe -
+mnemonic 6 tlbi -
+mnemonic 6 sbcs alu
+mnemonic 6 ld1 -
+mnemonic 6 addp -
+mnemonic 5 extr bitfield
+mnemonic 4 ld4 -
+mnemonic 4 eret exc
+mnemonic 4 cmtst -
+mnemonic 4 bics logic
+mnemonic 3 ubfiz bitfield
+mnemonic 3 sxtb bitfield
+mnemonic 3 smaddl muldiv
+mnemonic 3 cmgt -
+mnemonic 3 bic logic
+mnemonic 3 b.ge -
+mnemonic 3 adc alu
+mnemonic 2 umull muldiv
+mnemonic 2 st2 -
+mnemonic 2 ic -
+mnemonic 2 ccmn cond
+mnemonic 2 b.lt -
+mnemonic 2 adcs alu
+mnemonic 1 wfi -
+mnemonic 1 sturh ldst
+mnemonic 1 smc -
+mnemonic 1 rbit bitfield
+mnemonic 1 ldxrb excl
+mnemonic 1 ldurh ldst
+mnemonic 1 hvc exc
+mnemonic 1 dc -
+mnemonic 1 cneg cond
+mnemonic 1 cmhi -
+sysreg 511 msr DAIF sysreg
+sysreg 371 mrs DAIF sysreg
+sysreg 367 msr DAIFSet sysreg
+sysreg 42 mrs TPIDR_EL1 sysreg
+sysreg 30 mrs CNTPCT_EL0 -
+sysreg 18 mrs FPCR -
+sysreg 17 mrs FPSR -
+sysreg 16 mrs SPSR_EL1 sysreg
+sysreg 16 mrs ELR_EL1 sysreg
+sysreg 11 mrs CNTFRQ_EL0 -
+sysreg 6 msr TTBR0_EL1 -
+sysreg 6 mrs MPIDR_EL1 -
+sysreg 5 msr DAIFClr sysreg
+sysreg 4 tlbi aside1is -
+sysreg 4 msr FPCR -
+sysreg 4 msr CNTP_CTL_EL0 -
+sysreg 3 msr FPSR -
+sysreg 3 msr CNTP_CVAL_EL0 -
+sysreg 3 mrs SP_EL0 -
+sysreg 3 mrs CurrentEL sysreg
+sysreg 2 msr TPIDR_EL1 sysreg
+sysreg 2 msr SPSR_EL1 sysreg
+sysreg 2 msr SP_EL0 -
+sysreg 2 msr SCTLR_EL2 -
+sysreg 2 msr SCTLR_EL1 -
+sysreg 2 msr ELR_EL1 sysreg
+sysreg 2 mrs MIDR_EL1 -
+sysreg 2 mrs FAR_EL1 -
+sysreg 2 mrs ESR_EL1 -
+sysreg 1 tlbi vmalle1 -
+sysreg 1 tlbi vae1is -
+sysreg 1 msr VTTBR_EL2 -
+sysreg 1 msr VPIDR_EL2 -
+sysreg 1 msr VMPIDR_EL2 -
+sysreg 1 msr VBAR_EL1 -
+sysreg 1 msr TPIDRRO_EL0 -
+sysreg 1 msr TPIDR_EL0 -
+sysreg 1 msr TCR_EL1 -
+sysreg 1 msr SPSR_EL3 -
+sysreg 1 msr SPSR_EL2 -
+sysreg 1 msr SCR_EL3 -
+sysreg 1 msr PMUSERENR_EL0 -
+sysreg 1 msr MDSCR_EL1 -
+sysreg 1 msr MDCR_EL3 -
+sysreg 1 msr MDCR_EL2 -
+sysreg 1 msr MAIR_EL1 -
+sysreg 1 msr HSTR_EL2 -
+sysreg 1 msr HCR_EL2 -
+sysreg 1 msr ELR_EL3 -
+sysreg 1 msr ELR_EL2 -
+sysreg 1 msr CPTR_EL3 -
+sysreg 1 msr CPTR_EL2 -
+sysreg 1 msr CPACR_EL1 -
+sysreg 1 msr CNTVOFF_EL2 -
+sysreg 1 msr CNTV_CTL_EL0 -
+sysreg 1 msr CNTKCTL_EL1 -
+sysreg 1 msr CNTHP_CTL_EL2 -
+sysreg 1 msr CNTHCTL_EL2 -
+sysreg 1 mrs TPIDR_EL0 -
+sysreg 1 mrs SCTLR_EL1 -
+sysreg 1 mrs PMCR_EL0 -
+sysreg 1 mrs CTR_EL0 -
+sysreg 1 ic ialluis -
+sysreg 1 ic iallu -
+sysreg 1 dc cvau -
