@@ -185,6 +185,13 @@ fn org(s: &mut String, addr: u64) {
     let _ = writeln!(s, "    .org {:#x}", addr - IMG);
 }
 
+/// Read back the configuration registers into P_CONFIG (via x0).
+fn dump_config(s: &mut String) {
+    for (k, r) in ["vbar_el1", "sctlr_el1", "tcr_el1", "mair_el1", "ttbr0_el1"].iter().enumerate() {
+        let _ = writeln!(s, "    mrs x0, {r}\n    str x0, [sp, #{}]", P_CONFIG + 8 * k);
+    }
+}
+
 /// Copy the sandbox into the post area (via x10..x12).
 fn dump_sandbox(s: &mut String) {
     movx(s, "x10", SANDBOX);
@@ -241,6 +248,7 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     );
     movx(&mut s, "x0", EL1_LAND);
     let _ = writeln!(s, "    str x0, [sp, #{P_PC}]");
+    dump_config(&mut s);
     dump_sandbox(&mut s);
     s.push_str("    b resume\n");
 
@@ -298,6 +306,7 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     mrs x0, spsr_el1\n    str x0, [sp, #{P_SPSR}]\n    mrs x0, CurrentEL\n    lsr x0, x0, #2\n    str x0, [sp, #{P_EL}]\n\
     mrs x0, spsel\n    str x0, [sp, #{P_SPSEL}]\n    mov x0, #{STATUS_DONE}\n    str x0, [sp, #{P_STATUS}]"
     );
+    dump_config(&mut s);
     dump_sandbox(&mut s);
     let _ = writeln!(s, "    add x9, sp, #{FRAME}");
     movx(&mut s, "x10", G_CUR);
@@ -326,6 +335,7 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     );
     movx(&mut s, "x0", VBAR);
     let _ = writeln!(s, "    add x0, x0, x1\n    str x0, [sp, #{P_PC}]");
+    dump_config(&mut s);
     dump_sandbox(&mut s);
     s.push_str("    b resume\n\n");
 
@@ -337,6 +347,7 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     );
     movx(&mut s, "x0", EL0_LAND);
     let _ = writeln!(s, "    str x0, [sp, #{P_PC}]");
+    dump_config(&mut s);
     dump_sandbox(&mut s);
     s.push_str("    b resume\n\n");
 

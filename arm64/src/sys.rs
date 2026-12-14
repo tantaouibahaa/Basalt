@@ -347,6 +347,18 @@ fn is_abort(esr: u64) -> bool {
     matches!(esr >> 26, 0x20 | 0x21 | 0x24 | 0x25)
 }
 
+/// The configuration registers a class's vectors record (PRE, and POST as
+/// read back by the harness). EL0 access to DAIF depends on SCTLR_EL1.UMA;
+/// only `mmu` vectors describe translated memory, so only they list the
+/// translation registers.
+fn config_regs(class: &str) -> &'static [&'static str] {
+    match class {
+        "exc" => &CONFIG_REGS[..2],
+        "mmu" => &CONFIG_REGS,
+        _ => &CONFIG_REGS[..1],
+    }
+}
+
 /// Pre-state items of a system case.
 fn pre_items(class: &str, sc: &SysCase, pc0: u64) -> Vec<Item> {
     let f = &sc.case.frame;
@@ -372,16 +384,19 @@ fn pre_items(class: &str, sc: &SysCase, pc0: u64) -> Vec<Item> {
     }
     pre.push(Item::Pc(pc0));
     pre.push(Item::Sys("TPIDR_EL1".into(), f.get(F_TPIDR)));
-    pre.push(Item::Sys("VBAR_EL1".into(), VBAR));
+    for r in config_regs(class) {
+        let v = match *r {
+            "VBAR_EL1" => VBAR,
+            "SCTLR_EL1" => qemu::SCTLR,
+            "TCR_EL1" => qemu::TCR,
+            "MAIR_EL1" => qemu::MAIR,
+            _ => qemu::L1,
+        };
+        pre.push(Item::Sys(r.to_string(), v));
+    }
     match class {
-        // EL0 access to DAIF depends on SCTLR_EL1.UMA.
-        "exc" => pre.push(Item::Sys("SCTLR_EL1".into(), qemu::SCTLR)),
         "excl" => pre.push(Item::Mem(SANDBOX, f.mem().to_vec())),
         "mmu" => {
-            pre.push(Item::Sys("SCTLR_EL1".into(), qemu::SCTLR));
-            pre.push(Item::Sys("TCR_EL1".into(), qemu::TCR));
-            pre.push(Item::Sys("MAIR_EL1".into(), qemu::MAIR));
-            pre.push(Item::Sys("TTBR0_EL1".into(), qemu::L1));
             pre.push(Item::Mem(SANDBOX_PA, f.mem().to_vec()));
             if let Some(walk) = sc.va.and_then(qemu::walk) {
                 for (pa, d) in walk {
@@ -418,6 +433,11 @@ fn post_state(class: &str, sc: &SysCase, out: &Frame) -> Result<(State, Vec<(Str
     s.nzcv = Some(out.post_nzcv());
     s.daif = Some((out.get(P_DAIF) >> 6) as u8 & 15);
     s.sys.insert("TPIDR_EL1".into(), out.get(P_TPIDR));
+    for (k, r) in CONFIG_REGS.iter().enumerate() {
+        if config_regs(class).contains(r) {
+            s.sys.insert(r.to_string(), out.get(P_CONFIG + 8 * k));
+        }
+    }
     let mut unchecked: Vec<(String, String)> = vec![];
     match status {
         STATUS_DONE | STATUS_EXC | STATUS_EL1_LAND => {

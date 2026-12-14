@@ -41,6 +41,10 @@ pub const P_SPSEL: usize = 768;
 pub const P_STATUS: usize = 776; // see STATUS_*
 pub const P_PC0: usize = 784; // address of the first test instruction
 pub const P_MARK_SPSR: usize = 792; // SPSR of the EL0 landing trampoline's SVC
+/// Configuration registers read back after the step: VBAR_EL1, SCTLR_EL1,
+/// TCR_EL1, MAIR_EL1, TTBR0_EL1 (8 bytes each, in this order).
+pub const P_CONFIG: usize = 824;
+pub const CONFIG_REGS: [&str; 5] = ["VBAR_EL1", "SCTLR_EL1", "TCR_EL1", "MAIR_EL1", "TTBR0_EL1"];
 // Scratch used by the exception handler.
 pub const S_X0: usize = 800;
 pub const S_X1: usize = 808;
