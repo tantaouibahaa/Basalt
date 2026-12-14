@@ -3,5 +3,15 @@ name = "prover-export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Writer, reader and replayer for the textual environment export format (EXPORT.md)."
+
+[lib]
+name = "export"
+
+[[bin]]
+name = "prover-replay"
+path = "src/main.rs"
 
 [dependencies]
+prover-kernel.workspace = true
+num-bigint.workspace = true

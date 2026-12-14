@@ -266,6 +266,10 @@ version = "0.0.1"
 [[package]]
 name = "prover-export"
 version = "0.0.1"
+dependencies = [
+ "num-bigint",
+ "prover-kernel",
+]
 
 [[package]]
 name = "prover-kernel"
