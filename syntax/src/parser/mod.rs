@@ -19,24 +19,31 @@
 //! | prec | operators | assoc |
 //! |------|-----------|-------|
 //! | max  | application `f x` (function and arguments at max), `.1`/`.f` projections (tighter still) | left |
-//! | max  | prefix `¬` (arg 40), `-` (arg 75), `!` (arg 40), `↑` (arg max); postfix `⁻¹` | prefix/postfix |
+//! | max  | prefix `¬` (arg 40), `!` (arg 40), `↑` (arg max); postfix `⁻¹` | prefix/postfix |
 //! | 100  | `<$>` | right |
+//! | 100  | prefix `~~~` (arg 100) | prefix |
 //! | 90   | `∘` | right |
-//! | 75   | `^`, `▸` | right |
+//! | 80   | `^` | right |
+//! | 75   | prefix `-` (arg 75, so `f -x` is subtraction) | prefix |
+//! | 75   | `▸` | right |
+//! | 75   | `<<<` `>>>` | left |
+//! | 73   | `•` | right |
 //! | 70   | `*` `/` `%` `∩` | left |
 //! | 70   | `\` | none |
 //! | 67   | `::` | right |
 //! | 65   | `+` `-` `++` `∪` | left |
-//! | 60   | `>>` `<*>` | left |
-//! | 55   | `>>=` | left |
-//! | 50   | `=` `≠` `==` `!=` `<` `>` `≤` `≥` `<=` `>=` `∈` `∉` `⊆` `∣` | none |
-//! | 35   | `∧`, `×` | right |
+//! | 60   | `>>` `<*>` `<*` `*>` `&&&` | left |
+//! | 58   | `^^^` | left |
+//! | 55   | `>>=` `\|\|\|` | left |
+//! | 50   | `=` `≠` `==` `!=` `<` `>` `≤` `≥` `<=` `>=` `⊆` `⊂` `⊇` `⊃` `∣` `≍` | none |
+//! | 50   | `∈` `∉` (both sides at 50, as in Lean) | |
+//! | 35   | `∧` `/\`, `×` `×'` | right |
 //! | 35   | `&&` | left |
-//! | 30   | `∨` | right |
+//! | 30   | `∨` `\/` | right |
 //! | 30   | `\|\|` | left |
 //! | 25   | `→` `->` (also dependent `(x : A) → B`) | right |
 //! | 20   | `↔` `<->` | none |
-//! | 20   | `<\|>` | left |
+//! | 20   | `<\|>` | right |
 //! | 10   | `<\|` `$` | right |
 //! | 10   | `\|>` | left |
 //! | 10   | `e \|>.f args` (pipe-projection) | left |
@@ -179,20 +186,32 @@ impl OpTable {
         t.infixl("|>", 10);
         t.infix("↔", 20);
         t.infix("<->", 20);
-        t.infixl("<|>", 20);
+        // `syntax:20 term:21 " <|> " term:20`
+        t.infixr("<|>", 20);
         t.infixr("∨", 30);
+        t.infixr("\\/", 30);
         t.infixl("||", 30);
         t.infixr("∧", 35);
+        t.infixr("/\\", 35);
         t.infixr("×", 35);
+        t.infixr("×'", 35);
         t.infixl("&&", 35);
         for op in [
-            "=", "≠", "==", "!=", "<", ">", "≤", "≥", "<=", ">=", "∈", "∉", "⊆", "∣",
+            "=", "≠", "==", "!=", "<", ">", "≤", "≥", "<=", ">=", "⊆", "⊂", "⊇", "⊃", "∣", "≍",
         ] {
             t.infix(op, 50);
         }
+        // `notation:50 a:50 " ∈ " b:50`
+        for op in ["∈", "∉"] {
+            t.add_trailing(op, 50, 50, 50);
+        }
         t.infixl(">>=", 55);
-        t.infixl(">>", 60);
-        t.infixl("<*>", 60);
+        t.infixl("|||", 55);
+        t.infixl("^^^", 58);
+        t.infixl("&&&", 60);
+        for op in [">>", "<*>", "<*", "*>"] {
+            t.infixl(op, 60);
+        }
         for op in ["+", "-", "++", "∪"] {
             t.infixl(op, 65);
         }
@@ -201,13 +220,19 @@ impl OpTable {
             t.infixl(op, 70);
         }
         t.infix("\\", 70);
-        t.infixr("^", 75);
+        t.infixr("•", 73);
+        t.infixl("<<<", 75);
+        t.infixl(">>>", 75);
         t.infixr("▸", 75);
+        t.infixr("^", 80);
         t.infixr("∘", 90);
         t.infixr("<$>", 100);
+        // `notation:max "¬" p:40`, `notation:max "!" b:40`, `prefix:75 "-"`
+        // (node and argument at 75), `prefix:100 "~~~"`, `↑` at max.
         t.prefix("¬", MAX_PREC, 40);
-        t.prefix("-", MAX_PREC, 75);
         t.prefix("!", MAX_PREC, 40);
+        t.prefix("-", 75, 75);
+        t.prefix("~~~", 100, 100);
         t.prefix("↑", MAX_PREC, MAX_PREC);
         t.postfix("⁻¹", MAX_PREC);
         t

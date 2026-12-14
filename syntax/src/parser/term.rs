@@ -2,7 +2,7 @@
 
 use super::{ARG_PREC, LEAD_PREC, MAX_PREC, MIN_PREC, Parser, RuleItem, STok};
 use crate::ast::*;
-use crate::lexer::{TokenKind, unescape_char, unescape_string};
+use crate::lexer::{TokenKind, numeral_value, unescape_char, unescape_string};
 use crate::span::Span;
 
 /// Keywords that start a term.
@@ -44,6 +44,15 @@ impl<'s> Parser<'s> {
             let t = self.peek();
             if self.is_stopped(t) {
                 break;
+            }
+            // `e.1` / `e.f` directly after any max-level term (Lean's `proj`
+            // trailing parser): `[1, 2].length`, `(f x).1`, `"s".length`.
+            if level >= MAX_PREC {
+                let before = self.pos;
+                lhs = self.parse_projections(lhs);
+                if self.pos != before {
+                    continue;
+                }
             }
             if level >= MAX_PREC && min <= LEAD_PREC && self.starts_arg(t) {
                 let mut args = Vec::new();
@@ -301,19 +310,15 @@ impl<'s> Parser<'s> {
             return (term, rule.prec);
         }
         match t.kind {
-            TokenKind::Ident => {
-                let term = self.parse_ident_term();
-                (self.parse_projections(term), MAX_PREC)
-            }
+            TokenKind::Ident => (self.parse_ident_term(), MAX_PREC),
             TokenKind::Number => {
                 self.bump();
-                let term = Term::new(TermKind::Num(text.to_string()), t.span);
-                (self.parse_projections(term), MAX_PREC)
+                (Term::new(TermKind::Num(text.to_string()), t.span), MAX_PREC)
             }
             TokenKind::Str => {
                 self.bump();
                 let term = Term::new(TermKind::Str(unescape_string(text)), t.span);
-                (self.parse_projections(term), MAX_PREC)
+                (term, MAX_PREC)
             }
             TokenKind::Char => {
                 self.bump();
@@ -431,8 +436,12 @@ impl<'s> Parser<'s> {
             match t.kind {
                 TokenKind::Number => {
                     self.bump();
+                    let n = numeral_value(text).unwrap_or_else(|| {
+                        self.error(t.span, "universe level is too large");
+                        0
+                    });
                     Level {
-                        kind: LevelKind::Num(text.parse().unwrap_or(0)),
+                        kind: LevelKind::Num(n),
                         span: t.span,
                     }
                 }
@@ -491,7 +500,7 @@ impl<'s> Parser<'s> {
             while self.at("+") && self.nth(1).kind == TokenKind::Number && !self.peek_stopped() {
                 self.bump();
                 let n = self.bump();
-                let k = self.text(n).parse().unwrap_or(0);
+                let k = numeral_value(self.text(n)).unwrap_or(0);
                 lvl = Level {
                     kind: LevelKind::Add(Box::new(lvl), k),
                     span: self.span_from(start),
@@ -1055,7 +1064,7 @@ impl<'s> Parser<'s> {
                 let items = self.parse_comma_list("⟩");
                 self.expect_closer("⟩", open.span);
                 let term = Term::new(TermKind::AnonCtor(items), self.span_from(start));
-                (self.parse_projections(term), MAX_PREC)
+                (term, MAX_PREC)
             }
             "[" => self.parse_bracket(min),
             "{" => self.parse_brace(min),
@@ -1106,7 +1115,7 @@ impl<'s> Parser<'s> {
                     self.expected_term()
                 };
                 let term = Term::new(TermKind::Explicit(Box::new(inner)), self.span_from(start));
-                (self.parse_projections(term), MAX_PREC)
+                (term, MAX_PREC)
             }
             "·" => {
                 self.bump();
@@ -1277,7 +1286,7 @@ impl<'s> Parser<'s> {
                 },
                 span,
             );
-            return (self.parse_projections(term), MAX_PREC);
+            return (term, MAX_PREC);
         }
         let term = if tuple.is_empty() {
             Term::new(TermKind::Paren(Box::new(inner)), span)
@@ -1286,7 +1295,7 @@ impl<'s> Parser<'s> {
             items.extend(tuple);
             Term::new(TermKind::Tuple(items), span)
         };
-        (self.parse_projections(term), MAX_PREC)
+        (term, MAX_PREC)
     }
 
     fn parse_bracket(&mut self, min: u32) -> (Term, u32) {
@@ -1369,7 +1378,7 @@ impl<'s> Parser<'s> {
         let fields = self.parse_field_vals(Some("}"));
         self.expect_closer("}", open.span);
         let term = Term::new(TermKind::StructInst { base, fields }, self.span_from(start));
-        (self.parse_projections(term), MAX_PREC)
+        (term, MAX_PREC)
     }
 
     /// Fields `x := e` separated by commas or newlines. With `close`, stops

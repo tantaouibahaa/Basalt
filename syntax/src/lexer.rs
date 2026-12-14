@@ -24,7 +24,8 @@ pub enum TokenKind {
     Keyword,
     /// Punctuation or operator from the symbol table.
     Symbol,
-    /// Decimal, `0x`, `0b` or `0o` natural number literal.
+    /// Decimal, `0x`, `0b` or `0o` natural number literal, possibly with `_`
+    /// digit separators (kept in the token text).
     Number,
     /// String literal including its quotes.
     Str,
@@ -174,7 +175,8 @@ pub const STANDARD_SYMBOLS: &[&str] = &[
     "↦", "->", "→", "<-", "←", "|", ".", "@", "@[", "#", "?", "·", "!", "⊢", "*", "^", "+", "-",
     "/", "%", "=", "==", "!=", "≠", "<", ">", "<=", ">=", "≤", "≥", "∧", "∨", "¬", "↔", "<->", "∘",
     "++", "<|>", ">>=", ">>", "<$>", "<*>", "$", "<|", "|>", "|>.", "<;>", "▸", "×", "∣", "∈", "∉",
-    "⊆", "∪", "∩", "\\", "&&", "||", "↑", "∀", "∃", "Π", "Σ", "λ", "//", "_", "⁻¹", "`",
+    "⊆", "∪", "∩", "\\", "&&", "||", "↑", "∀", "∃", "Π", "Σ", "λ", "//", "_", "⁻¹", "`", "Σ'", "\\/", "/\\", "×'", "⊂", "⊇", "⊃",
+    "≍", "|||", "^^^", "&&&", "<*", "*>", "•", "<<<", ">>>", "~~~",
 ];
 
 /// The set of symbol tokens, matched longest-first.
@@ -445,9 +447,7 @@ impl<'a> Lexer<'a> {
                 _ => 8,
             };
             let digits_start = self.pos;
-            while matches!(self.peek_char(), Some(c) if c.is_digit(radix)) {
-                self.bump();
-            }
+            self.lex_digits(radix);
             if self.pos == digits_start {
                 diags.push(Diagnostic::error(
                     Span::new(start as u32, self.pos as u32),
@@ -456,11 +456,29 @@ impl<'a> Lexer<'a> {
                 return self.tok(TokenKind::Error, start);
             }
         } else {
-            while matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) {
-                self.bump();
-            }
+            self.lex_digits(10);
         }
         self.tok(TokenKind::Number, start)
+    }
+
+    /// Digits of `radix`, with single `_` separators between digits
+    /// (`1_000_000`, `0xff_ff`). A `_` not followed by a digit ends the numeral.
+    fn lex_digits(&mut self, radix: u32) {
+        let mut seen_digit = false;
+        loop {
+            match self.peek_char() {
+                Some(c) if c.is_digit(radix) => {
+                    seen_digit = true;
+                    self.bump();
+                }
+                Some('_')
+                    if seen_digit && matches!(self.peek_nth(1), Some(d) if d.is_digit(radix)) =>
+                {
+                    self.bump();
+                }
+                _ => return,
+            }
+        }
     }
 
     /// Lexes an escape sequence after the backslash has been consumed.
@@ -664,4 +682,20 @@ pub fn escape(s: &str, quote: char) -> String {
         }
     }
     out
+}
+
+/// The value of a numeral token (`42`, `1_000`, `0xff`, `0b101`, `0o17`),
+/// or `None` if it is malformed or does not fit in a `u64`.
+pub fn numeral_value(text: &str) -> Option<u64> {
+    let digits: String = text.chars().filter(|c| *c != '_').collect();
+    let (body, radix) = match digits.get(..2) {
+        Some("0x" | "0X") => (&digits[2..], 16),
+        Some("0b" | "0B") => (&digits[2..], 2),
+        Some("0o" | "0O") => (&digits[2..], 8),
+        _ => (&digits[..], 10),
+    };
+    if body.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(body, radix).ok()
 }

@@ -1081,3 +1081,105 @@ fn printer_round_trips_terms() {
         assert_eq!(sx(&t1), sx(&t2), "{src}\n=>\n{printed}");
     }
 }
+
+// ------------------------------------------------------------------ projections after closed terms
+
+#[test]
+fn projections_after_closed_terms() {
+    assert_eq!(t("[1, 2].length"), "(proj [1 2] length)");
+    assert_eq!(t("(f x).1"), "(proj (paren (f x)) 1)");
+    assert_eq!(t("⟨a, b⟩.2"), "(proj ⟨a b⟩ 2)");
+    assert_eq!(t("\"s\".length"), "(proj \"s\" length)");
+    assert_eq!(t("'a'.toNat"), "(proj 'a' toNat)");
+    assert_eq!(t("(a, b).fst.succ"), "(proj (tuple a b) fst.succ)");
+    assert_eq!(t("{ x := 1 }.x"), "(proj {x:=1} x)");
+    assert_eq!(t("(x : T).1"), "(proj (: x T) 1)");
+    assert_eq!(t("@f.1"), "(proj @f 1)");
+    assert_eq!(t("(·.1)"), "(paren (proj · 1))");
+    assert_eq!(t("f [1].length x"), "(f (proj [1] length) x)");
+    assert_eq!(t("[1].map f |>.length"), "(|>. ((proj [1] map) f) length )");
+    // With whitespace before the dot it is a leading-dot argument.
+    assert_eq!(t("f .succ"), "(f .succ)");
+    // `↑` and `-` arguments take the projection.
+    assert_eq!(t("↑x.1"), "(↑ (proj x 1))");
+    assert_eq!(t("-x.1"), "(- (proj x 1))");
+}
+
+// ------------------------------------------------------------------ numerals
+
+#[test]
+fn numerals_with_separators_and_prefixes() {
+    assert_eq!(t("1_000_000"), "1_000_000");
+    assert_eq!(t("0xff_ff"), "0xff_ff");
+    assert_eq!(t("0b1010_0101"), "0b1010_0101");
+    assert_eq!(t("0o17_7"), "0o17_7");
+    assert_eq!(t("0B11"), "0B11");
+    // A trailing or doubled `_` is not part of the numeral.
+    assert_eq!(t("f 1_"), "(f 1 _)");
+    let (toks, _) = lex("1__0 0x_1");
+    let sig: Vec<(TokenKind, &str)> = toks
+        .iter()
+        .filter(|t| !t.kind.is_trivia())
+        .map(|t| (t.kind, t.span.text("1__0 0x_1")))
+        .collect();
+    assert_eq!(sig[0], (TokenKind::Number, "1"));
+    assert_eq!(sig[2], (TokenKind::Error, "0x"));
+    assert_eq!(syntax::lexer::numeral_value("1_000"), Some(1000));
+    assert_eq!(syntax::lexer::numeral_value("0xff_ff"), Some(0xffff));
+    assert_eq!(syntax::lexer::numeral_value("0b1_1"), Some(3));
+    assert_eq!(syntax::lexer::numeral_value("0o1_7"), Some(15));
+    assert!(t("Type 1_0").contains("Num(10)"));
+    let m = file("infixl:6_5 \" ⊕ \" => f\ndef x := a ⊕ b * c");
+    match &m.commands[0].kind {
+        CommandKind::Notation(n) => assert_eq!(n.prec, Some(Prec::Num(65))),
+        k => panic!("{k:?}"),
+    }
+}
+
+// ------------------------------------------------------------------ prefix operators (Lean's table)
+
+#[test]
+fn prefix_operator_precedences_follow_lean() {
+    // `notation:max "!" b:40 => not b`: the argument extends over `=` (50).
+    assert_eq!(t("!(!b) = b"), "(! (= (paren (! b)) b))");
+    assert_eq!(t("(!(!b)) = b"), "(= (paren (! (paren (! b)))) b)");
+    assert_eq!(t("!b && c"), "(&& (! b) c)");
+    assert_eq!(t("!a || b"), "(|| (! a) b)");
+    assert_eq!(t("f !b"), "(f (! b))");
+    // `notation:max "¬" p:40`.
+    assert_eq!(t("¬a = b"), "(¬ (= a b))");
+    assert_eq!(t("¬ ¬ p"), "(¬ (¬ p))");
+    assert_eq!(t("¬p ∧ q"), "(∧ (¬ p) q)");
+    // `prefix:75 "-"`: node and argument at 75, so `f -x` is subtraction.
+    assert_eq!(t("f -x"), "(- f x)");
+    assert_eq!(t("n -1"), "(- n 1)");
+    assert_eq!(t("f (-x)"), "(f (paren (- x)))");
+    assert_eq!(t("-x ^ 2"), "(- (^ x 2))");
+    assert_eq!(t("-x * y"), "(* (- x) y)");
+    assert_eq!(t("a * -b"), "(* a (- b))");
+    assert_eq!(t("-f x"), "(- (f x))");
+    assert_eq!(t("- -x"), "(- (- x))");
+    assert_eq!(t("-x⁻¹"), "(- (post⁻¹ x))");
+    // `↑` at max with a max argument.
+    assert_eq!(t("↑f x"), "((↑ f) x)");
+    assert_eq!(t("↑x + 1"), "(+ (↑ x) 1)");
+    // `prefix:100 "~~~"`.
+    assert_eq!(t("~~~a &&& b"), "(&&& (~~~ a) b)");
+}
+
+#[test]
+fn infix_operator_precedences_follow_lean() {
+    // `infixr:80 " ^ "` binds tighter than `▸`/`<<<` (75).
+    assert_eq!(t("a ^ b * c"), "(* (^ a b) c)");
+    assert_eq!(t("a <<< b ^ c"), "(<<< a (^ b c))");
+    // `syntax:20 term:21 " <|> " term:20` is right-associative.
+    assert_eq!(t("a <|> b <|> c"), "(<|> a (<|> b c))");
+    // `notation:50 a:50 " ∈ " b:50`.
+    assert_eq!(t("a ∈ s ∪ t"), "(∈ a (∪ s t))");
+    assert_eq!(t("a • b + c"), "(+ (• a b) c)");
+    assert_eq!(t("A ×' B"), "(×' A B)");
+    assert_eq!(t("a ||| b &&& c"), "(||| a (&&& b c))");
+    assert_eq!(t("p /\\ q \\/ r"), "(\\/ (/\\ p q) r)");
+    assert_eq!(t("s ⊂ t"), "(⊂ s t)");
+    assert_eq!(t("a *> b <* c"), "(<* (*> a b) c)");
+}

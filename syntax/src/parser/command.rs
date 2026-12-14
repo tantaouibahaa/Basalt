@@ -2,7 +2,7 @@
 
 use super::{LEAD_PREC, MAX_PREC, Parser, RuleItem, STok};
 use crate::ast::*;
-use crate::lexer::{TokenKind, is_plain_ident_part, unescape_string};
+use crate::lexer::{TokenKind, is_plain_ident_part, numeral_value, unescape_string};
 use crate::span::Span;
 
 const DECL_KEYWORDS: &[&str] = &[
@@ -783,7 +783,9 @@ impl<'s> Parser<'s> {
         let t = self.peek();
         let text = self.text(t);
         let p = match t.kind {
-            TokenKind::Number => text.parse().ok().map(Prec::Num),
+            TokenKind::Number => numeral_value(text)
+                .and_then(|v| u32::try_from(v).ok())
+                .map(Prec::Num),
             TokenKind::Ident => match text {
                 "max" => Some(Prec::Max),
                 "arg" => Some(Prec::Arg),
