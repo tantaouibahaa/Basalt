@@ -1,0 +1,27 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 26
+NS 1 0 "u"
+NS 2 0 "Eq"
+LP 1 1
+ES 0 1
+EV 1 0
+EV 2 1
+ES 3 0
+EP 4 d 0 2 3
+EP 5 d 0 1 4
+NS 3 0 "α"
+EP 6 d 3 0 5
+NS 4 2 "refl"
+EC 7 2 1 1
+EV 8 2
+EA 9 7 8
+EA 10 9 2
+EA 11 10 1
+NS 5 0 "b"
+EP 12 d 5 2 11
+NS 6 0 "a"
+EP 13 d 6 1 12
+EP 14 d 3 0 13
+IND 1 1 2 1 2 6 1 4 14
+QUOT
+END

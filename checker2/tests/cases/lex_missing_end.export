@@ -1,0 +1,3 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 4
+NS 1 0 "Nat"

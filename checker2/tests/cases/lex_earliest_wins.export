@@ -1,0 +1,9 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 7
+NS 1 0 "A"
+LS 1 0
+ES 0 1
+AX 1 0 0
+AX 1 0 0
+NS  2 0 "B"
+END

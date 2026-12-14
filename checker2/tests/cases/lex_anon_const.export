@@ -1,0 +1,4 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 3
+EC 0 0 0
+END

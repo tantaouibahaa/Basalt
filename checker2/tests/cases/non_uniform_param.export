@@ -1,0 +1,22 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 21
+NS 1 0 "Nat"
+LS 1 0
+ES 0 1
+NS 2 1 "zero"
+EC 1 1 0
+NS 3 1 "succ"
+EP 2 d 0 1 1
+IND 0 0 1 1 0 2 2 1 3 2
+NS 4 0 "T"
+EP 3 d 0 0 0
+NS 5 4 "mk"
+EC 4 4 0
+EA 5 4 1
+EV 6 1
+EA 7 4 6
+EP 8 d 0 5 7
+NS 6 0 "α"
+EP 9 d 6 0 8
+IND 0 1 1 4 3 1 5 9
+END

@@ -1,0 +1,3 @@
+PROVER-EXPORT 1 7
+# expect: ACCEPT
+END

@@ -1,0 +1,3 @@
+PROVER-EXPORX 1 0
+# expect: REJECT 1
+END

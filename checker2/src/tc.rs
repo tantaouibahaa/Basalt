@@ -1,0 +1,771 @@
+//! Type inference, reduction and definitional equality.
+//!
+//! Every function works relative to an explicit context `ctx` of binder
+//! types (and let values): a term at depth `d` refers to `ctx[d-1-i]` by
+//! `BVar(i)`. Going under a binder pushes its domain; nothing is ever
+//! instantiated with a free variable.
+
+use crate::env::{Env, Kind as CK, QuotKind};
+use crate::expr::*;
+use crate::level::{self, Level};
+use crate::name::Name;
+use num_bigint::BigUint;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone)]
+pub enum Error {
+    Kernel(String),
+    Unsupported(String),
+    Resource(String),
+}
+
+pub type R<T> = Result<T, Error>;
+
+pub fn fail<T>(msg: impl Into<String>) -> R<T> {
+    Err(Error::Kernel(msg.into()))
+}
+
+pub struct Local {
+    pub ty: Expr,
+    pub val: Option<Expr>,
+}
+
+/// Work budget per checker (one declaration): beyond it, `RESOURCE`.
+pub const FUEL: u64 = 200_000_000;
+/// Recursion budget of the checker's own functions.
+pub const MAX_DEPTH: u32 = 40_000;
+
+pub struct TC<'e> {
+    pub env: &'e Env,
+    pub ctx: Vec<Local>,
+    /// Declared universe parameters (checked in checking mode).
+    pub lparams: Vec<Name>,
+    fuel: u64,
+    depth: u32,
+    /// Types of closed terms (they do not depend on the context).
+    /// Keyed by node address; the key is kept alive in the entry. The flag
+    /// records whether the term was checked (a checked entry serves both modes).
+    infer_cache: HashMap<*const Node, (Expr, Expr, bool)>,
+    n_nat: Name,
+    n_zero: Name,
+    n_succ: Name,
+}
+
+fn is_lam(e: &Expr) -> bool {
+    matches!(e.kind, Kind::Lam(..))
+}
+
+/// Does `e` contain the loose variable `k`?
+fn has_loose(e: &Expr, k: u32) -> bool {
+    if e.lbr <= k {
+        return false;
+    }
+    match &e.kind {
+        Kind::BVar(i) => *i == k,
+        Kind::App(f, a) => has_loose(f, k) || has_loose(a, k),
+        Kind::Lam(d, b) | Kind::Pi(d, b) => has_loose(d, k) || has_loose(b, k + 1),
+        Kind::Let(t, v, b) => has_loose(t, k) || has_loose(v, k) || has_loose(b, k + 1),
+        Kind::Proj(_, _, x) => has_loose(x, k),
+        _ => false,
+    }
+}
+
+impl<'e> TC<'e> {
+    pub fn new(env: &'e Env, lparams: Vec<Name>) -> Self {
+        TC {
+            env,
+            ctx: Vec::new(),
+            lparams,
+            fuel: FUEL,
+            depth: 0,
+            infer_cache: HashMap::new(),
+            n_nat: Name::of("Nat"),
+            n_zero: Name::of("Nat.zero"),
+            n_succ: Name::of("Nat.succ"),
+        }
+    }
+
+    fn tick(&mut self) -> R<()> {
+        if self.fuel == 0 {
+            return Err(Error::Resource("work budget exhausted".into()));
+        }
+        self.fuel -= 1;
+        Ok(())
+    }
+
+    fn enter(&mut self) -> R<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(Error::Resource("recursion too deep".into()));
+        }
+        self.tick()
+    }
+
+    pub fn push(&mut self, ty: Expr) {
+        self.ctx.push(Local { ty, val: None });
+    }
+
+    pub fn pop(&mut self) {
+        self.ctx.pop();
+    }
+
+    fn check_level(&self, l: &Level) -> R<()> {
+        if l.params_ok(&|p| self.lparams.contains(p)) {
+            Ok(())
+        } else {
+            fail(format!("undeclared universe parameter in {}", level::display(l)))
+        }
+    }
+
+    // ---------------------------------------------------------------- infer
+
+    /// Infer the type of `e`; with `chk`, also check that `e` is well typed.
+    pub fn infer(&mut self, e: &Expr, chk: bool) -> R<Expr> {
+        // A closed term's type (and well-typedness) does not depend on the context.
+        let cacheable = e.lbr == 0;
+        if cacheable
+            && let Some((_, t, checked)) = self.infer_cache.get(&Rc::as_ptr(e))
+            && (*checked || !chk)
+        {
+            return Ok(t.clone());
+        }
+        self.enter()?;
+        let r = self.infer_core(e, chk);
+        self.depth -= 1;
+        let r = r?;
+        if cacheable {
+            self.infer_cache.insert(Rc::as_ptr(e), (e.clone(), r.clone(), chk));
+        }
+        Ok(r)
+    }
+
+    fn infer_core(&mut self, e: &Expr, chk: bool) -> R<Expr> {
+        match &e.kind {
+            Kind::BVar(i) => {
+                let n = self.ctx.len();
+                if (*i as usize) >= n {
+                    return fail("loose bound variable");
+                }
+                Ok(lift(&self.ctx[n - 1 - *i as usize].ty, 0, i + 1))
+            }
+            Kind::Sort(l) => {
+                if chk {
+                    self.check_level(l)?;
+                }
+                Ok(sort(level::succ(l)))
+            }
+            Kind::Const(n, ls) => {
+                let Some(c) = self.env.get(n) else {
+                    return fail(format!("unknown constant {n}"));
+                };
+                if c.lparams.len() != ls.len() {
+                    return fail(format!("wrong number of universe levels for {n}"));
+                }
+                if chk {
+                    for l in ls.iter() {
+                        self.check_level(l)?;
+                    }
+                }
+                Ok(inst_params(&c.ty, &c.lparams, ls))
+            }
+            Kind::App(f, a) => {
+                let ft = self.infer(f, chk)?;
+                let ft = self.whnf(&ft)?;
+                let Kind::Pi(d, b) = &ft.kind else {
+                    return fail("function expected");
+                };
+                if chk {
+                    let at = self.infer(a, true)?;
+                    if !self.defeq(&at, d)? {
+                        return fail(format!(
+                            "application type mismatch: argument {} has type {} but {} was expected",
+                            show(a),
+                            show(&at),
+                            show(d)
+                        ));
+                    }
+                }
+                Ok(instantiate1(b, a))
+            }
+            Kind::Lam(d, b) => {
+                if chk {
+                    self.sort_of(d, true)?;
+                }
+                self.push(d.clone());
+                let bt = self.infer(b, chk);
+                self.pop();
+                Ok(pi(d.clone(), bt?))
+            }
+            Kind::Pi(d, b) => {
+                let l1 = self.sort_of(d, chk)?;
+                self.push(d.clone());
+                let l2 = self.sort_of(b, chk);
+                self.pop();
+                Ok(sort(level::imax(&l1, &l2?)))
+            }
+            Kind::Let(t, v, b) => {
+                if chk {
+                    self.sort_of(t, true)?;
+                    let vt = self.infer(v, true)?;
+                    if !self.defeq(&vt, t)? {
+                        return fail("let value has the wrong type");
+                    }
+                }
+                self.ctx.push(Local { ty: t.clone(), val: Some(v.clone()) });
+                let bt = self.infer(b, chk);
+                self.pop();
+                Ok(instantiate1(&bt?, v))
+            }
+            Kind::Nat(_) => {
+                if !self.env.nat {
+                    return fail("Nat literal used, but Nat with the standard shape is not declared");
+                }
+                Ok(cnst(self.n_nat.clone(), vec![]))
+            }
+            Kind::Str(_) => Err(Error::Unsupported("string literals are not implemented".into())),
+            Kind::Proj(s, i, x) => self.infer_proj(s, *i, x, chk),
+        }
+    }
+
+    /// `e`'s type must be a sort; return its level.
+    pub fn sort_of(&mut self, e: &Expr, chk: bool) -> R<Level> {
+        let t = self.infer(e, chk)?;
+        self.ensure_sort(&t)
+    }
+
+    pub fn ensure_sort(&mut self, t: &Expr) -> R<Level> {
+        let t = self.whnf(t)?;
+        match &t.kind {
+            Kind::Sort(l) => Ok(l.clone()),
+            _ => fail(format!("type expected, got {}", show(&t))),
+        }
+    }
+
+    /// Is the type `ty` a proposition?
+    pub fn is_prop(&mut self, ty: &Expr) -> R<bool> {
+        let l = self.sort_of(ty, false)?;
+        Ok(level::is_zero(&l))
+    }
+
+    fn infer_proj(&mut self, s: &Name, i: u32, x: &Expr, chk: bool) -> R<Expr> {
+        let xt = self.infer(x, chk)?;
+        let xt = self.whnf(&xt)?;
+        let (h, args) = head_args(&xt);
+        let Kind::Const(n, ls) = &h.kind else {
+            return fail("projection of a non-structure");
+        };
+        if n != s {
+            return fail("projection: structure name does not match the type");
+        }
+        let Some((np, ctor)) = self.env.projectable(n) else {
+            return fail(format!("projection: {n} is not a structure"));
+        };
+        if args.len() != np {
+            return fail("projection: wrong number of parameters");
+        }
+        let c = self.env.get(&ctor).expect("constructor of a declared inductive");
+        let mut r = inst_params(&c.ty, &c.lparams, ls);
+        for a in &args {
+            r = self.whnf(&r)?;
+            let Kind::Pi(_, b) = &r.kind else {
+                return fail("projection: bad constructor type");
+            };
+            r = instantiate1(b, a);
+        }
+        let prop = self.is_prop(&xt)?;
+        for j in 0..i {
+            r = self.whnf(&r)?;
+            let Kind::Pi(d, b) = &r.kind else {
+                return fail("projection: index out of range");
+            };
+            if has_loose(b, 0) && prop && !self.is_prop(d)? {
+                return fail("projection: a later field depends on data of a proof");
+            }
+            r = instantiate1(b, &proj(s.clone(), j, x.clone()));
+        }
+        r = self.whnf(&r)?;
+        let Kind::Pi(d, _) = &r.kind else {
+            return fail("projection: index out of range");
+        };
+        if prop && !self.is_prop(d)? {
+            return fail("projection: data field of a proof");
+        }
+        Ok(d.clone())
+    }
+
+    // ---------------------------------------------------------------- whnf
+
+    /// Weak head normal form without delta: beta, zeta, let-variables,
+    /// iota, quotient reduction and projections.
+    pub fn whnf_core(&mut self, e: &Expr) -> R<Expr> {
+        self.enter()?;
+        let r = self.whnf_core_loop(e);
+        self.depth -= 1;
+        r
+    }
+
+    fn whnf_core_loop(&mut self, e: &Expr) -> R<Expr> {
+        let mut e = e.clone();
+        loop {
+            self.tick()?;
+            match &e.kind {
+                Kind::BVar(i) => {
+                    let Some(local) = self.ctx.len().checked_sub(1 + *i as usize).map(|k| &self.ctx[k]) else {
+                        return fail("loose bound variable");
+                    };
+                    match &local.val {
+                        Some(v) => e = lift(v, 0, i + 1),
+                        None => return Ok(e),
+                    }
+                }
+                Kind::Let(_, v, b) => e = instantiate1(b, v),
+                Kind::App(..) => {
+                    let (f, args) = head_args(&e);
+                    let f2 = self.whnf_core(&f)?;
+                    if !Rc::ptr_eq(&f, &f2) {
+                        // The head changed: rebuild and look at the new spine.
+                        e = apps(f2, args);
+                        continue;
+                    }
+                    if is_lam(&f) {
+                        let mut body = f;
+                        let mut m = 0;
+                        while m < args.len() {
+                            let Kind::Lam(_, b) = &body.kind else { break };
+                            let b = b.clone();
+                            body = b;
+                            m += 1;
+                        }
+                        e = apps(instantiate(&body, &args[..m]), args[m..].iter().cloned());
+                        continue;
+                    }
+                    match self.reduce_rec(&f, &args)? {
+                        Some(r) => e = r,
+                        None => return Ok(e),
+                    }
+                }
+                Kind::Proj(s, i, x) => match self.reduce_proj(s, *i, x)? {
+                    Some(r) => e = r,
+                    None => return Ok(e),
+                },
+                _ => return Ok(e),
+            }
+        }
+    }
+
+    fn reduce_proj(&mut self, s: &Name, i: u32, x: &Expr) -> R<Option<Expr>> {
+        let c = self.whnf(x)?;
+        let (h, args) = head_args(&c);
+        let Some(n) = const_name(&h) else {
+            return Ok(None);
+        };
+        let Some((induct, np, _)) = self.env.ctor_info(n) else {
+            return Ok(None);
+        };
+        if &induct != s {
+            return Ok(None);
+        }
+        Ok(args.get(np + i as usize).cloned())
+    }
+
+    fn reduce_rec(&mut self, f: &Expr, args: &[Expr]) -> R<Option<Expr>> {
+        let env = self.env;
+        let Kind::Const(n, ls) = &f.kind else {
+            return Ok(None);
+        };
+        let Some(c) = env.get(n) else { return Ok(None) };
+        match &c.kind {
+            CK::Quot(QuotKind::Lift) => self.reduce_quot(args, 5),
+            CK::Quot(QuotKind::Ind) => self.reduce_quot(args, 4),
+            CK::Rec { induct, nparams, nindices, nmotives, nminors, k, rules, .. } => {
+                let major_idx = nparams + nmotives + nminors + nindices;
+                if args.len() <= major_idx || ls.len() != c.lparams.len() {
+                    return Ok(None);
+                }
+                let mut major = args[major_idx].clone();
+                if *k && let Some(m) = self.k_convert(&major, induct, *nparams)? {
+                    major = m;
+                }
+                major = self.whnf(&major)?;
+                if let Kind::Nat(v) = &major.kind
+                    && env.nat
+                {
+                    major = self.nat_to_ctor(v);
+                }
+                let find = |m: &Expr| {
+                    let h = head(m);
+                    rules.iter().find(|r| Some(&r.ctor) == const_name(h))
+                };
+                let mut rule = find(&major);
+                if rule.is_none()
+                    && !*k
+                    && let Some(m) = self.struct_eta_major(&major, induct)?
+                {
+                    major = m;
+                    rule = find(&major);
+                }
+                let Some(rule) = rule else { return Ok(None) };
+                let (_, margs) = head_args(&major);
+                let Some((_, cnp, _)) = env.ctor_info(&rule.ctor) else {
+                    return Ok(None);
+                };
+                if margs.len() != cnp + rule.nfields {
+                    return Ok(None);
+                }
+                let rhs = inst_params(&rule.rhs, &c.lparams, ls);
+                let pre = nparams + nmotives + nminors;
+                let all = args[..pre].iter().chain(&margs[cnp..]).chain(&args[major_idx + 1..]).cloned();
+                Ok(Some(apps(rhs, all)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn nat_to_ctor(&self, v: &BigUint) -> Expr {
+        if v.bits() == 0 {
+            cnst(self.n_zero.clone(), vec![])
+        } else {
+            app(cnst(self.n_succ.clone(), vec![]), nat(v - 1u32))
+        }
+    }
+
+    /// K-like: replace a proof `h : I ps is` by `I.ctor ps` when the types agree.
+    fn k_convert(&mut self, major: &Expr, induct: &Name, np: usize) -> R<Option<Expr>> {
+        let t = self.infer(major, false)?;
+        let t = self.whnf(&t)?;
+        let (h, targs) = head_args(&t);
+        let Kind::Const(n, ls) = &h.kind else {
+            return Ok(None);
+        };
+        if n != induct || targs.len() < np {
+            return Ok(None);
+        }
+        let Some(CK::Induct { ctors, .. }) = self.env.get(n).map(|c| &c.kind) else {
+            return Ok(None);
+        };
+        let Some(ctor) = ctors.first() else {
+            return Ok(None);
+        };
+        let capp = apps(cnst(ctor.clone(), ls.to_vec()), targs[..np].iter().cloned());
+        let ct = self.infer(&capp, false)?;
+        if self.defeq(&t, &ct)? { Ok(Some(capp)) } else { Ok(None) }
+    }
+
+    /// Structure eta for a major premise of a non-Prop structure-like type.
+    fn struct_eta_major(&mut self, major: &Expr, induct: &Name) -> R<Option<Expr>> {
+        if let Some(n) = const_name(head(major))
+            && self.env.ctor_info(n).is_some()
+        {
+            return Ok(None);
+        }
+        let Some((np, ctor)) = self.env.struct_like(induct) else {
+            return Ok(None);
+        };
+        let t = self.infer(major, false)?;
+        let t = self.whnf(&t)?;
+        let (h, targs) = head_args(&t);
+        let Kind::Const(n, ls) = &h.kind else {
+            return Ok(None);
+        };
+        if n != induct || targs.len() != np || self.is_prop(&t)? {
+            return Ok(None);
+        }
+        let (_, _, nf) = self.env.ctor_info(&ctor).expect("constructor");
+        let fields = (0..nf).map(|i| proj(induct.clone(), i as u32, major.clone()));
+        Ok(Some(apps(apps(cnst(ctor, ls.to_vec()), targs), fields)))
+    }
+
+    fn reduce_quot(&mut self, args: &[Expr], mk_pos: usize) -> R<Option<Expr>> {
+        if args.len() <= mk_pos {
+            return Ok(None);
+        }
+        let mk = self.whnf(&args[mk_pos])?;
+        let (h, margs) = head_args(&mk);
+        let is_mk = match const_name(&h).and_then(|n| self.env.get(n)) {
+            Some(c) => matches!(c.kind, CK::Quot(QuotKind::Mk)),
+            None => false,
+        };
+        if !is_mk || margs.len() != 3 {
+            return Ok(None);
+        }
+        let r = app(args[3].clone(), margs[2].clone());
+        Ok(Some(apps(r, args[mk_pos + 1..].iter().cloned())))
+    }
+
+    /// Unfold the head constant if it is a definition or theorem.
+    fn unfold(&self, e: &Expr) -> Option<Expr> {
+        let (h, args) = head_args(e);
+        let Kind::Const(n, ls) = &h.kind else {
+            return None;
+        };
+        let c = self.env.get(n)?;
+        let v = match &c.kind {
+            CK::Def { value, .. } | CK::Thm { value } => value,
+            _ => return None,
+        };
+        if c.lparams.len() != ls.len() {
+            return None;
+        }
+        Some(apps(inst_params(v, &c.lparams, ls), args))
+    }
+
+    /// Unfolding priority of the head, if `unfold` would unfold it.
+    fn height(&self, e: &Expr) -> Option<u32> {
+        let Kind::Const(n, ls) = &head(e).kind else { return None };
+        let c = self.env.get(n).filter(|c| c.lparams.len() == ls.len())?;
+        match &c.kind {
+            CK::Def { height, .. } => Some(*height),
+            CK::Thm { .. } => Some(0),
+            _ => None,
+        }
+    }
+
+    pub fn whnf(&mut self, e: &Expr) -> R<Expr> {
+        let mut e = e.clone();
+        loop {
+            e = self.whnf_core(&e)?;
+            match self.unfold(&e) {
+                Some(u) => e = u,
+                None => return Ok(e),
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- defeq
+
+    pub fn defeq(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        if eq(t, s) {
+            return Ok(true);
+        }
+        self.enter()?;
+        let r = self.defeq_core(t, s);
+        self.depth -= 1;
+        r
+    }
+
+    fn under_binder(&mut self, d: &Expr, b1: &Expr, b2: &Expr) -> R<bool> {
+        self.push(d.clone());
+        let r = self.defeq(b1, b2);
+        self.pop();
+        r
+    }
+
+    /// Sorts, binders and literals decide immediately.
+    fn quick(&mut self, t: &Expr, s: &Expr) -> R<Option<bool>> {
+        Ok(match (&t.kind, &s.kind) {
+            (Kind::Sort(a), Kind::Sort(b)) => Some(level::equiv(a, b)),
+            (Kind::Lam(d1, b1), Kind::Lam(d2, b2)) | (Kind::Pi(d1, b1), Kind::Pi(d2, b2)) => {
+                Some(self.defeq(d1, d2)? && self.under_binder(d1, b1, b2)?)
+            }
+            (Kind::Nat(a), Kind::Nat(b)) => Some(a == b),
+            _ => None,
+        })
+    }
+
+    fn defeq_core(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        if let Some(r) = self.quick(t, s)? {
+            return Ok(r);
+        }
+        // Proof irrelevance.
+        let tt = self.infer(t, false)?;
+        if self.is_prop(&tt)? {
+            let st = self.infer(s, false)?;
+            return self.defeq(&tt, &st);
+        }
+        let mut t = self.whnf_core(t)?;
+        let mut s = self.whnf_core(s)?;
+        if eq(&t, &s) {
+            return Ok(true);
+        }
+        if let Some(r) = self.quick(&t, &s)? {
+            return Ok(r);
+        }
+        // Lazy delta. The Nat offset rule peels `succ` from both sides in
+        // this loop rather than by recursion, so long numerals do not nest.
+        loop {
+            if self.env.nat {
+                if self.zero_like(&t) && self.zero_like(&s) {
+                    return Ok(true);
+                }
+                if let (Some(a), Some(b)) = (self.pred(&t), self.pred(&s)) {
+                    t = self.whnf_core(&a)?;
+                    s = self.whnf_core(&b)?;
+                    if eq(&t, &s) {
+                        return Ok(true);
+                    }
+                    if let Some(r) = self.quick(&t, &s)? {
+                        return Ok(r);
+                    }
+                    continue;
+                }
+            }
+            match (self.height(&t), self.height(&s)) {
+                (None, None) => break,
+                (Some(_), None) => t = self.unfold_core(&t)?,
+                (None, Some(_)) => s = self.unfold_core(&s)?,
+                (Some(a), Some(b)) => {
+                    if a > b {
+                        t = self.unfold_core(&t)?;
+                    } else if b > a {
+                        s = self.unfold_core(&s)?;
+                    } else {
+                        if self.same_head_args(&t, &s)? {
+                            return Ok(true);
+                        }
+                        t = self.unfold_core(&t)?;
+                        s = self.unfold_core(&s)?;
+                    }
+                }
+            }
+            if eq(&t, &s) {
+                return Ok(true);
+            }
+            if let Some(r) = self.quick(&t, &s)? {
+                return Ok(r);
+            }
+        }
+        match (&t.kind, &s.kind) {
+            (Kind::Const(a, ls), Kind::Const(b, ms)) if a == b && self.levels_equiv(ls, ms) => {
+                return Ok(true);
+            }
+            (Kind::BVar(i), Kind::BVar(j)) if i == j => return Ok(true),
+            (Kind::Proj(a, i, x), Kind::Proj(b, j, y)) if a == b && i == j && self.defeq(x, y)? => {
+                return Ok(true);
+            }
+            _ => {}
+        }
+        if self.app_congr(&t, &s)? {
+            return Ok(true);
+        }
+        if self.try_eta(&t, &s)? || self.try_eta(&s, &t)? {
+            return Ok(true);
+        }
+        if self.eta_struct(&t, &s)? || self.eta_struct(&s, &t)? {
+            return Ok(true);
+        }
+        self.unit_like(&t, &s)
+    }
+
+    fn unfold_core(&mut self, e: &Expr) -> R<Expr> {
+        let u = self.unfold(e).expect("unfoldable head");
+        self.whnf_core(&u)
+    }
+
+    fn levels_equiv(&self, ls: &[Level], ms: &[Level]) -> bool {
+        ls.len() == ms.len() && ls.iter().zip(ms).all(|(a, b)| level::equiv(a, b))
+    }
+
+    /// Same head constant (equivalent levels) and pairwise defeq arguments.
+    fn same_head_args(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        let (f, xs) = head_args(t);
+        let (g, ys) = head_args(s);
+        match (&f.kind, &g.kind) {
+            (Kind::Const(a, ls), Kind::Const(b, ms)) if a == b && xs.len() == ys.len() => {
+                if !self.levels_equiv(ls, ms) {
+                    return Ok(false);
+                }
+                for (x, y) in xs.iter().zip(&ys) {
+                    if !self.defeq(x, y)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn app_congr(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        if !matches!(t.kind, Kind::App(..)) || !matches!(s.kind, Kind::App(..)) {
+            return Ok(false);
+        }
+        let (f, xs) = head_args(t);
+        let (g, ys) = head_args(s);
+        if xs.len() != ys.len() || !self.defeq(&f, &g)? {
+            return Ok(false);
+        }
+        for (x, y) in xs.iter().zip(&ys) {
+            if !self.defeq(x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn zero_like(&self, e: &Expr) -> bool {
+        match &e.kind {
+            Kind::Nat(v) => v.bits() == 0,
+            Kind::Const(n, ls) => *n == self.n_zero && ls.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn pred(&self, e: &Expr) -> Option<Expr> {
+        match &e.kind {
+            Kind::Nat(v) if v.bits() > 0 => Some(nat(&**v - 1u32)),
+            Kind::App(f, a) => match &f.kind {
+                Kind::Const(n, ls) if *n == self.n_succ && ls.is_empty() => Some(a.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Function eta: `t` a lambda, `s` not.
+    fn try_eta(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        if !is_lam(t) || is_lam(s) {
+            return Ok(false);
+        }
+        let st = self.infer(s, false)?;
+        let st = self.whnf(&st)?;
+        let Kind::Pi(d, _) = &st.kind else {
+            return Ok(false);
+        };
+        let expanded = lam(d.clone(), app(lift(s, 0, 1), bvar(0)));
+        self.defeq(t, &expanded)
+    }
+
+    /// Structure eta: `s = S.mk ps a1 .. an` and `t.i ≡ ai`.
+    fn eta_struct(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        let (h, args) = head_args(s);
+        let Some(c) = const_name(&h) else {
+            return Ok(false);
+        };
+        let Some((induct, np, nf)) = self.env.ctor_info(c) else {
+            return Ok(false);
+        };
+        if self.env.struct_like(&induct).is_none() || args.len() != np + nf {
+            return Ok(false);
+        }
+        let tt = self.infer(t, false)?;
+        let st = self.infer(s, false)?;
+        if !self.defeq(&tt, &st)? {
+            return Ok(false);
+        }
+        for i in 0..nf {
+            if !self.defeq(&proj(induct.clone(), i as u32, t.clone()), &args[np + i])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Values of a structure-like type with a field-less constructor.
+    fn unit_like(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        let tt = self.infer(t, false)?;
+        let tt = self.whnf(&tt)?;
+        let Some(n) = const_name(head(&tt)) else {
+            return Ok(false);
+        };
+        let Some((_, ctor)) = self.env.struct_like(n) else {
+            return Ok(false);
+        };
+        if !matches!(self.env.ctor_info(&ctor), Some((_, _, 0))) {
+            return Ok(false);
+        }
+        let st = self.infer(s, false)?;
+        self.defeq(&tt, &st)
+    }
+}

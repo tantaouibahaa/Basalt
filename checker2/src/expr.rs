@@ -1,0 +1,350 @@
+//! Terms in pure de Bruijn form. There are no free variables: under a binder
+//! the checker extends an explicit context, and terms valid in a context of
+//! depth `d` refer to its entries by index. Binder names and binder infos are
+//! not stored at all, so structural equality *is* alpha-equivalence.
+
+use crate::level::Level;
+use crate::name::Name;
+use num_bigint::BigUint;
+use std::rc::Rc;
+
+pub type Expr = Rc<Node>;
+
+#[derive(Debug)]
+pub struct Node {
+    pub kind: Kind,
+    /// Loose bound-variable range: every loose `BVar(i)` has `i < lbr`.
+    pub lbr: u32,
+    pub has_param: bool,
+    pub has_str: bool,
+}
+
+#[derive(Debug)]
+pub enum Kind {
+    BVar(u32),
+    Sort(Level),
+    Const(Name, Rc<[Level]>),
+    App(Expr, Expr),
+    Lam(Expr, Expr),
+    Pi(Expr, Expr),
+    Let(Expr, Expr, Expr),
+    Nat(Rc<BigUint>),
+    Str(Rc<str>),
+    Proj(Name, u32, Expr),
+}
+
+use Kind::*;
+
+fn node(kind: Kind) -> Expr {
+    let (lbr, has_param, has_str) = match &kind {
+        BVar(i) => (i + 1, false, false),
+        Sort(l) => (0, l.has_param(), false),
+        Const(_, ls) => (0, ls.iter().any(|l| l.has_param()), false),
+        App(f, a) => (f.lbr.max(a.lbr), f.has_param || a.has_param, f.has_str || a.has_str),
+        Lam(d, b) | Pi(d, b) => {
+            (d.lbr.max(b.lbr.saturating_sub(1)), d.has_param || b.has_param, d.has_str || b.has_str)
+        }
+        Let(t, v, b) => (
+            t.lbr.max(v.lbr).max(b.lbr.saturating_sub(1)),
+            t.has_param || v.has_param || b.has_param,
+            t.has_str || v.has_str || b.has_str,
+        ),
+        Nat(_) => (0, false, false),
+        Str(_) => (0, false, true),
+        Proj(_, _, e) => (e.lbr, e.has_param, e.has_str),
+    };
+    Rc::new(Node { kind, lbr, has_param, has_str })
+}
+
+pub fn bvar(i: u32) -> Expr {
+    node(BVar(i))
+}
+pub fn sort(l: Level) -> Expr {
+    node(Sort(l))
+}
+pub fn cnst(n: Name, ls: Vec<Level>) -> Expr {
+    node(Const(n, ls.into()))
+}
+pub fn app(f: Expr, a: Expr) -> Expr {
+    node(App(f, a))
+}
+pub fn lam(d: Expr, b: Expr) -> Expr {
+    node(Lam(d, b))
+}
+pub fn pi(d: Expr, b: Expr) -> Expr {
+    node(Pi(d, b))
+}
+pub fn let_(t: Expr, v: Expr, b: Expr) -> Expr {
+    node(Let(t, v, b))
+}
+pub fn nat(n: BigUint) -> Expr {
+    node(Nat(Rc::new(n)))
+}
+pub fn str_lit(s: &str) -> Expr {
+    node(Str(s.into()))
+}
+pub fn proj(s: Name, i: u32, e: Expr) -> Expr {
+    node(Proj(s, i, e))
+}
+
+pub fn apps(f: Expr, args: impl IntoIterator<Item = Expr>) -> Expr {
+    args.into_iter().fold(f, app)
+}
+
+/// Fold Pis: `doms[0]` is outermost; each domain is valid at its own depth.
+pub fn pis(doms: Vec<Expr>, body: Expr) -> Expr {
+    doms.into_iter().rev().fold(body, |b, d| pi(d, b))
+}
+
+pub fn lams(doms: Vec<Expr>, body: Expr) -> Expr {
+    doms.into_iter().rev().fold(body, |b, d| lam(d, b))
+}
+
+/// The variable at de Bruijn *level* `lvl` seen from depth `depth`.
+pub fn var(depth: usize, lvl: usize) -> Expr {
+    bvar((depth - 1 - lvl) as u32)
+}
+
+pub fn head_args(e: &Expr) -> (Expr, Vec<Expr>) {
+    let mut args = Vec::new();
+    let mut f = e.clone();
+    while let App(g, a) = &f.kind {
+        args.push(a.clone());
+        let g = g.clone();
+        f = g;
+    }
+    args.reverse();
+    (f, args)
+}
+
+pub fn head(e: &Expr) -> &Expr {
+    let mut f = e;
+    while let App(g, _) = &f.kind {
+        f = g;
+    }
+    f
+}
+
+pub fn const_name(e: &Expr) -> Option<&Name> {
+    match &e.kind {
+        Const(n, _) => Some(n),
+        _ => None,
+    }
+}
+
+/// Alpha-equivalence (= structural equality, binder data is not stored).
+pub fn eq(a: &Expr, b: &Expr) -> bool {
+    if Rc::ptr_eq(a, b) {
+        return true;
+    }
+    if a.lbr != b.lbr || a.has_param != b.has_param {
+        return false;
+    }
+    match (&a.kind, &b.kind) {
+        (BVar(i), BVar(j)) => i == j,
+        (Sort(l), Sort(m)) => l == m,
+        (Const(n, ls), Const(m, ms)) => n == m && ls == ms,
+        (App(f, x), App(g, y)) => eq(f, g) && eq(x, y),
+        (Lam(d, b), Lam(e, c)) | (Pi(d, b), Pi(e, c)) => eq(d, e) && eq(b, c),
+        (Let(t, v, b), Let(s, w, c)) => eq(t, s) && eq(v, w) && eq(b, c),
+        (Nat(n), Nat(m)) => n == m,
+        (Str(s), Str(t)) => s == t,
+        (Proj(s, i, x), Proj(t, j, y)) => s == t && i == j && eq(x, y),
+        _ => false,
+    }
+}
+
+/// Rebuild `e` with `f` applied to variable occurrences. `f(i, off)` gets a
+/// loose index `i >= off` (at binder offset `off`) and returns the new term.
+/// Subterms with no variable at or above the offset are shared.
+fn map_vars(e: &Expr, off: u32, f: &dyn Fn(u32, u32) -> Expr) -> Expr {
+    if e.lbr <= off {
+        return e.clone();
+    }
+    match &e.kind {
+        BVar(i) => f(*i, off),
+        App(g, a) => app(map_vars(g, off, f), map_vars(a, off, f)),
+        Lam(d, b) => lam(map_vars(d, off, f), map_vars(b, off + 1, f)),
+        Pi(d, b) => pi(map_vars(d, off, f), map_vars(b, off + 1, f)),
+        Let(t, v, b) => let_(map_vars(t, off, f), map_vars(v, off, f), map_vars(b, off + 1, f)),
+        Proj(s, i, x) => proj(s.clone(), *i, map_vars(x, off, f)),
+        _ => e.clone(),
+    }
+}
+
+/// Shift loose variables `>= cutoff` up by `n`.
+pub fn lift(e: &Expr, cutoff: u32, n: u32) -> Expr {
+    if n == 0 {
+        return e.clone();
+    }
+    map_vars(e, cutoff, &|i, _| bvar(i + n))
+}
+
+/// Substitute the outermost `vals.len()` loose variables of `body`:
+/// `BVar(k)` (`k < n`) becomes `vals[n-1-k]`, and higher variables drop by `n`.
+/// So `instantiate(b, [a1, a2])` is the body of `(λ x y. b) a1 a2`.
+pub fn instantiate(body: &Expr, vals: &[Expr]) -> Expr {
+    let n = vals.len() as u32;
+    if n == 0 {
+        return body.clone();
+    }
+    map_vars(body, 0, &|i, off| {
+        let k = i - off;
+        if k < n { lift(&vals[(n - 1 - k) as usize], 0, off) } else { bvar(i - n) }
+    })
+}
+
+pub fn instantiate1(body: &Expr, v: &Expr) -> Expr {
+    instantiate(body, std::slice::from_ref(v))
+}
+
+/// Re-express `e`, valid at depth `src`, at depth `tgt`, sending source level
+/// `l` to target level `map(l)`.
+pub fn remap(e: &Expr, src: usize, tgt: usize, map: &dyn Fn(usize) -> usize) -> Expr {
+    map_vars(e, 0, &|i, off| {
+        let lvl = src - 1 - (i - off) as usize;
+        bvar((tgt - 1 - map(lvl)) as u32 + off)
+    })
+}
+
+/// Instantiate universe parameters by position.
+pub fn inst_params(e: &Expr, ps: &[Name], ls: &[Level]) -> Expr {
+    if !e.has_param || ps.is_empty() {
+        return e.clone();
+    }
+    match &e.kind {
+        Sort(l) => sort(l.instantiate(ps, ls)),
+        Const(n, us) => cnst(n.clone(), us.iter().map(|l| l.instantiate(ps, ls)).collect()),
+        App(f, a) => app(inst_params(f, ps, ls), inst_params(a, ps, ls)),
+        Lam(d, b) => lam(inst_params(d, ps, ls), inst_params(b, ps, ls)),
+        Pi(d, b) => pi(inst_params(d, ps, ls), inst_params(b, ps, ls)),
+        Let(t, v, b) => let_(inst_params(t, ps, ls), inst_params(v, ps, ls), inst_params(b, ps, ls)),
+        Proj(s, i, x) => proj(s.clone(), *i, inst_params(x, ps, ls)),
+        _ => e.clone(),
+    }
+}
+
+/// Does any constant satisfying `p` occur in `e`?
+pub fn mentions(e: &Expr, p: &dyn Fn(&Name) -> bool) -> bool {
+    match &e.kind {
+        Const(n, _) => p(n),
+        App(f, a) => mentions(f, p) || mentions(a, p),
+        Lam(d, b) | Pi(d, b) => mentions(d, p) || mentions(b, p),
+        Let(t, v, b) => mentions(t, p) || mentions(v, p) || mentions(b, p),
+        Proj(_, _, x) => mentions(x, p),
+        _ => false,
+    }
+}
+
+/// Visit every constant (with its levels).
+pub fn for_each_const(e: &Expr, f: &mut dyn FnMut(&Name, &[Level])) {
+    match &e.kind {
+        Const(n, ls) => f(n, ls),
+        App(g, a) => {
+            for_each_const(g, f);
+            for_each_const(a, f)
+        }
+        Lam(d, b) | Pi(d, b) => {
+            for_each_const(d, f);
+            for_each_const(b, f)
+        }
+        Let(t, v, b) => {
+            for_each_const(t, f);
+            for_each_const(v, f);
+            for_each_const(b, f)
+        }
+        Proj(_, _, x) => for_each_const(x, f),
+        _ => {}
+    }
+}
+
+/// A plain rendering for messages and the axiom summary. Binders are named
+/// by depth (`x0`, `x1`, ...).
+pub fn show(e: &Expr) -> String {
+    let mut s = String::new();
+    show_at(e, 0, &mut s);
+    s
+}
+
+fn show_at(e: &Expr, depth: usize, out: &mut String) {
+    use crate::level::display;
+    match &e.kind {
+        BVar(i) => {
+            let i = *i as usize;
+            if i < depth { out.push_str(&format!("x{}", depth - 1 - i)) } else { out.push_str(&format!("#{i}")) }
+        }
+        Sort(l) => out.push_str(&format!("Sort {}", display(l))),
+        Const(n, ls) => {
+            out.push_str(&n.to_string());
+            if !ls.is_empty() {
+                let v: Vec<String> = ls.iter().map(display).collect();
+                out.push_str(&format!(".{{{}}}", v.join(", ")));
+            }
+        }
+        App(..) => {
+            let (f, args) = head_args(e);
+            out.push('(');
+            show_at(&f, depth, out);
+            for a in args {
+                out.push(' ');
+                show_at(&a, depth, out);
+            }
+            out.push(')');
+        }
+        Lam(d, b) | Pi(d, b) => {
+            let kw = if matches!(e.kind, Lam(..)) { "fun" } else { "Π" };
+            out.push_str(&format!("({kw} (x{depth} : "));
+            show_at(d, depth, out);
+            out.push_str(if kw == "fun" { ") => " } else { "), " });
+            show_at(b, depth + 1, out);
+            out.push(')');
+        }
+        Let(t, v, b) => {
+            out.push_str(&format!("(let x{depth} : "));
+            show_at(t, depth, out);
+            out.push_str(" := ");
+            show_at(v, depth, out);
+            out.push_str("; ");
+            show_at(b, depth + 1, out);
+            out.push(')');
+        }
+        Nat(n) => out.push_str(&n.to_string()),
+        Str(s) => out.push_str(&format!("{s:?}")),
+        Proj(s, i, x) => {
+            show_at(x, depth, out);
+            out.push_str(&format!(".{s}#{i}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beta_instantiation() {
+        // (λ x y. x y #0) a b  where #0 under both binders is free var #0 -> #0 - 2 + ...
+        let body = app(app(bvar(1), bvar(0)), bvar(2));
+        let a = cnst(Name::of("a"), vec![]);
+        let b = cnst(Name::of("b"), vec![]);
+        let r = instantiate(&body, &[a.clone(), b.clone()]);
+        assert!(eq(&r, &app(app(a, b), bvar(0))));
+    }
+
+    #[test]
+    fn instantiate_under_binder_lifts() {
+        // λ z. #1  with #1 := #0 (a free var in outer context) gives λ z. #1
+        let body = lam(sort(Level::Zero), bvar(1));
+        let r = instantiate1(&body, &bvar(0));
+        assert!(eq(&r, &lam(sort(Level::Zero), bvar(1))));
+    }
+
+    #[test]
+    fn remap_inserts_binders() {
+        // At depth 2 ([p, f]) the term `p f` is `#1 #0`. Re-expressed in
+        // [p, m1, m2, f] it becomes `#3 #0`.
+        let e = app(bvar(1), bvar(0));
+        let r = remap(&e, 2, 4, &|l| if l == 0 { 0 } else { 3 });
+        assert!(eq(&r, &app(bvar(3), bvar(0))));
+    }
+}

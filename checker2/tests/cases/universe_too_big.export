@@ -1,0 +1,10 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 9
+NS 1 0 "Big"
+LS 1 0
+ES 0 1
+NS 2 1 "mk"
+EC 1 1 0
+EP 2 d 0 0 1
+IND 0 0 1 1 0 1 2 2
+END

@@ -3,5 +3,14 @@ name = "prover-checker2"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "An independently written minimal checker for the export format (EXPORT.md)."
+
+[lib]
+name = "checker2"
+
+[[bin]]
+name = "checker2"
+path = "src/main.rs"
 
 [dependencies]
+num-bigint.workspace = true

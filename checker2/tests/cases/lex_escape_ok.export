@@ -1,0 +1,4 @@
+PROVER-EXPORT 1 0
+# expect: ACCEPT
+NS 1 0 "a\u{0}\u{7f}\s\n\t\r\\\"α"
+END

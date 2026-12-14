@@ -1,0 +1,10 @@
+PROVER-EXPORT 1 0
+# expect: UNSUPPORTED 3
+FEAT nested-inductive
+NS 1 0 "Tree"
+LS 1 0
+ES 0 1
+NS 2 1 "leaf"
+EC 1 1 0
+IND 0 0 1 1 0 1 2 1
+END

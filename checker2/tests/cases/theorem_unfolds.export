@@ -1,0 +1,42 @@
+PROVER-EXPORT 1 0
+# expect: ACCEPT
+NS 1 0 "True"
+ES 0 0
+NS 2 1 "intro"
+EC 1 1 0
+IND 0 0 1 1 0 1 2 1
+NS 3 0 "False"
+IND 0 0 1 3 0 0
+NS 4 0 "u"
+NS 5 0 "Eq"
+LP 1 4
+ES 2 1
+EV 3 0
+EV 4 1
+EP 5 d 0 4 0
+EP 6 d 0 3 5
+NS 6 0 "α"
+EP 7 d 6 2 6
+NS 7 5 "refl"
+EC 8 5 1 1
+EA 9 8 4
+EA 10 9 3
+EA 11 10 3
+NS 8 0 "a"
+EP 12 d 8 3 11
+EP 13 d 6 2 12
+IND 1 4 2 1 5 7 1 7 13
+NS 9 0 "triv"
+EC 14 2 0
+THM 9 0 1 14
+NS 10 0 "triv_eq"
+EC 15 5 1 0
+EA 16 15 1
+EC 17 9 0
+EA 18 16 17
+EA 19 18 14
+EC 20 7 1 0
+EA 21 20 1
+EA 22 21 14
+THM 10 0 19 22
+END

@@ -1,0 +1,13 @@
+PROVER-EXPORT 1 0
+# expect: ACCEPT
+NS 1 0 "A"
+ES 0 0
+AX 1 0 0
+NS 2 0 "t"
+NS 3 0 "x"
+EC 1 1 0
+EP 2 d 3 1 1
+EV 3 0
+EL 4 d 3 1 3
+THM 2 0 2 4
+END

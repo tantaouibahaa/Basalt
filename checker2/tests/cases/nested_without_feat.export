@@ -1,0 +1,33 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 32
+NS 1 0 "u"
+NS 2 0 "List"
+LP 1 1
+LS 2 1
+ES 0 2
+EP 1 d 0 0 0
+NS 3 2 "nil"
+EC 2 2 1 1
+EV 3 0
+EA 4 2 3
+NS 4 0 "α"
+EP 5 d 4 0 4
+NS 5 2 "cons"
+EV 6 1
+EA 7 2 6
+EV 8 2
+EA 9 2 8
+EP 10 d 0 7 9
+EP 11 d 0 3 10
+EP 12 d 4 0 11
+IND 1 1 1 1 2 1 2 3 5 5 12
+NS 6 0 "Tree"
+LS 3 0
+ES 13 3
+NS 7 6 "node"
+EC 14 2 1 0
+EC 15 6 0
+EA 16 14 15
+EP 17 d 0 16 15
+IND 0 0 1 6 13 1 7 17
+END

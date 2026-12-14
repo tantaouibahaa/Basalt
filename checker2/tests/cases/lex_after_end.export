@@ -1,0 +1,4 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 4
+END
+NS 1 0 "A"

@@ -1,0 +1,11 @@
+PROVER-EXPORT 1 0
+# expect: REJECT 10
+NS 1 0 "Nat"
+LS 1 0
+ES 0 1
+AX 1 0 0
+NS 2 0 "five"
+EC 1 1 0
+EN 2 5
+DEF 2 0 1 2 R
+END

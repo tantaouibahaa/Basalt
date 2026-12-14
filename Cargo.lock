@@ -258,6 +258,9 @@ version = "0.0.1"
 [[package]]
 name = "prover-checker2"
 version = "0.0.1"
+dependencies = [
+ "num-bigint",
+]
 
 [[package]]
 name = "prover-elab"

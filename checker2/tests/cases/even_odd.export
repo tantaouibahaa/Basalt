@@ -1,0 +1,97 @@
+PROVER-EXPORT 1 0
+# expect: ACCEPT
+NS 1 0 "Nat"
+LS 1 0
+ES 0 1
+NS 2 1 "zero"
+EC 1 1 0
+NS 3 1 "succ"
+EP 2 d 0 1 1
+IND 0 0 1 1 0 2 2 1 3 2
+NS 4 0 "True"
+ES 3 0
+NS 5 4 "intro"
+EC 4 4 0
+IND 0 0 1 4 3 1 5 4
+NS 6 0 "False"
+IND 0 0 1 6 3 0
+NS 7 0 "Even"
+EP 5 d 0 1 3
+NS 8 7 "zero"
+EC 6 7 0
+EN 7 0
+EA 8 6 7
+NS 9 7 "succ"
+NS 10 0 "Odd"
+EC 9 10 0
+EV 10 0
+EA 11 9 10
+EC 12 3 0
+EV 13 1
+EA 14 12 13
+EA 15 6 14
+EP 16 d 0 11 15
+NS 11 0 "n"
+EP 17 d 11 1 16
+NS 12 10 "succ"
+EA 18 6 10
+EA 19 9 14
+EP 20 d 0 18 19
+EP 21 d 11 1 20
+IND 0 0 2 7 5 2 8 8 9 17 10 5 1 12 21
+NS 13 0 "even_two"
+EN 22 2
+EA 23 6 22
+EC 24 9 0
+EN 25 1
+EA 26 24 25
+EC 27 12 0
+EA 28 27 7
+EC 29 8 0
+EA 30 28 29
+EA 31 26 30
+THM 13 0 23 31
+NS 14 0 "even_true"
+EP 32 d 0 18 4
+EP 33 d 11 1 32
+NS 15 7 "rec"
+EC 34 15 0
+EL 35 d 0 18 4
+NS 16 0 "a"
+EL 36 d 16 1 35
+EA 37 34 36
+EL 38 d 0 11 4
+EL 39 d 16 1 38
+EA 40 37 39
+EC 41 5 0
+EA 42 40 41
+EL 43 d 0 4 41
+EL 44 d 0 11 43
+NS 17 0 "k"
+EL 45 d 17 1 44
+EA 46 42 45
+EL 47 d 0 18 43
+EL 48 d 17 1 47
+EA 49 46 48
+EA 50 49 13
+EA 51 50 10
+NS 18 0 "h"
+EL 52 d 18 18 51
+EL 53 d 11 1 52
+THM 14 0 33 53
+NS 19 0 "odd_true"
+EP 54 d 0 11 4
+EP 55 d 11 1 54
+NS 20 10 "rec"
+EC 56 20 0
+EA 57 56 36
+EA 58 57 39
+EA 59 58 41
+EA 60 59 45
+EA 61 60 48
+EA 62 61 13
+EA 63 62 10
+EL 64 d 18 11 63
+EL 65 d 11 1 64
+THM 19 0 55 65
+END

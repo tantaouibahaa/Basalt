@@ -1,0 +1,11 @@
+PROVER-EXPORT 1 0
+# expect: UNSUPPORTED 10
+NS 1 0 "String"
+LS 1 0
+ES 0 1
+AX 1 0 0
+NS 2 0 "s"
+EC 1 1 0
+ET 2 "hi\sthere"
+DEF 2 0 1 2 R
+END
