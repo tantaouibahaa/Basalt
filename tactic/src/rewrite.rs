@@ -108,8 +108,7 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// instantiated equation (in the current context).
     pub fn rw_eq(&mut self, e: &Expr, rev: bool) -> EResult<RwEq> {
         let ty = self.infer(e)?;
-        let (ms, bis, concl) = self.forall_meta(&ty, usize::MAX)?;
-        let _ = bis;
+        let (ms, _, concl) = self.forall_meta(&ty, usize::MAX)?;
         let mut heq = Expr::apps(e.clone(), ms.iter().cloned());
         let concl = self.instantiate(&concl);
         let c = {

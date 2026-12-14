@@ -856,13 +856,11 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let body = if raw::is_leaf(&tl[0], "from") {
                     raw::parse_term(&tl[1..])?
                 } else {
-                    let s = raw::tt_span(&tl[0]);
                     let text = raw::trees_text(tl);
                     let (term, diags) = syntax::parse_term(&text);
                     if let Some(d) = diags.iter().find(|d| d.severity == syntax::Severity::Error) {
                         return err(d.span, d.message.clone());
                     }
-                    let _ = s;
                     term
                 };
                 self.replace_main(vec![ng, p]);
@@ -1312,13 +1310,8 @@ impl<'e, 'a> TacM<'e, 'a> {
                     Some(Some(n)) => kname(n),
                     _ => Name::from("this"),
                 };
-                let t = self.goal_type(g)?;
                 let mark = self.mvar_mark();
-                let f = self.in_goal(g, |tm| {
-                    let c = tm.mk_const(&Name::from("Decidable.by_contra"))?;
-                    let _ = t;
-                    Ok(c)
-                })?;
+                let f = self.in_goal(g, |tm| tm.mk_const(&Name::from("Decidable.by_contra")))?;
                 let gs = self.apply_expr(g, &f, mark)?;
                 self.replace_main(gs);
                 let g = self.main_goal()?;

@@ -510,11 +510,6 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
             .with_transparency(elab::Transparency::Instances, |m| m.is_def_eq(&lhs, e))
             .map_err(|x| self.tm.el.merr(self.tm.span, x))?;
         if !ok {
-            if std::env::var("SIMP_DEBUG").is_ok() {
-                let (a, b) = (format!("{}", self.tm.instantiate(&lhs)), format!("{}", e));
-                let ty = self.tm.el.pp(&ty0);
-                eprintln!("simp: {} failed: {a} vs {b} ; {ty}", l.name);
-            }
             return Ok(None);
         }
         // Remaining arguments: instances, then hypotheses.
@@ -560,7 +555,6 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
             2 => Expr::apps(c0("eq_true"), [lhs.clone(), proof]),
             _ => Expr::apps(c0("eq_false"), [lhs.clone(), proof]),
         };
-        let _ = &l.name;
         Ok(Some(Res { e: rhs, pf: Some(pf) }))
     }
 
@@ -744,7 +738,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             ct = b.clone();
         }
         let mut rec_fields = Vec::new();
-        for (i, fld) in fields.iter().enumerate() {
+        for fld in fields.iter() {
             let ExprKind::Pi(_, _, d, b) = ct.kind() else { return plain };
             if d.get_app_fn().is_const_named(&cv.induct) {
                 rec_fields.push(fld.clone());
@@ -757,7 +751,6 @@ impl<'e, 'a> TacM<'e, 'a> {
                     return if smart_only { None } else { plain };
                 }
             }
-            let _ = i;
             ct = b.clone();
         }
         let m = extra_pos.len();
@@ -986,9 +979,6 @@ impl<'e, 'a> TacM<'e, 'a> {
             loc = Some(Location { hyps: Vec::new(), goal: true, wildcard: true, span: self.span });
         }
         let cfg = self.simp_lemmas(g, only, &args)?;
-        if std::env::var("SIMP_DEBUG").is_ok() {
-            eprintln!("simp {variant:?} loc={loc:?}: {} lemmas: {:?}", cfg.lemmas.len(), cfg.lemmas.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
-        }
         let lenient = variant.starts_with("simpa") || variant == "simp_arith" || variant == "norm_num" || variant.starts_with("simp_all");
         let (hyps, goal, wildcard) = match &loc {
             None => (Vec::new(), true, false),

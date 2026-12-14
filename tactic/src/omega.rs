@@ -31,7 +31,7 @@
 //! reasoning (`2 * x = 1`, parity, the "dark shadow") are not proved;
 //! `-`, `/`, `%` and non-linear products are treated as atoms.
 
-use crate::linnorm::{Lin, Normalizer, add, mul, nat, nat_lit_value};
+use crate::linnorm::{Lin, Normalizer, add, mul, nat};
 use crate::tacm::{TacM, c0, err};
 use elab::EResult;
 use kernel::expr::MVarId;
@@ -359,8 +359,6 @@ impl<'e, 'a> TacM<'e, 'a> {
         if let Some((ty, a, b)) = eq_parts(&x) {
             if self.is_nat(&ty) {
                 let lt = |u: &Expr, v: &Expr| Expr::apps(c0("Nat.lt"), [u.clone(), v.clone()]);
-                let disj = Expr::apps(c0("Or"), [lt(&a, &b), lt(&b, &a)]);
-                let _ = disj;
                 splits.push(Split::Or(lt(&a, &b), lt(&b, &a), Expr::apps(c0("Nat.lt_or_gt_of_ne"), [a, b, pf.clone()])));
             }
             return Ok(None);
@@ -501,9 +499,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             Split::ByCases(d, k, pf) => {
                 let Some(inst) = self.decidable_inst(&d) else {
                     // Not decidable: drop this split and continue.
-                    let mut p2 = requeue(&rest);
-                    let _ = &mut p2;
-                    return self.omega_refute_nosplit(st, facts, p2);
+                    return self.omega_refute(st, facts, requeue(&rest));
                 };
                 let nd = Expr::app(c0("Not"), d.clone());
                 let pos = match &k {
@@ -552,10 +548,6 @@ impl<'e, 'a> TacM<'e, 'a> {
                 ))
             }
         }
-    }
-
-    fn omega_refute_nosplit(&mut self, st: &mut Omega, facts: Ctx, pending: Vec<(Expr, Expr)>) -> EResult<Expr> {
-        self.omega_refute(st, facts, pending)
     }
 
     /// `fun h : hyp => <refutation with the extra pending hypotheses>`.
@@ -693,7 +685,6 @@ impl<'e, 'a> TacM<'e, 'a> {
         let kr = crate::linnorm::lit(&lin_r.k);
         let refl_false = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![Level::one()]), [c0("Bool"), c0("Bool.false")]);
         let contra = Expr::apps(c0("Nat.not_le_of_ble_eq_false"), [kl, kr, refl_false]);
-        let _ = nat_lit_value;
         Ok(Some(Expr::app(contra, h)))
     }
 }
@@ -773,9 +764,4 @@ fn fm(mut rows: Vec<Row>, natoms: usize) -> Option<Row> {
         }
         rows = next;
     }
-}
-
-#[allow(dead_code)]
-fn _unused(e: &Expr) -> bool {
-    e.is_pi()
 }

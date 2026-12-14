@@ -28,7 +28,7 @@
 use crate::core::kname;
 use crate::raw::RPat;
 use crate::tacm::{TacM, c0, err, inaccessible};
-use elab::util::{has_any_fvar, head_beta};
+use elab::util::has_any_fvar;
 use elab::{EResult, LocalContext};
 use kernel::env::{ConstantInfo, InductiveVal, RecursorVal};
 use kernel::expr::MVarId;
@@ -153,7 +153,6 @@ impl<'e, 'a> TacM<'e, 'a> {
                 n += 1;
                 t = b2.clone();
             }
-            let _ = t;
             let mt = beta_all(d);
             let v = minor(self, k, mt, n)?;
             head = Expr::app(head, v.clone());
@@ -255,7 +254,6 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
         }
         let has_eqs = var_idx.iter().any(|v| v.is_none());
-        let tag = self.goal_tag(g);
         let dep_names: Vec<Name> = deps.iter().map(|x| lctx.get(*x).expect("dep").name.clone()).collect();
         let base_lctx = {
             let mut rm = elim.clone();
@@ -344,7 +342,6 @@ impl<'e, 'a> TacM<'e, 'a> {
             Ok((v, minors))
         })?;
         self.assign(g, value);
-        let _ = tag;
         let n_eqs = var_idx.iter().filter(|v| v.is_none()).count();
         let mut out = Vec::new();
         for (k, (m, nb)) in minors.into_iter().enumerate() {
@@ -382,7 +379,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                     cg = self.try_clear(cg, *x);
                 }
             }
-            let mut fields: Vec<FVarId> = if induction { xs.clone() } else { xs[..nf.min(xs.len())].to_vec() };
+            let fields: Vec<FVarId> = if induction { xs.clone() } else { xs[..nf.min(xs.len())].to_vec() };
             let mut open = Some(cg);
             for _ in 0..n_eqs {
                 let Some(gq) = open else { break };
@@ -413,7 +410,6 @@ impl<'e, 'a> TacM<'e, 'a> {
                     }
                 }
             }
-            let _ = &mut fields;
             out.push(CaseGoal { ctor: iv.ctors[k].clone(), goal: open, fields: fs, explicit: ex });
         }
         Ok(out)
@@ -781,8 +777,6 @@ impl<'e, 'a> TacM<'e, 'a> {
         })?;
         let f = Expr::lam(Name::from("x"), BinderInfo::Default, t.clone(), Expr::app(rec.lift_loose_bvars(0, 1), Expr::bvar(0)));
         let cg = self.mk_app("congrArg", &[f, h.clone()])?;
-        let fa = beta_all(&self.infer(&cg)?);
-        let _ = fa;
         let cg_ty = self.infer(&cg)?;
         let args = cg_ty.get_app_args();
         Ok(Expr::apps(Expr::cnst(Name::from("Eq.mp"), vec![Level::zero()]), [args[1].clone(), args[2].clone(), cg, c0("True.intro")]))
@@ -1149,9 +1143,4 @@ fn lit(e: &Expr) -> Option<num_bigint::BigUint> {
         ExprKind::Const(n, _) if *n == Name::from("Nat.zero") => Some(num_bigint::BigUint::zero()),
         _ => None,
     }
-}
-
-#[allow(dead_code)]
-fn _head_beta(e: &Expr) -> Expr {
-    head_beta(e)
 }
