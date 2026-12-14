@@ -67,8 +67,8 @@ fn has_layout(t: &Term) -> bool {
     [
         "By(", "Match {", "Calc(", "FunMatch", "Let {", "Have {", "LetRec {", "Do(",
     ]
-        .iter()
-        .any(|k| s.contains(k))
+    .iter()
+    .any(|k| s.contains(k))
 }
 
 impl Printer {
@@ -677,10 +677,12 @@ impl Printer {
             self.nl(c);
             self.w("else ");
             match els.elems.as_slice() {
-                [DoElem {
-                    kind: inner @ DoElemKind::If { .. },
-                    ..
-                }] => self.do_if(inner, c),
+                [
+                    DoElem {
+                        kind: inner @ DoElemKind::If { .. },
+                        ..
+                    },
+                ] => self.do_if(inner, c),
                 _ => self.do_seq(els),
             }
         }

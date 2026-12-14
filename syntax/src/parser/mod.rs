@@ -236,6 +236,12 @@ impl OpTable {
         t.prefix("~~~", 100, 100);
         t.prefix("↑", MAX_PREC, MAX_PREC);
         t.postfix("⁻¹", MAX_PREC);
+        // `notation "∅" => EmptyCollection.emptyCollection`
+        t.insert(Rule {
+            prec: MAX_PREC,
+            items: vec![RuleItem::Atom("∅".to_string())],
+            arrow: false,
+        });
         t
     }
 }
@@ -437,6 +443,20 @@ impl<'s> Parser<'s> {
 
     pub(crate) fn is_stopped(&self, t: STok) -> bool {
         t.eof || (t.first_on_line && (t.col as i64) <= self.pos_col)
+    }
+
+    /// Indentation (in characters) of the line containing byte `offset`.
+    pub(crate) fn line_indent_at(&self, offset: u32) -> i64 {
+        let off = (offset as usize).min(self.src.len());
+        let mut start = off;
+        while start > 0 && !self.src.is_char_boundary(start) {
+            start -= 1;
+        }
+        let line_start = self.src[..start].rfind('\n').map_or(0, |i| i + 1);
+        self.src[line_start..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count() as i64
     }
 
     pub(crate) fn peek_stopped(&mut self) -> bool {

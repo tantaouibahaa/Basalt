@@ -375,7 +375,11 @@ impl<'s> Parser<'s> {
             let names = self.ident_run();
             if names.is_empty() {
                 let t = self.peek();
-                self.error_expected(t.span, "expected identifier after 'hiding'", &["identifier"]);
+                self.error_expected(
+                    t.span,
+                    "expected identifier after 'hiding'",
+                    &["identifier"],
+                );
             }
             return CommandKind::OpenDecl(OpenDecl::Hiding { ns, names });
         }

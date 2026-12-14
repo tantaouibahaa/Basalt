@@ -303,7 +303,10 @@ pub struct DoElem {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DoElemKind {
     /// `let (mut)? x := e`
-    Let { mutable: bool, decl: LetDecl },
+    Let {
+        mutable: bool,
+        decl: LetDecl,
+    },
     /// `let (mut)? pat (: T)? ← e`
     LetArrow {
         mutable: bool,
@@ -316,7 +319,11 @@ pub enum DoElemKind {
     /// `have h : p := e`
     Have(LetDecl),
     /// `x := e` / `x ← e`
-    Reassign { name: Name, arrow: bool, val: Term },
+    Reassign {
+        name: Name,
+        arrow: bool,
+        val: Term,
+    },
     /// A term evaluated for its effect (or the block's result).
     Expr(Term),
     /// `return e?`
@@ -331,9 +338,16 @@ pub enum DoElemKind {
         else_branch: Option<DoSeq>,
     },
     /// `unless c do …`
-    Unless { cond: Term, body: DoSeq },
+    Unless {
+        cond: Term,
+        body: DoSeq,
+    },
     /// `for x in xs do …`
-    For { pat: Term, coll: Term, body: DoSeq },
+    For {
+        pat: Term,
+        coll: Term,
+        body: DoSeq,
+    },
     /// `match discrs with | p => …`
     Match {
         discrs: Vec<Discr>,
@@ -779,7 +793,10 @@ pub enum OpenDecl {
     /// `open X hiding a b`
     Hiding { ns: Name, names: Vec<Name> },
     /// `open X renaming a → b, c → d`
-    Renaming { ns: Name, renames: Vec<(Name, Name)> },
+    Renaming {
+        ns: Name,
+        renames: Vec<(Name, Name)>,
+    },
     /// `open scoped X Y`
     Scoped(Vec<Name>),
 }

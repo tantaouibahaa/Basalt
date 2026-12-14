@@ -15,7 +15,14 @@ impl<'s> Parser<'s> {
     /// Parses a `do` sequence whose first element starts at the next token.
     pub(crate) fn parse_do_seq(&mut self) -> DoSeq {
         let first = self.peek();
-        if self.is_stopped(first) || !self.starts_do_elem(first) {
+        // Like Lean, a block may start on the next line at any column right
+        // of the line that introduces it (`| _ => do` / `then do` / `for … do`
+        // followed by an indented block), even left of the current position
+        // column.
+        let intro_indent = self.line_indent_at(self.last_end().saturating_sub(1));
+        let limit = self.pos_col.min(intro_indent);
+        let stopped = first.eof || (first.first_on_line && (first.col as i64) <= limit);
+        if stopped || !self.starts_do_elem(first) || self.is_sync_point(first) {
             let found = if first.eof {
                 "end of input".to_string()
             } else {

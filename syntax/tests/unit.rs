@@ -288,11 +288,10 @@ fn let_decl(d: &LetDecl) -> String {
     } else {
         format!(" {}", bs.join(" "))
     };
-    let ty = d
-        .ty
-        .as_ref()
-        .map(|t| format!(" :{}", sx(t)))
-        .unwrap_or_default();
+    let ty =
+        d.ty.as_ref()
+            .map(|t| format!(" :{}", sx(t)))
+            .unwrap_or_default();
     let val = d
         .val
         .as_ref()
@@ -310,7 +309,11 @@ fn do_seq(s: &DoSeq) -> String {
 fn do_elem(k: &DoElemKind) -> String {
     match k {
         DoElemKind::Let { mutable, decl } => {
-            format!("let{} {}", if *mutable { " mut" } else { "" }, let_decl(decl))
+            format!(
+                "let{} {}",
+                if *mutable { " mut" } else { "" },
+                let_decl(decl)
+            )
         }
         DoElemKind::LetArrow {
             mutable,
@@ -1394,26 +1397,30 @@ fn open_forms_and_export() {
                 .iter()
                 .map(|(a, b)| (a.dotted(), b.dotted()))
                 .collect();
-            assert_eq!(
-                rs,
-                vec![("a".into(), "b".into()), ("c".into(), "d".into())]
-            );
+            assert_eq!(rs, vec![("a".into(), "b".into()), ("c".into(), "d".into())]);
         }
         k => panic!("{k:?}"),
     }
-    assert!(matches!(ks[4], CommandKind::OpenDecl(OpenDecl::Scoped(ns)) if names(ns) == ["X", "Y"]));
+    assert!(
+        matches!(ks[4], CommandKind::OpenDecl(OpenDecl::Scoped(ns)) if names(ns) == ["X", "Y"])
+    );
     assert!(
         matches!(ks[5], CommandKind::Export { ns, names: xs } if ns.dotted() == "Nat" && names(xs) == ["succ", "zero"])
     );
     // Errors.
     assert_eq!(diag_positions("open X (\ndef y := 1"), vec!["2:1"]);
     assert_eq!(diag_positions("export X\ndef y := 1"), vec!["2:1"]);
-    assert_eq!(diag_positions("open X renaming a b\ndef y := 1"), vec!["1:19"]);
+    assert_eq!(
+        diag_positions("open X renaming a b\ndef y := 1"),
+        vec!["1:19"]
+    );
 }
 
 #[test]
 fn command_in() {
-    let m = file("open Foo.Bar in\ndef x := 1\nset_option pp.all true in\nopen A in\ntheorem t : p := by\n  simp\ndef y := 2");
+    let m = file(
+        "open Foo.Bar in\ndef x := 1\nset_option pp.all true in\nopen A in\ntheorem t : p := by\n  simp\ndef y := 2",
+    );
     assert_eq!(m.commands.len(), 3);
     match &m.commands[0].kind {
         CommandKind::In { cmd, body } => {
@@ -1524,8 +1531,15 @@ fn match_motive() {
         t("match (motive := Nat → Prop) n with | 0 => a | _ => b"),
         "(match (motive (→ Nat Prop)) n [0 => a] [_ => b])"
     );
-    let tacs = tactics("theorem t : p := by\n  match (motive := Nat → Prop) n with\n  | _ => trivial");
-    assert!(matches!(&tacs[0].kind, TacticKind::Match { motive: Some(_), .. }));
+    let tacs =
+        tactics("theorem t : p := by\n  match (motive := Nat → Prop) n with\n  | _ => trivial");
+    assert!(matches!(
+        &tacs[0].kind,
+        TacticKind::Match {
+            motive: Some(_),
+            ..
+        }
+    ));
 }
 
 // ------------------------------------------------------------------ binder predicates, set-builder, Σ
@@ -1535,7 +1549,10 @@ fn binder_predicates() {
     assert_eq!(t("∀ x ∈ s, p x"), "(∀ [x] ∈ s (p x))");
     assert_eq!(t("∃ x < n, p x"), "(∃ [x] < n (p x))");
     assert_eq!(t("∀ x y ≥ 1, x * y ≥ 1"), "(∀ [x y] ≥ 1 (≥ (* x y) 1))");
-    assert_eq!(t("∀ x > 0, ∃ y ∣ x, y ≠ x"), "(∀ [x] > 0 (∃ [y] ∣ x (≠ y x)))");
+    assert_eq!(
+        t("∀ x > 0, ∃ y ∣ x, y ≠ x"),
+        "(∀ [x] > 0 (∃ [y] ∣ x (≠ y x)))"
+    );
     assert_eq!(t("∀ s ⊆ t, s = s"), "(∀ [s] ⊆ t (= s s))");
     assert_eq!(t("∀ x ∉ s ∪ t, q"), "(∀ [x] ∉ (∪ s t) q)");
     // Ordinary binders are unchanged.
@@ -1548,7 +1565,10 @@ fn set_builder() {
     assert_eq!(t("{x | p x}"), "(setOf x (p x))");
     assert_eq!(t("{ x : Nat | x > 0 }"), "(setOf x:Nat (> x 0))");
     assert_eq!(t("{x ∈ s | p x}"), "(setOf x ∈ s (p x))");
-    assert_eq!(t("{x | p x ∨ q x}.Nonempty"), "(proj (setOf x (∨ (p x) (q x))) Nonempty)");
+    assert_eq!(
+        t("{x | p x ∨ q x}.Nonempty"),
+        "(proj (setOf x (∨ (p x) (q x))) Nonempty)"
+    );
     // Subtypes and structure instances still parse as before.
     assert_eq!(t("{ x // x > 0 }"), "(subtype x (> x 0))");
     assert_eq!(t("{ x : Nat // x > 0 }"), "(subtype x:Nat (> x 0))");
@@ -1578,7 +1598,9 @@ fn do_body(src: &str) -> String {
 #[test]
 fn do_blocks() {
     assert_eq!(
-        do_body("def f : IO Unit := do\n  let x ← getLine\n  let y := x.length\n  IO.println y\n  return ()"),
+        do_body(
+            "def f : IO Unit := do\n  let x ← getLine\n  let y := x.length\n  IO.println y\n  return ()"
+        ),
         "(do [let x ← getLine; let y := x.length; (IO.println y); return ()])"
     );
     assert_eq!(
@@ -1624,7 +1646,10 @@ fn do_block_layout_and_errors() {
     // A deeper line continues the previous element (as an argument).
     assert_eq!(t("do\n  f\n    x\n  g"), "(do [(f x); g])");
     // Errors: missing value, empty block.
-    assert_eq!(diag_positions("def f := do\n  let x\n  pure x"), vec!["3:3"]);
+    assert_eq!(
+        diag_positions("def f := do\n  let x\n  pure x"),
+        vec!["3:3"]
+    );
     assert_eq!(diag_positions("def f := do\ndef g := 1"), vec!["2:1"]);
     // Recovery inside a block.
     let (m, d) = parse_file("def f := do\n  let x ← )\n  pure x\ndef g := 1");
@@ -1652,4 +1677,29 @@ fn printer_round_trips_new_terms() {
         assert!(d2.is_empty(), "{printed}: {d2:?}");
         assert_eq!(sx(&t1), sx(&t2), "{src}\n=>\n{printed}");
     }
+}
+
+#[test]
+fn do_nested_blocks_on_the_next_line() {
+    // A block introduced at the end of a line may sit left of the `do`/`then`
+    // that introduced it, as long as it is right of that line's indentation.
+    assert_eq!(
+        t("do\n  match x with\n  | _ => do\n    let y ← f\n    pure y\n  pure 3"),
+        "(do [match x | _ => [(do [let y ← f; (pure y)])]; (pure 3)])"
+    );
+    assert_eq!(
+        t("do\n  for x in xs do for y in ys do\n    f x y\n  g"),
+        "(do [for x in xs [for y in ys [(f x y)]]; g])"
+    );
+    assert_eq!(
+        t("do\n  if c then do\n    f\n  g"),
+        "(do [if c then [(do [f])]; g])"
+    );
+    // Not at or left of the introducing line's indentation.
+    assert_eq!(
+        diag_positions("def f := do\n  if c then do\n  g"),
+        vec!["3:3"]
+    );
+    assert_eq!(t("∅"), "(mix ∅)");
+    assert_eq!(t("s = ∅"), "(= s (mix ∅))");
 }

@@ -955,7 +955,7 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
             let prio = priority
                 .as_ref()
                 .and_then(|p| match &p.kind {
-                    TermKind::Num(s) => s.parse().ok(),
+                    TermKind::Num(s) => syntax::lexer::numeral_value(s).and_then(|v| u32::try_from(v).ok()),
                     _ => None,
                 })
                 .unwrap_or(1000);

@@ -51,3 +51,16 @@ def optionPat (o : Option (Nat × Nat)) : Id Nat := do
     | 0 => 0
     | n + 1 => loop n
   pure (loop (c + d))
+
+def nestedBlocks (xs ys : List Nat) (o : Option Nat) : IO Unit := do
+  match o with
+  | some n => do
+    IO.println n
+    pure ()
+  | none => pure ()
+  if xs.isEmpty then do
+    IO.println "empty"
+  for x in xs do for y in ys do
+    IO.println (x + y)
+  let e : List Nat := ∅
+  return
