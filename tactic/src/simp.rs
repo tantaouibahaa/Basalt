@@ -219,6 +219,9 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
         loop {
             match e.kind() {
                 ExprKind::App(..) if e.get_app_fn().is_lambda() => e = elab::util::head_beta(&e),
+                ExprKind::App(..) if self.proj_fn_app(&e).is_some() => {
+                    e = self.proj_fn_app(&e).expect("checked");
+                }
                 ExprKind::Let(_, _, v, b) => e = b.instantiate1(v),
                 ExprKind::Proj(..) => {
                     let w = self.tm.el.meta.whnf_core(&e);
@@ -230,6 +233,30 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
                 _ => return e,
             }
         }
+    }
+
+    /// `S.f ps (S.mk ps as) xs ↦ aᵢ xs` for a structure projection
+    /// function `S.f` (Lean's `dsimp` projection reduction).
+    fn proj_fn_app(&mut self, e: &Expr) -> Option<Expr> {
+        let (h, args) = e.get_app_fn_args();
+        let (n, _) = h.as_const()?;
+        if n.is_anon() {
+            return None;
+        }
+        let si = self.tm.el.st.structures.get(&n.prefix())?;
+        let field = elab::state::last_part(n);
+        let i = si.fields.iter().position(|f| elab::state::last_part(f) == field)?;
+        if args.len() <= si.nparams {
+            return None;
+        }
+        let ctor = si.ctor.clone();
+        let np = si.nparams;
+        let s = self.tm.el.meta.whnf_core(&args[np]);
+        let (ch, cargs) = s.get_app_fn_args();
+        if !ch.is_const_named(&ctor) || cargs.len() != np + si.fields.len() {
+            return None;
+        }
+        Some(Expr::apps(cargs[np + i].clone(), args[np + 1..].iter().cloned()))
     }
 
     fn congr(&mut self, e: &Expr) -> EResult<Res> {

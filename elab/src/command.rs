@@ -34,6 +34,13 @@ pub struct Frontend {
     pub decls: Vec<Declaration>,
     pub messages: Vec<Message>,
     pub tactics: Option<Box<dyn TacticRunner>>,
+    /// Roots searched by `import Foo.Bar` (for `Foo/Bar.lean`). With no
+    /// roots, `import` is ignored.
+    pub search_path: Vec<std::path::PathBuf>,
+    /// Modules already imported (or marked loaded), by dotted name.
+    pub imported: FxHashSet<String>,
+    /// Modules being imported (to report cycles).
+    importing: Vec<String>,
 }
 
 impl Default for Frontend {
@@ -61,7 +68,16 @@ pub(crate) struct DeclOut {
 
 impl Frontend {
     pub fn new() -> Frontend {
-        Frontend { env: Environment::new(), st: State::new(), decls: Vec::new(), messages: Vec::new(), tactics: None }
+        Frontend {
+            env: Environment::new(),
+            st: State::new(),
+            decls: Vec::new(),
+            messages: Vec::new(),
+            tactics: None,
+            search_path: Vec::new(),
+            imported: FxHashSet::default(),
+            importing: Vec::new(),
+        }
     }
 
     /// A frontend whose `by` blocks are run by `runner`.
@@ -99,6 +115,73 @@ impl Frontend {
         }
     }
 
+    /// The module name of `path` if it lies under a search root
+    /// (`root/Foo/Bar.lean` ↦ `Foo.Bar`).
+    pub fn module_name_of(&self, path: &std::path::Path) -> Option<String> {
+        let path = std::fs::canonicalize(path).ok()?;
+        for r in &self.search_path {
+            let Ok(r) = std::fs::canonicalize(r) else { continue };
+            if let Ok(rel) = path.strip_prefix(&r) {
+                let rel = rel.with_extension("");
+                let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                return Some(parts.join("."));
+            }
+        }
+        None
+    }
+
+    /// Record that the module of `path` (if under a search root) is loaded,
+    /// so a later `import` of it is a no-op.
+    pub fn mark_loaded(&mut self, path: &std::path::Path) {
+        if let Some(m) = self.module_name_of(path) {
+            self.imported.insert(m);
+        }
+    }
+
+    /// `import Foo.Bar`: elaborate `Foo/Bar.lean` from the first search
+    /// root that has it, once, at the root scope. Errors in the imported
+    /// file are reported at the `import` with their location.
+    fn import(&mut self, span: Span, module: &str) {
+        if self.search_path.is_empty() || self.imported.contains(module) {
+            return;
+        }
+        if self.importing.iter().any(|m| m == module) {
+            self.error(span, format!("import cycle: {} -> {module}", self.importing.join(" -> ")));
+            return;
+        }
+        let rel: std::path::PathBuf = module.split('.').collect::<std::path::PathBuf>().with_extension("lean");
+        let Some(path) = self.search_path.iter().map(|r| r.join(&rel)).find(|p| p.is_file()) else {
+            self.error(span, format!("unknown module `{module}` (searched for {})", rel.display()));
+            return;
+        };
+        let src = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.error(span, format!("{}: {e}", path.display()));
+                return;
+            }
+        };
+        self.imported.insert(module.to_string());
+        self.importing.push(module.to_string());
+        // The module starts at the root scope (with the root-level `open`s
+        // and `universe`s of the files loaded before, e.g. the Prelude).
+        let root = self.st.scopes[0].clone();
+        let scopes = std::mem::replace(&mut self.st.scopes, vec![root]);
+        let start = self.messages.len();
+        let (m, diags) = syntax::parse_file(&src);
+        let mut errs: Vec<String> =
+            diags.iter().filter(|d| d.severity == syntax::Severity::Error).map(|d| d.message.clone()).collect();
+        self.process_module(&m);
+        self.st.scopes = scopes;
+        self.importing.pop();
+        let index = syntax::LineIndex::new(&src);
+        let msgs: Vec<Message> = self.messages.drain(start..).collect();
+        errs.extend(msgs.iter().filter(|m| m.is_error()).map(|m| format!("{}:{}", path.display(), m.render(&index))));
+        if !errs.is_empty() {
+            self.error(span, format!("errors in imported module `{module}`:\n{}", errs.join("\n")));
+        }
+    }
+
     fn error(&mut self, span: Span, msg: impl Into<String>) {
         self.messages.push(Message::error(span, msg));
     }
@@ -107,7 +190,8 @@ impl Frontend {
         let span = c.span;
         match &c.kind {
             CommandKind::Decl(d) => self.decl(d),
-            CommandKind::Import(_) | CommandKind::SetOption { .. } | CommandKind::Error => {}
+            CommandKind::Import(n) => self.import(span, &n.dotted()),
+            CommandKind::SetOption { .. } | CommandKind::Error => {}
             CommandKind::Namespace(n) => {
                 let mut s = self.st.scope().clone();
                 s.header = Some(n.dotted());
