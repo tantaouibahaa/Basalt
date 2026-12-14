@@ -361,8 +361,13 @@ pub fn add_inductive(env: &mut Env, lparams: &[Name], np: usize, input: &[IndTyp
 
     self_check(env, &block, &rec_lparams, &built.prefix, &ctors)?;
 
-    if is_standard_nat(lparams, np, input) {
+    let nat = cnst(Name::of("Nat"), vec![]);
+    if is_standard(lparams, np, input, "Nat", &[("Nat.zero", nat.clone()), ("Nat.succ", pi(nat.clone(), nat))]) {
         env.nat = true;
+    }
+    let b = cnst(Name::of("Bool"), vec![]);
+    if is_standard(lparams, np, input, "Bool", &[("Bool.false", b.clone()), ("Bool.true", b)]) {
+        env.bool = true;
     }
     Ok(())
 }
@@ -587,17 +592,14 @@ fn self_check(env: &Env, block: &Block, rec_lparams: &[Name], prefix: &[Expr], c
     Ok(())
 }
 
-fn is_standard_nat(lparams: &[Name], np: usize, input: &[IndType]) -> bool {
-    let nat = Name::of("Nat");
-    let natc = cnst(nat.clone(), vec![]);
-    if !lparams.is_empty() || np != 0 || input.len() != 1 || input[0].name != nat {
-        return false;
-    }
-    let t = &input[0];
-    eq(&t.ty, &sort(level::one()))
-        && t.ctors.len() == 2
-        && t.ctors[0].0 == Name::of("Nat.zero")
-        && eq(&t.ctors[0].1, &natc)
-        && t.ctors[1].0 == Name::of("Nat.succ")
-        && eq(&t.ctors[1].1, &pi(natc.clone(), natc))
+/// `name : Type` alone in its block, no universe parameters or parameters,
+/// with exactly the constructors `ctors` (names and types, in order).
+fn is_standard(lparams: &[Name], np: usize, input: &[IndType], name: &str, ctors: &[(&str, Expr)]) -> bool {
+    let [t] = input else { return false };
+    lparams.is_empty()
+        && np == 0
+        && t.name == Name::of(name)
+        && eq(&t.ty, &sort(level::one()))
+        && t.ctors.len() == ctors.len()
+        && t.ctors.iter().zip(ctors).all(|((n, ty), (m, uy))| *n == Name::of(m) && eq(ty, uy))
 }

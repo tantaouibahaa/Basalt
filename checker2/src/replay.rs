@@ -568,7 +568,8 @@ impl Replay {
             (_, Some(value)) => CK::Opaque { value },
             _ => unreachable!("value present for non-axioms"),
         };
-        self.env.insert(Const { name, lparams: lps, ty, kind });
+        self.env.insert(Const { name: name.clone(), lparams: lps, ty, kind });
+        crate::nat::maybe_enable(&mut self.env, &name);
         Ok(())
     }
 

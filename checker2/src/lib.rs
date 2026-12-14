@@ -6,7 +6,9 @@
 //! and infos are dropped at parse time; there is no definitional-equality
 //! cache (only a type cache for closed terms); constructions of recursors use
 //! de Bruijn-level remapping instead of abstraction over locals; universe
-//! levels use a zero-set/monotonicity decision procedure.
+//! levels use a zero-set/monotonicity decision procedure. Nat operations
+//! are evaluated on literals (`nat`) only where DESIGN.md §9a allows it:
+//! their definitions must be the reference bodies.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +17,7 @@ pub mod expr;
 pub mod induct;
 pub mod level;
 pub mod name;
+pub mod nat;
 pub mod refs;
 pub mod replay;
 pub mod tc;

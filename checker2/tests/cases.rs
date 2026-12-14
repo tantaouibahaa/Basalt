@@ -1006,6 +1006,339 @@ fn recursor_shapes() -> String {
     accept(b)
 }
 
+// ------------------------------------------------------------ Nat acceleration (DESIGN.md §9a)
+
+fn bool_ind(b: &mut Builder) {
+    b.ind(&[], 0, &[("Bool", "Type", &[("Bool.false", "Bool"), ("Bool.true", "Bool")])]);
+}
+
+/// The sixteen accelerated operations, in an order where dependencies come first.
+const NAT_OPS: [&str; 16] = [
+    "add",
+    "pred",
+    "sub",
+    "mul",
+    "pow",
+    "beq",
+    "ble",
+    "mod",
+    "div",
+    "gcd",
+    "log2",
+    "land",
+    "lor",
+    "xor",
+    "shiftLeft",
+    "shiftRight",
+];
+
+/// The reference definition of `Nat.<op>` (DESIGN.md §9a): (type, body).
+fn nat_ref(op: &str) -> (&'static str, String) {
+    const NN: &str = "(-> Nat Nat)";
+    const NNN: &str = "(-> Nat Nat Nat)";
+    const NNB: &str = "(-> Nat Nat Bool)";
+    let rec = |m: &str, rest: &str| format!("(Nat.rec.{{1}} (fun ((_ Nat)) {m}) {rest})");
+    let ite = |c: &str, a: &str, e: &str| format!("(Bool.rec.{{1}} (fun ((_ Bool)) Nat) {e} {a} {c})");
+    // `fun n m => Nat.rec (fun _ => Nat) z s m`
+    let bin = |z_s: &str| format!("(fun ((n Nat) (m Nat)) {})", rec("Nat", &format!("{z_s} m")));
+    let cmp = |zero: &str| {
+        let step = format!(
+            "(fun ((_ Nat) (ih (-> Nat Bool)) (m Nat)) {})",
+            rec("Bool", "Bool.false (fun ((m2 Nat) (_ Bool)) (ih m2)) m")
+        );
+        format!("(fun ((n Nat) (m Nat)) {})", rec("(-> Nat Bool)", &format!("{zero} {step} n m")))
+    };
+    let bitwise = |bit: &str| {
+        let step = format!(
+            "(fun ((_ Nat) (r {NNN}) (x Nat) (y Nat)) (Nat.add (Nat.mul TWO (r (Nat.div x TWO) (Nat.div y TWO))) {bit}))"
+        );
+        let body = rec(NNN, &format!("(fun ((_ Nat) (_ Nat)) Nat.zero) {step} (Nat.add n m) n m"));
+        format!("(fun ((n Nat) (m Nat)) {body})")
+    };
+    let (a, b) = ("(Nat.mod x TWO)", "(Nat.mod y TWO)");
+    let (ty, body) = match op {
+        "add" => (NNN, bin("n (fun ((_ Nat) (ih Nat)) (Nat.succ ih))")),
+        "pred" => (NN, format!("(fun ((n Nat)) {})", rec("Nat", "Nat.zero (fun ((k Nat) (_ Nat)) k) n"))),
+        "sub" => (NNN, bin("n (fun ((_ Nat) (ih Nat)) (Nat.pred ih))")),
+        "mul" => (NNN, bin("Nat.zero (fun ((_ Nat) (ih Nat)) (Nat.add ih n))")),
+        "pow" => (NNN, bin("(Nat.succ Nat.zero) (fun ((_ Nat) (ih Nat)) (Nat.mul ih n))")),
+        "beq" => {
+            (NNB, cmp(&format!("(fun ((m Nat)) {})", rec("Bool", "Bool.true (fun ((_ Nat) (_ Bool)) Bool.false) m"))))
+        }
+        "ble" => (NNB, cmp("(fun ((_ Nat)) Bool.true)")),
+        "mod" => (
+            NNN,
+            format!(
+                "(fun ((n Nat) (m Nat)) {})",
+                rec("Nat", &format!("n (fun ((_ Nat) (r Nat)) {}) n", ite("(Nat.ble m r)", "(Nat.sub r m)", "r")))
+            ),
+        ),
+        "div" => {
+            let step = ite("(Nat.ble (Nat.mul (Nat.succ q) m) n)", "(Nat.succ q)", "q");
+            let lp = rec("Nat", &format!("Nat.zero (fun ((_ Nat) (q Nat)) {step}) n"));
+            (NNN, format!("(fun ((n Nat) (m Nat)) {})", ite("(Nat.beq m Nat.zero)", "Nat.zero", &lp)))
+        }
+        "gcd" => {
+            let step = ite("(Nat.beq x Nat.zero)", "y", "(g (Nat.mod y x) x)");
+            let body =
+                rec(NNN, &format!("(fun ((_ Nat) (y Nat)) y) (fun ((_ Nat) (g {NNN}) (x Nat) (y Nat)) {step}) n n m"));
+            (NNN, format!("(fun ((n Nat) (m Nat)) {body})"))
+        }
+        "log2" => {
+            let step = ite("(Nat.ble TWO x)", "(Nat.succ (l (Nat.div x TWO)))", "Nat.zero");
+            let body = rec(NN, &format!("(fun ((_ Nat)) Nat.zero) (fun ((_ Nat) (l {NN}) (x Nat)) {step}) n n"));
+            (NN, format!("(fun ((n Nat)) {body})"))
+        }
+        "land" => (NNN, bitwise(&format!("(Nat.mul {a} {b})"))),
+        "lor" => (NNN, bitwise(&format!("(Nat.sub (Nat.add {a} {b}) (Nat.mul {a} {b}))"))),
+        "xor" => (NNN, bitwise(&format!("(Nat.mod (Nat.add {a} {b}) TWO)"))),
+        "shiftLeft" => (NNN, "(fun ((n Nat) (m Nat)) (Nat.mul n (Nat.pow TWO m)))".into()),
+        "shiftRight" => (NNN, "(fun ((n Nat) (m Nat)) (Nat.div n (Nat.pow TWO m)))".into()),
+        _ => unreachable!("{op}"),
+    };
+    (ty, body.replace("TWO", "(Nat.succ (Nat.succ Nat.zero))"))
+}
+
+/// `Nat`, `Bool`, `Eq` and the reference operations; `custom` overrides
+/// the body of some of them.
+fn nat_ops_with(b: &mut Builder, custom: &[(&str, &str)]) {
+    nat(b);
+    bool_ind(b);
+    eq(b);
+    for op in NAT_OPS {
+        let (ty, body) = nat_ref(op);
+        let body = custom.iter().find(|c| c.0 == op).map_or(body, |c| c.1.to_string());
+        b.def(&format!("Nat.{op}"), &[], ty, &body);
+    }
+}
+
+fn nat_ops(b: &mut Builder) {
+    nat_ops_with(b, &[]);
+}
+
+/// `name : lhs = rhs := rfl`, at `Nat` or (for `beq`/`ble`) `Bool`.
+fn fact(b: &mut Builder, name: &str, lhs: &str, rhs: &str) {
+    let ty = if lhs.starts_with("(Nat.beq") || lhs.starts_with("(Nat.ble") { "Bool" } else { "Nat" };
+    b.thm(name, &[], &format!("(Eq.{{1}} {ty} {lhs} {rhs})"), &format!("(Eq.refl.{{1}} {ty} {rhs})"));
+}
+
+fn big(s: &str) -> num_bigint::BigUint {
+    s.parse().unwrap()
+}
+
+/// Facts on big numbers for every operation, by evaluation.
+fn nat_accel_big() -> String {
+    let mut b = Builder::new();
+    nat_ops(&mut b);
+    let p64 = big("18446744073709551616");
+    let t30 = big("1000000000000000000000000000000");
+    let (p, t) = (p64.to_string(), t30.to_string());
+    let pm = (&p64 - 1u32).to_string();
+    let facts: Vec<(String, String)> = vec![
+        (format!("(Nat.add {p} {t})"), (&p64 + &t30).to_string()),
+        (format!("(Nat.add Nat.zero {p})"), p.clone()),
+        (format!("(Nat.pred {p})"), pm.clone()),
+        ("(Nat.pred Nat.zero)".into(), "0".into()),
+        (format!("(Nat.sub {t} {p})"), (&t30 - &p64).to_string()),
+        (format!("(Nat.sub {p} {t})"), "0".into()),
+        (format!("(Nat.mul {p} {t})"), (&p64 * &t30).to_string()),
+        ("(Nat.pow 2 64)".into(), p.clone()),
+        ("(Nat.pow 10 30)".into(), t.clone()),
+        (format!("(Nat.pow {p} 3)"), p64.pow(3).to_string()),
+        ("(Nat.pow 1 16777216)".into(), "1".into()),
+        (format!("(Nat.beq {t} {t})"), "Bool.true".into()),
+        (format!("(Nat.beq {p} {pm})"), "Bool.false".into()),
+        (format!("(Nat.ble {p} {t})"), "Bool.true".into()),
+        (format!("(Nat.ble {t} {p})"), "Bool.false".into()),
+        (format!("(Nat.ble (Nat.pow 2 63) {pm})"), "Bool.true".into()),
+        (format!("(Nat.mod {t} {pm})"), (&t30 % (&p64 - 1u32)).to_string()),
+        (format!("(Nat.mod {p} 0)"), p.clone()),
+        (format!("(Nat.mod 0 {p})"), "0".into()),
+        (format!("(Nat.div {t} 7)"), (&t30 / 7u32).to_string()),
+        (format!("(Nat.div {p} Nat.zero)"), "0".into()),
+        (format!("(Nat.gcd (Nat.mul {p} 243) {t})"), "1073741824".into()),
+        ("(Nat.gcd 0 0)".into(), "0".into()),
+        (format!("(Nat.gcd {p} 0)"), p.clone()),
+        (format!("(Nat.gcd 0 {t})"), t.clone()),
+        (format!("(Nat.log2 {p})"), "64".into()),
+        (format!("(Nat.log2 {t})"), "99".into()),
+        ("(Nat.log2 0)".into(), "0".into()),
+        (format!("(Nat.land {pm} {t})"), (&t30 & (&p64 - 1u32)).to_string()),
+        (format!("(Nat.lor {p} {t})"), (&t30 | &p64).to_string()),
+        (format!("(Nat.xor {t} {t})"), "0".into()),
+        (format!("(Nat.xor {pm} {t})"), (&t30 ^ (&p64 - 1u32)).to_string()),
+        ("(Nat.shiftLeft 1 64)".into(), p.clone()),
+        (format!("(Nat.shiftLeft {t} 100)"), (&t30 << 100u32).to_string()),
+        (format!("(Nat.shiftRight {t} 64)"), (&t30 >> 64u32).to_string()),
+        (format!("(Nat.shiftRight 5 {t})"), "0".into()),
+        // `Nat.succ` of a numeral, and arguments that are themselves accelerated.
+        (format!("(Nat.succ (Nat.mul {p} {p}))"), (&p64 * &p64 + 1u32).to_string()),
+        (format!("(Nat.mul (Nat.add {p} 1) (Nat.sub {t} Nat.zero))"), ((&p64 + 1u32) * &t30).to_string()),
+    ];
+    for (i, (l, r)) in facts.iter().enumerate() {
+        fact(&mut b, &format!("big{i}"), l, r);
+    }
+    accept(b)
+}
+
+/// On small inputs every operation agrees with an unaccelerated copy of
+/// its reference body (same body, another name).
+fn nat_accel_matches_unfolding() -> String {
+    let mut b = Builder::new();
+    nat_ops(&mut b);
+    for op in NAT_OPS {
+        let (ty, body) = nat_ref(op);
+        b.def(&format!("slow.{op}"), &[], ty, &body);
+    }
+    // Small first arguments: the unary `slow.mod` re-reduces its loop
+    // variable at every step that does not subtract (exponential in `x`).
+    let pairs = [(0, 0), (0, 3), (5, 0), (1, 1), (7, 2), (12, 5), (11, 4), (6, 6), (10, 3), (9, 13)];
+    for op in NAT_OPS {
+        let ty = if op == "beq" || op == "ble" { "Bool" } else { "Nat" };
+        for (i, (x, y)) in pairs.iter().enumerate() {
+            let y = if matches!(op, "pow" | "shiftLeft" | "shiftRight") { y % 5 } else { *y };
+            let args = if nat_ref(op).0 == "(-> Nat Nat)" { format!("{x}") } else { format!("{x} {y}") };
+            let (fast, slow) = (format!("(Nat.{op} {args})"), format!("(slow.{op} {args})"));
+            b.thm(
+                &format!("same.{op}.{i}"),
+                &[],
+                &format!("(Eq.{{1}} {ty} {fast} {slow})"),
+                &format!("(Eq.refl.{{1}} {ty} {fast})"),
+            );
+        }
+    }
+    accept(b)
+}
+
+/// Arguments that are not numerals (a variable, an axiom) fall back to
+/// unfolding; a deep chain stays cheap.
+fn nat_accel_symbolic() -> String {
+    let mut b = Builder::new();
+    nat_ops(&mut b);
+    b.ax("c", &[], "Nat");
+    fact(&mut b, "add_two", "(Nat.add c 2)", "(Nat.succ (Nat.succ c))");
+    b.thm(
+        "add_two_var",
+        &[],
+        "(pi ((n Nat)) (Eq.{1} Nat (Nat.add n 2) (Nat.succ (Nat.succ n))))",
+        "(fun ((n Nat)) (Eq.refl.{1} Nat (Nat.succ (Nat.succ n))))",
+    );
+    let (mut chain, mut succs) = ("c".to_string(), "c".to_string());
+    for _ in 0..60 {
+        chain = format!("(Nat.add {chain} 1)");
+        succs = format!("(Nat.succ {succs})");
+    }
+    fact(&mut b, "chain", &chain, &succs);
+    accept(b)
+}
+
+/// A user's `Nat.add` that is not the reference body is not accelerated:
+/// it checks by unfolding (here it recurses on its first argument, so
+/// `0 + n = n` holds by computation).
+fn nat_accel_user_add() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    eq(&mut b);
+    b.def(
+        "Nat.add",
+        &[],
+        "(-> Nat Nat Nat)",
+        "(fun ((n Nat) (m Nat)) (Nat.rec.{1} (fun ((_ Nat)) Nat) m (fun ((_ Nat) (ih Nat)) (Nat.succ ih)) n))",
+    );
+    b.thm("zero_add", &[], "(pi ((n Nat)) (Eq.{1} Nat (Nat.add 0 n) n))", "(fun ((n Nat)) (Eq.refl.{1} Nat n))");
+    fact(&mut b, "small", "(Nat.add 300 200)", "500");
+    // A reference-bodied `Nat.mul` over it is not accelerated either.
+    b.def("Nat.mul", &[], "(-> Nat Nat Nat)", &nat_ref("mul").1);
+    fact(&mut b, "mul_small", "(Nat.mul 30 20)", "600");
+    accept(b)
+}
+
+/// A `Nat.add` that is not addition: the name alone must not make
+/// `2 + 3` evaluate to 5.
+fn nat_accel_fake_add() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    eq(&mut b);
+    b.def("Nat.add", &[], "(-> Nat Nat Nat)", "(fun ((n Nat) (m Nat)) n)");
+    fact(&mut b, "fake", "(Nat.add 2 3)", "2");
+    fact(&mut b, "real", "(Nat.add 2 3)", "5");
+    reject_at(b, "real")
+}
+
+/// The reference body as an opaque constant: not unfolded, not evaluated.
+fn nat_accel_opaque_add() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    eq(&mut b);
+    b.opq("Nat.add", &[], "(-> Nat Nat Nat)", &nat_ref("add").1);
+    fact(&mut b, "two_add_three", "(Nat.add 2 3)", "5");
+    reject_at(b, "two_add_three")
+}
+
+/// `Nat.ble` is not the reference body (it is always true), so `Nat.div`,
+/// although it has the reference body, is not accelerated: with this
+/// `ble`, `7 / 2` unfolds to 7.
+fn nat_accel_dep_not_reference() -> String {
+    let mut b = Builder::new();
+    nat_ops_with(&mut b, &[("ble", "(fun ((n Nat) (m Nat)) Bool.true)")]);
+    fact(&mut b, "div_unfolds", "(Nat.div 7 2)", "7");
+    fact(&mut b, "div_not_evaluated", "(Nat.div 7 2)", "3");
+    reject_at(b, "div_not_evaluated")
+}
+
+/// `Bool` with its constructors swapped: the reference bodies compute
+/// something else (`7 % 3` unfolds to 7), so nothing that uses `Bool` is
+/// accelerated.
+fn nat_accel_bool_swapped() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    b.ind(&[], 0, &[("Bool", "Type", &[("Bool.true", "Bool"), ("Bool.false", "Bool")])]);
+    eq(&mut b);
+    for op in ["add", "pred", "sub", "ble", "mod"] {
+        let (ty, body) = nat_ref(op);
+        b.def(&format!("Nat.{op}"), &[], ty, &body);
+    }
+    fact(&mut b, "big_sub", "(Nat.sub 1000000000000000000000000000000 1)", "999999999999999999999999999999");
+    fact(&mut b, "mod_unfolds", "(Nat.mod 7 3)", "7");
+    fact(&mut b, "mod_not_evaluated", "(Nat.mod 7 3)", "1");
+    reject_at(b, "mod_not_evaluated")
+}
+
+/// A wrong fact on big numbers, one per operation.
+fn nat_wrong(op: usize) -> String {
+    let mut b = Builder::new();
+    nat_ops(&mut b);
+    let (p, t) = ("18446744073709551616", "1000000000000000000000000000000");
+    let (lhs, rhs): (String, String) = match NAT_OPS[op] {
+        "add" => (format!("(Nat.add {p} {t})"), "1000000000018446744073709551615".into()),
+        "pred" => (format!("(Nat.pred {p})"), p.into()),
+        "sub" => (format!("(Nat.sub {p} {t})"), "1".into()),
+        "mul" => (format!("(Nat.mul {p} {p})"), "340282366920938463463374607431768211457".into()),
+        "pow" => ("(Nat.pow 2 64)".into(), "18446744073709551615".into()),
+        "beq" => (format!("(Nat.beq {t} 999999999999999999999999999999)"), "Bool.true".into()),
+        "ble" => (format!("(Nat.ble {t} {p})"), "Bool.true".into()),
+        "mod" => (format!("(Nat.mod {t} 7)"), "0".into()),
+        "div" => (format!("(Nat.div {t} {p})"), "54210".into()),
+        "gcd" => (format!("(Nat.gcd {p} {t})"), "1".into()),
+        "log2" => (format!("(Nat.log2 {p})"), "63".into()),
+        "land" => (format!("(Nat.land {p} {t})"), "1".into()),
+        "lor" => (format!("(Nat.lor {p} 1)"), p.into()),
+        "xor" => (format!("(Nat.xor {t} {t})"), t.into()),
+        "shiftLeft" => ("(Nat.shiftLeft 1 64)".into(), "18446744073709551617".into()),
+        _ => (format!("(Nat.shiftRight {t} 64)"), "54210108624275222".into()),
+    };
+    fact(&mut b, "wrong", &lhs, &rhs);
+    reject_at(b, "wrong")
+}
+
+macro_rules! nat_wrong_cases {
+    ($($f:ident $i:literal),*) => { $(fn $f() -> String { nat_wrong($i) })* };
+}
+nat_wrong_cases!(
+    wrong_add 0, wrong_pred 1, wrong_sub 2, wrong_mul 3, wrong_pow 4, wrong_beq 5, wrong_ble 6, wrong_mod 7,
+    wrong_div 8, wrong_gcd 9, wrong_log2 10, wrong_land 11, wrong_lor 12, wrong_xor 13, wrong_shl 14, wrong_shr 15
+);
+
 const CASES: &[Case] = &[
     ("recursor_shapes", recursor_shapes),
     ("mutual_tree_forest", mutual_tree_forest),
@@ -1054,6 +1387,30 @@ const CASES: &[Case] = &[
     ("string_literal", string_literal),
     ("opaque_not_unfolded", opaque_not_unfolded),
     ("theorem_unfolds", theorem_unfolds),
+    ("nat_accel_big", nat_accel_big),
+    ("nat_accel_matches_unfolding", nat_accel_matches_unfolding),
+    ("nat_accel_symbolic", nat_accel_symbolic),
+    ("nat_accel_user_add", nat_accel_user_add),
+    ("nat_accel_fake_add", nat_accel_fake_add),
+    ("nat_accel_opaque_add", nat_accel_opaque_add),
+    ("nat_accel_dep_not_reference", nat_accel_dep_not_reference),
+    ("nat_accel_bool_swapped", nat_accel_bool_swapped),
+    ("nat_wrong_add", wrong_add),
+    ("nat_wrong_pred", wrong_pred),
+    ("nat_wrong_sub", wrong_sub),
+    ("nat_wrong_mul", wrong_mul),
+    ("nat_wrong_pow", wrong_pow),
+    ("nat_wrong_beq", wrong_beq),
+    ("nat_wrong_ble", wrong_ble),
+    ("nat_wrong_mod", wrong_mod),
+    ("nat_wrong_div", wrong_div),
+    ("nat_wrong_gcd", wrong_gcd),
+    ("nat_wrong_log2", wrong_log2),
+    ("nat_wrong_land", wrong_land),
+    ("nat_wrong_lor", wrong_lor),
+    ("nat_wrong_xor", wrong_xor),
+    ("nat_wrong_shl", wrong_shl),
+    ("nat_wrong_shr", wrong_shr),
 ];
 
 #[test]

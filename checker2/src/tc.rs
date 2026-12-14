@@ -9,6 +9,7 @@ use crate::env::{Env, Kind as CK, QuotKind};
 use crate::expr::*;
 use crate::level::{self, Level};
 use crate::name::Name;
+use crate::nat::Val;
 use num_bigint::BigUint;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -47,6 +48,10 @@ pub struct TC<'e> {
     /// Keyed by node address; the key is kept alive in the entry. The flag
     /// records whether the term was checked (a checked entry serves both modes).
     infer_cache: HashMap<*const Node, (Expr, Expr, bool)>,
+    /// Numeral values of closed arguments of accelerated operations (same
+    /// keying as `infer_cache`), so that nested non-numeral arguments are
+    /// not reduced again at every level.
+    numeral_cache: HashMap<*const Node, (Expr, Option<Rc<BigUint>>)>,
     n_nat: Name,
     n_zero: Name,
     n_succ: Name,
@@ -80,6 +85,7 @@ impl<'e> TC<'e> {
             fuel: FUEL,
             depth: 0,
             infer_cache: HashMap::new(),
+            numeral_cache: HashMap::new(),
             n_nat: Name::of("Nat"),
             n_zero: Name::of("Nat.zero"),
             n_succ: Name::of("Nat.succ"),
@@ -431,6 +437,56 @@ impl<'e> TC<'e> {
         }
     }
 
+    /// Nat acceleration (DESIGN.md §9a) on a closed application: `Nat.succ`
+    /// of a numeral, or an enabled operation on numerals (arguments whose
+    /// whnf is a literal or `Nat.zero`).
+    fn reduce_nat(&mut self, e: &Expr) -> R<Option<Expr>> {
+        if e.lbr > 0 || !self.env.nat || !matches!(e.kind, Kind::App(..)) {
+            return Ok(None);
+        }
+        let Kind::Const(n, ls) = &head(e).kind else { return Ok(None) };
+        let op = match self.env.accel.get(n) {
+            Some(op) => Some(*op),
+            None if *n == self.n_succ => None,
+            None => return Ok(None),
+        };
+        let args = head_args(e).1;
+        if !ls.is_empty() || args.len() != op.map_or(1, |o| o.arity()) {
+            return Ok(None);
+        }
+        let mut vals = Vec::new();
+        for a in &args {
+            match self.numeral(a)? {
+                Some(v) => vals.push((*v).clone()),
+                None => return Ok(None),
+            }
+        }
+        let Some(op) = op else { return Ok(Some(nat(&vals[0] + 1u32))) };
+        Ok(op.eval(&vals).map(|v| match v {
+            Val::Nat(v) => nat(v),
+            Val::Bool(b) => cnst(Name::of(if b { "Bool.true" } else { "Bool.false" }), vec![]),
+        }))
+    }
+
+    /// The value of `e` if its whnf is a numeral.
+    fn numeral(&mut self, e: &Expr) -> R<Option<Rc<BigUint>>> {
+        if let Some((_, v)) = self.numeral_cache.get(&Rc::as_ptr(e)) {
+            return Ok(v.clone());
+        }
+        // `whnf` -> `reduce_nat` -> `numeral` -> `whnf` recurses on nested arguments.
+        self.enter()?;
+        let w = self.whnf(e);
+        self.depth -= 1;
+        let w = w?;
+        let v = match &w.kind {
+            Kind::Nat(v) => Some(v.clone()),
+            _ if self.zero_like(&w) => Some(Rc::new(BigUint::default())),
+            _ => None,
+        };
+        self.numeral_cache.insert(Rc::as_ptr(e), (e.clone(), v.clone()));
+        Ok(v)
+    }
+
     /// K-like: replace a proof `h : I ps is` by `I.ctor ps` when the types agree.
     fn k_convert(&mut self, major: &Expr, induct: &Name, np: usize) -> R<Option<Expr>> {
         let t = self.infer(major, false)?;
@@ -526,6 +582,9 @@ impl<'e> TC<'e> {
         let mut e = e.clone();
         loop {
             e = self.whnf_core(&e)?;
+            if let Some(v) = self.reduce_nat(&e)? {
+                return Ok(v);
+            }
             match self.unfold(&e) {
                 Some(u) => e = u,
                 None => return Ok(e),
@@ -599,6 +658,12 @@ impl<'e> TC<'e> {
                         return Ok(r);
                     }
                     continue;
+                }
+                if let Some(t) = self.reduce_nat(&t)? {
+                    return self.defeq(&t, &s);
+                }
+                if let Some(s) = self.reduce_nat(&s)? {
+                    return self.defeq(&t, &s);
                 }
             }
             match (self.height(&t), self.height(&s)) {

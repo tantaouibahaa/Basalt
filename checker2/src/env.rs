@@ -1,8 +1,9 @@
-//! The environment: constants added by replay, plus the two built-in switches
-//! (Nat literals, quotients).
+//! The environment: constants added by replay, plus the built-in switches
+//! (Nat literals, the standard Bool, accelerated Nat operations, quotients).
 
 use crate::expr::Expr;
 use crate::name::Name;
+use crate::nat::Op;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -76,6 +77,10 @@ pub struct Env {
     consts: HashMap<Name, Rc<Const>>,
     /// Nat literals are typeable (Nat has the standard shape).
     pub nat: bool,
+    /// Bool has the standard shape (DESIGN.md §9a).
+    pub bool: bool,
+    /// Accelerated Nat operations (DESIGN.md §9a).
+    pub accel: HashMap<Name, Op>,
     pub quot: bool,
 }
 
