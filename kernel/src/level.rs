@@ -102,8 +102,11 @@ impl Level {
 
     /// Metavariables as reserved parameters `_mvar.N`, so the decision
     /// procedure can treat them as opaque atoms.
-    fn mvars_as_params(&self) -> Level {
-        self.instantiate_mvars(&mut |m| Some(Level::param(Name::from("_mvar").num(m.0))))
+    /// Metavariables as parameters `prefix.N`, so the decision procedure
+    /// can treat them as opaque atoms. `prefix` must not be a prefix of any
+    /// parameter occurring in the levels being compared (see `fresh_mvar_prefix`).
+    fn mvars_as_params(&self, prefix: &Name) -> Level {
+        self.instantiate_mvars(&mut |m| Some(Level::param(prefix.num(m.0))))
     }
     pub fn of_nat(n: u32) -> Level {
         let mut l = Level::zero();
@@ -245,7 +248,8 @@ impl Level {
     /// Decides `∀ σ, ⟦self⟧σ ≥ ⟦other⟧σ`.
     pub fn is_geq(&self, other: &Level) -> bool {
         if self.has_mvar() || other.has_mvar() {
-            return geq(&self.mvars_as_params(), &other.mvars_as_params());
+            let prefix = fresh_mvar_prefix(self, other);
+            return geq(&self.mvars_as_params(&prefix), &other.mvars_as_params(&prefix));
         }
         geq(self, other)
     }
@@ -291,6 +295,29 @@ impl Eq for Level {}
 impl Hash for Level {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write_u64(self.0.hash);
+    }
+}
+
+/// A name `_mvar`, `_mvar_1`, … that is not a prefix of any parameter in
+/// `a` or `b`, so renamed metavariables cannot collide with real parameters.
+fn fresh_mvar_prefix(a: &Level, b: &Level) -> Name {
+    let mut params: Vec<Name> = Vec::new();
+    a.for_each_param(&mut |p| params.push(p.clone()));
+    b.for_each_param(&mut |p| params.push(p.clone()));
+    let roots: Vec<Name> = params
+        .iter()
+        .filter_map(|p| p.components().first().map(|c| match c {
+            crate::name::NamePart::Str(s) => Name::anon().str(s),
+            crate::name::NamePart::Num(k) => Name::anon().num(*k),
+        }))
+        .collect();
+    let mut k = 0u64;
+    loop {
+        let cand = if k == 0 { Name::from("_mvar") } else { Name::anon().str(&format!("_mvar_{k}")) };
+        if !roots.contains(&cand) {
+            return cand;
+        }
+        k += 1;
     }
 }
 
@@ -535,6 +562,16 @@ mod tests {
         assert!(!v.is_geq(&imx(&u, &v)));
         // max 1 (imax u v) is not ≥ max u 1
         assert!(!mx(&Level::one(), &imx(&u, &v)).is_geq(&mx(&u, &Level::one())));
+    }
+
+    #[test]
+    fn mvars_do_not_collide_with_params() {
+        // A user parameter literally named `_mvar.1` is not the metavariable ?u.1.
+        let m = Level::mvar(LMVarId(1));
+        let fake = Level::param(Name::from("_mvar").num(1));
+        assert!(!m.is_equiv(&fake));
+        assert!(!fake.is_geq(&m));
+        assert!(m.is_equiv(&m));
     }
 
     #[test]

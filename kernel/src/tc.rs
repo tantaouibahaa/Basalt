@@ -936,7 +936,7 @@ fn same_head_const(t: &Expr, s: &Expr) -> bool {
 }
 
 /// `Less` ⇒ unfold the left side first; `Greater` ⇒ the right side.
-fn compare_hints(a: ReducibilityHint, b: ReducibilityHint) -> std::cmp::Ordering {
+pub fn compare_hints(a: ReducibilityHint, b: ReducibilityHint) -> std::cmp::Ordering {
     use ReducibilityHint::*;
     use std::cmp::Ordering::*;
     match (a, b) {

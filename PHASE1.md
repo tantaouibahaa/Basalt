@@ -57,8 +57,8 @@ next, and syntax and elab can start in parallel.
 ## 5. Elaborator, first slice (`elab/`)
 
 - Metavariable context (expression and level metavariables, delayed
-  assignments) on top of kernel `Expr`, using a separate `MExpr` layer so the
-  kernel never sees metavariables.
+  assignments) on kernel `Expr`, which has `MVar` cases that the kernel
+  always rejects (DESIGN §4, "Metavariables"). **Done:** `elab/src/{mctx,meta,whnf,infer,defeq,level,check}.rs`.
 - Unification: first-order, plus Miller higher-order patterns. Postpone
   everything else.
 - Implicit arguments and universe metavariables. Elaborate `def`/`theorem`/
