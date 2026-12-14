@@ -245,6 +245,9 @@ example : (run 0xd50040bf []).PSTATE.SPSel = false := by decide
 example : (run 0xd5384240 []).rX 0 = 4 := by decide
 example : (run 0xd518d080 [(0, 0x1234)]).sys.TPIDR_EL1 = 0x1234 := by decide
 example : (run 0xd5184100 [(0, 0x777)]).SP_EL0 = 0x777 := by decide
+-- mrs x0, ctr_el0 (read-only identification register)
+example : (runFrom { prog 0xd53b0020 [] with sys := { base.sys with CTR_EL0 := 0x8444c004 } }).rX 0 = 0x8444c004 :=
+  by decide
 
 /-! ## Exceptions -/
 

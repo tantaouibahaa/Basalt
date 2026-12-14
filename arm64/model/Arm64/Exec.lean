@@ -303,6 +303,9 @@ def el0Access (s : State) (key : Nat) (write : Bool) : SysAccess :=
   else if key == sreg 3 3 14 0 2 then (if write then .undef else en (bit k 1))
   else if key == sreg 3 3 14 2 0 || key == sreg 3 3 14 2 1 || key == sreg 3 3 14 2 2 then en (bit k 9)
   else if key == sreg 3 3 14 3 0 || key == sreg 3 3 14 3 1 || key == sreg 3 3 14 3 2 then en (bit k 8)
+  else if key == sreg 3 3 0 0 1 then (if write then .undef else en (bit s.sys.SCTLR_EL1 15))
+  else if key == sreg 3 3 9 14 0 then (if write then .undef else .ok)
+  else if key == sreg 3 3 9 12 0 then en (bit s.sys.PMUSERENR_EL0 0)
   else .undef
 
 /-- The timer `CTL` value read back: ENABLE, IMASK, and ISTATUS computed
@@ -349,6 +352,9 @@ def sysRead (s : State) (key : Nat) : Option (BitVec 64) :=
   else if key == sreg 3 3 14 3 0 then .some (BitVec.ofNat 64 ((r.CNTV_CVAL_EL0 - r.CNTPCT_EL0).toNat % 2 ^ 32))
   else if key == sreg 3 3 14 3 1 then .some (timerCtl r.CNTV_CTL_EL0 r.CNTV_CVAL_EL0 r.CNTPCT_EL0)
   else if key == sreg 3 3 14 3 2 then .some r.CNTV_CVAL_EL0
+  else if key == sreg 3 3 0 0 1 then .some r.CTR_EL0
+  else if key == sreg 3 3 9 14 0 then .some r.PMUSERENR_EL0
+  else if key == sreg 3 3 9 12 0 then .some r.PMCR_EL0
   else .none
 
 /-- `MSR` (register): the new state, `none` if the key is not a writable
@@ -388,6 +394,8 @@ def sysWrite (s : State) (key : Nat) (v : BitVec 64) : Option State :=
   else if key == sreg 3 3 14 3 0 then set { r with CNTV_CVAL_EL0 := tval }
   else if key == sreg 3 3 14 3 1 then set { r with CNTV_CTL_EL0 := BitVec.ofNat 64 (fld v 0 2) }
   else if key == sreg 3 3 14 3 2 then set { r with CNTV_CVAL_EL0 := v }
+  else if key == sreg 3 3 9 14 0 then set { r with PMUSERENR_EL0 := v }
+  else if key == sreg 3 3 9 12 0 then set { r with PMCR_EL0 := v }
   else .none
 
 /-- Gate a system-register access by the current EL. -/
@@ -487,7 +495,7 @@ def exec (fail : Bool) (tr : Translator) (i : Instr) (s : State) : Res State :=
     let y := (s.rX m).toNat
     let hi := (x * y) >>> 64
     let r := if unsigned then hi
-      else (hi + 2 * 2 ^ 64 - (if 2 ^ 63 ≤ x then y else 0) - (if 2 ^ 63 ≤ y then x else 0)) % 2 ^ 64
+      else (hi + 2 * 2 ^ 64 - (if 0x8000000000000000 ≤ x then y else 0) - (if 0x8000000000000000 ≤ y then x else 0)) % 2 ^ 64
     .ok (s.wX d (BitVec.ofNat 64 r)).next
   | .CSEL sf inv inc d n m cond =>
     let r := if condHolds cond s then s.rX n

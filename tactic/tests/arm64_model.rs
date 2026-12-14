@@ -73,6 +73,53 @@ fn model_modules_round_trip() {
     });
 }
 
+/// `decide` on a single `step` (fetch, translate, decode, execute, and the
+/// elaborator's evaluation plus the kernel's re-check) stays well under a
+/// second.
+#[test]
+fn step_decide_timing() {
+    big_stack(|| {
+        let mut fe = with_model();
+        load(
+            &mut fe,
+            "import Arm64.Examples\nopen Arm64 Arm64.Examples\n",
+        );
+        let cases = [
+            (
+                "add x0, x0, #1",
+                "example : (step (prog 0x91000400 [(0, 41)])).state.rX 0 = 42 := by decide",
+            ),
+            (
+                "adds x0, x1, x2 (NZCV)",
+                "example : (run 0xab020020 [(1, 0x7fffffffffffffff), (2, 1)]).nzcvBits = 9 := by decide",
+            ),
+            (
+                "stp x29, x30, [sp, #-16]!",
+                "example : readLE (run 0xa9bf7bfd [(29, 1), (30, 2)]).mem 0x8fff8 8 = 2 := by decide",
+            ),
+            (
+                "ldr via the MMU at EL1",
+                "example : (runFrom (mmuProg 0xf9400020 [(1, 0x1000)])).rX 0 = 0x4b45524e454c := by decide",
+            ),
+            (
+                "ldr via the MMU at EL0, permission fault",
+                "example : (runFrom (atEL0 (mmuProg 0xf9400020 [(1, 0x1000)]))).sys.ESR_EL1 = 0x9200000f := by decide",
+            ),
+            (
+                "svc from EL0",
+                "example : (runFrom (atEL0 (prog 0xd4000841 []))).sys.ESR_EL1 = 0x56000042 := by decide",
+            ),
+        ];
+        for (what, ex) in cases {
+            let t = std::time::Instant::now();
+            load(&mut fe, ex);
+            let dt = t.elapsed();
+            println!("decide, one step, {what}: {dt:?}");
+            assert!(dt.as_secs_f64() < 1.0, "{what}: {dt:?}");
+        }
+    });
+}
+
 /// `example : runVector ⟨…⟩ = true := by decide` for one vector.
 fn lean_vector(v: &Vector, reserved: &[String], class: &str) -> String {
     let hex = |x: u64| format!("0x{x:x}");
@@ -99,7 +146,10 @@ fn lean_vector(v: &Vector, reserved: &[String], class: &str) -> String {
         }
     };
     let insns: Vec<String> = v.insns.iter().map(|(w, _)| format!("0x{w:08x}")).collect();
-    let res: Vec<String> = reserved.iter().filter_map(|r| r.strip_prefix('X').map(str::to_string)).collect();
+    let res: Vec<String> = reserved
+        .iter()
+        .filter_map(|r| r.strip_prefix('X').map(str::to_string))
+        .collect();
     let pre: Vec<String> = v.pre.iter().map(item).collect();
     let post: Vec<String> = v.post.iter().map(item).collect();
     let unchecked: Vec<String> = v.unchecked.iter().map(|(n, _)| name(n)).collect();
@@ -162,17 +212,35 @@ fn vectors() {
                 let errs = render_errors(&one, &fe.process_source(&one));
                 if !errs.is_empty() {
                     let first = errs[0].lines().next().unwrap_or("").to_string();
-                    failures.push(format!("{} vector {i}: {}\n    {first}", f.class, one.lines().next().unwrap_or("")));
+                    failures.push(format!(
+                        "{} vector {i}: {}\n    {first}",
+                        f.class,
+                        one.lines().next().unwrap_or("")
+                    ));
                 }
             }
             total += picked.len();
-            println!("{}: {} vectors in {:?}", f.class, picked.len(), tc.elapsed());
+            println!(
+                "{}: {} vectors in {:?}",
+                f.class,
+                picked.len(),
+                tc.elapsed()
+            );
             if let Some(d) = &dump {
                 std::fs::create_dir_all(d).expect("dump dir");
-                std::fs::write(std::path::Path::new(d).join(format!("{}.lean", f.class)), src).expect("dump");
+                std::fs::write(
+                    std::path::Path::new(d).join(format!("{}.lean", f.class)),
+                    src,
+                )
+                .expect("dump");
             }
         }
         println!("{total} vectors in {:?}", t.elapsed());
-        assert!(failures.is_empty(), "{} of {total} vectors disagree:\n{}", failures.len(), failures.join("\n"));
+        assert!(
+            failures.is_empty(),
+            "{} of {total} vectors disagree:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     });
 }

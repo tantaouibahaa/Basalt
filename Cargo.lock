@@ -337,6 +337,7 @@ version = "0.0.1"
 dependencies = [
  "num-bigint",
  "num-traits",
+ "prover-arm64",
  "prover-checker2",
  "prover-elab",
  "prover-export",

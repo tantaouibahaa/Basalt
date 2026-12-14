@@ -77,6 +77,9 @@ structure SysRegs where
   FPSR : BitVec 64
   MIDR_EL1 : BitVec 64
   MPIDR_EL1 : BitVec 64
+  CTR_EL0 : BitVec 64
+  PMUSERENR_EL0 : BitVec 64
+  PMCR_EL0 : BitVec 64
 
 /-- A cached stage-1 translation: the final descriptor of a successful walk
 (entries that fault are never cached, as the Arm ARM requires). -/

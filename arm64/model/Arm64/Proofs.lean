@@ -36,6 +36,12 @@ theorem setNZCV_nzcv (s : State) (f : BitVec.Nzcv) : (s.setNZCV f).nzcv = f := b
   cases f
   rfl
 
+/-- With the instance taken from `h` (not synthesized), so that a
+statement about `2 ^ 64` needs no arithmetic to check. -/
+theorem eq_decide_iff {p : Prop} {inst : Decidable p} {b : Bool} (h : b = @decide p inst) : b = true ↔ p := by
+  rw [h]
+  exact ⟨of_decide_eq_true, decide_eq_true⟩
+
 /-! ## ADDS / SUBS and `AddWithCarry` -/
 
 /-- `ADDS Xd, Xn|SP, #imm` is `AddWithCarry(X[n], imm, 0)`. -/
@@ -74,10 +80,10 @@ theorem subs_imm_nzcv {fail : Bool} {tr : Translator} {d n : Nat} {imm : BitVec 
 /-- The carry of `ADDS` is unsigned overflow (`BitVec.adc_false_c`). -/
 theorem adds_imm_C {fail : Bool} {tr : Translator} {d n : Nat} {imm : BitVec 64} {s s' : State}
     (h : exec fail tr (.ADD_SUB_IMM true false true d n imm) s = .ok s') :
-    s'.PSTATE.C = decide (2 ^ 64 ≤ (s.rXSP n).toNat + imm.toNat) := by
+    s'.PSTATE.C = true ↔ 2 ^ 64 ≤ (s.rXSP n).toNat + imm.toNat := by
   have e := congrArg BitVec.Nzcv.c (adds_imm_nzcv h)
   rw [BitVec.adc_false_c] at e
-  exact e
+  exact eq_decide_iff e
 
 /-- The result of `ADDS` is the 64-bit sum (`BitVec.adc_false_fst`). -/
 theorem adds_imm_result {fail : Bool} {tr : Translator} {d n : Nat} {imm : BitVec 64} {s s' : State}
@@ -108,27 +114,38 @@ theorem subs_imm_Z {fail : Bool} {tr : Translator} {d n : Nat} {imm : BitVec 64}
 
 /-! ## Decode and execute on a symbolic state -/
 
+/-! The following are `example`s rather than theorems: they evaluate the
+decoder on a 32-bit word (and `step` on a concrete state), which the
+kernel does with its GMP-backed `Nat` operations. `checker2` has no `Nat`
+acceleration, so as named declarations they would not survive the export
+round trip within its work budget. -/
+
 /-- `adds x0, x0, #1` (0xb1000400), decoded and executed on any state
 that is not in the illegal execution state. -/
-theorem execWord_adds_x0_1 (fail : Bool) (tr : Translator) (s : State) (hIL : s.PSTATE.IL = false) :
+example (fail : Bool) (tr : Translator) (s : State) (hIL : s.PSTATE.IL = false) :
     execWord fail tr 0xb1000400 s =
       .normal ((s.setNZCV (BitVec.adc (s.rXSP 0) 1 false).2).wX 0 (BitVec.adc (s.rXSP 0) 1 false).1).next := by
   unfold execWord
   rw [hIL]
   rfl
 
-/-- The NZCV it produces, by the `adc` lemmas: C is the unsigned overflow
-of `X0 + 1`, i.e. `X0 = 2^64 - 1`. -/
-theorem adds_x0_1_C (s : State) (hIL : s.PSTATE.IL = false) :
+/-- The carry it produces, by the `adc` lemmas: the unsigned overflow of
+`X0 + 1`. -/
+example (s : State) (hIL : s.PSTATE.IL = false) :
     (execWord false (translate s) 0xb1000400 s).state.PSTATE.C = decide (2 ^ 64 ≤ (s.rX 0).toNat + 1) := by
-  rw [execWord_adds_x0_1 false _ s hIL]
+  have hw : execWord false (translate s) 0xb1000400 s =
+      .normal ((s.setNZCV (BitVec.adc (s.rXSP 0) 1 false).2).wX 0 (BitVec.adc (s.rXSP 0) 1 false).1).next := by
+    unfold execWord
+    rw [hIL]
+    rfl
+  rw [hw]
   have e := congrArg PState.C
     (wX_PSTATE (s.setNZCV (BitVec.adc (s.rXSP 0) 1 false).2) 0 (BitVec.adc (s.rXSP 0) 1 false).1)
   exact e.trans (BitVec.adc_false_c (s.rXSP 0) 1)
 
 /-- `add x0, x0, #1` decoded and executed on a concrete state, by
 `decide` (the full `step`: fetch, translate, decode, execute). -/
-theorem step_add_x0_x0_1 : (step (Examples.prog 0x91000400 [(0, 41)])).state.rX 0 = 42 := by decide
+example : (step (Examples.prog 0x91000400 [(0, 41)])).state.rX 0 = 42 := by decide
 
 /-! ## Isolation: EL0 cannot use a descriptor without EL0 access -/
 

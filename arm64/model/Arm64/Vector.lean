@@ -169,7 +169,7 @@ def fill (n : Nat) : BitVec 64 := BitVec.ofNat 64 (0x5a5a5a5a5a5a5a00 + n)
 /-! ## The pre-state -/
 
 def zeroSys : SysRegs :=
-  ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+  ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 def preSys (pre : List Item) : List SysName → SysRegs
   | [] => zeroSys
