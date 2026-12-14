@@ -131,7 +131,7 @@ impl Item {
                 arity(3)?;
                 let a = hex64(toks[1])?;
                 let h = toks[2];
-                if h.is_empty() || h.len() % 2 != 0 || !h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+                if h.is_empty() || !h.len().is_multiple_of(2) || !h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
                     return Err("MEM bytes must be a non-empty even run of lower-case hex digits".into());
                 }
                 let bytes = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect();
@@ -485,11 +485,14 @@ impl VecFile {
                     }
                     let list = if post { &mut v.post } else { &mut v.pre };
                     let dup = list.iter().any(|o| match (o, &it) {
-                        (Item::Mem(..), Item::Mem(..)) => false,
+                        (Item::Mem(a, x), Item::Mem(b, y)) => {
+                            let (a, b) = (*a as u128, *b as u128);
+                            a < b + y.len() as u128 && b < a + x.len() as u128
+                        }
                         _ => o.key() == it.key(),
                     });
                     if dup {
-                        return Err(err(ln, "duplicate item".into()));
+                        return Err(err(ln, "duplicate item or overlapping memory".into()));
                     }
                     list.push(it);
                 }
@@ -587,6 +590,7 @@ mod tests {
             good.replace("PRE X1 0000000000000001", "PRE X31 0000000000000001"),
             good.replace("PRE X1 0000000000000001", "PRE X01 0000000000000001"),
             good.replace("PRE NZCV 6", "PRE NZCV 6\nPRE NZCV 7"),
+            good.replace("PRE MEM 0000000800000000 0102030405060708", "PRE MEM 0000000800000000 0102030405060708\nPRE MEM 0000000800000007 00"),
             good.replace("VECTOR 1", "VECTOR 2"),
             good.replace("POST X0", "POST  X0"),
             good.replace("SYS ESR_EL1", "SYS ESR_EL9"),
