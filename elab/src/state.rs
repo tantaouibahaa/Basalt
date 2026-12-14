@@ -175,6 +175,9 @@ pub struct State {
     pub fresh: u64,
     /// Positions of the `outParam` arguments of each class.
     pub out_params: FxHashMap<Name, Vec<usize>>,
+    /// Aliases from `export N (a)`: `a` (in the namespace of the `export`)
+    /// ↦ `N.a`.
+    pub aliases: FxHashMap<Name, Name>,
     /// `@[default_instance]` instances: (class, instance, priority).
     pub default_instances: Vec<(Name, Name, u32)>,
     /// Unfolding equations of definitions that do not unfold usefully by
@@ -202,6 +205,7 @@ impl State {
             fresh: 0,
             out_params: FxHashMap::default(),
             default_instances: Vec::new(),
+            aliases: FxHashMap::default(),
             eqn_lemmas: FxHashMap::default(),
         }
     }

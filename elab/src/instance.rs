@@ -179,7 +179,10 @@ impl<'a> Elab<'a> {
         let mut ty = self.meta.infer_type(&cand).ok()?;
         let mut subgoals = Vec::new();
         loop {
-            let t = self.instantiate(&ty);
+            let mut t = self.instantiate(&ty);
+            if !t.is_pi() {
+                t = self.meta.whnf_r(&t);
+            }
             let ExprKind::Pi(_, bi, d, b) = t.kind() else {
                 break;
             };
@@ -203,7 +206,11 @@ impl<'a> Elab<'a> {
             return None;
         }
         *steps += 1;
-        let goal = self.instantiate(goal);
+        let mut goal = self.instantiate(goal);
+        // `DecidableEq α` is reducible to a Π-goal.
+        if !goal.is_pi() && !goal.get_app_fn().as_const().is_some_and(|(c, _)| self.st.is_class(c)) {
+            goal = self.meta.whnf_r(&goal);
+        }
         // Π-goals: introduce the binders.
         if let ExprKind::Pi(..) = goal.kind() {
             let len = self.meta.num_locals();
@@ -223,8 +230,20 @@ impl<'a> Elab<'a> {
         let decls = self.meta.lctx().decls().to_vec();
         for d in decls.iter().rev() {
             let mut t = self.instantiate(&d.ty);
-            while let ExprKind::Pi(_, _, _, b) = t.kind() {
-                t = b.clone();
+            loop {
+                if let ExprKind::Pi(_, _, _, b) = t.kind() {
+                    t = b.clone();
+                    continue;
+                }
+                // `[DecidableEq α]`: unfold reducible abbreviations.
+                if !t.has_loose_bvars() {
+                    let w = self.meta.whnf_r(&t);
+                    if w != t {
+                        t = w;
+                        continue;
+                    }
+                }
+                break;
             }
             if t.get_app_fn().is_const_named(&class) {
                 cands.push(d.to_expr());
@@ -256,7 +275,10 @@ impl<'a> Elab<'a> {
         let mut ty = self.meta.infer_type(cand).ok()?;
         let mut subgoals = Vec::new();
         loop {
-            let t = self.instantiate(&ty);
+            let mut t = self.instantiate(&ty);
+            if !t.is_pi() {
+                t = self.meta.whnf_r(&t);
+            }
             let ExprKind::Pi(_, bi, d, b) = t.kind() else {
                 break;
             };

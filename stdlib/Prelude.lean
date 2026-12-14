@@ -308,6 +308,82 @@ instance Bool.decEq (a b : Bool) : Decidable (a = b) :=
   | true, false => Decidable.isFalse Bool.true_ne_false
   | true, true => Decidable.isTrue rfl
 
+export Decidable (decide)
+
+/-! ## Conditionals
+
+`if c then t else e` elaborates to `ite c t e` and `if h : c then t else e`
+to `dite c (fun h => t) (fun h => e)`; a `Bool` condition `b` stands for
+`b = true`, and a proposition where a `Bool` is expected for `decide p`. -/
+
+/-- `if c then t else e`. -/
+def ite {α : Sort u} (c : Prop) [h : Decidable c] (t e : α) : α :=
+  Decidable.rec (motive := fun _ => α) (fun _ => e) (fun _ => t) h
+
+/-- `if h : c then t h else e h`. -/
+def dite {α : Sort u} (c : Prop) [h : Decidable c] (t : c → α) (e : ¬c → α) : α :=
+  Decidable.rec (motive := fun _ => α) e t h
+
+/-- `cond b x y` is `x` if `b` is `true`, else `y`. -/
+def cond {α : Sort u} : Bool → α → α → α
+  | true, x, _ => x
+  | false, _, y => y
+
+theorem if_pos {c : Prop} [h : Decidable c] (hc : c) {α : Sort u} {t e : α} : ite c t e = t :=
+  Decidable.rec (motive := fun d => @ite α c d t e = t) (fun hn => absurd hc hn) (fun _ => rfl) h
+
+theorem if_neg {c : Prop} [h : Decidable c] (hnc : ¬c) {α : Sort u} {t e : α} : ite c t e = e :=
+  Decidable.rec (motive := fun d => @ite α c d t e = e) (fun _ => rfl) (fun hc => absurd hc hnc) h
+
+theorem dif_pos {c : Prop} [h : Decidable c] (hc : c) {α : Sort u} {t : c → α} {e : ¬c → α} :
+    dite c t e = t hc :=
+  Decidable.rec (motive := fun d => @dite α c d t e = t hc) (fun hn => absurd hc hn) (fun _ => rfl) h
+
+theorem dif_neg {c : Prop} [h : Decidable c] (hnc : ¬c) {α : Sort u} {t : c → α} {e : ¬c → α} :
+    dite c t e = e hnc :=
+  Decidable.rec (motive := fun d => @dite α c d t e = e hnc) (fun _ => rfl) (fun hc => absurd hc hnc) h
+
+theorem ite_self {c : Prop} [h : Decidable c] {α : Sort u} (a : α) : ite c a a = a :=
+  Decidable.rec (motive := fun d => @ite α c d a a = a) (fun _ => rfl) (fun _ => rfl) h
+
+theorem ite_true {α : Sort u} (a b : α) : ite True a b = a := rfl
+
+theorem ite_false {α : Sort u} (a b : α) : ite False a b = b := rfl
+
+theorem cond_true {α : Sort u} (a b : α) : cond true a b = a := rfl
+
+theorem cond_false {α : Sort u} (a b : α) : cond false a b = b := rfl
+
+theorem decide_eq_true_eq {p : Prop} [h : Decidable p] : (decide p = true) = p :=
+  propext ⟨of_decide_eq_true, decide_eq_true⟩
+
+theorem decide_eq_false_iff_not {p : Prop} [h : Decidable p] : (decide p = false) ↔ ¬p :=
+  ⟨of_decide_eq_false, decide_eq_false⟩
+
+/-- Decidable equality on a type. -/
+abbrev DecidableEq (α : Sort u) : Sort (max 1 u) := (a b : α) → Decidable (a = b)
+
+instance instDecidableEqBool : DecidableEq Bool := Bool.decEq
+
+/-- `if … then … else` on decidable propositions is decidable. -/
+instance instDecidableIte {c t e : Prop} [dc : Decidable c] [dt : Decidable t] [de : Decidable e] :
+    Decidable (ite c t e) :=
+  Decidable.rec (motive := fun d => Decidable (@ite Prop c d t e)) (fun _ => de) (fun _ => dt) dc
+
+def xor : Bool → Bool → Bool
+  | true, b => not b
+  | false, b => b
+
+theorem Bool.not_true : (!true) = false := rfl
+theorem Bool.not_false : (!false) = true := rfl
+theorem Bool.true_and (b : Bool) : (true && b) = b := rfl
+theorem Bool.false_and (b : Bool) : (false && b) = false := rfl
+theorem Bool.true_or (b : Bool) : (true || b) = true := rfl
+theorem Bool.false_or (b : Bool) : (false || b) = b := rfl
+
+attribute [simp] ite_true ite_false cond_true cond_false ite_self decide_eq_true_eq
+  Bool.not_true Bool.not_false Bool.true_and Bool.false_and Bool.true_or Bool.false_or
+
 structure Prod (α : Type u) (β : Type v) where
   mk ::
   fst : α
@@ -479,9 +555,6 @@ instance instHShiftRight {α : Type u} [ShiftRight α] : HShiftRight α α α :=
 
 /-- `a != b`. -/
 def bne {α : Type u} [BEq α] (a b : α) : Bool := not (BEq.beq a b)
-
-/-- Decidable equality on a type. -/
-abbrev DecidableEq (α : Sort u) : Sort (max 1 u) := (a b : α) → Decidable (a = b)
 
 instance instInhabitedBool : Inhabited Bool := ⟨false⟩
 

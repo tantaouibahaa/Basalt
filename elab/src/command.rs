@@ -181,7 +181,19 @@ impl Frontend {
             CommandKind::OpenDecl(_) => {
                 self.error(span, "this form of `open` (selective, hiding, renaming, scoped) is not supported yet")
             }
-            CommandKind::Export { .. } => self.error(span, "`export` is not supported yet"),
+            CommandKind::Export { ns, names } => {
+                let target_ns = kname(ns);
+                for n in names {
+                    let target = target_ns.append(&kname(n));
+                    if !self.env.contains(&target) {
+                        self.error(n.span, format!("unknown constant `{target}`"));
+                        continue;
+                    }
+                    let cur = self.st.namespace();
+                    let alias = if cur.is_anon() { kname(n) } else { cur.append(&kname(n)) };
+                    self.st.aliases.insert(alias, target);
+                }
+            }
             CommandKind::In { cmd, body } => {
                 // `cmd in body`: `cmd` (an `open`, `set_option`, ...) is scoped to `body`.
                 let depth = self.st.scopes.len();
@@ -283,8 +295,21 @@ impl Frontend {
     fn instance_class(&self, n: &Name) -> Option<Name> {
         let c = self.env.get(n)?;
         let mut t = c.ty().clone();
-        while let ExprKind::Pi(_, _, _, b) = t.kind() {
-            t = b.clone();
+        let mut m = crate::meta::Meta::new(&self.env);
+        m.reducibility = self.st.reducibility.clone();
+        loop {
+            if let ExprKind::Pi(_, _, _, b) = t.kind() {
+                t = b.clone();
+                continue;
+            }
+            if !t.has_loose_bvars() {
+                let w = m.whnf_r(&t);
+                if w != t {
+                    t = w;
+                    continue;
+                }
+            }
+            break;
         }
         let (h, _) = t.get_app_fn().as_const()?;
         self.st.is_class(h).then(|| h.clone())

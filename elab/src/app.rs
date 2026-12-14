@@ -103,6 +103,12 @@ impl<'a> Elab<'a> {
                 return Some(r);
             }
         }
+        for ns in &self.namespaces {
+            let cand = if ns.is_anon() { n.clone() } else { ns.append(n) };
+            if let Some(target) = self.st.aliases.get(&cand) {
+                return self.lookup_const(target);
+            }
+        }
         None
     }
 
@@ -496,9 +502,9 @@ impl<'a> Elab<'a> {
         let ninst = self.inst_problems.len();
         let r = self.app_loop(f, args, named, expected, explicit, self_arg, span);
         self.meta.pop_locals_to(len);
-        let r = r?;
+        let mut r = r?;
         if let Some(exp) = expected {
-            self.ensure_has_type(exp, &r, span)?;
+            r = self.ensure_has_type_coe(exp, &r, span)?;
         }
         // Try the new instance problems right away.
         if self.inst_problems.len() > ninst {
@@ -614,10 +620,7 @@ impl<'a> Elab<'a> {
     fn elab_arg(&mut self, a: AppArg, d: &Expr) -> EResult<Expr> {
         match a {
             AppArg::Stx(t) => Ok(self.elab_term_recover(t, Some(d))),
-            AppArg::Val(v, sp) => {
-                self.ensure_has_type(d, &v, sp)?;
-                Ok(v)
-            }
+            AppArg::Val(v, sp) => self.ensure_has_type_coe(d, &v, sp),
         }
     }
 

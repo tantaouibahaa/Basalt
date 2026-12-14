@@ -386,15 +386,55 @@ impl<'a> Elab<'a> {
         if self.is_def_eq(&ty, expected, span)? {
             return Ok(());
         }
-        Err(ElabError::new(
+        Err(self.mismatch(expected, e, &ty, span))
+    }
+
+    /// `e : expected`, by unification or else by one of the built-in
+    /// coercions: a `Bool` `b` where a `Prop` is expected is `b = true`,
+    /// a decidable `p : Prop` where a `Bool` is expected is `decide p`.
+    pub fn ensure_has_type_coe(&mut self, expected: &Expr, e: &Expr, span: Span) -> EResult<Expr> {
+        let ty = self.infer(e, span)?;
+        if self.is_def_eq(&ty, expected, span)? {
+            return Ok(e.clone());
+        }
+        if let Some(c) = self.coerce(e, &ty, expected, span)? {
+            return Ok(c);
+        }
+        Err(self.mismatch(expected, e, &ty, span))
+    }
+
+    fn coerce(&mut self, e: &Expr, ty: &Expr, expected: &Expr, span: Span) -> EResult<Option<Expr>> {
+        let bool_n = Name::from("Bool");
+        let ty_w = self.whnf(ty);
+        let exp_w = self.whnf(expected);
+        let is_prop = |x: &Expr| x.as_sort().is_some_and(|l| l.is_explicit_zero());
+        if ty_w.is_const_named(&bool_n) && is_prop(&exp_w) && self.env().contains(&Name::from("Bool.true")) {
+            let eq = Expr::apps(
+                Expr::cnst(Name::from("Eq"), vec![Level::one()]),
+                [Expr::cnst(bool_n, Vec::new()), e.clone(), Expr::cnst(Name::from("Bool.true"), Vec::new())],
+            );
+            return Ok(Some(eq));
+        }
+        let decide = Name::from_dotted("Decidable.decide");
+        if is_prop(&ty_w) && exp_w.is_const_named(&bool_n) && self.env().contains(&decide) {
+            let cls = Expr::app(Expr::cnst(Name::from("Decidable"), Vec::new()), e.clone());
+            let inst = self.new_mvar(cls, MVarKind::Synthetic, Origin::Instance, span);
+            self.inst_problems.push(InstProblem { mvar: inst.as_mvar().expect("mvar"), span });
+            return Ok(Some(Expr::apps(Expr::cnst(decide, Vec::new()), [e.clone(), inst])));
+        }
+        Ok(None)
+    }
+
+    fn mismatch(&mut self, expected: &Expr, e: &Expr, ty: &Expr, span: Span) -> ElabError {
+        ElabError::new(
             span,
             format!(
                 "type mismatch\n  {}\nhas type\n  {}\nbut is expected to have type\n  {}",
                 self.pp(e),
-                self.pp(&ty),
+                self.pp(ty),
                 self.pp(expected)
             ),
-        ))
+        )
     }
 
     /// `e` is a type; returns its universe level.
@@ -440,8 +480,7 @@ impl<'a> Elab<'a> {
             }
         }
         let e = self.elab_term(t, Some(exp))?;
-        self.ensure_has_type(exp, &e, t.span)?;
-        Ok(e)
+        self.ensure_has_type_coe(exp, &e, t.span)
     }
 
     fn elab_implicit_lambda(&mut self, t: &Term, ty: &Expr) -> EResult<Expr> {
@@ -599,8 +638,8 @@ impl<'a> Elab<'a> {
                     ShowFrom::None => Err(ElabError::new(span, "`show T` needs `from e` or `by tac` in a term")),
                 }
             }
-            TermKind::If { .. } => {
-                Err(ElabError::new(span, "`if … then … else` is not supported yet (no `Decidable`)"))
+            TermKind::If { hyp, cond, then_branch, else_branch } => {
+                self.elab_if(t, hyp.as_ref(), cond, then_branch, else_branch, expected)
             }
             TermKind::Match { motive: Some(_), .. } => {
                 Err(ElabError::new(span, "`match (motive := …)` is not supported yet"))
@@ -877,6 +916,59 @@ impl<'a> Elab<'a> {
                 self.elab_app(t, f, vec![AppArg::Stx(a)], Vec::new(), expected)
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // `if`
+
+    /// `if c then a else b` is `@ite α c _ a b`; `if h : c then a else b`
+    /// is `@dite α c _ (fun h => a) (fun h => b)` (Lean's `Init.Core`). A
+    /// `Bool` condition is coerced to `c = true`.
+    fn elab_if(
+        &mut self,
+        t: &Term,
+        hyp: Option<&syntax::Name>,
+        cond: &Term,
+        then_b: &Term,
+        else_b: &Term,
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
+        let span = t.span;
+        let head = if hyp.is_some() { "dite" } else { "ite" };
+        if self.env().get(&Name::from(head)).is_none() {
+            return Err(ElabError::new(span, format!("`if` needs `{head}`, which is not declared")));
+        }
+        let c = self.elab_term_ensuring(cond, Some(&Expr::prop()))?;
+        let cls = Expr::app(Expr::cnst(Name::from("Decidable"), Vec::new()), c.clone());
+        let inst = self.new_mvar(cls, MVarKind::Synthetic, Origin::Instance, cond.span);
+        self.inst_problems.push(InstProblem { mvar: inst.as_mvar().expect("mvar"), span: cond.span });
+        let ty = match expected {
+            Some(e) => self.instantiate(e),
+            None => self.fresh_type(),
+        };
+        let u = self.get_level(&ty, span)?;
+        let (a, b) = match hyp {
+            None => {
+                let a = self.elab_term_ensuring(then_b, Some(&ty))?;
+                let b = self.elab_term_ensuring(else_b, Some(&ty))?;
+                (a, b)
+            }
+            Some(h) => {
+                let not_c = Expr::app(Expr::cnst(Name::from("Not"), Vec::new()), c.clone());
+                let branch = |el: &mut Self, hty: Expr, body: &Term| -> EResult<Expr> {
+                    let len = el.meta.num_locals();
+                    let x = el.meta.push_local(kname(h), BinderInfo::Default, hty);
+                    let r = el.elab_term_ensuring(body, Some(&ty));
+                    let r = r.and_then(|v| el.meta.mk_lambda_fvars(&[x], &v).map_err(|e| el.merr(body.span, e)));
+                    el.meta.pop_locals_to(len);
+                    r
+                };
+                let a = branch(self, c.clone(), then_b)?;
+                let b = branch(self, not_c, else_b)?;
+                (a, b)
+            }
+        };
+        Ok(Expr::apps(Expr::cnst(Name::from(head), vec![u]), [ty, c, inst, a, b]))
     }
 
     // ------------------------------------------------------------------
