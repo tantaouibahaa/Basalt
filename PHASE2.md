@@ -65,7 +65,7 @@ files under `arm64/` with a Rust crate that bundles them. It is a
   - Cache maintenance: `ic iallu(is)`, `dc cvau`.
   - Exception instructions: `svc/eret/hvc/smc/brk/udf`.
 
-  `tools/isa-subset.sh` (to come) recomputes this list for each pt-os
+  `tools/isa-subset.sh` recomputes this list for each pt-os
   build, and CI fails if a verified function uses an instruction the model
   lacks.
 - **Exceptions:** entry (vector offset by type and source EL, saving
