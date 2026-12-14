@@ -158,8 +158,20 @@ impl<'a> Elab<'a> {
                     Resolved::Const(c) => self.mk_const(&c, univs, span)?,
                     Resolved::Local(e) => e,
                 };
+                if k < parts.len() {
+                    // `T.f` with `T` a type: field notation cannot apply, so
+                    // this is an unknown constant.
+                    let ty = self.infer(&head, span)?;
+                    let ty = self.whnf(&ty);
+                    if ty.as_sort().is_some() {
+                        return Err(ElabError::new(span, format!("unknown identifier `{}`", name.dotted())));
+                    }
+                }
                 return Ok((head, fields_of(&parts[k..], span)));
             }
+        }
+        if self.auto_bound_implicits && parts.len() == 1 && univs.is_none() && is_auto_bound_name(first) {
+            self.auto_bound_request.get_or_insert_with(|| first.clone());
         }
         Err(ElabError::new(span, format!("unknown identifier `{}`", name.dotted())))
     }
@@ -775,6 +787,15 @@ impl<'a> Elab<'a> {
 
 /// Position of the first explicit binder of `fty` whose type is headed by
 /// constant `c`.
+/// Valid auto-bound implicit names: one letter followed by digits,
+/// subscripts, primes or `?`/`!` (Lean's rule without
+/// `relaxedAutoImplicit`).
+fn is_auto_bound_name(s: &str) -> bool {
+    let mut cs = s.chars();
+    let Some(c) = cs.next() else { return false };
+    c.is_alphabetic() && cs.all(|d| d.is_ascii_digit() || ('₀'..='₉').contains(&d) || d == '\'' || d == '?' || d == '!')
+}
+
 fn self_position(fty: &Expr, c: &Name) -> Option<usize> {
     let mut t = fty;
     let mut i = 0;

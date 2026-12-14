@@ -84,22 +84,26 @@ fn elab_inductives_core(
     el.level_names = explicit.clone();
     el.auto_bound_levels = true;
     let vars = el.elab_binders(&el.st.scope().variables.clone())?;
-    let params = el.elab_binders(&d0.binders)?;
     for (d, _) in &decls[1..] {
         if d.binders.len() != d0.binders.len() {
             return Err(ElabError::new(d.span, "all types of a mutual block must have the same parameters"));
         }
     }
-    // The types.
-    let mut tys = Vec::new();
-    for (d, _) in decls {
-        let t = match &d.ty {
-            Some(t) => el.elab_type(t)?,
-            None => default_type(el),
-        };
-        result_level(el, &t, d.span)?;
-        tys.push(t);
-    }
+    // The parameters and the types (auto-bound implicits become parameters).
+    let (autos, (params, tys)) = el.with_auto_bound(|el| {
+        let params = el.elab_binders(&d0.binders)?;
+        let mut tys = Vec::new();
+        for (d, _) in decls {
+            let t = match &d.ty {
+                Some(t) => el.elab_type(t)?,
+                None => default_type(el),
+            };
+            result_level(el, &t, d.span)?;
+            tys.push(t);
+        }
+        Ok((params, tys))
+    })?;
+    let params: Vec<Expr> = autos.into_iter().chain(params).collect();
     let mut ind_locals = Vec::new();
     for (k, t) in tys.iter().enumerate() {
         let full = el.meta.mk_pi_fvars(&params, t).map_err(|e| el.merr(span, e))?;
@@ -113,14 +117,19 @@ fn elab_inductives_core(
         let mut v = Vec::new();
         for c in ctors.iter() {
             let len = el.meta.num_locals();
-            let r = (|| {
-                let xs = el.elab_binders(&c.binders)?;
-                let ty = match &c.ty {
-                    Some(t) => el.elab_type(t)?,
-                    None => Expr::apps(ind_locals[k].clone(), params.iter().cloned()),
-                };
-                el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(c.span, e))
-            })();
+            let r = el
+                .with_auto_bound(|el| {
+                    let xs = el.elab_binders(&c.binders)?;
+                    let ty = match &c.ty {
+                        Some(t) => el.elab_type(t)?,
+                        None => Expr::apps(ind_locals[k].clone(), params.iter().cloned()),
+                    };
+                    Ok((xs, ty))
+                })
+                .and_then(|(autos, (xs, ty))| {
+                    let xs: Vec<Expr> = autos.into_iter().chain(xs).collect();
+                    el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(c.span, e))
+                });
             el.meta.pop_locals_to(len);
             let cty = r?;
             v.push((names[k].append(&kname(&c.name)), cty, c.span));
@@ -545,6 +554,20 @@ fn elab_structure_core(
         }
         let fname = Name::from(format!("to{}", last_part(&pn)).as_str());
         let x = el.meta.push_local(fname.clone(), BinderInfo::Default, pty);
+        // The parent's fields are in scope for the later fields.
+        let mut pfields = Vec::new();
+        parent_fields(el.st, &pn, &mut pfields);
+        for pf in pfields {
+            let v = el.elab_field_chain(
+                x.clone(),
+                &[crate::app::FieldLV::Name(pf.clone(), e.span)],
+                Vec::new(),
+                Vec::new(),
+                None,
+                e.span,
+            )?;
+            el.ctx.aliases.push((pf, v));
+        }
         field_locals.push(x);
         field_names.push(fname.clone());
         parents.push((fname, pn));
@@ -610,6 +633,21 @@ fn elab_structure_core(
     });
     let info = StructInfo { ctor: ctor_name, nparams: params.len(), fields: field_names, parents };
     Ok(Some((decl, info, *is_class)))
+}
+
+/// The fields of structure `s`, including those of its parents.
+fn parent_fields(st: &State, s: &Name, out: &mut Vec<String>) {
+    let Some(si) = st.structures.get(s) else { return };
+    for (f, p) in &si.parents {
+        out.push(f.to_string());
+        parent_fields(st, p, out);
+    }
+    for f in &si.fields {
+        let f = f.to_string();
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
 }
 
 /// The projection functions of a structure already in `env`.

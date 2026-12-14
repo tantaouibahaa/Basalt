@@ -420,3 +420,29 @@ fn pluggable_tactic_runner() {
         assert!(msgs.iter().any(|m| m.is_error()));
     });
 }
+
+#[test]
+fn auto_bound_implicits() {
+    accepts("def myid (a : α) : α := a\nexample : myid 3 = 3 := rfl");
+    accepts("def len : List α → Nat\n  | [] => 0\n  | _ :: xs => len xs + 1\nexample : len [1, 2] = 2 := rfl");
+    accepts("inductive MyEq : α → α → Prop where\n  | refl (a : α) : MyEq a a");
+    accepts("inductive V (α : Type u) : Nat → Type u where\n  | nil : V α 0\n  | cons : α → V α n → V α (n + 1)");
+    let m = messages("theorem foo (h : a = b) : b = a := h.symm\n#check @foo");
+    assert!(m.iter().any(|s| s.contains("foo.{u_1} : ∀ {α✝ : Sort u_1} {a : α✝} {b : α✝}, a = b → b = a")), "{m:?}");
+    // Only short names are auto-bound; longer ones are typos.
+    rejects("def f (x : Foo) : Nat := 0", "unknown identifier `Foo`");
+    // Not in bodies.
+    rejects("def f : Nat := (fun (_ : β) => 0) 1", "unknown identifier `β`");
+}
+
+#[test]
+fn parent_fields_in_scope() {
+    accepts(
+        "class Mul' (α : Type) where\n  mul : α → α → α\nclass Mon (α : Type) extends Mul' α where\n  one : α\n  one_mul : ∀ a : α, mul one a = a",
+    );
+}
+
+#[test]
+fn unknown_dotted_constant() {
+    rejects("def f : Nat := Nat.nope 1", "unknown identifier `Nat.nope`");
+}

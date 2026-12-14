@@ -798,19 +798,23 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
     el.level_names = explicit.clone();
     el.auto_bound_levels = true;
     let vars = el.elab_binders(&st_vars(el.st))?;
-    let xs = el.elab_binders(&d.binders)?;
     let is_thm = matches!(d.kind, DeclKind::Theorem | DeclKind::Lemma);
     let needs_type = matches!(
         d.kind,
         DeclKind::Theorem | DeclKind::Lemma | DeclKind::Axiom | DeclKind::Instance { .. } | DeclKind::Opaque
     );
-    let ty = match &d.ty {
-        Some(t) => el.elab_type(t)?,
-        None if needs_type => {
-            return Err(ElabError::new(span, format!("`{}` needs a type", d.kind.keyword())));
-        }
-        None => el.fresh_type(),
-    };
+    if needs_type && d.ty.is_none() {
+        return Err(ElabError::new(span, format!("`{}` needs a type", d.kind.keyword())));
+    }
+    let (autos, (xs, ty)) = el.with_auto_bound(|el| {
+        let xs = el.elab_binders(&d.binders)?;
+        let ty = match &d.ty {
+            Some(t) => el.elab_type(t)?,
+            None => el.fresh_type(),
+        };
+        Ok((xs, ty))
+    })?;
+    let xs: Vec<Expr> = autos.into_iter().chain(xs).collect();
     if needs_type || matches!(d.value, DeclValue::Equations(_)) {
         el.synthesize(true, span)?;
         if !el.errors.is_empty() {

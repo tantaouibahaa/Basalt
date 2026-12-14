@@ -115,6 +115,11 @@ pub struct Elab<'a> {
     pub level_names: Vec<Name>,
     /// Unknown universe names may be auto-bound (in signatures).
     pub auto_bound_levels: bool,
+    /// Unknown single-letter identifiers may be auto-bound implicits (in
+    /// signatures, see [`Elab::with_auto_bound`]).
+    pub auto_bound_implicits: bool,
+    /// The identifier an auto-bound attempt asked for.
+    pub(crate) auto_bound_request: Option<String>,
     /// Namespaces used for name resolution, innermost first.
     pub namespaces: Vec<Name>,
     /// Constants being defined (recursive functions, the types of an
@@ -141,6 +146,8 @@ impl<'a> Elab<'a> {
             tactics: None,
             level_names: Vec::new(),
             auto_bound_levels: false,
+            auto_bound_implicits: false,
+            auto_bound_request: None,
             namespaces: st.namespaces(),
             pending_consts: Vec::new(),
             ctx: SynCtx::default(),
@@ -156,6 +163,86 @@ impl<'a> Elab<'a> {
 
     pub fn env(&self) -> &'a Environment {
         self.meta.env()
+    }
+
+    /// Lean's auto-bound implicits: run `f` (which elaborates a signature);
+    /// whenever it meets an unknown identifier that is a valid auto-bound
+    /// name (a single letter, possibly followed by digits, subscripts or
+    /// primes, as with `relaxedAutoImplicit false`), undo everything, add
+    /// `{x : ?τ}` as a local and start again. Returns the added locals (in
+    /// order) and the result.
+    pub fn with_auto_bound<T>(&mut self, mut f: impl FnMut(&mut Self) -> EResult<T>) -> EResult<(Vec<Expr>, T)> {
+        // (name, whether its type is itself an auto-bound `Sort` variable)
+        let mut names: Vec<(String, bool)> = Vec::new();
+        loop {
+            let cp = self.meta.mctx.save();
+            let nl = self.meta.num_locals();
+            let lens = (
+                self.postponed.len(),
+                self.inst_problems.len(),
+                self.tactic_problems.len(),
+                self.origins.len(),
+                self.errors.len(),
+            );
+            let mut autos = Vec::new();
+            for (n, sort_var) in &names {
+                let u = self.meta.mk_fresh_level_mvar();
+                let ty = if *sort_var {
+                    let tv = self.meta.push_local(Name::anon().str("α✝"), BinderInfo::Implicit, Expr::sort(u));
+                    autos.push(tv.clone());
+                    tv
+                } else {
+                    self.meta.mk_fresh_expr_mvar(Expr::sort(u), MVarKind::Natural)
+                };
+                autos.push(self.meta.push_local(Name::anon().str(n), BinderInfo::Implicit, ty));
+            }
+            let prev = self.auto_bound_implicits;
+            self.auto_bound_implicits = true;
+            self.auto_bound_request = None;
+            let r = f(self);
+            self.auto_bound_implicits = prev;
+            let mut retry = match self.auto_bound_request.take() {
+                Some(n) if !names.iter().any(|(m, _)| *m == n) && names.len() < 64 => {
+                    names.push((n, false));
+                    true
+                }
+                _ => false,
+            };
+            if !retry && r.is_ok() {
+                // An auto-bound variable whose type is still unknown gets a
+                // universe-polymorphic type variable, as in Lean.
+                let mut seen = Vec::new();
+                for (n, sort_var) in names.iter_mut() {
+                    if *sort_var {
+                        continue;
+                    }
+                    let Some(x) = autos.iter().find(|a| {
+                        a.as_fvar().and_then(|id| self.meta.lctx().get(id)).is_some_and(|d| d.name.to_string() == *n)
+                    }) else {
+                        continue;
+                    };
+                    let ty = self.infer(x, Span::default())?;
+                    let ty = self.instantiate(&ty);
+                    if let Some(m) = ty.as_mvar()
+                        && !seen.contains(&m)
+                    {
+                        seen.push(m);
+                        *sort_var = true;
+                        retry = true;
+                    }
+                }
+            }
+            if !retry {
+                return r.map(|t| (autos, t));
+            }
+            self.meta.mctx.restore(cp);
+            self.meta.pop_locals_to(nl);
+            self.postponed.truncate(lens.0);
+            self.inst_problems.truncate(lens.1);
+            self.tactic_problems.truncate(lens.2);
+            self.origins.truncate(lens.3);
+            self.errors.truncate(lens.4);
+        }
     }
 
     // ------------------------------------------------------------------
