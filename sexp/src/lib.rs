@@ -33,7 +33,7 @@ pub mod driver;
 pub mod elab;
 pub mod parse;
 
-pub use driver::{Driver, Outcome, OutcomeKind, READER_ERROR, Report};
+pub use driver::{Driver, ExpectedRejection, Outcome, OutcomeKind, READER_ERROR, Report};
 pub use elab::{Command, command, declaration, expr, level};
 pub use parse::{Pos, ReaderError, Sexp, SexpKind, parse};
 

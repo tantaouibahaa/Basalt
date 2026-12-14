@@ -121,6 +121,19 @@ pub struct Driver {
     seen: HashSet<PathBuf>,
     /// Declarations accepted so far, in order (for export).
     accepted: Vec<kernel::Declaration>,
+    /// Declarations that were rejected as expected, with the number of
+    /// accepted declarations preceding them and the expected error code
+    /// (for differential testing of other checkers).
+    rejections: Vec<ExpectedRejection>,
+}
+
+/// A declaration rejected as expected by an `expect-error` command.
+#[derive(Clone, Debug)]
+pub struct ExpectedRejection {
+    /// `accepted()[..prefix]` was the environment it was checked against.
+    pub prefix: usize,
+    pub decl: kernel::Declaration,
+    pub code: String,
 }
 
 impl Driver {
@@ -135,6 +148,12 @@ impl Driver {
     /// Declarations accepted so far, in the order they were added.
     pub fn accepted(&self) -> &[kernel::Declaration] {
         &self.accepted
+    }
+
+    /// Declarations rejected as expected (only kernel rejections, not
+    /// reader errors).
+    pub fn rejections(&self) -> &[ExpectedRejection] {
+        &self.rejections
     }
 
     /// Run a file. Its imports are resolved relative to it; a file already
@@ -224,7 +243,19 @@ impl Driver {
                             name,
                             Err((READER_ERROR.to_string(), format!("{READER_ERROR}: {e}"))),
                         ),
-                        Ok(d) => (d.name().to_string(), self.try_add(d)),
+                        Ok(d) => {
+                            let r = self.try_add(d.clone());
+                            if let Err((got, _)) = &r
+                                && *got == code
+                            {
+                                self.rejections.push(ExpectedRejection {
+                                    prefix: self.accepted.len(),
+                                    decl: d.clone(),
+                                    code: code.clone(),
+                                });
+                            }
+                            (d.name().to_string(), r)
+                        }
                     };
                     let kind = match res {
                         Ok(()) => OutcomeKind::UnexpectedSuccess { expected: code },
