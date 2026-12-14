@@ -13,7 +13,7 @@ use kernel::{Expr, Name};
 fn nat_ops_are_reference_bodies_and_accelerated() {
     big_stack(|| {
         let fe = with_prelude();
-        for op in [NatOp::Add, NatOp::Pred, NatOp::Sub, NatOp::Mul, NatOp::Pow] {
+        for op in NatOp::ALL {
             let Some(ConstantInfo::Definition { value, .. }) = fe.env.get(&op.name()) else {
                 panic!("{} missing", op.name());
             };
@@ -48,6 +48,26 @@ fn theorems_are_present() {
             }
         }
     });
+}
+
+/// The kernel's whnf of `@OfNat.ofNat Nat 5 (instOfNatNat 5)` is the literal
+/// `5`, and class-based arithmetic on literals is accelerated.
+#[test]
+fn ofnat_nat_reduces_to_literal() {
+    big_stack(|| {
+        let fe = with_prelude();
+        let n = |s: &str| Name::from_dotted(s);
+        let z = kernel::Level::zero();
+        let nat = Expr::cnst(n("Nat"), Vec::new());
+        let five = Expr::nat_lit(5u32.into());
+        let inst = Expr::app(Expr::cnst(n("instOfNatNat"), Vec::new()), five.clone());
+        let e = Expr::apps(Expr::cnst(n("OfNat.ofNat"), vec![z]), [nat, five.clone(), inst]);
+        let mut tc = kernel::tc::TypeChecker::new(&fe.env, &[]);
+        assert_eq!(tc.whnf(&e).expect("whnf"), five);
+    });
+    accepts("example : 2 ^ 64 + 1 = 18446744073709551617 := rfl");
+    accepts("example : (2 ^ 200) % 7 = 4 := rfl");
+    accepts("example : (2 ^ 100) / (2 ^ 98) = 4 := rfl");
 }
 
 #[test]

@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod canon;
 pub mod cases;
 pub mod core;
 pub mod decide;

@@ -594,6 +594,11 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
     // Built-in steps
 
     fn builtin(&mut self, e: &Expr) -> EResult<Option<Res>> {
+        let orig = e;
+        // `HAdd.hAdd Nat Nat Nat _ a b` etc. are seen as `Nat.add a b` (they
+        // are definitionally equal).
+        let prim = crate::canon::nat_prim(e);
+        let e = prim.as_ref().unwrap_or(e);
         let (f, args) = e.get_app_fn_args();
         let Some((n, _)) = f.as_const() else { return Ok(None) };
         let ns = n.to_string();
@@ -631,7 +636,7 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
         {
             let (a, b) = if ns == "Nat.lt" { (Expr::nat_lit(x.clone() + 1u32), args[1].clone()) } else { (args[0].clone(), args[1].clone()) };
             let holds = if ns == "Nat.lt" { x < y } else { x <= y };
-            return Ok(self.lit_prop(e, holds, "Nat.le_of_ble_eq_true", "Nat.not_le_of_ble_eq_false", &a, &b));
+            return Ok(self.lit_prop(orig, holds, "Nat.le_of_ble_eq_true", "Nat.not_le_of_ble_eq_false", &a, &b));
         }
         if ns == "Not" && args.len() == 1 {
             if args[0].is_const_named(&Name::from("True")) && self.tm.has_const("not_true_eq_false") {

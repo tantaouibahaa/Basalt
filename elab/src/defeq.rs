@@ -692,6 +692,14 @@ impl<'a> Meta<'a> {
         if let Some(n) = numeral(e) {
             return Some((None, n));
         }
+        if let Some(l) = crate::util::nat_ofnat(e) {
+            return numeral(&l).map(|n| (None, n));
+        }
+        if let Some((a, b)) = crate::util::nat_hadd(e) {
+            let ExprKind::Lit(kernel::Literal::Nat(k)) = b.kind() else { return None };
+            let (b, j) = self.nat_offset(&a).unwrap_or((Some(a.clone()), BigUint::from(0u32)));
+            return Some((b, j + &**k));
+        }
         let (f, args) = e.get_app_fn_args();
         let (n, ls) = f.as_const()?;
         if !ls.is_empty() {
@@ -712,6 +720,9 @@ impl<'a> Meta<'a> {
     fn mk_offset(&self, base: Expr, k: BigUint) -> Expr {
         if k == BigUint::from(0u32) {
             return base;
+        }
+        if let Some(e) = crate::util::mk_nat_hadd(self.env, base.clone(), Expr::nat_lit(k.clone())) {
+            return e;
         }
         if self.add_is_reference() {
             return Expr::apps(Expr::cnst(NatOp::Add.name(), Vec::<Level>::new()), [base, Expr::nat_lit(k)]);

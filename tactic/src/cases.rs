@@ -798,6 +798,14 @@ impl<'e, 'a> TacM<'e, 'a> {
         let hyps = self.hyps(g)?;
         let lctx = self.goal_lctx(g)?;
         let pf = self.in_lctx(lctx, |tm| {
+            let hyps: Vec<_> = hyps
+                .iter()
+                .map(|d| {
+                    let mut d = d.clone();
+                    d.ty = tm.instantiate(&d.ty);
+                    d
+                })
+                .collect();
             for d in hyps.iter().rev() {
                 let t = tm.whnf(&d.ty);
                 let h = Expr::fvar(d.fvar);

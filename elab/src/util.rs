@@ -193,3 +193,52 @@ pub fn level_occurs(u: LMVarId, l: &Level) -> bool {
         LevelKind::Zero | LevelKind::Param(_) => false,
     }
 }
+
+// ----------------------------------------------------------------------
+// `Nat` arithmetic through the standard instances
+
+fn is_const_str(e: &Expr, n: &str) -> bool {
+    matches!(e.kind(), ExprKind::Const(c, _) if c.to_string() == n)
+}
+
+/// `@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) a b` ↦ `(a, b)`.
+pub fn nat_hadd(e: &Expr) -> Option<(Expr, Expr)> {
+    let (f, args) = e.get_app_fn_args();
+    if !is_const_str(f, "HAdd.hAdd") || args.len() != 6 {
+        return None;
+    }
+    if !(0..3).all(|i| is_const_str(&args[i], "Nat")) {
+        return None;
+    }
+    let (g, gargs) = args[3].get_app_fn_args();
+    if !is_const_str(g, "instHAdd") || gargs.len() != 2 || !is_const_str(&gargs[0], "Nat") || !is_const_str(&gargs[1], "instAddNat") {
+        return None;
+    }
+    Some((args[4].clone(), args[5].clone()))
+}
+
+/// `@OfNat.ofNat Nat n (instOfNatNat n)` ↦ the literal `n`.
+pub fn nat_ofnat(e: &Expr) -> Option<Expr> {
+    let (f, args) = e.get_app_fn_args();
+    if !is_const_str(f, "OfNat.ofNat") || args.len() != 3 || !is_const_str(&args[0], "Nat") {
+        return None;
+    }
+    if !matches!(args[1].kind(), ExprKind::Lit(_)) {
+        return None;
+    }
+    let (g, gargs) = args[2].get_app_fn_args();
+    (is_const_str(g, "instOfNatNat") && gargs.len() == 1).then(|| args[1].clone())
+}
+
+/// `a + b` at `Nat` through the standard instances (as elaborated from
+/// surface syntax), if they are declared.
+pub fn mk_nat_hadd(env: &kernel::Environment, a: Expr, b: Expr) -> Option<Expr> {
+    let n = |s: &str| kernel::Name::from_dotted(s);
+    if !env.contains(&n("HAdd.hAdd")) || !env.contains(&n("instHAdd")) || !env.contains(&n("instAddNat")) {
+        return None;
+    }
+    let z = Level::zero();
+    let nat = Expr::cnst(n("Nat"), Vec::new());
+    let inst = Expr::apps(Expr::cnst(n("instHAdd"), vec![z.clone()]), [nat.clone(), Expr::cnst(n("instAddNat"), Vec::new())]);
+    Some(Expr::apps(Expr::cnst(n("HAdd.hAdd"), vec![z.clone(), z.clone(), z]), [nat.clone(), nat.clone(), nat, inst, a, b]))
+}

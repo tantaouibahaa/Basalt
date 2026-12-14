@@ -49,63 +49,47 @@ impl<'a> Elab<'a> {
             return Ok(true);
         };
         let goal = self.instantiate(&decl.ty);
-        let saved = std::mem::replace(&mut self.meta.lctx, decl.lctx.clone());
-        // Out-params are replaced by fresh metavariables: the instance found
-        // determines them.
-        let (search, outs) = self.abstract_out_params(&goal);
         if self.inputs_have_mvars(&goal) && !allow_mvars {
-            self.meta.lctx = saved;
             return Ok(false);
         }
-        let mut steps = 0;
-        let r = self.synth_instance(&search, 0, &mut steps);
-        let r = match r {
-            Some(v) if outs => {
-                let found = self.instantiate(&search);
-                match self.is_def_eq(&goal, &found, span) {
-                    Ok(true) => Some(v),
-                    Ok(false) => None,
-                    Err(e) => {
-                        self.meta.lctx = saved;
-                        return Err(e);
-                    }
-                }
-            }
-            r => r,
-        };
-        let r = match r {
-            Some(v) => {
-                let ok = self.is_def_eq(&Expr::mvar(m), &v, span);
-                self.meta.lctx = saved;
-                match ok {
-                    Ok(true) => return Ok(true),
-                    Ok(false) => {
-                        if let Some(o) = self.origins.iter_mut().find(|o| o.0 == m) {
-                            o.2 = Origin::Error;
-                        }
-                        return Err(ElabError::new(
-                            span,
-                            format!("synthesized instance does not match\n  {}", self.pp(&v)),
-                        ));
-                    }
-                    Err(e) => return Err(e),
-                }
+        let saved = std::mem::replace(&mut self.meta.lctx, decl.lctx.clone());
+        let r = self.synth_and_assign(m, &goal, span);
+        self.meta.lctx = saved;
+        match r? {
+            Some(true) => Ok(true),
+            Some(false) => {
+                self.mark_error(m);
+                let v = self.instantiate(&Expr::mvar(m));
+                Err(ElabError::new(span, format!("synthesized instance does not match\n  {}", self.pp(&v))))
             }
             None => {
-                self.meta.lctx = saved;
-                None::<Expr>
-            }
-        };
-        match r {
-            Some(_) => unreachable!(),
-            None if self.inputs_have_mvars(&goal) && !allow_mvars => Ok(false),
-            None => {
-                if let Some(o) = self.origins.iter_mut().find(|o| o.0 == m) {
-                    o.2 = Origin::Error;
-                }
+                self.mark_error(m);
                 Err(ElabError::new(span, format!("failed to synthesize instance\n  {}", self.pp(&goal))))
             }
         }
+    }
+
+    fn mark_error(&mut self, m: MVarId) {
+        if let Some(o) = self.origins.iter_mut().find(|o| o.0 == m) {
+            o.2 = Origin::Error;
+        }
+    }
+
+    /// Search an instance of `goal` (in the current local context) and
+    /// assign it to `m`. `None`: no instance; `Some(false)`: it does not
+    /// match `m`'s current value. Out-params are replaced by fresh
+    /// metavariables for the search: the instance found determines them.
+    fn synth_and_assign(&mut self, m: MVarId, goal: &Expr, span: Span) -> EResult<Option<bool>> {
+        let (search, outs) = self.abstract_out_params(goal);
+        let mut steps = 0;
+        let Some(v) = self.synth_instance(&search, 0, &mut steps) else { return Ok(None) };
+        if outs {
+            let found = self.instantiate(&search);
+            if !self.is_def_eq(goal, &found, span)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(self.is_def_eq(&Expr::mvar(m), &v, span)?))
     }
 
     /// Whether the arguments of `goal` other than out-params have

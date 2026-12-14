@@ -588,6 +588,8 @@ def shiftLeft (n m : Nat) : Nat := Nat.mul n (Nat.pow (Nat.succ (Nat.succ Nat.ze
 
 def shiftRight (n m : Nat) : Nat := Nat.div n (Nat.pow (Nat.succ (Nat.succ Nat.zero)) m)
 
+end Nat
+
 /-! ### Instances -/
 
 instance instOfNatNat (n : Nat) : OfNat Nat n := ⟨n⟩
@@ -609,6 +611,8 @@ instance instShiftRightNat : ShiftRight Nat := ⟨Nat.shiftRight⟩
 instance instInhabitedNat : Inhabited Nat := ⟨Nat.zero⟩
 
 attribute [default_instance] instOfNatNat
+
+namespace Nat
 
 /-! ### Computation on literals (kernel GMP acceleration) -/
 

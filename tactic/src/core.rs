@@ -726,6 +726,14 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// `calc` with `=`, `≤`, `<` (on `Nat`) and `↔` steps.
     fn calc_tac(&mut self, g: MVarId, c: &syntax::Calc) -> EResult<()> {
         fn rel(e: &Expr) -> Option<(String, Expr, Expr)> {
+            // `a ≤ b` / `a < b` at `Nat` chain as `Nat.le` / `Nat.lt`.
+            if let Some(p) = crate::canon::nat_prim(e)
+                && let Some((n, _)) = p.get_app_fn().as_const()
+                && (n.to_string() == "Nat.le" || n.to_string() == "Nat.lt")
+            {
+                let (_, args) = p.get_app_fn_args();
+                return Some((n.to_string(), args[0].clone(), args[1].clone()));
+            }
             let (f, args) = e.get_app_fn_args();
             let (n, _) = f.as_const()?;
             if args.len() < 2 {

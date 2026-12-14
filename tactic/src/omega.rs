@@ -245,7 +245,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         splits: &mut Vec<Split>,
         unfold: bool,
     ) -> EResult<Option<Expr>> {
-        let p = self.instantiate(p);
+        let p = crate::canon::canon(&self.instantiate(p));
         if p.is_const_named(&Name::from("False")) {
             return Ok(Some(pf.clone()));
         }
@@ -341,7 +341,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         pending: &mut Vec<(Expr, Expr)>,
         splits: &mut Vec<Split>,
     ) -> EResult<Option<Expr>> {
-        let x = self.instantiate(x);
+        let x = crate::canon::canon(&self.instantiate(x));
         if x.is_const_named(&Name::from("True")) {
             return Ok(Some(Expr::app(pf.clone(), c0("True.intro"))));
         }
