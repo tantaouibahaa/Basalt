@@ -175,7 +175,16 @@ impl<'e, 'a> TacM<'e, 'a> {
         let rhs = self.instantiate(&eq.rhs);
         let motive = Expr::lam(Name::from("x"), BinderInfo::Default, alpha.clone(), abst.clone());
         let motive = self.instantiate(&motive);
-        if !motive.has_mvar() && self.el.meta.kernel_check(&motive, None).is_err() {
+        // Only genuine typing errors count (the declaration's universe
+        // parameters are not known to the checker yet).
+        if !elab::util::has_expr_mvar(&motive)
+            && let Err(elab::MetaError::Kernel(
+                kernel::KernelError::AppTypeMismatch { .. }
+                | kernel::KernelError::LetTypeMismatch { .. }
+                | kernel::KernelError::TypeExpected { .. }
+                | kernel::KernelError::FunctionExpected { .. },
+            )) = self.el.meta.kernel_check(&motive, None)
+        {
             let p = self.el.pp(&motive);
             return err(self.span, format!("motive is not type correct\n  {p}"));
         }
