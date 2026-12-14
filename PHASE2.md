@@ -1,0 +1,146 @@
+# Phase 2 plan: an ARM64 model, pt-os specifications and the first proofs
+
+Phase 2 starts once the elaborator front end and the `tactic/` crate are
+usable. Its target is pt-os (the `preemptive-threads` repository):
+- the core crate `src/` is about 7,100 lines;
+- the OS `os/` is about 4,700 lines;
+- about 60 `asm!`/`global_asm!` sites.
+
+## Prerequisites (end of Phase 1, or Phase 1.5)
+
+1. **Tactics (`tactic/`):** `intro`, `exact`, `apply`, `refine`, `rfl`,
+   `rw`, `induction`/`cases`, `simp` (rewriting with a lemma set and
+   congruence), `constructor`, `exists`, `decide`, plus an `omega`-style
+   decision procedure for linear Nat/Int arithmetic. Every tactic produces
+   a term that the kernel checks. No tactic is trusted.
+2. **Well-founded recursion** in the elaborator, compiled to `Acc.rec`, so
+   specifications can define functions on bit vectors and addresses
+   naturally.
+3. **Library:** `Fin`, `BitVec n` (as `Fin (2^n)`), `UInt8/32/64`, `List`,
+   `Array` (as a list-backed structure), finite maps, and the bitwise
+   operations. The Nat acceleration from Phase 1 makes `decide` on concrete
+   64-bit values cheap.
+4. **Export of every proof**, and re-checking by `checker2` in CI.
+
+## The ARM64 model (`arm64/`)
+
+The model is written in the prover's own surface language, as `.lean`
+files under `arm64/` with a Rust crate that bundles them. It is a
+*semantic* model that pt-os code is proved against.
+
+- **State:**
+  - general registers X0–X30, SP_EL0/SP_EL1, PC, PSTATE (NZCV, DAIF, EL,
+    SPSel);
+  - the system registers pt-os touches: SCTLR_EL1, TCR_EL1, MAIR_EL1,
+    TTBR0_EL1, VBAR_EL1, ELR_EL1, SPSR_EL1, ESR_EL1, FAR_EL1, TPIDR_EL1,
+    CNTV_*;
+  - memory as a function from physical addresses to bytes.
+- **Instructions:** the subset pt-os actually executes in assembly and in
+  the functions we verify. We obtain it by disassembling `kernel8.img`
+  (`llvm-objdump`) and collecting the mnemonics: integer ALU, loads and
+  stores (including pairs and exclusives), branches, `mrs`/`msr`,
+  `svc`/`eret`, barriers (`dsb`/`isb` are no-ops in the sequential model),
+  `tlbi`.
+- **Exceptions:** entry (vector offset by type and source EL, saving
+  ELR/SPSR, masking DAIF) and `eret`.
+- **Address translation:** stage 1, EL1&0 regime, 4 KiB granule, the
+  T0SZ=25 configuration pt-os uses, levels 1–3, block and page
+  descriptors, AP[2:1], UXN/PXN, nG plus the ASID, and the MAIR attribute
+  index. The TLB is modelled as a set of cached walks that may be stale
+  until a matching `tlbi`. This is what makes the ASID-reuse and
+  unmap-invalidate claims meaningful.
+- **Not modelled in 2a**, with each omission listed in a `ASSUMPTIONS.md`
+  that a theorem's statement must cite:
+  - caches;
+  - weak memory (in 2a, every theorem is about a single core or holds a
+    lock);
+  - the GIC and timer as devices (treated as oracles for interrupt
+    arrival);
+  - floating point and SIMD.
+
+  SMP comes in 2c, against the Armv8 axiomatic memory model.
+- **Validation of the model itself:** for every modelled instruction, run
+  random states through both the model (via `#eval`/`#reduce` on literals)
+  and QEMU's TCG or real Cortex-A53 hardware, using the `tools/` harness
+  pt-os already has, and compare. A model that is only trusted is the
+  weakest link, so this differential testing is required.
+
+## Specifications (`ptos-spec/`)
+
+Targets are ordered by value over cost:
+
+1. **Address-space isolation**, the headline theorem. For a user address
+   space built by `AddressSpace` (`os/src/mm.rs`, `src/arch/mmu.rs`):
+   - every EL0 access that translates hits a frame owned by that process;
+   - no kernel mapping is EL0-accessible (AP=00, UXN);
+   - user pages are PXN.
+
+   The page-table construction is modelled in the logic, and its
+   correspondence with the Rust code is established as in the "code to
+   logic" section below.
+2. **`translate` agrees with the hardware walk** (`mm.rs::translate`
+   against the model's translation function), and `check`,
+   `copy_from_user` and `copy_to_user` never touch memory outside the
+   checked range.
+3. **Context switch** (`src/arch/context.rs`, `__pt_switch`): it preserves
+   the AAPCS64 callee-saved registers (X19–X30, SP) of the outgoing thread
+   in its saved frame, restores those of the incoming one, and returns into
+   it. Proved directly on the assembly in the ARM64 model.
+4. **Exception vectors** (`src/arch/vectors.rs`): a trap from EL0 saves the
+   full user register file, and the return path restores it exactly, except
+   for the registers the syscall ABI writes.
+5. **Scheduler data structures** (`src/sched/runqueue.rs`, `sleep.rs`):
+   functional invariants (no lost or duplicated threads), proved on a
+   translation of the Rust code.
+6. **Syscall layer** (`os/src/syscall.rs`): totality (every input returns
+   an errno or a value) and no panics on user-controlled input.
+
+## Code to logic
+
+There are two routes, and both are used:
+
+- **Assembly and hot paths: binary-level.** The model gives semantics to
+  machine code. A small decompiler turns a function in `kernel8.img` into
+  a term over the model state, the way seL4's binary verification works.
+  A proof about it therefore does not trust rustc or LLVM. This applies to
+  targets 3 and 4, and to the compiled `translate`/`check` once 2 holds at
+  the source level.
+- **Safe Rust data structures: a functional translation.** In the style of
+  Aeneas, a `ptos-spec` tool translates the MIR of selected safe-Rust
+  functions (borrows become pure state updates) into definitions in the
+  logic. Proofs about those definitions then carry over to the code. The
+  translator is in the trusted base unless its output is also related to
+  the binary. Ending that trust, by relating the translation to the
+  decompiled binary, is a Phase 3 goal.
+
+## Self-verification (MetaCoq-style), Phase 2b and 3
+
+1. Formalize the kernel's typing judgment, reduction and definitional
+   equality *in the logic*, following DESIGN.md exactly, together with the
+   export format's semantics.
+2. Write a reference checker as a definition in the logic, mirroring
+   `checker2`, and prove it sound against the judgment. It must be fast
+   enough to run by evaluation on small exports.
+3. Prove the meta-theory we can within our own consistency limits: subject
+   reduction for the core and, for the predicative fragment, confluence of
+   the reduction relation. Gödel's second incompleteness theorem rules out
+   proving the system's own consistency in itself, so what we do is relative
+   consistency: we prove a model construction under one extra universe,
+   with the assumption stated as such.
+4. Relate the Rust kernel to the reference checker by differential testing
+   against `checker2` (already in place) and against the evaluated reference
+   checker. A proof about the Rust source needs the Rust-to-logic route
+   above. The kernel uses `Arc` sharing, so we translate a purely
+   functional variant and test it for equivalence against the real kernel.
+
+## Milestones
+
+| Milestone | Deliverable | Done when |
+|---|---|---|
+| 2.0 | tactics, well-founded recursion, BitVec/UInt64 library | the stdlib proves `BitVec` ring laws, all checked by both checkers |
+| 2.1 | ARM64 state, instruction subset, exceptions | model matches QEMU on 10^5 random instruction executions per opcode |
+| 2.2 | translation model, TLB as stale cache | the pt-os page-table layout is proved to give the documented permissions |
+| 2.3 | isolation theorem on the modelled page tables | target 1 proved; ASSUMPTIONS.md lists every gap |
+| 2.4 | decompiler plus `__pt_switch` | target 3 proved on the actual bytes of `kernel8.img` |
+| 2.5 | vectors and the syscall entry/exit path | target 4 |
+| 2b | formalized typing and the reference checker | the reference checker is proved sound and agrees with `checker2` on the corpus |
