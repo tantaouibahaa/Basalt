@@ -36,6 +36,9 @@ fn simple_name(t: &Term) -> Option<String> {
     }
 }
 
+/// One alternative tried by `trivial`.
+type Attempt<'x, T> = &'x dyn Fn(&mut T) -> EResult<()>;
+
 pub fn kname(s: &str) -> Name {
     Name::anon().str(s)
 }
@@ -127,8 +130,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
             TacticKind::Calc(c) => {
                 let g = self.main_goal()?;
-                let term = Term::new(TermKind::Calc(c.clone()), c.span);
-                self.exact(g, &term, NewMVars::None)
+                self.calc_tac(g, c)
             }
             TacticKind::Match { discrs, alts } => {
                 let g = self.main_goal()?;
@@ -454,11 +456,20 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// Open `n` leading Π-binders of `ty` with fresh metavariables (named
     /// after the binders), reducing to expose binders.
     pub fn forall_meta(&mut self, ty: &Expr, n: usize) -> EResult<(Vec<Expr>, Vec<BinderInfo>, Expr)> {
+        self.forall_meta_core(ty, n, true)
+    }
+
+    /// Like [`Self::forall_meta`]; with `reduce = false` only syntactic
+    /// Π-binders are opened (`a ≠ b` stays a conclusion).
+    pub fn forall_meta_core(&mut self, ty: &Expr, n: usize, reduce: bool) -> EResult<(Vec<Expr>, Vec<BinderInfo>, Expr)> {
         let mut ty = ty.clone();
         let mut ms = Vec::new();
         let mut bis = Vec::new();
         while ms.len() < n {
             if !ty.is_pi() {
+                if !reduce {
+                    break;
+                }
                 let w = self.whnf(&ty);
                 if !w.is_pi() {
                     break;
@@ -705,6 +716,121 @@ impl<'e, 'a> TacM<'e, 'a> {
         let mut gs = extra;
         gs.push(ng);
         self.replace_main(gs);
+        Ok(())
+    }
+
+    /// `calc` with `=`, `≤`, `<` (on `Nat`) and `↔` steps.
+    fn calc_tac(&mut self, g: MVarId, c: &syntax::Calc) -> EResult<()> {
+        fn rel(e: &Expr) -> Option<(String, Expr, Expr)> {
+            let (f, args) = e.get_app_fn_args();
+            let (n, _) = f.as_const()?;
+            if args.len() < 2 {
+                return None;
+            }
+            Some((n.to_string(), args[args.len() - 2].clone(), args[args.len() - 1].clone()))
+        }
+        let target = self.goal_type(g)?;
+        let mut acc: Option<(Expr, Expr)> = None;
+        for step in &c.steps {
+            let saved = self.span;
+            self.span = step.span;
+            let Some(proof) = &step.proof else {
+                return err(step.span, "calc: a bare first term is not supported");
+            };
+            let ty = self.elab_type_in(g, &step.term)?;
+            let ty = self.instantiate(&ty);
+            let Some((r2, l2, _)) = rel(&ty) else {
+                let p = self.pp_g(g, &ty);
+                return err(step.span, format!("calc: invalid step, relation expected\n  {p}"));
+            };
+            if let Some((_, pty)) = &acc {
+                let (_, _, prev_r) = rel(pty).expect("relation");
+                if !self.in_goal(g, |tm| tm.is_def_eq(&prev_r, &l2))? {
+                    let (a, b) = (self.pp_g(g, &l2), self.pp_g(g, &prev_r));
+                    return err(step.span, format!("calc: step starts with {a} but the previous step ends with {b}"));
+                }
+            }
+            let ty = self.instantiate(&ty);
+            let p = self.elab_in(g, proof, Some(&ty))?;
+            acc = Some(match acc {
+                None => (p, ty),
+                Some((p0, t0)) => {
+                    let (r1, _, _) = rel(&t0).expect("relation");
+                    let lemma = match (r1.as_str(), r2.as_str()) {
+                        ("Eq", "Eq") => Some(("Eq.trans", vec![p0.clone(), p.clone()])),
+                        ("Iff", "Iff") => Some(("Iff.trans", vec![p0.clone(), p.clone()])),
+                        ("Nat.le", "Nat.le") | ("Nat.lt", "Nat.le") => Some(("Nat.le_trans", vec![p0.clone(), p.clone()])),
+                        _ => None,
+                    };
+                    let r = match lemma {
+                        Some((l, args)) => self.in_goal(g, |tm| tm.mk_app(l, &args))?,
+                        None => self.in_goal(g, |tm| -> EResult<Expr> {
+                            match (r1.as_str(), r2.as_str()) {
+                                ("Nat.le", "Nat.lt") => {
+                                    let s1 = tm.mk_app("Nat.succ_le_succ", std::slice::from_ref(&p0))?;
+                                    tm.mk_app("Nat.le_trans", &[s1, p.clone()])
+                                }
+                                ("Nat.lt", "Nat.lt") => {
+                                    let (_, _, b) = rel(&t0).expect("relation");
+                                    let s1 = tm.mk_app("Nat.le_succ", &[b])?;
+                                    let s2 = tm.mk_app("Nat.le_trans", &[s1, p.clone()])?;
+                                    tm.mk_app("Nat.le_trans", &[p0.clone(), s2])
+                                }
+                                (_, "Eq") => {
+                                    // R a b, b = c ⊢ R a c
+                                    let (_, _, b) = rel(&t0).expect("relation");
+                                    let (_, _, c2) = rel(&ty).expect("relation");
+                                    let alpha = tm.infer(&b)?;
+                                    let u = tm.get_level(&alpha)?;
+                                    let body = replace_rel_sides(&t0, &rel(&t0).expect("relation").1, &Expr::bvar(0)).expect("rel");
+                                    let motive = Expr::lam(Name::from("x"), BinderInfo::Default, alpha.clone(), body);
+                                    Ok(Expr::apps(
+                                        Expr::cnst(Name::from("Eq.subst"), vec![u]),
+                                        [alpha, motive, b, c2, p.clone(), p0.clone()],
+                                    ))
+                                }
+                                ("Eq", _) => {
+                                    // a = b, R b c ⊢ R a c
+                                    let (_, a, b) = rel(&t0).expect("relation");
+                                    let (_, _, c2) = rel(&ty).expect("relation");
+                                    let alpha = tm.infer(&b)?;
+                                    let u = tm.get_level(&alpha)?;
+                                    let body = replace_rel_sides(&ty, &Expr::bvar(0), &c2).expect("rel");
+                                    let motive = Expr::lam(Name::from("x"), BinderInfo::Default, alpha.clone(), body);
+                                    let sy = Expr::apps(
+                                        Expr::cnst(Name::from("Eq.symm"), vec![u.clone()]),
+                                        [alpha.clone(), a.clone(), b.clone(), p0.clone()],
+                                    );
+                                    Ok(Expr::apps(Expr::cnst(Name::from("Eq.subst"), vec![u]), [alpha, motive, b, a, sy, p.clone()]))
+                                }
+                                _ => err(step.span, format!("calc: cannot chain `{r1}` and `{r2}`")),
+                            }
+                        })?,
+                    };
+                    let rt = self.in_goal(g, |tm| tm.infer(&r))?;
+                    let rt = self.instantiate(&rt);
+                    // Normalize the type: `R a c`.
+                    let (_, a0, _) = rel(&t0).expect("relation");
+                    let (_, _, c1) = rel(&ty).expect("relation");
+                    let res_rel = match (r1.as_str(), r2.as_str()) {
+                        ("Eq", _) => ty.clone(),
+                        (_, "Eq") => t0.clone(),
+                        ("Nat.lt", _) | (_, "Nat.lt") => Expr::apps(c0("Nat.lt"), [a0.clone(), c1.clone()]),
+                        _ => rt.clone(),
+                    };
+                    let res = replace_rel_sides(&res_rel, &a0, &c1).unwrap_or(rt);
+                    (r, res)
+                }
+            });
+            self.span = saved;
+        }
+        let Some((p, ty)) = acc else { return err(c.span, "empty calc") };
+        if !self.in_goal(g, |tm| tm.is_def_eq(&ty, &target))? {
+            let (a, b) = (self.pp_g(g, &ty), self.pp_g(g, &target));
+            return err(c.span, format!("calc: the relation proved\n  {a}\ndoes not match the goal\n  {b}"));
+        }
+        self.assign(g, p);
+        self.replace_main(vec![]);
         Ok(())
     }
 
@@ -963,7 +1089,7 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     fn trivial(&mut self, depth: usize) -> EResult<()> {
         let g = self.main_goal()?;
-        let attempts: [&dyn Fn(&mut Self) -> EResult<()>; 5] = [
+        let attempts: [Attempt<'_, Self>; 5] = [
             &|tm: &mut Self| tm.assumption(g),
             &|tm: &mut Self| tm.rfl(g, elab::Transparency::Default),
             &|tm: &mut Self| {
@@ -1047,6 +1173,18 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let t = raw::parse_term(&args[..i])?;
                 let p = raw::parse_rpat(&args[i + 1..])?;
                 self.rcases_term(&t, &p)
+            }
+            "funext" => {
+                let ns = raw::names(args)?;
+                for n in ns {
+                    let g = self.main_goal()?;
+                    let gs = self.apply_const(g, "funext")?;
+                    self.replace_main(gs);
+                    let g = self.main_goal()?;
+                    let (_, ng) = self.intro1(g, n.as_deref().map(kname))?;
+                    self.replace_main(vec![ng]);
+                }
+                Ok(())
             }
             "rintro" | "rintros" => {
                 if args.is_empty() {
@@ -1325,4 +1463,17 @@ impl<'e, 'a> TacM<'e, 'a> {
     pub fn level_of(&mut self, ty: &Expr) -> EResult<Level> {
         self.get_level(ty)
     }
+}
+
+/// `R … a b` with its last two arguments replaced by `a`, `c`.
+fn replace_rel_sides(e: &Expr, a: &Expr, c: &Expr) -> Option<Expr> {
+    let (f, args) = e.get_app_fn_args();
+    if args.len() < 2 {
+        return None;
+    }
+    let mut v = args.to_vec();
+    let n = v.len();
+    v[n - 2] = a.clone();
+    v[n - 1] = c.clone();
+    Some(Expr::apps(f.clone(), v))
 }

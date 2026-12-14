@@ -44,6 +44,7 @@ const MAX_DISCHARGE_DEPTH: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Head {
+    Pi,
     Const(Name, usize),
     FVar(FVarId, usize),
     Lit,
@@ -111,6 +112,7 @@ fn lemma_head(ty: &Expr, rev: bool) -> (Head, bool) {
     let h = lhs.get_app_fn();
     let n = lhs.get_app_num_args();
     let head = match h.kind() {
+        ExprKind::Pi(..) => Head::Pi,
         ExprKind::Const(c, _) => Head::Const(c.clone(), n),
         ExprKind::FVar(x) => Head::FVar(*x, n),
         ExprKind::Lit(_) => Head::Lit,
@@ -136,6 +138,7 @@ fn head_of(e: &Expr) -> Head {
     let h = e.get_app_fn();
     let n = e.get_app_num_args();
     match h.kind() {
+        ExprKind::Pi(..) => Head::Pi,
         ExprKind::Const(c, _) => Head::Const(c.clone(), n),
         ExprKind::FVar(x) => Head::FVar(*x, n),
         ExprKind::Lit(_) => Head::Lit,
@@ -469,7 +472,7 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
             }
             None => (l.proof.clone(), l.ty.clone()),
         };
-        let (ms, bis, concl) = self.tm.forall_meta(&ty0, usize::MAX)?;
+        let (ms, bis, concl) = self.tm.forall_meta_core(&ty0, usize::MAX, false)?;
         let concl = self.tm.instantiate(&concl);
         let mut proof = Expr::apps(proof0, ms.iter().cloned());
         let (f, args) = concl.get_app_fn_args();
@@ -983,6 +986,9 @@ impl<'e, 'a> TacM<'e, 'a> {
             loc = Some(Location { hyps: Vec::new(), goal: true, wildcard: true, span: self.span });
         }
         let cfg = self.simp_lemmas(g, only, &args)?;
+        if std::env::var("SIMP_DEBUG").is_ok() {
+            eprintln!("simp {variant:?} loc={loc:?}: {} lemmas: {:?}", cfg.lemmas.len(), cfg.lemmas.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
+        }
         let lenient = variant.starts_with("simpa") || variant == "simp_arith" || variant == "norm_num" || variant.starts_with("simp_all");
         let (hyps, goal, wildcard) = match &loc {
             None => (Vec::new(), true, false),

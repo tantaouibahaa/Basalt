@@ -559,6 +559,21 @@ theorem mul_assoc (n m : Nat) : (k : Nat) → n * m * k = n * (m * k)
 
 theorem succ.injEq (n m : Nat) : (succ n = succ m) = (n = m) := propext ⟨succ.inj, congrArg succ⟩
 
+theorem add_one_ne_zero (n : Nat) : n + 1 ≠ 0 := succ_ne_zero n
+
+theorem add_right_cancel {m k : Nat} : (n : Nat) → m + n = k + n → m = k
+  | .zero, h => h
+  | .succ n, h => add_right_cancel n (succ.inj h)
+
+theorem add_left_cancel {n m k : Nat} (h : n + m = n + k) : m = k :=
+  add_right_cancel n (Eq.trans (add_comm m n) (Eq.trans h (add_comm n k)))
+
+theorem add_right_cancel_iff (m k n : Nat) : (m + n = k + n) = (m = k) :=
+  propext ⟨add_right_cancel n, fun h => congrArg (fun x => x + n) h⟩
+
+theorem add_left_cancel_iff (n m k : Nat) : (n + m = n + k) = (m = k) :=
+  propext ⟨add_left_cancel, fun h => congrArg (fun x => n + x) h⟩
+
 /-! ### Boolean comparisons and decidability -/
 
 theorem eq_of_beq_eq_true : (n m : Nat) → beq n m = true → n = m
@@ -592,6 +607,7 @@ instance decLe (n m : Nat) : Decidable (n ≤ m) :=
 instance decLt (n m : Nat) : Decidable (n < m) := decLe (succ n) m
 
 attribute [simp] add_zero zero_add mul_zero zero_mul mul_one one_mul succ_ne_zero succ.injEq zero_le le_refl lt_irrefl
+  add_one_ne_zero add_right_cancel_iff add_left_cancel_iff
 
 end Nat
 

@@ -723,6 +723,25 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// The `injection` tactic.
     pub fn injection(&mut self, g: MVarId, e: &Expr, names: &[Option<String>]) -> EResult<Option<MVarId>> {
         let ty = self.in_goal(g, |tm| tm.infer(e))?;
+        // Different constructors: the goal is closed (no confusion).
+        let mism = self.in_goal(g, |tm| {
+            let t = tm.whnf_r(&ty);
+            let (f, args) = t.get_app_fn_args();
+            if !f.is_const_named(&Name::from("Eq")) || args.len() != 3 {
+                return Ok(None);
+            }
+            let (a, b) = (args[1].clone(), args[2].clone());
+            match (tm.ctor_app(&a), tm.ctor_app(&b)) {
+                (Some((c1, _, _)), Some((c2, _, _))) if c1.cval.name != c2.cval.name => {
+                    Ok(Some(tm.discriminate(e, &a, &b)?))
+                }
+                _ => Ok(None),
+            }
+        })?;
+        if let Some(pf) = mism {
+            self.close_with_false(g, pf)?;
+            return Ok(None);
+        }
         let (_, g2) = self.injection_expr(g, e, &ty, names)?;
         Ok(Some(g2))
     }
@@ -815,6 +834,21 @@ impl<'e, 'a> TacM<'e, 'a> {
                         let refl = Expr::apps(Expr::cnst(Name::from("Eq.refl"), ls), [args[0].clone(), args[1].clone()]);
                         return Ok(Some(Expr::app(h.clone(), refl)));
                     }
+                }
+                // A closed decidable proposition that evaluates to `false`.
+                if !d.ty.has_fvar() && !elab::util::has_expr_mvar(&d.ty) && tm.has_const("of_decide_eq_false") {
+                    let dty = Expr::app(c0("Decidable"), d.ty.clone());
+                    let mut steps = 0;
+                    let s = tm.save();
+                    if let Some(inst) = tm.el.synth_instance(&dty, 0, &mut steps) {
+                        let inst = tm.instantiate(&inst);
+                        let dec = Expr::apps(c0("Decidable.decide"), [d.ty.clone(), inst.clone()]);
+                        if tm.el.meta.whnf(&dec).is_const_named(&Name::from("Bool.false")) {
+                            let refl = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![Level::one()]), [c0("Bool"), c0("Bool.false")]);
+                            return Ok(Some(Expr::app(Expr::apps(c0("of_decide_eq_false"), [d.ty.clone(), inst, refl]), h.clone())));
+                        }
+                    }
+                    tm.restore(&s);
                 }
                 // Constructor mismatch / different literals.
                 let tw = tm.whnf_r(&d.ty);

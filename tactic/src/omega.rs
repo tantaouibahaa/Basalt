@@ -68,6 +68,9 @@ struct Row {
     mult: Vec<i128>,
 }
 
+/// Extra hypotheses of a branch, from the branch's new local.
+type Extra<'x, T> = dyn FnMut(&mut T, &Expr) -> Vec<(Expr, Expr)> + 'x;
+
 /// A deferred case split.
 #[derive(Clone, Debug)]
 enum Split {
@@ -229,6 +232,7 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     /// Classify `p` (proved by `pf`): push facts, return a deferred split,
     /// or a direct proof of `False`.
+    #[allow(clippy::too_many_arguments)]
     fn omega_classify(
         &mut self,
         st: &mut Omega,
@@ -539,7 +543,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         facts: &Ctx,
         mut pending: Vec<(Expr, Expr)>,
         hyp: &Expr,
-        extra: &mut dyn FnMut(&mut Self, &Expr) -> Vec<(Expr, Expr)>,
+        extra: &mut Extra<'_, Self>,
     ) -> EResult<Expr> {
         let len = self.el.meta.num_locals();
         let h = self.el.meta.push_local(Name::from("h✝"), BinderInfo::Default, hyp.clone());
@@ -571,8 +575,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         let natoms = st.norm.atoms.len();
         // Facts: the given ones plus `0 ≤ x` for every atom.
         let mut all: Vec<Fact> = facts.to_vec();
-        for i in 0..natoms {
-            let x = st.norm.atoms[i].clone();
+        for (i, x) in st.norm.atoms.clone().into_iter().enumerate() {
             let z = BigUint::zero();
             all.push(Fact {
                 l: crate::linnorm::lit(&z),
