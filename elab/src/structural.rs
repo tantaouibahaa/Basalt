@@ -22,8 +22,8 @@
 //!    `f fixed … yᵢ …` whose argument in position `x` is a recursive field
 //!    `yᵢ` becomes `ihᵢ others…`.
 //! 3. any other recursive call makes the attempt fail; if every argument
-//!    fails the definition is rejected (well-founded recursion is not
-//!    implemented).
+//!    fails, the definition is compiled by well-founded recursion
+//!    (`wf.rs`) when the tactic framework is available, else rejected.
 //!
 //! For `Nat.add n m` written with equations on `m` this produces exactly
 //! `fun n m => Nat.rec (fun _ => Nat) n (fun _ ih => Nat.succ ih) m`, the

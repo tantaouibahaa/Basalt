@@ -803,7 +803,29 @@ impl<'a> Elab<'a> {
                         b.span,
                     ),
                 )),
-                None => return Err(ElabError::new(span, format!("fields missing: `{fname}`"))),
+                None => {
+                    // A default value; it may mention the given fields.
+                    let dflt = self
+                        .st
+                        .structures
+                        .get(&sname)
+                        .and_then(|si| si.defaults.iter().find(|(n, _)| n.to_string() == *fname).map(|(_, t)| t.clone()));
+                    let Some(mut dv) = dflt else {
+                        return Err(ElabError::new(span, format!("fields missing: `{fname}`")));
+                    };
+                    for (n, v) in built.iter().rev() {
+                        let decl = syntax::LetDecl {
+                            lhs: syntax::LetLhs::Name(syntax::Name::new(n, v.span)),
+                            binders: Vec::new(),
+                            ty: None,
+                            val: Some(Box::new(v.clone())),
+                            span: v.span,
+                        };
+                        let sp = dv.span;
+                        dv = Term::new(TermKind::Let { decl, body: Box::new(dv) }, sp);
+                    }
+                    built.push((fname.clone(), dv));
+                }
             }
         }
         let named: Vec<NamedArg> =

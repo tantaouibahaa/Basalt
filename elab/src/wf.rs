@@ -163,6 +163,26 @@ impl<'a> Elab<'a> {
     /// The `termination_by` measure: a `Nat` term over the arguments, or a
     /// function of the trailing ones (`termination_by x y => e`).
     fn elab_measure(&mut self, tb: &syntax::Term, args: &[Expr]) -> EResult<Expr> {
+        // `termination_by x y => e`: the names refer to the trailing arguments.
+        if let TermKind::Fun { binders, body } = &tb.kind {
+            let mut names = Vec::new();
+            for b in binders {
+                match b {
+                    syntax::FunBinder::Binder(b) if b.ty.is_none() => names.extend(b.names.iter().map(|n| n.dotted())),
+                    _ => return Err(ElabError::new(tb.span, "`termination_by`: expected `x y => measure`")),
+                }
+            }
+            if names.len() > args.len() {
+                return Err(ElabError::new(tb.span, "`termination_by`: too many binders"));
+            }
+            let n0 = self.ctx.aliases.len();
+            for (n, a) in names.iter().zip(&args[args.len() - names.len()..]) {
+                self.ctx.aliases.push((n.clone(), a.clone()));
+            }
+            let r = self.elab_measure(body, args);
+            self.ctx.aliases.truncate(n0);
+            return r;
+        }
         let e = self.elab_term(tb, None)?;
         self.synthesize(true, tb.span)?;
         let e = self.instantiate(&e);

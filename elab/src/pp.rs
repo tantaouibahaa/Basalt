@@ -132,6 +132,45 @@ impl<'a> Printer<'a> {
                     .map(|(_, a)| a.clone())
                     .collect();
                 if let Some((n, _)) = f.as_const() {
+                    // `ite c a b` / `dite c (fun h => a) (fun h => b)`.
+                    let ns = n.to_string();
+                    if args.len() == 5
+                        && (ns == "ite" || (ns == "dite" && args[3].is_lambda() && args[4].is_lambda()))
+                    {
+                        let p = prec > 0;
+                        paren(out, p, true);
+                        out.push_str("if ");
+                        let branches = if ns == "dite" {
+                            match (args[3].kind(), args[4].kind()) {
+                                (ExprKind::Lam(h, _, _, t), ExprKind::Lam(_, _, _, f)) => {
+                                    let x = self.fresh(h);
+                                    out.push_str(&format!("{x} : "));
+                                    Some((x, t.clone(), f.clone()))
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        self.go(&args[1], 0, depth + 1, out);
+                        out.push_str(" then ");
+                        match branches {
+                            Some((x, t, f)) => {
+                                self.names.push(x);
+                                self.go(&t, 0, depth + 1, out);
+                                out.push_str(" else ");
+                                self.go(&f, 0, depth + 1, out);
+                                self.names.pop();
+                            }
+                            None => {
+                                self.go(&args[3], 0, depth + 1, out);
+                                out.push_str(" else ");
+                                self.go(&args[4], 0, depth + 1, out);
+                            }
+                        }
+                        paren(out, p, false);
+                        return;
+                    }
                     // `@OfNat.ofNat α n _` is the numeral `n`.
                     if args.len() == 3
                         && n.to_string() == "OfNat.ofNat"

@@ -529,6 +529,8 @@ class BEq (α : Type u) where
 class Inhabited (α : Sort u) where
   default : α
 
+export Inhabited (default)
+
 @[default_instance]
 instance instHAdd {α : Type u} [Add α] : HAdd α α α := ⟨fun a b => Add.add a b⟩
 
@@ -917,6 +919,8 @@ theorem add_sub_cancel (n : Nat) : (m : Nat) → n + m - m = n
   | .zero => rfl
   | .succ m => Eq.trans (succ_sub_succ (n + m) m) (add_sub_cancel n m)
 
+theorem succ_sub_one (n : Nat) : succ n - 1 = n := rfl
+
 theorem sub_add_cancel {n m : Nat} (h : m ≤ n) : n - m + m = n :=
   match exists_eq_add_of_le h with
   | ⟨k, e⟩ =>
@@ -963,7 +967,7 @@ instance decLe (n m : Nat) : Decidable (n ≤ m) :=
 instance decLt (n m : Nat) : Decidable (n < m) := decLe (succ n) m
 
 attribute [simp] add_zero zero_add mul_zero zero_mul mul_one one_mul succ_ne_zero succ.injEq zero_le le_refl lt_irrefl
-  add_one_ne_zero add_right_cancel_iff add_left_cancel_iff add_sub_cancel
+  add_one_ne_zero add_right_cancel_iff add_left_cancel_iff add_sub_cancel succ_sub_one
 
 end Nat
 

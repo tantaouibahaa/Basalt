@@ -432,14 +432,23 @@ impl Frontend {
             DeclKind::Inductive { ctors, is_class } => {
                 let out = crate::inductive::elab_inductives(&self.env, &self.st, &[(d, ctors)], span);
                 if self.commit(out, span)
-                    && *is_class
                     && let Some(n) = name
                 {
-                    self.st.classes.insert(n.clone());
-                    self.register_out_params(&n);
+                    if *is_class {
+                        self.st.classes.insert(n.clone());
+                        self.register_out_params(&n);
+                    }
+                    self.derive(d, &n);
                 }
             }
-            DeclKind::Structure { .. } => self.structure(d, span),
+            DeclKind::Structure { .. } => {
+                self.structure(d, span);
+                if let Some(n) = name
+                    && self.env.contains(&n)
+                {
+                    self.derive(d, &n);
+                }
+            }
             _ => {
                 // (An anonymous instance is named after its type.)
                 let mut out = elab_def(&self.env, &self.st, self.tactics.as_deref(), d, name);
@@ -469,6 +478,86 @@ impl Frontend {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// `deriving` clauses: `DecidableEq` and `BEq` for enumeration types,
+    /// `Inhabited` when the first constructor has no arguments. The
+    /// instances are generated as source and elaborated like user code.
+    fn derive(&mut self, d: &Decl, ind: &Name) {
+        let Some(ConstantInfo::Inductive(iv)) = self.env.get(ind).cloned() else { return };
+        let mut ctor_arity = Vec::new();
+        for c in &iv.ctors {
+            let mut n = 0;
+            let mut t = self.env.get(c).map(|x| x.ty().clone()).unwrap_or_else(Expr::prop);
+            while let ExprKind::Pi(_, _, _, b) = t.kind() {
+                n += 1;
+                t = b.clone();
+            }
+            ctor_arity.push((c.clone(), n));
+        }
+        let is_enum = iv.nparams == 0 && iv.nindices == 0 && !iv.ctors.is_empty() && ctor_arity.iter().all(|(_, n)| *n == 0);
+        let ty = format!("_root_.{ind}");
+        let last = last_part(ind);
+        let mut done: Vec<String> = Vec::new();
+        for cls in &d.deriving {
+            let cname = cls.dotted();
+            let src = match cname.as_str() {
+                "DecidableEq" | "BEq" if !is_enum => {
+                    self.error(cls.span, format!("deriving `{cname}` is only supported for enumeration types (constructors without arguments)"));
+                    continue;
+                }
+                "DecidableEq" => {
+                    let mut s = format!("def _root_.{ind}.toCtorIdx : {ty} → Nat\n");
+                    for (i, (c, _)) in ctor_arity.iter().enumerate() {
+                        s.push_str(&format!("  | _root_.{c} => {i}\n"));
+                    }
+                    s.push_str(&format!("instance instDecidableEq{last} : DecidableEq {ty} := fun a b =>\n  match a, b with\n"));
+                    for (i, (c, _)) in ctor_arity.iter().enumerate() {
+                        for (j, (c2, _)) in ctor_arity.iter().enumerate() {
+                            if i == j {
+                                s.push_str(&format!("  | _root_.{c}, _root_.{c2} => Decidable.isTrue rfl\n"));
+                            } else {
+                                s.push_str(&format!(
+                                    "  | _root_.{c}, _root_.{c2} => Decidable.isFalse (fun h => Nat.ne_of_beq_eq_false {i} {j} rfl (congrArg _root_.{ind}.toCtorIdx h))\n"
+                                ));
+                            }
+                        }
+                    }
+                    s
+                }
+                "BEq" => {
+                    if !done.iter().any(|x| x == "DecidableEq") && !d.deriving.iter().any(|x| x.dotted() == "DecidableEq") {
+                        self.error(cls.span, "deriving `BEq` needs `DecidableEq` (derive both)");
+                        continue;
+                    }
+                    format!("instance instBEq{last} : BEq {ty} := ⟨fun a b => decide (a = b)⟩\n")
+                }
+                "Inhabited" => match ctor_arity.first() {
+                    Some((c, 0)) if iv.nparams == 0 => format!("instance instInhabited{last} : Inhabited {ty} := ⟨_root_.{c}⟩\n"),
+                    _ => {
+                        self.error(cls.span, "deriving `Inhabited` needs a first constructor without arguments");
+                        continue;
+                    }
+                },
+                _ => {
+                    self.error(cls.span, format!("deriving `{cname}` is not supported"));
+                    continue;
+                }
+            };
+            done.push(cname.clone());
+            let start = self.messages.len();
+            let (module, diags) = syntax::parse_file(&src);
+            if diags.iter().any(|x| x.severity == syntax::Severity::Error) {
+                self.error(cls.span, format!("deriving `{cname}` failed (internal parse error)"));
+                continue;
+            }
+            self.process_module(&module);
+            if self.messages[start..].iter().any(|m| m.is_error()) {
+                let first = self.messages[start..].iter().find(|m| m.is_error()).map(|m| m.text.clone()).unwrap_or_default();
+                self.messages.truncate(start);
+                self.error(cls.span, format!("deriving `{cname}` failed: {first}"));
             }
         }
     }
