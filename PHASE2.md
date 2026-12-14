@@ -41,6 +41,33 @@ files under `arm64/` with a Rust crate that bundles them. It is a
   stores (including pairs and exclusives), branches, `mrs`/`msr`,
   `svc`/`eret`, barriers (`dsb`/`isb` are no-ops in the sequential model),
   `tlbi`.
+  **Measured** with `llvm-objdump -d` on
+  `target/virt/aarch64-unknown-none/release/pt-os`:
+  - 42,879 instructions and 128 distinct mnemonics.
+  - The integer core: `mov/add/sub/and/orr/eor/lsl/lsr/csel/cset/cinc/ccmp/madd/
+    msub/mul/umulh/udiv/ubfx/bfi/bfxil/extr/clz/rbit` and the flag-setting
+    forms.
+  - Plain loads and stores, `ldp/stp`, `ldur/stur`.
+  - The branches `b/b.cond/bl/blr/br/ret/cbz/cbnz/tbz/tbnz`.
+  - A heavy share of exclusives and acquire/release accesses, about 3,700 in
+    all (`ldaxr(b)/stxr(b)/stlxr(b)/ldar(b)/stlr(b)/clrex`): every Rust
+    atomic compiles to these. The sequential model gives them their
+    single-core meaning, with an always-succeeding monitor whose failure
+    is non-deterministic.
+  - A small amount of SIMD (`ld1/ld4/movi/dup/ushr/addp/cmtst/...`, about
+    150 in all) from `memcpy` and the compiler's string routines. It is
+    modelled per lane only where a verified function reaches it.
+  - System registers: DAIF (about 1,250 accesses: interrupt masking around
+    every lock), TPIDR_EL1, CNTPCT/CNTFRQ/CNTP_*, ELR/SPSR/ESR/FAR_EL1,
+    TTBR0/TCR/MAIR/SCTLR/VBAR_EL1, SP_EL0, and the one-shot EL3/EL2 setup
+    registers in `_start`.
+  - TLB maintenance: `tlbi aside1is` ×4, `vae1is` ×1, `vmalle1` ×1.
+  - Cache maintenance: `ic iallu(is)`, `dc cvau`.
+  - Exception instructions: `svc/eret/hvc/smc/brk/udf`.
+
+  `tools/isa-subset.sh` (to come) recomputes this list for each pt-os
+  build, and CI fails if a verified function uses an instruction the model
+  lacks.
 - **Exceptions:** entry (vector offset by type and source EL, saving
   ELR/SPSR, masking DAIF) and `eret`.
 - **Address translation:** stage 1, EL1&0 regime, 4 KiB granule, the
