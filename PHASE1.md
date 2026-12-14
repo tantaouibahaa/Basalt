@@ -1,0 +1,79 @@
+# Phase 1 plan
+
+Phase 0 delivered the kernel (universes, Pi/λ/app/let, constants, environment,
+inference, whnf, defeq with β/δ/ζ/η/proof irrelevance/Nat literals, mutual
+inductives with positivity, recursors and iota), the s-expression front door,
+the accept/reject corpus and property tests. Phase 1 turns that into a
+system other components can rely on.
+
+Phase 1 has five tracks. Kernel completion comes first, because the export
+format must cover everything the kernel accepts. Export and checker2 come
+next, and syntax and elab can start in parallel.
+
+## 1. Kernel completion
+
+| Item | Notes | Soundness review |
+|---|---|---|
+| Quotients | `Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind` as built-ins, plus `Quot.sound` as an axiom (already authorized). Reduction `Quot.lift f h (Quot.mk r a) ⇒ f a` and the same for `ind`. Quot is initialized only once `Eq` exists with the exact expected shape. | yes |
+| Structure eta | `x ≡ S.mk x.1 … x.n` for non-recursive single-constructor non-indexed types. Also applied in iota when the major is not a constructor (Lean's `to_cnstr_when_structure`). | yes |
+| Unit-like defeq | Values of a type with one zero-field constructor and no indices are equal. | yes |
+| Nested inductives | Translate nested occurrences (`List I`) to an auxiliary mutual block, check that, and translate the recursors back. Follow Lean's `elim_nested_inductive`. | yes |
+| GMP Nat acceleration | `Nat.add/sub/mul/div/mod/gcd/beq/ble/pow/land/lor/xor/shiftLeft/shiftRight/log2` on literals. Each is enabled only if its declared body is alpha-equal to a reference body in the kernel (DESIGN §9). `Nat.pow` gets an exponent bound. | yes |
+| String literals | `String.mk (List Char)` expansion, enabled after a shape check. | yes |
+| Work stack | Replace deep recursion in `instantiate`/`whnf`/`infer` hot paths with explicit stacks, or check depth and fail with an error instead of overflowing. | no |
+| Hash-consing | Benchmark first (stdlib plus a synthetic large-numeral workload), then decide on an interner. | no |
+
+## 2. Export format (`export/`)
+
+- Implement the writer and reader for `EXPORT.md`. Round trip: environment →
+  text → environment, re-checked by the kernel to the same constants.
+- Golden files for the stdlib.
+- Add `prover-check --export FILE` to the CLI.
+
+## 3. checker2
+
+- A separate crate, written by someone who has not read `kernel/`: only
+  `EXPORT.md` and the logic spec (DESIGN §3–10, but not the code).
+- Minimal and slow on purpose: substitution-based, no caches beyond what's
+  needed to finish the corpus.
+- **Differential test:** every corpus file is exported and replayed by both
+  checkers, and they must agree on every accept and reject. Disagreements
+  are P0 bugs. Fuzz cases from the property tests feed the differential
+  harness too.
+- Compare the generated recursors against the "expected" section of the
+  export.
+
+## 4. Syntax (`syntax/`)
+
+- A hand-written lexer and a Pratt parser for a Lean 4-like subset:
+  `def/theorem/axiom/inductive/structure`, binders `(x : A) {x : A} [inst : C]`,
+  `fun`, `∀`, `→`, `let`, `match` (parsed only), `by` blocks (token trees
+  for tactics), notation for `=`, `+`, numerals, strings.
+- A lossless concrete syntax tree with spans, plus an AST.
+- **Error recovery:** synchronize on command keywords at column 0, and
+  produce `Missing`/`Error` nodes instead of aborting.
+- Snapshot tests on a corpus of good and broken files.
+
+## 5. Elaborator, first slice (`elab/`)
+
+- Metavariable context (expression and level metavariables, delayed
+  assignments) on top of kernel `Expr`, using a separate `MExpr` layer so the
+  kernel never sees metavariables.
+- Unification: first-order, plus Miller higher-order patterns. Postpone
+  everything else.
+- Implicit arguments and universe metavariables. Elaborate `def`/`theorem`/
+  `inductive` from `syntax` into kernel `Declaration`s.
+- Port `stdlib/prelude.sexp` to `.lean`-like syntax and make the corpus run
+  through both front ends.
+- Later in Phase 1, or in Phase 2: instances and typeclass resolution, coercions,
+  `match` compilation to recursors, and structural recursion.
+
+## Definition of done
+
+- The corpus is green through the kernel, through export → kernel, and
+  through export → checker2.
+- The quotient, structure-eta, nested-inductive and Nat-GMP features each
+  have accept and reject tests, and their DESIGN entries are written.
+- `syntax` parses the ported stdlib with spans, and the elaborator checks
+  `Nat`, `Eq`, `add_zero` and `List.length_append` written in surface
+  syntax.
