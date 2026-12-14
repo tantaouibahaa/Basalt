@@ -381,7 +381,7 @@ theorem Bool.false_and (b : Bool) : (false && b) = false := rfl
 theorem Bool.true_or (b : Bool) : (true || b) = true := rfl
 theorem Bool.false_or (b : Bool) : (false || b) = b := rfl
 
-attribute [simp] ite_true ite_false cond_true cond_false ite_self decide_eq_true_eq
+attribute [simp] ite_true ite_false cond_true cond_false ite_self decide_eq_true_eq if_pos if_neg dif_pos dif_neg
   Bool.not_true Bool.not_false Bool.true_and Bool.false_and Bool.true_or Bool.false_or
 
 structure Prod (α : Type u) (β : Type v) where

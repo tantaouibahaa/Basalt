@@ -975,6 +975,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                 self.replace_main(vec![g]);
                 Ok(())
             }
+            "split" => self.split_tac(),
             other => err(span, format!("tactic `{other}` is not supported")),
         }
     }
@@ -1382,6 +1383,80 @@ impl<'e, 'a> TacM<'e, 'a> {
         })?;
         let (_, pos) = self.intro1(pos, Some(name.clone()))?;
         let (_, neg) = self.intro1(neg, Some(name))?;
+        self.replace_main(vec![pos, neg]);
+        Ok(())
+    }
+
+    /// `split`: case on the condition of the first `if … then … else` of
+    /// the goal (`ite` / `dite`), rewriting it with `if_pos` / `if_neg`
+    /// (`dif_pos` / `dif_neg`) in the two new goals, which get the
+    /// hypothesis `h✝ : c` / `h✝ : ¬c`.
+    fn split_tac(&mut self) -> EResult<()> {
+        let g = self.main_goal()?;
+        let target = self.goal_type(g)?;
+        let target = self.instantiate(&target);
+        let mut found: Option<Expr> = None;
+        target.for_each(&mut |s, _| {
+            if found.is_some() {
+                return false;
+            }
+            let (f, args) = s.get_app_fn_args();
+            if args.len() == 5
+                && (f.is_const_named(&Name::from("ite")) || f.is_const_named(&Name::from("dite")))
+                && !s.has_loose_bvars()
+            {
+                found = Some(s.clone());
+                return false;
+            }
+            true
+        });
+        let Some(ite) = found else {
+            return err(self.span, "split failed: no `if … then … else` in the goal (splitting `match` is not supported)");
+        };
+        let (f, args) = ite.get_app_fn_args();
+        let is_dite = f.is_const_named(&Name::from("dite"));
+        let ls = f.as_const().map(|(_, l)| l.to_vec()).unwrap_or_default();
+        let (alpha, c, inst, t, e) = (args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone(), args[4].clone());
+        let lctx = self.goal_lctx(g)?;
+        let hname = Name::from("h✝");
+        let (pos, neg) = self.in_lctx(lctx.clone(), |tm| {
+            let abst = tm.kabstract(&target, &ite)?;
+            let motive = Expr::lam(Name::from("x"), BinderInfo::Default, alpha.clone(), abst.clone());
+            let not_c = Expr::app(c0("Not"), c.clone());
+            let mk_branch = |tm: &mut TacM, hty: Expr, branch: &Expr, lemma: &str, tag: &str| -> EResult<(MVarId, Expr)> {
+                let len = tm.el.meta.num_locals();
+                let h = tm.el.meta.push_local(hname.clone(), BinderInfo::Default, hty);
+                let val = if is_dite { elab::util::head_beta(&Expr::app(branch.clone(), h.clone())) } else { branch.clone() };
+                let new_target = abst.instantiate1(&val);
+                let gty = tm.el.meta.mk_pi_fvars(std::slice::from_ref(&h), &new_target).map_err(|er| tm.el.merr(tm.span, er))?;
+                let ng = tm.mk_goal(lctx.clone(), gty, Some(Name::from(tag)));
+                let eq = Expr::apps(
+                    Expr::cnst(Name::from(lemma), ls.clone()),
+                    [c.clone(), inst.clone(), h.clone(), alpha.clone(), t.clone(), e.clone()],
+                );
+                let u = ls.first().cloned().unwrap_or_else(Level::one);
+                let cg = Expr::apps(
+                    Expr::cnst(Name::from("congrArg"), vec![u, Level::one()]),
+                    [alpha.clone(), Expr::prop(), ite.clone(), val.clone(), motive.clone(), eq],
+                );
+                let pf = Expr::apps(
+                    Expr::cnst(Name::from("Eq.mpr"), vec![Level::zero()]),
+                    [target.clone(), new_target, cg, Expr::app(Expr::mvar(ng), h.clone())],
+                );
+                let lam = tm.el.meta.mk_lambda_fvars(std::slice::from_ref(&h), &pf).map_err(|er| tm.el.merr(tm.span, er))?;
+                tm.el.meta.pop_locals_to(len);
+                Ok((ng, lam))
+            };
+            let (pos_l, neg_l) = if is_dite { ("dif_pos", "dif_neg") } else { ("if_pos", "if_neg") };
+            let (pos, ppf) = mk_branch(tm, c.clone(), &t, pos_l, "isTrue")?;
+            let (neg, npf) = mk_branch(tm, not_c, &e, neg_l, "isFalse")?;
+            let u0 = Level::zero();
+            let v = Expr::apps(Expr::cnst(Name::from("Decidable.byCases"), vec![u0]), [c.clone(), target.clone(), inst.clone(), ppf, npf]);
+            tm.assign(g, v);
+            Ok((pos, neg))
+        })?;
+        let (_, pos) = self.intro1(pos, Some(hname.clone()))?;
+        let (_, neg) = self.intro1(neg, Some(hname))?;
         self.replace_main(vec![pos, neg]);
         Ok(())
     }
