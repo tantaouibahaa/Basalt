@@ -250,6 +250,18 @@ impl Environment {
         }
     }
 
+    /// `Some` if `n` is an inductive type with one constructor, no indices,
+    /// not recursive and not part of a mutual block ("structure-like":
+    /// eligible for projections, structure eta and unit-like conversion).
+    pub fn structure_like(&self, n: &Name) -> Option<&InductiveVal> {
+        match self.get(n) {
+            Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 && iv.nindices == 0 && !iv.is_rec && iv.all.len() == 1 => {
+                Some(iv)
+            }
+            _ => None,
+        }
+    }
+
     pub fn contains(&self, n: &Name) -> bool {
         self.get(n).is_some()
     }

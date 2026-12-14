@@ -202,8 +202,18 @@ results go there; negative results are cached only for same-head argument
 congruence. Results computed under the same checker stay valid because the
 local context only grows (§4).
 
-**Phase 1 additions:** structure eta, unit-like types, and String literal
-expansion.
+9. **Structure eta:** `t ≡ S.mk ps a₁ … aₙ` iff the types agree and
+   `t.i ≡ aᵢ` for every field, for structure-like `S` (one constructor, no
+   indices, not recursive, not mutual).
+10. **Unit-like:** two values of a structure-like type whose constructor
+    has no fields are equal when their types are.
+
+Iota also uses structure eta: a major premise of a non-Prop structure-like
+type that isn't a constructor application is expanded to
+`S.mk ps (major.1) … (major.n)`. Prop structures are excluded because their
+data fields must not be projected. **[soundness]**
+
+String literal expansion is still to come in Phase 1.
 
 ## 9. Built-in extensions are shape-checked **[soundness]**
 

@@ -564,6 +564,8 @@ impl<'a> TypeChecker<'a> {
         let mut major = self.whnf(&major);
         if let Some(c) = self.nat_lit_to_ctor(&major) {
             major = c;
+        } else if !self.is_ctor_app(&major) {
+            major = self.struct_major_to_ctor(&rv.induct, &major);
         }
         let (mh, margs) = major.get_app_fn_args();
         let (cn, _) = mh.as_const()?;
@@ -577,6 +579,30 @@ impl<'a> TypeChecker<'a> {
         let rhs = Expr::apps(rhs, args[..pre].iter().cloned());
         let rhs = Expr::apps(rhs, margs[margs.len() - nfields..].iter().cloned());
         Some(Expr::apps(rhs, args[major_idx + 1..].iter().cloned()))
+    }
+
+    fn is_ctor_app(&self, e: &Expr) -> bool {
+        matches!(e.get_app_fn().as_const().and_then(|(n, _)| self.env.get(n)), Some(ConstantInfo::Constructor(_)))
+    }
+
+    /// Structure eta for iota: if `major : S params` with `S` structure-like
+    /// and not a Prop, replace it by `S.mk params (major.1) … (major.n)`.
+    fn struct_major_to_ctor(&mut self, induct: &Name, major: &Expr) -> Expr {
+        let Some(iv) = self.env.structure_like(induct) else { return major.clone() };
+        let ctor = iv.ctors[0].clone();
+        let Ok(t) = self.infer_only(major) else { return major.clone() };
+        let t = self.whnf(&t);
+        let (h, targs) = t.get_app_fn_args();
+        if !h.is_const_named(induct) || targs.len() != iv.nparams as usize {
+            return major.clone();
+        }
+        if matches!(self.is_prop(&t), Ok(true) | Err(_)) {
+            return major.clone();
+        }
+        let Some((_, ls)) = h.as_const() else { return major.clone() };
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(&ctor) else { return major.clone() };
+        let fields = (0..cv.nfields).map(|i| Expr::proj(induct.clone(), i, major.clone()));
+        Expr::apps(Expr::apps(Expr::cnst(ctor, ls.to_vec()), targs), fields)
     }
 
     /// For K-like recursors: replace a major premise `h : I params indices`
@@ -678,6 +704,12 @@ impl<'a> TypeChecker<'a> {
         if self.try_eta_expansion(&t_n, &s_n)? {
             return Ok(true);
         }
+        if self.try_eta_struct(&t_n, &s_n)? || self.try_eta_struct(&s_n, &t_n)? {
+            return Ok(true);
+        }
+        if self.is_def_eq_unit_like(&t_n, &s_n)? {
+            return Ok(true);
+        }
         // Nat literal against constructor form: expand one step.
         if let Some(t2) = self.nat_lit_to_ctor(&t_n)
             && !matches!(s_n.kind(), ExprKind::Lit(_))
@@ -713,6 +745,44 @@ impl<'a> TypeChecker<'a> {
         }
         let (tf, sf) = (t.get_app_fn().clone(), s.get_app_fn().clone());
         Ok(self.is_def_eq(&tf, &sf)? && self.is_def_eq_args(t, s)?)
+    }
+
+    /// Structure eta: `t =?= S.mk params a₁ … aₙ` if `t`'s type matches and
+    /// `t.i =?= aᵢ` for every field.
+    fn try_eta_struct(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        let (sh, sargs) = s.get_app_fn_args();
+        let Some((cn, _)) = sh.as_const() else { return Ok(false) };
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return Ok(false) };
+        let (induct, np, nf) = (cv.induct.clone(), cv.nparams as usize, cv.nfields as usize);
+        if sargs.len() != np + nf || self.env.structure_like(&induct).is_none() {
+            return Ok(false);
+        }
+        let tt = self.infer_only(t)?;
+        let st = self.infer_only(s)?;
+        if !self.is_def_eq(&tt, &st)? {
+            return Ok(false);
+        }
+        for i in 0..nf {
+            let p = Expr::proj(induct.clone(), i as u32, t.clone());
+            if !self.is_def_eq(&p, &sargs[np + i])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Any two values of a structure-like type with no fields are equal.
+    fn is_def_eq_unit_like(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        let tt = self.infer_only(t)?;
+        let tt = self.whnf(&tt);
+        let Some((n, _)) = tt.get_app_fn().as_const() else { return Ok(false) };
+        let Some(iv) = self.env.structure_like(n) else { return Ok(false) };
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(&iv.ctors[0]) else { return Ok(false) };
+        if cv.nfields != 0 {
+            return Ok(false);
+        }
+        let st = self.infer_only(s)?;
+        self.is_def_eq(&tt, &st)
     }
 
     /// Function eta: `(fun x => f x) =?= f`.
