@@ -18,7 +18,7 @@ next, and syntax and elab can start in parallel.
 | Structure eta | `x ≡ S.mk x.1 … x.n` for non-recursive single-constructor non-indexed types. Also applied in iota when the major is not a constructor (Lean's `to_cnstr_when_structure`). | yes |
 | Unit-like defeq | Values of a type with one zero-field constructor and no indices are equal. | yes |
 | Nested inductives | Translate nested occurrences (`List I`) to an auxiliary mutual block, check that, and translate the recursors back. Follow Lean's `elim_nested_inductive`. | yes |
-| GMP Nat acceleration | `Nat.add/sub/mul/div/mod/gcd/beq/ble/pow/land/lor/xor/shiftLeft/shiftRight/log2` on literals. Each is enabled only if its declared body is alpha-equal to a reference body in the kernel (DESIGN §9). `Nat.pow` gets an exponent bound. | yes |
+| GMP Nat acceleration | **Done** (DESIGN §9a): `Nat.add/pred/sub/mul/pow/beq/ble/mod/div/gcd/log2/land/lor/xor/shiftLeft/shiftRight` on literals, each enabled only if its body is alpha-equal to a structural (fuel-based where Lean uses well-founded recursion) reference body, its dependencies are enabled and `Bool` has the standard shape. `Nat.pow`/`shiftLeft` have an exponent bound. Cross-checked exhaustively against unary reduction. | yes |
 | String literals | `String.mk (List Char)` expansion, enabled after a shape check. | yes |
 | Work stack | **Done** (DESIGN §7a): iterative structural operations and drops, a deterministic recursion-depth budget with `DeepRecursion`, level-depth limit; replay maps it to `RESOURCE`. | no |
 | Hash-consing | Benchmark first (stdlib plus a synthetic large-numeral workload), then decide on an interner. | no |

@@ -218,6 +218,9 @@ pub struct Extensions {
     /// `Nat`, `Nat.zero`, `Nat.succ` exist with the standard shape, so Nat
     /// literals may be typed and converted to constructors.
     pub nat: bool,
+    /// `Bool`, `Bool.false`, `Bool.true` exist with the standard shape (a
+    /// prerequisite of the Nat operations whose reference bodies use `Bool`).
+    pub bool: bool,
     /// The quotient constants are present (reduction of `Quot.lift`/`Quot.ind`).
     pub quot: bool,
     /// Nat operations whose declarations matched the kernel's reference
@@ -435,6 +438,7 @@ impl Environment {
     fn matching_nat_op(&self, name: &Name, lparams: &[Name], ty: &Expr, value: &Expr) -> Option<crate::nat::NatOp> {
         let op = crate::nat::NatOp::from_name(name)?;
         let ok = self.ext.nat
+            && (!op.needs_bool() || self.ext.bool)
             && lparams.is_empty()
             && !self.ext.nat_op(op)
             && op.deps().iter().all(|d| self.ext.nat_op(*d))
@@ -447,6 +451,9 @@ impl Environment {
     fn update_extensions(&mut self) {
         if !self.ext.nat && nat_shape_ok(self) {
             self.ext.nat = true;
+        }
+        if !self.ext.bool && bool_shape_ok(self) {
+            self.ext.bool = true;
         }
     }
 }
@@ -470,37 +477,35 @@ pub(crate) fn check_closed(name: &Name, e: &Expr) -> KResult<()> {
     Ok(())
 }
 
+/// Names the kernel refers to. Each is built once per thread (the hot paths
+/// compare against them constantly).
 pub mod names {
     use crate::name::Name;
-    pub fn nat() -> Name {
-        Name::from("Nat")
+    macro_rules! cached_names {
+        ($($f:ident => $s:literal),* $(,)?) => {
+            $(
+                pub fn $f() -> Name {
+                    thread_local! { static N: Name = Name::from($s); }
+                    N.with(|n| n.clone())
+                }
+            )*
+        };
     }
-    pub fn nat_zero() -> Name {
-        Name::from("Nat.zero")
-    }
-    pub fn nat_succ() -> Name {
-        Name::from("Nat.succ")
-    }
-    pub fn eq() -> Name {
-        Name::from("Eq")
-    }
-    pub fn string() -> Name {
-        Name::from("String")
-    }
-    pub fn string_mk() -> Name {
-        Name::from("String.mk")
-    }
-    pub fn quot() -> Name {
-        Name::from("Quot")
-    }
-    pub fn quot_mk() -> Name {
-        Name::from("Quot.mk")
-    }
-    pub fn quot_lift() -> Name {
-        Name::from("Quot.lift")
-    }
-    pub fn quot_ind() -> Name {
-        Name::from("Quot.ind")
+    cached_names! {
+        nat => "Nat",
+        nat_zero => "Nat.zero",
+        nat_succ => "Nat.succ",
+        bool => "Bool",
+        bool_false => "Bool.false",
+        bool_true => "Bool.true",
+        bool_rec => "Bool.rec",
+        eq => "Eq",
+        string => "String",
+        string_mk => "String.mk",
+        quot => "Quot",
+        quot_mk => "Quot.mk",
+        quot_lift => "Quot.lift",
+        quot_ind => "Quot.ind",
     }
 }
 
@@ -521,4 +526,25 @@ fn nat_shape_ok(env: &Environment) -> bool {
     let zero_ok = matches!(env.get(&names::nat_zero()), Some(ConstantInfo::Constructor(c)) if c.cval.ty == nat);
     let succ_ok = matches!(env.get(&names::nat_succ()), Some(ConstantInfo::Constructor(c)) if c.cval.ty == Expr::arrow(nat.clone(), nat.clone()));
     zero_ok && succ_ok
+}
+
+/// `Bool : Type`, `Bool.false : Bool`, `Bool.true : Bool`, no params, no
+/// level params, exactly those two constructors in that order (Lean's
+/// order: `Bool.rec`'s first minor premise is the `false` case).
+/// **[soundness]** The reference bodies of the Nat operations use `Bool.rec`
+/// as `if`; with any other shape they are not accelerated.
+fn bool_shape_ok(env: &Environment) -> bool {
+    let b = Expr::cnst(names::bool(), Vec::<Level>::new());
+    let Some(ConstantInfo::Inductive(iv)) = env.get(&names::bool()) else { return false };
+    let ok_ind = iv.cval.lparams.is_empty()
+        && iv.nparams == 0
+        && iv.nindices == 0
+        && iv.all.len() == 1
+        && iv.nnested == 0
+        && iv.cval.ty == Expr::sort(Level::one())
+        && iv.ctors == [names::bool_false(), names::bool_true()];
+    ok_ind
+        && [names::bool_false(), names::bool_true()]
+            .iter()
+            .all(|c| matches!(env.get(c), Some(ConstantInfo::Constructor(cv)) if cv.cval.ty == b && cv.nfields == 0))
 }

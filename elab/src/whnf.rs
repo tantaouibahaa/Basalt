@@ -222,7 +222,7 @@ impl<'a> Meta<'a> {
         }
         let a = self.whnf_numeral(&args[0])?;
         let b = if op.arity() == 2 { self.whnf_numeral(&args[1])? } else { BigUint::zero() };
-        Some(Expr::nat_lit(op.eval(&a, &b)?))
+        op.eval_expr(&a, &b)
     }
 
     // ------------------------------------------------------------------

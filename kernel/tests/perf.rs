@@ -80,6 +80,15 @@ fn base() -> Vec<Declaration> {
         2,
         vec![InductiveType { name: n("Eq"), ty: eq_ty, ctors: vec![Constructor { name: n("Eq.refl"), ty: refl_ty }] }],
     ));
+    ds.push(ind(
+        vec![],
+        0,
+        vec![InductiveType {
+            name: n("Bool"),
+            ty: Expr::sort(Level::one()),
+            ctors: vec![Constructor { name: n("Bool.false"), ty: c("Bool") }, Constructor { name: n("Bool.true"), ty: c("Bool") }],
+        }],
+    ));
     for op in NatOp::ALL {
         ds.push(def(&op.name().to_string(), op.ref_type(), op.ref_value()));
     }

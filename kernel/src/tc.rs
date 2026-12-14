@@ -538,18 +538,35 @@ impl<'a> TypeChecker<'a> {
             return Ok(r.clone());
         }
         self.enter()?;
-        let r = self.whnf_core_loop(e);
+        let mut visited: Vec<Expr> = Vec::new();
+        let r = self.whnf_core_loop(e, &mut visited);
         self.leave();
         let r = r?;
+        // Every intermediate term reduces to the same result (as with the
+        // recursive formulation, which cached each step).
+        for v in visited {
+            self.whnf_core_cache.insert(v, r.clone());
+        }
         self.whnf_core_cache.insert(e.clone(), r.clone());
         Ok(r)
     }
 
     /// The reduction steps of `whnf_core`, as a loop (each step's result is
-    /// reduced further without recursion).
-    fn whnf_core_loop(&mut self, e: &Expr) -> KResult<Expr> {
+    /// reduced further without recursion). Intermediate terms are looked up
+    /// in the cache and recorded in `visited`.
+    fn whnf_core_loop(&mut self, e: &Expr, visited: &mut Vec<Expr>) -> KResult<Expr> {
         let mut e = e.clone();
+        let mut first = true;
         loop {
+            if !first {
+                if let Some(r) = self.whnf_core_cache.get(&e) {
+                    return Ok(r.clone());
+                }
+                if matches!(e.kind(), ExprKind::App(..) | ExprKind::Let(..) | ExprKind::Proj(..)) {
+                    visited.push(e.clone());
+                }
+            }
+            first = false;
             let next = match e.kind() {
                 ExprKind::BVar(_)
                 | ExprKind::Sort(_)
