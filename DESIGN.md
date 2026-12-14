@@ -76,8 +76,16 @@ Ours accepts a superset of Lean's level equalities, and only true ones.
 `is_equiv` is `geq` in both directions. `is_zero(l)` is `0 ≥ l`, and
 `is_nonzero(l)` is `l ≥ 1`.
 
-Lean's kernel uses a normalization-based check that is sound but incomplete.
-Ours accepts a superset of Lean's level equalities, and only true ones.
+**"In Prop" always means provably zero.** A type is in Prop when its
+universe level `l` satisfies `0 ≥ l` for every assignment, not when it is
+literally `Sort 0`. This applies uniformly to:
+- theorem types;
+- the field-universe exemption for Prop inductives;
+- K-like detection;
+- the "is a proof" test in the elimination-level rule;
+- Prop-structure projections;
+- structure eta in iota;
+- the `is_prop` flag.
 
 **Non-cumulativity.** `Sort u : Sort (u+1)` only. `Prop` is not a `Type`.
 Tested in `kernel/tests/basic.rs::universe_errors`.
@@ -164,7 +172,7 @@ conversion). Both modes have their own caches.
   exactly the standard shape (see §9). String literals are rejected until
   Phase 1.
 - `Proj S i e`: `e : S params` where `S` is a structure (one constructor,
-  no indices, not mutual). Field types are computed from the constructor
+  no indices, not mutual; it **may** be recursive, unlike for structure eta). Field types are computed from the constructor
   type, with earlier fields instantiated by projections of `e`. **[soundness]**
   In a Prop structure, projecting a non-Prop field is rejected, and so is
   passing through a non-Prop field that later fields depend on. Without
@@ -273,6 +281,18 @@ already enabled. `Nat.succ` of a numeral evaluates to a literal. `Nat.pow`
 with an exponent above 2^24 falls back to ordinary reduction.
 `tests/nat.rs` cross-checks every operation against ordinary reduction of
 the same bodies declared under other names. **[soundness]**
+
+The reference definitions (all with no universe params; the type is
+`Nat → Nat` for `pred` and `Nat → Nat → Nat` for the others;
+`Nat.rec` is `Nat.rec.{1}`; motive `fun _ => Nat`):
+```text
+Nat.add  := fun n m => Nat.rec (fun _ => Nat) n (fun _ ih => Nat.succ ih) m
+Nat.pred := fun n => Nat.rec (fun _ => Nat) Nat.zero (fun k _ => k) n
+Nat.sub  := fun n m => Nat.rec (fun _ => Nat) n (fun _ ih => Nat.pred ih) m
+Nat.mul  := fun n m => Nat.rec (fun _ => Nat) Nat.zero (fun _ ih => Nat.add ih n) m
+Nat.pow  := fun n m => Nat.rec (fun _ => Nat) (Nat.succ Nat.zero) (fun _ ih => Nat.mul ih n) m
+```
+Dependencies: `sub` needs `pred`, `mul` needs `add`, `pow` needs `mul`.
 
 `div`, `mod`, `gcd`, `beq`, `ble` and the bitwise operations come next.
 They need Bool and well-founded-recursion reference definitions.

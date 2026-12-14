@@ -813,3 +813,10 @@ referenced from the text it changes. The format version stays 1.0.
    `EXPECTED` order of §10 and the kernel all use "all types, then all
    constructors, then all recursors"; §7.1 now says the same. Names are unique,
    so the order affects nothing else.
+
+* **Changelog 7 — nested inductives implemented by `kernel/`.** `FEAT
+  nested-inductive` is accepted by the `export/` reader. The writer emits it
+  whenever a block contains a constructor-field application of an outside
+  constant to a block type (a syntactic over-approximation). Replay rejects a
+  nested block with code `NonPositive` when the `FEAT` line is missing, as
+  §9.3 requires. `checker2/` still reports `UNSUPPORTED` for the feature.

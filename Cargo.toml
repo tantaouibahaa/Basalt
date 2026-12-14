@@ -12,6 +12,7 @@ members = [
     "agent",
     "arm64",
     "ptos-spec",
+    "difftest",
 ]
 
 [workspace.package]

@@ -239,7 +239,10 @@ fn header_and_features() {
     assert_eq!(read(&format!("PROVER-EXPORT 1 7\n{rest}")).unwrap().minor, 7);
     let v = replay(&format!("PROVER-EXPRT 1 0\n{rest}"));
     assert!(matches!(v.outcome, Outcome::Reject { line: 1, .. }), "{v}");
+    // nested-inductive is implemented (EXPORT.md Changelog 7); other words are not.
     let v = replay(&format!("PROVER-EXPORT 1 0\n# hi\nFEAT nested-inductive\n{rest}"));
+    assert!(v.is_accept(), "{v}");
+    let v = replay(&format!("PROVER-EXPORT 1 0\n# hi\nFEAT quantum-types\n{rest}"));
     assert!(matches!(v.outcome, Outcome::Unsupported { line: 3, .. }), "{v}");
     assert_eq!(v.decls_checked, 0);
     let v = replay(&format!("PROVER-EXPORT 1 0\nFEAT Nested\n{rest}"));

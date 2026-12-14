@@ -58,12 +58,41 @@ pub fn try_write(decls: &[Declaration], expected: Option<&Environment>) -> Resul
     }
 }
 
+/// Syntactic over-approximation of "this inductive block is nested": some
+/// constructor type contains an application of a constant outside the block
+/// with an argument that mentions the block. Over-approximating only adds a
+/// harmless `FEAT` line; the checker still decides positivity.
+fn is_nested_block(d: &Declaration) -> bool {
+    let Declaration::Inductive(ind) = d else { return false };
+    let block: Vec<&Name> = ind.types.iter().map(|t| &t.name).collect();
+    let mentions = |e: &Expr| e.find_const(&mut |n| block.contains(&n));
+    ind.types.iter().flat_map(|t| &t.ctors).any(|c| {
+        let mut found = false;
+        c.ty.for_each(&mut |e, _| {
+            if found {
+                return false;
+            }
+            if e.is_app() {
+                let (h, args) = e.get_app_fn_args();
+                if h.as_const().is_some_and(|(n, _)| !block.contains(&n)) && args.iter().any(&mentions) {
+                    found = true;
+                }
+            }
+            true
+        });
+        found
+    })
+}
+
 /// Export `decls` followed, if `expected` is `Some`, by an `EXPECTED`
 /// section with exactly those constants (in that order). Constants that
 /// have no `X…` line kind (axioms, definitions, …) are skipped.
 pub fn write_parts(decls: &[Declaration], expected: Option<&[ConstantInfo]>) -> Result<String, WriteError> {
     let mut w = Writer::new();
     w.out.push_str("PROVER-EXPORT 1 0\n");
+    if decls.iter().any(is_nested_block) {
+        w.out.push_str("FEAT nested-inductive\n");
+    }
     for d in decls {
         w.decl(d)?;
     }

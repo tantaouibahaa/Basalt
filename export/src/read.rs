@@ -14,6 +14,9 @@ use kernel::{Constructor, Declaration, Expr, InductiveDecl, InductiveType, Level
 use std::fmt;
 use std::sync::Arc;
 
+/// Feature words this reader implements (EXPORT.md §9.3).
+pub const IMPLEMENTED_FEATURES: &[&str] = &["nested-inductive"];
+
 /// Deepest name (number of components) the reader accepts.
 pub const MAX_NAME_DEPTH: u32 = 1_000;
 /// Deepest level term the reader accepts.
@@ -267,6 +270,9 @@ impl Reader {
                 }
                 l.finish()?;
                 self.export.features.push(w.to_string());
+                if IMPLEMENTED_FEATURES.contains(&w) {
+                    return Ok(());
+                }
                 return Err(ReadError {
                     line: l.no,
                     kind: ReadErrorKind::Unsupported,

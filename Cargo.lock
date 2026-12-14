@@ -263,6 +263,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prover-difftest"
+version = "0.0.1"
+dependencies = [
+ "prover-checker2",
+ "prover-export",
+ "prover-kernel",
+ "prover-sexp",
+]
+
+[[package]]
 name = "prover-elab"
 version = "0.0.1"
 dependencies = [

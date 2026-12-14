@@ -150,6 +150,21 @@ pub fn replay_with(text: &str, opts: &Options) -> (Verdict, Environment) {
             v.outcome = Outcome::Reject { line, decl: Some(d.name()), code: e.code().into(), msg: e.to_string() };
             return (v, env);
         }
+        // EXPORT.md §9.3: without `FEAT nested-inductive`, a nested occurrence
+        // is a strict-positivity failure for every checker.
+        if let Declaration::Inductive(_) = d
+            && let Some(kernel::env::ConstantInfo::Inductive(iv)) = env.get(&d.name())
+            && iv.nnested > 0
+            && !export.features.iter().any(|f| f == "nested-inductive")
+        {
+            v.outcome = Outcome::Reject {
+                line,
+                decl: Some(d.name()),
+                code: "NonPositive".into(),
+                msg: "nested inductive without `FEAT nested-inductive`".into(),
+            };
+            return (v, env);
+        }
         v.decls_checked += 1;
         if let Declaration::Axiom { name, lparams, ty } = d {
             let standard = is_standard_axiom(&env, name, lparams, ty);

@@ -1,0 +1,15 @@
+[package]
+name = "prover-difftest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Differential testing: the kernel and checker2 must agree on every export."
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+prover-kernel.workspace = true
+prover-sexp = { path = "../sexp" }
+prover-export = { path = "../export" }
+prover-checker2 = { path = "../checker2" }
