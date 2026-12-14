@@ -39,6 +39,9 @@ impl<'a> Elab<'a> {
             if !final_pass {
                 return Ok(());
             }
+            if self.apply_default_instances()? {
+                continue;
+            }
             if self.resume_postponed(true)? {
                 continue;
             }

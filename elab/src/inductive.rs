@@ -572,9 +572,15 @@ fn elab_structure_core(
         field_names.push(fname.clone());
         parents.push((fname, pn));
     }
+    let mut defaults = Vec::new();
     for f in fields {
-        if f.default.is_some() {
-            return Err(ElabError::new(f.span, "default values of structure fields are not supported yet"));
+        if let Some(dv) = &f.default {
+            if !f.binders.is_empty() {
+                return Err(ElabError::new(f.span, "default values of fields with binders are not supported"));
+            }
+            for n in &f.names {
+                defaults.push((kname(n), dv.clone()));
+            }
         }
         let Some(fty_stx) = &f.ty else {
             return Err(ElabError::new(f.span, "structure fields need a type"));
@@ -631,7 +637,7 @@ fn elab_structure_core(
             ctors: vec![Constructor { name: ctor_name.clone(), ty: c }],
         }],
     });
-    let info = StructInfo { ctor: ctor_name, nparams: params.len(), fields: field_names, parents };
+    let info = StructInfo { ctor: ctor_name, nparams: params.len(), fields: field_names, parents, defaults };
     Ok(Some((decl, info, *is_class)))
 }
 

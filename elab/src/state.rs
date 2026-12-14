@@ -51,6 +51,18 @@ pub enum Expansion {
     /// Apply the named constant to the operands in reverse order
     /// (`a > b` is `b < a`).
     ConstFlip(String),
+    /// Lean's `binop%`: the operator trees of a binary operation are
+    /// elaborated together, unifying the types of the leaves (see
+    /// `term.rs`, "Operator trees").
+    BinOp(String),
+    /// Lean's `binrel%`: a relation whose two sides are elaborated as one
+    /// operator tree (the result is not part of the tree).
+    BinRel(String),
+    /// `binrel%` with the operands swapped (`a > b` is `b < a`).
+    BinRelFlip(String),
+    /// Lean's `rightact%` (`x ^ n`): the left operand is part of the
+    /// operator tree, the right one is elaborated on its own.
+    RightAct(String),
     /// Apply a term to the operands, in order (`infixl:65 " +' " => f`).
     Fun(Term),
     /// Substitute the operands for the variables of `rhs` (`notation`).
@@ -62,34 +74,21 @@ pub enum Expansion {
 }
 
 /// The default operator table: Lean's notation mapped to the standard
-/// library names, without type classes (so `+` is always `Nat.add`).
-/// `infixl` / `notation` commands extend or override it.
+/// library names. Arithmetic, bitwise and append operators go through the
+/// heterogeneous classes (`HAdd.hAdd`, ...) as Lean's `binop%`, relations
+/// as `binrel%`. `infixl` / `notation` commands extend or override it.
 pub fn default_notations() -> FxHashMap<NotationKey, Expansion> {
     let mut m = FxHashMap::default();
     let bin = |m: &mut FxHashMap<NotationKey, Expansion>, op: &str, c: &str| {
         m.insert(NotationKey::Binop(op.into()), Expansion::Const(c.into()));
     };
     for (op, c) in [
-        ("+", "Nat.add"),
-        ("*", "Nat.mul"),
-        ("-", "Nat.sub"),
-        ("^", "Nat.pow"),
-        ("/", "Nat.div"),
-        ("%", "Nat.mod"),
-        ("=", "Eq"),
-        ("≠", "Ne"),
-        ("!=", "bne"),
-        ("==", "BEq.beq"),
         ("∧", "And"),
         ("∨", "Or"),
         ("↔", "Iff"),
         ("<->", "Iff"),
         ("×", "Prod"),
-        ("++", "List.append"),
         ("::", "List.cons"),
-        ("<", "Nat.lt"),
-        ("≤", "Nat.le"),
-        ("<=", "Nat.le"),
         ("∘", "Function.comp"),
         ("&&", "and"),
         ("||", "or"),
@@ -98,9 +97,38 @@ pub fn default_notations() -> FxHashMap<NotationKey, Expansion> {
     ] {
         bin(&mut m, op, c);
     }
-    for (op, c) in [(">", "Nat.lt"), ("≥", "Nat.le"), (">=", "Nat.le")] {
-        m.insert(NotationKey::Binop(op.into()), Expansion::ConstFlip(c.into()));
+    for (op, c) in [
+        ("+", "HAdd.hAdd"),
+        ("-", "HSub.hSub"),
+        ("*", "HMul.hMul"),
+        ("/", "HDiv.hDiv"),
+        ("%", "HMod.hMod"),
+        ("++", "HAppend.hAppend"),
+        ("&&&", "HAnd.hAnd"),
+        ("|||", "HOr.hOr"),
+        ("^^^", "HXor.hXor"),
+        ("<<<", "HShiftLeft.hShiftLeft"),
+        (">>>", "HShiftRight.hShiftRight"),
+    ] {
+        m.insert(NotationKey::Binop(op.into()), Expansion::BinOp(c.into()));
     }
+    m.insert(NotationKey::Binop("^".into()), Expansion::RightAct("HPow.hPow".into()));
+    for (op, c) in [
+        ("=", "Eq"),
+        ("≠", "Ne"),
+        ("==", "BEq.beq"),
+        ("!=", "bne"),
+        ("<", "LT.lt"),
+        ("≤", "LE.le"),
+        ("<=", "LE.le"),
+    ] {
+        m.insert(NotationKey::Binop(op.into()), Expansion::BinRel(c.into()));
+    }
+    for (op, c) in [(">", "LT.lt"), ("≥", "LE.le"), (">=", "LE.le")] {
+        m.insert(NotationKey::Binop(op.into()), Expansion::BinRelFlip(c.into()));
+    }
+    m.insert(NotationKey::Prefix("-".into()), Expansion::Const("Neg.neg".into()));
+    m.insert(NotationKey::Prefix("~~~".into()), Expansion::Const("Complement.complement".into()));
     m.insert(NotationKey::Binop("$".into()), Expansion::ApplyLeft);
     m.insert(NotationKey::Binop("<|".into()), Expansion::ApplyLeft);
     m.insert(NotationKey::Binop("|>".into()), Expansion::ApplyRight);
@@ -127,6 +155,9 @@ pub struct StructInfo {
     /// `(field, parent structure)` for each `extends` parent; the field
     /// (`toB`) is one of `fields`.
     pub parents: Vec<(Name, Name)>,
+    /// Default values of fields (`x : Nat := 0`), as syntax: they are
+    /// elaborated in a structure instance with the other fields in scope.
+    pub defaults: Vec<(Name, Term)>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +173,13 @@ pub struct State {
     pub simp_lemmas: Vec<Name>,
     /// Counter for generated names (`u_1`, instance names, ...).
     pub fresh: u64,
+    /// Positions of the `outParam` arguments of each class.
+    pub out_params: FxHashMap<Name, Vec<usize>>,
+    /// `@[default_instance]` instances: (class, instance, priority).
+    pub default_instances: Vec<(Name, Name, u32)>,
+    /// Unfolding equations of definitions that do not unfold usefully by
+    /// delta (well-founded recursion): `f` ↦ `f.eq_def`.
+    pub eqn_lemmas: FxHashMap<Name, Name>,
 }
 
 impl Default for State {
@@ -162,6 +200,9 @@ impl State {
             protected: FxHashSet::default(),
             simp_lemmas: Vec::new(),
             fresh: 0,
+            out_params: FxHashMap::default(),
+            default_instances: Vec::new(),
+            eqn_lemmas: FxHashMap::default(),
         }
     }
 

@@ -47,13 +47,24 @@ impl<'a> Elab<'a> {
             return Ok(true);
         };
         let goal = self.instantiate(&decl.ty);
-        if has_expr_mvar(&goal) && !allow_mvars {
+        let saved = std::mem::replace(&mut self.meta.lctx, decl.lctx.clone());
+        // Out-params are replaced by fresh metavariables: the instance found
+        // determines them.
+        let (search, outs) = self.abstract_out_params(&goal);
+        if has_expr_mvar(&search) && !allow_mvars {
+            self.meta.lctx = saved;
             return Ok(false);
         }
-        let saved = std::mem::replace(&mut self.meta.lctx, decl.lctx.clone());
         let mut steps = 0;
-        let r = self.synth_instance(&goal, 0, &mut steps);
+        let r = self.synth_instance(&search, 0, &mut steps);
         self.meta.lctx = saved;
+        let r = match r {
+            Some(v) if outs => {
+                let found = self.instantiate(&search);
+                if self.is_def_eq(&goal, &found, span)? { Some(v) } else { None }
+            }
+            r => r,
+        };
         match r {
             Some(v) => {
                 if self.is_def_eq(&Expr::mvar(m), &v, span)? {
@@ -70,6 +81,100 @@ impl<'a> Elab<'a> {
                 Err(ElabError::new(span, format!("failed to synthesize instance\n  {}", self.pp(&goal))))
             }
         }
+    }
+
+    /// `goal` with its out-param arguments replaced by fresh metavariables
+    /// (and whether there were any).
+    fn abstract_out_params(&mut self, goal: &Expr) -> (Expr, bool) {
+        let (f, args) = goal.get_app_fn_args();
+        let Some((c, _)) = f.as_const() else { return (goal.clone(), false) };
+        let Some(pos) = self.st.out_params.get(c).cloned() else { return (goal.clone(), false) };
+        let mut args: Vec<Expr> = args.to_vec();
+        for i in pos {
+            if i < args.len() {
+                let Ok(ty) = self.meta.infer_type(&args[i]) else { return (goal.clone(), false) };
+                args[i] = self.meta.mk_fresh_expr_mvar(ty, MVarKind::Natural);
+            }
+        }
+        (Expr::apps(f.clone(), args), true)
+    }
+
+    /// Lean's default instances (`@[default_instance]`): when elaboration
+    /// is stuck, an instance problem whose goal still has metavariables is
+    /// solved by a default instance of its class, highest priority first;
+    /// the default instance's own instance arguments become new problems.
+    /// Returns whether one was applied.
+    pub(crate) fn apply_default_instances(&mut self) -> EResult<bool> {
+        if self.st.default_instances.is_empty() {
+            return Ok(false);
+        }
+        let mut prios: Vec<u32> = self.st.default_instances.iter().map(|d| d.2).collect();
+        prios.sort_unstable_by(|a, b| b.cmp(a));
+        prios.dedup();
+        for prio in prios {
+            for i in 0..self.inst_problems.len() {
+                let p = self.inst_problems[i].clone();
+                if self.meta.mctx.is_assigned(p.mvar) {
+                    continue;
+                }
+                let Some(decl) = self.meta.mctx.decl(p.mvar).cloned() else { continue };
+                let goal = self.instantiate(&decl.ty);
+                if !has_expr_mvar(&goal) {
+                    continue;
+                }
+                let Some((class, _)) = goal.get_app_fn().as_const() else { continue };
+                let class = class.clone();
+                let cands: Vec<Name> = self
+                    .st
+                    .default_instances
+                    .iter()
+                    .filter(|d| d.0 == class && d.2 == prio)
+                    .map(|d| d.1.clone())
+                    .collect();
+                for inst in cands {
+                    let saved = std::mem::replace(&mut self.meta.lctx, decl.lctx.clone());
+                    let cp = self.meta.mctx.save();
+                    let r = self.try_default_instance(&inst, &goal, p.span);
+                    self.meta.lctx = saved;
+                    match r {
+                        Some((v, subgoals)) if self.meta.is_def_eq(&Expr::mvar(p.mvar), &v).unwrap_or(false) => {
+                            self.inst_problems.remove(i);
+                            for sg in subgoals {
+                                self.origins.push((sg, p.span, Origin::Instance));
+                                self.inst_problems.push(crate::term::InstProblem { mvar: sg, span: p.span });
+                            }
+                            return Ok(true);
+                        }
+                        _ => self.meta.mctx.restore(cp),
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn try_default_instance(&mut self, inst: &Name, goal: &Expr, span: Span) -> Option<(Expr, Vec<MVarId>)> {
+        let cand = self.mk_const(inst, None, span).ok()?;
+        let mut val = cand.clone();
+        let mut ty = self.meta.infer_type(&cand).ok()?;
+        let mut subgoals = Vec::new();
+        loop {
+            let t = self.instantiate(&ty);
+            let ExprKind::Pi(_, bi, d, b) = t.kind() else {
+                break;
+            };
+            let kind = if *bi == BinderInfo::InstImplicit { MVarKind::Synthetic } else { MVarKind::Natural };
+            let m = self.meta.mk_fresh_expr_mvar(d.clone(), kind);
+            if *bi == BinderInfo::InstImplicit {
+                subgoals.push(m.as_mvar()?);
+            }
+            val = Expr::app(val, m.clone());
+            ty = b.instantiate1(&m);
+        }
+        if !self.meta.is_def_eq(&ty, goal).unwrap_or(false) {
+            return None;
+        }
+        Some((self.instantiate(&val), subgoals))
     }
 
     /// Find an instance of `goal` (in the current local context).

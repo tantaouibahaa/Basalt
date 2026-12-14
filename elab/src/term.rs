@@ -9,11 +9,13 @@
 //! (`instance.rs`), by resuming postponed terms or by tactic blocks
 //! (`synth.rs`).
 //!
-//! **Numerals.** There is no `OfNat` yet: a numeral at expected type `Nat`
-//! (or at a type that is still unknown when elaboration finishes, Lean's
-//! default instance) is a kernel Nat literal. At any other type it is an
-//! error. A numeral whose expected type is an unassigned metavariable is
-//! postponed until the type is known.
+//! **Numerals.** A numeral at expected type `Nat` (or at a type that is
+//! still unknown when elaboration finishes: Lean's default instance
+//! `instOfNatNat`) is a kernel Nat literal, so Nat arithmetic stays on
+//! literals (and is GMP-accelerated). At any other type `T` it is
+//! `@OfNat.ofNat T n ?inst` with an instance problem `OfNat T n`. A
+//! numeral whose expected type is an unassigned metavariable is postponed
+//! until the type is known.
 
 use crate::diag::{EResult, ElabError};
 use crate::error::MetaError;
@@ -29,6 +31,18 @@ use kernel::{BinderInfo, Environment, Expr, ExprKind, Level, Name};
 use num_bigint::BigUint;
 use std::sync::Arc;
 use syntax::{Arg, BinderKind, MixPart, ShowFrom, SortKind, Span, TacticSeq, Term, TermKind};
+
+/// A tree of binary operators (see `elab_op_tree`).
+enum OpTree {
+    Leaf(Expr, Span),
+    Node(String, Box<OpTree>, Box<OpTree>, Span),
+}
+
+fn has_cdot(t: &Term) -> bool {
+    let mut spans = Vec::new();
+    collect_cdots(t, &mut spans);
+    !spans.is_empty()
+}
 
 /// Why a metavariable was created (for "unsolved" diagnostics).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -775,10 +789,25 @@ impl<'a> Elab<'a> {
                 return Ok(lit);
             }
         }
-        Err(ElabError::new(
-            t.span,
-            format!("numerals are only supported at type Nat (no `OfNat` yet); expected type is\n  {}", self.pp(exp)),
-        ))
+        // `@OfNat.ofNat T n ?inst`.
+        let ofnat = Name::from_dotted("OfNat.ofNat");
+        if self.env().get(&ofnat).is_none() {
+            return Err(ElabError::new(
+                t.span,
+                format!("numerals are only supported at type Nat (`OfNat` is not declared); expected type is\n  {}", self.pp(exp)),
+            ));
+        }
+        let exp = self.instantiate(exp);
+        // `OfNat.{u} (α : Type u)`.
+        let u = self.meta.mk_fresh_level_mvar();
+        let ty = self.infer(&exp, t.span)?;
+        if !self.is_def_eq(&ty, &Expr::sort(u.succ()), t.span)? {
+            return Err(ElabError::new(t.span, format!("numeral at a type that is not in `Type _`\n  {}", self.pp(&exp))));
+        }
+        let cls = Expr::apps(Expr::cnst(Name::from("OfNat"), vec![u.clone()]), [exp.clone(), lit.clone()]);
+        let inst = self.new_mvar(cls, MVarKind::Synthetic, Origin::Instance, t.span);
+        self.inst_problems.push(InstProblem { mvar: inst.as_mvar().expect("mvar"), span: t.span });
+        Ok(Expr::apps(Expr::cnst(ofnat, vec![u]), [exp, lit, inst]))
     }
 
     // ------------------------------------------------------------------
@@ -816,6 +845,12 @@ impl<'a> Elab<'a> {
                 }
                 self.elab_app(t, &head, args, Vec::new(), expected)
             }
+            Expansion::BinOp(_) | Expansion::RightAct(_) => self.elab_op_tree(t, expected),
+            Expansion::BinRel(ref c) | Expansion::BinRelFlip(ref c) => {
+                let flip = matches!(exp, Expansion::BinRelFlip(_));
+                let (a, b) = if flip { (operands[1], operands[0]) } else { (operands[0], operands[1]) };
+                self.elab_binrel(t, c, a, b, expected)
+            }
             Expansion::Fun(f) => {
                 let args: Vec<AppArg> = operands.iter().map(|o| AppArg::Stx(o)).collect();
                 self.elab_app(t, &f, args, Vec::new(), expected)
@@ -842,6 +877,133 @@ impl<'a> Elab<'a> {
                 self.elab_app(t, f, vec![AppArg::Stx(a)], Vec::new(), expected)
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Operator trees (Lean's `binop%` / `binrel%` / `rightact%`)
+    //
+    // The leaves of a tree of binary operators (`a + b * 2`) are elaborated
+    // first, without propagating the expected type; then the "maximal" known
+    // leaf type (or the expected type) is unified with the leaves whose type
+    // is still unknown (numerals), and the operator applications are built
+    // bottom-up. So `x + 1` with `x : BitVec 64` elaborates `1` at
+    // `BitVec 64`, and `2 + 3 = 5` defaults all numerals to `Nat` together.
+    // There are no coercions: leaves with different known types are left
+    // to instance resolution (`HAdd Nat Int ?γ`).
+
+    fn op_tree(&mut self, t: &Term, leaves: &mut Vec<Expr>) -> EResult<OpTree> {
+        match &t.kind {
+            TermKind::Binop { op, lhs, rhs } => {
+                match self.st.notations.get(&NotationKey::Binop(op.clone())).cloned() {
+                    Some(Expansion::BinOp(c)) => {
+                        let l = self.op_tree(lhs, leaves)?;
+                        let r = self.op_tree(rhs, leaves)?;
+                        return Ok(OpTree::Node(c, Box::new(l), Box::new(r), t.span));
+                    }
+                    Some(Expansion::RightAct(c)) => {
+                        let l = self.op_tree(lhs, leaves)?;
+                        let r = self.op_leaf(rhs)?;
+                        return Ok(OpTree::Node(c, Box::new(l), Box::new(OpTree::Leaf(r, rhs.span)), t.span));
+                    }
+                    _ => {}
+                }
+            }
+            TermKind::Paren(inner) if !has_cdot(inner) => return self.op_tree(inner, leaves),
+            _ => {}
+        }
+        let e = self.op_leaf(t)?;
+        leaves.push(e.clone());
+        Ok(OpTree::Leaf(e, t.span))
+    }
+
+    /// A leaf: elaborated against a fresh type, so numerals wait for the
+    /// type of the tree.
+    fn op_leaf(&mut self, t: &Term) -> EResult<Expr> {
+        let ty = self.fresh_type();
+        self.elab_term_ensuring(t, Some(&ty))
+    }
+
+    /// Unify the unknown leaf types with the maximal known one.
+    fn op_unify_leaves(&mut self, leaves: &[Expr], expected: Option<&Expr>, span: Span) -> EResult<()> {
+        let mut max: Option<Expr> = None;
+        if let Some(e) = expected {
+            let e = self.instantiate(e);
+            if !e.get_app_fn().is_mvar() {
+                max = Some(e);
+            }
+        }
+        let mut unknown = Vec::new();
+        for l in leaves {
+            let ty = self.infer(l, span)?;
+            let ty = self.instantiate(&ty);
+            if ty.get_app_fn().is_mvar() {
+                unknown.push(ty);
+                continue;
+            }
+            match &max {
+                None => max = Some(ty),
+                Some(m) => {
+                    let cp = self.meta.mctx.save();
+                    let m = m.clone();
+                    if !self.meta.is_def_eq(&m, &ty).unwrap_or(false) {
+                        // Uncomparable types: no unification at all.
+                        self.meta.mctx.restore(cp);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if let Some(m) = max {
+            for u in unknown {
+                let cp = self.meta.mctx.save();
+                if !self.meta.is_def_eq(&u, &m).unwrap_or(false) {
+                    self.meta.mctx.restore(cp);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn op_build(&mut self, t: &OpTree) -> EResult<Expr> {
+        match t {
+            OpTree::Leaf(e, _) => Ok(e.clone()),
+            OpTree::Node(c, l, r, span) => {
+                let l = self.op_build(l)?;
+                let r = self.op_build(r)?;
+                self.op_apply(c, l, r, *span, None)
+            }
+        }
+    }
+
+    fn op_apply(&mut self, c: &str, l: Expr, r: Expr, span: Span, expected: Option<&Expr>) -> EResult<Expr> {
+        if self.resolve_global(&Name::from_dotted(c)).is_none() {
+            return Err(ElabError::new(span, format!("notation needs `{c}`, which is not declared")));
+        }
+        let head = root_ident(c, span);
+        let fake = Term::new(TermKind::Hole, span);
+        self.elab_app(&fake, &head, vec![AppArg::Val(l, span), AppArg::Val(r, span)], Vec::new(), expected)
+    }
+
+    fn elab_op_tree(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+        let mut leaves = Vec::new();
+        let tree = self.op_tree(t, &mut leaves)?;
+        self.op_unify_leaves(&leaves, expected, t.span)?;
+        let OpTree::Node(c, l, r, span) = &tree else {
+            return self.op_build(&tree);
+        };
+        let l = self.op_build(l)?;
+        let r = self.op_build(r)?;
+        self.op_apply(c, l, r, *span, expected)
+    }
+
+    fn elab_binrel(&mut self, t: &Term, c: &str, a: &Term, b: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+        let mut leaves = Vec::new();
+        let ta = self.op_tree(a, &mut leaves)?;
+        let tb = self.op_tree(b, &mut leaves)?;
+        self.op_unify_leaves(&leaves, None, t.span)?;
+        let ea = self.op_build(&ta)?;
+        let eb = self.op_build(&tb)?;
+        self.op_apply(c, ea, eb, t.span, expected)
     }
 
     // ------------------------------------------------------------------

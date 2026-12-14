@@ -252,8 +252,30 @@ impl Frontend {
                     self.st.simp_lemmas.push(n.clone());
                 }
             }
+            "default_instance" => match self.instance_class(n) {
+                Some(cls) => self.st.default_instances.push((cls, n.clone(), 1000)),
+                None => self.error(span, format!("`{n}` is not an instance of a class")),
+            },
             "class" | "match_pattern" | "refl" | "symm" | "trans" | "ext" | "specialize" | "macro_inline" => {}
             other => self.error(span, format!("unknown attribute `{other}`")),
+        }
+    }
+
+    /// Record the `outParam` arguments of class `c`.
+    fn register_out_params(&mut self, c: &Name) {
+        let Some(info) = self.env.get(c) else { return };
+        let mut t = info.ty().clone();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while let ExprKind::Pi(_, _, d, b) = t.kind() {
+            if d.get_app_fn().is_const_named(&Name::from("outParam")) {
+                out.push(i);
+            }
+            i += 1;
+            t = b.clone();
+        }
+        if !out.is_empty() {
+            self.st.out_params.insert(c.clone(), out);
         }
     }
 
@@ -375,7 +397,8 @@ impl Frontend {
                     && *is_class
                     && let Some(n) = name
                 {
-                    self.st.classes.insert(n);
+                    self.st.classes.insert(n.clone());
+                    self.register_out_params(&n);
                 }
             }
             DeclKind::Structure { .. } => self.structure(d, span),
@@ -394,7 +417,20 @@ impl Frontend {
                         _ => {}
                     }
                 }
-                self.commit(out, span);
+                let first = out.decls.first().map(|x| x.name());
+                if self.commit(out, span)
+                    && let Some(n) = first
+                {
+                    for a in &d.attrs {
+                        if a.name.dotted() == "default_instance" {
+                            let prio = attr_prio(&a.args).unwrap_or(1000);
+                            match self.instance_class(&n) {
+                                Some(cls) => self.st.default_instances.push((cls, n.clone(), prio)),
+                                None => self.error(a.span, format!("`{n}` is not an instance of a class")),
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -465,6 +501,7 @@ impl Frontend {
         }
         if is_class {
             self.st.classes.insert(sname.clone());
+            self.register_out_params(&sname);
             for (f, parent) in &info.parents {
                 if self.st.is_class(parent) {
                     self.st.instances.push(InstanceInfo {
@@ -1002,6 +1039,14 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
     };
     out.decls.push(decl);
     Ok(())
+}
+
+/// A numeric attribute argument (`@[default_instance 100]`).
+fn attr_prio(args: &[syntax::TokenTree]) -> Option<u32> {
+    match args.first()? {
+        syntax::TokenTree::Leaf { text, .. } => text.parse().ok(),
+        _ => None,
+    }
 }
 
 fn st_vars(st: &State) -> Vec<syntax::Binder> {
