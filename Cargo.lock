@@ -308,6 +308,12 @@ dependencies = [
 [[package]]
 name = "prover-lsp"
 version = "0.0.1"
+dependencies = [
+ "prover-elab",
+ "prover-kernel",
+ "prover-syntax",
+ "prover-tactic",
+]
 
 [[package]]
 name = "prover-ptos-spec"
