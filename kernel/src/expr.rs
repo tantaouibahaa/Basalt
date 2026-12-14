@@ -34,6 +34,11 @@ impl FVarId {
     }
 }
 
+/// Expression metavariable id. Only the elaborator creates metavariables;
+/// the kernel rejects any declaration that contains one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct MVarId(pub u64);
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum BinderInfo {
     #[default]
@@ -64,6 +69,8 @@ pub enum ExprKind {
     /// `Proj(S, i, e)`: the `i`-th field (0-based) of `e : S ...`, where `S`
     /// is a structure (single-constructor, non-indexed inductive).
     Proj(Name, u32, Expr),
+    /// Metavariable (elaborator only; never accepted by the kernel).
+    MVar(MVarId),
 }
 
 #[derive(Debug)]
@@ -74,6 +81,8 @@ struct ExprNode {
     loose_bvar_range: u32,
     has_fvar: bool,
     has_lparam: bool,
+    /// Contains an expression or universe metavariable.
+    has_mvar: bool,
 }
 
 #[derive(Clone)]
@@ -136,8 +145,19 @@ impl Expr {
                 e.has_fvar(),
                 e.has_lparam(),
             ),
+            MVar(m) => (mix(37, m.0), 0, false, false),
         };
-        Expr(Arc::new(ExprNode { kind, hash, loose_bvar_range: range, has_fvar, has_lparam }))
+        let has_mvar = match &kind {
+            BVar(_) | FVar(_) | Lit(_) => false,
+            MVar(_) => true,
+            Sort(l) => l.has_mvar(),
+            Const(_, ls) => ls.iter().any(|l| l.has_mvar()),
+            App(f, a) => f.has_mvar() || a.has_mvar(),
+            Lam(_, _, t, b) | Pi(_, _, t, b) => t.has_mvar() || b.has_mvar(),
+            Let(_, t, v, b) => t.has_mvar() || v.has_mvar() || b.has_mvar(),
+            Proj(_, _, e) => e.has_mvar(),
+        };
+        Expr(Arc::new(ExprNode { kind, hash, loose_bvar_range: range, has_fvar, has_lparam, has_mvar }))
     }
 
     // ----- constructors -----
@@ -187,6 +207,18 @@ impl Expr {
     }
     pub fn proj(s: Name, i: u32, e: Expr) -> Expr {
         Expr::mk(ExprKind::Proj(s, i, e))
+    }
+    pub fn mvar(m: MVarId) -> Expr {
+        Expr::mk(ExprKind::MVar(m))
+    }
+    pub fn has_mvar(&self) -> bool {
+        self.0.has_mvar
+    }
+    pub fn as_mvar(&self) -> Option<MVarId> {
+        match self.kind() {
+            ExprKind::MVar(m) => Some(*m),
+            _ => None,
+        }
     }
 
     // ----- accessors -----
@@ -576,6 +608,7 @@ fn expr_eq(a: &Expr, b: &Expr) -> bool {
         (Let(_, t1, v1, b1), Let(_, t2, v2, b2)) => expr_eq(t1, t2) && expr_eq(v1, v2) && expr_eq(b1, b2),
         (Lit(l1), Lit(l2)) => l1 == l2,
         (Proj(s1, i1, e1), Proj(s2, i2, e2)) => s1 == s2 && i1 == i2 && expr_eq(e1, e2),
+        (MVar(a), MVar(b)) => a == b,
         _ => false,
     }
 }
@@ -728,6 +761,7 @@ fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -
             pp(x, names, f, 2)?;
             write!(f, ".{}#{}", s, i)
         }
+        MVar(m) => write!(f, "?m.{}", m.0),
     }
 }
 

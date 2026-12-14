@@ -445,6 +445,9 @@ pub(crate) fn check_closed(name: &Name, e: &Expr) -> KResult<()> {
     if e.has_loose_bvars() || e.has_fvar() {
         return Err(KernelError::NotClosed(name.clone()));
     }
+    if e.has_mvar() {
+        return Err(KernelError::HasMetavariable(e.clone()));
+    }
     Ok(())
 }
 

@@ -15,6 +15,8 @@ pub enum KernelError {
     /// A declaration's type or value has loose bound variables or free variables.
     NotClosed(Name),
     LooseBVar(Expr),
+    /// Metavariables are elaborator-only and never accepted by the kernel.
+    HasMetavariable(Expr),
     UnknownFVar(Expr),
     TypeExpected { expr: Expr, ty: Expr },
     FunctionExpected { expr: Expr, ty: Expr },
@@ -46,6 +48,7 @@ impl KernelError {
             WrongNumLevels { .. } => "WrongNumLevels",
             NotClosed(_) => "NotClosed",
             LooseBVar(_) => "LooseBVar",
+            HasMetavariable(_) => "HasMetavariable",
             UnknownFVar(_) => "UnknownFVar",
             TypeExpected { .. } => "TypeExpected",
             FunctionExpected { .. } => "FunctionExpected",
@@ -78,6 +81,7 @@ impl fmt::Display for KernelError {
             }
             NotClosed(n) => write!(f, "declaration `{n}` is not closed"),
             LooseBVar(e) => write!(f, "loose bound variable in {e}"),
+            HasMetavariable(e) => write!(f, "metavariable in {e}"),
             UnknownFVar(e) => write!(f, "unknown free variable {e}"),
             TypeExpected { expr, ty } => write!(f, "type expected: {expr} has type {ty}"),
             FunctionExpected { expr, ty } => write!(f, "function expected: {expr} has type {ty}"),

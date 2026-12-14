@@ -199,6 +199,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_level(&self, l: &Level) -> KResult<()> {
+        if l.has_mvar() {
+            return Err(KernelError::HasMetavariable(Expr::sort(l.clone())));
+        }
         match l.undeclared_param(self.lparams) {
             Some(p) => Err(KernelError::UndeclaredLevelParam(p)),
             None => Ok(()),
@@ -251,6 +254,7 @@ impl<'a> TypeChecker<'a> {
                 return Err(KernelError::InvalidLiteral("String literals are not supported yet".into()));
             }
             ExprKind::Proj(s, i, x) => self.infer_proj(e, s, *i, x, infer_only)?,
+            ExprKind::MVar(_) => return Err(KernelError::HasMetavariable(e.clone())),
         };
         let cache = if infer_only { &mut self.infer_only_cache } else { &mut self.infer_cache };
         cache.insert(e.clone(), r.clone());
@@ -393,7 +397,13 @@ impl<'a> TypeChecker<'a> {
     /// zeta-delta for let-locals, iota, projections).
     pub fn whnf_core(&mut self, e: &Expr) -> Expr {
         match e.kind() {
-            ExprKind::BVar(_) | ExprKind::Sort(_) | ExprKind::Pi(..) | ExprKind::Lam(..) | ExprKind::Lit(_) | ExprKind::Const(..) => {
+            ExprKind::BVar(_)
+            | ExprKind::Sort(_)
+            | ExprKind::Pi(..)
+            | ExprKind::Lam(..)
+            | ExprKind::Lit(_)
+            | ExprKind::Const(..)
+            | ExprKind::MVar(_) => {
                 return e.clone();
             }
             ExprKind::FVar(id) => {

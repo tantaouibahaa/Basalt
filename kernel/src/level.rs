@@ -23,7 +23,15 @@ pub enum LevelKind {
     Max(Level, Level),
     IMax(Level, Level),
     Param(Name),
+    /// Universe metavariable. Only the elaborator creates these; the kernel
+    /// rejects any declaration containing one. Level comparison treats it
+    /// as an opaque parameter.
+    MVar(LMVarId),
 }
+
+/// Universe metavariable id.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct LMVarId(pub u64);
 
 #[derive(Debug)]
 struct LevelNode {
@@ -48,6 +56,7 @@ impl Level {
             LevelKind::Max(a, b) => mix(mix(17, a.hash_val()), b.hash_val()),
             LevelKind::IMax(a, b) => mix(mix(19, a.hash_val()), b.hash_val()),
             LevelKind::Param(n) => mix(23, n.hash_val()),
+            LevelKind::MVar(m) => mix(29, m.0),
         };
         Level(Arc::new(LevelNode { kind, hash }))
     }
@@ -63,6 +72,38 @@ impl Level {
     }
     pub fn param(n: Name) -> Level {
         Level::mk(LevelKind::Param(n))
+    }
+    pub fn mvar(m: LMVarId) -> Level {
+        Level::mk(LevelKind::MVar(m))
+    }
+
+    pub fn has_mvar(&self) -> bool {
+        match self.kind() {
+            LevelKind::Zero | LevelKind::Param(_) => false,
+            LevelKind::MVar(_) => true,
+            LevelKind::Succ(l) => l.has_mvar(),
+            LevelKind::Max(a, b) | LevelKind::IMax(a, b) => a.has_mvar() || b.has_mvar(),
+        }
+    }
+
+    /// Replace metavariables using `f` (unassigned ones: return `None`).
+    pub fn instantiate_mvars(&self, f: &mut impl FnMut(LMVarId) -> Option<Level>) -> Level {
+        if !self.has_mvar() {
+            return self.clone();
+        }
+        match self.kind() {
+            LevelKind::Zero | LevelKind::Param(_) => self.clone(),
+            LevelKind::MVar(m) => f(*m).unwrap_or_else(|| self.clone()),
+            LevelKind::Succ(l) => l.instantiate_mvars(f).succ(),
+            LevelKind::Max(a, b) => Level::max(&a.instantiate_mvars(f), &b.instantiate_mvars(f)),
+            LevelKind::IMax(a, b) => Level::imax(&a.instantiate_mvars(f), &b.instantiate_mvars(f)),
+        }
+    }
+
+    /// Metavariables as reserved parameters `_mvar.N`, so the decision
+    /// procedure can treat them as opaque atoms.
+    fn mvars_as_params(&self) -> Level {
+        self.instantiate_mvars(&mut |m| Some(Level::param(Name::from("_mvar").num(m.0))))
     }
     pub fn of_nat(n: u32) -> Level {
         let mut l = Level::zero();
@@ -144,7 +185,7 @@ impl Level {
     /// Syntactic sufficient condition for `l ≥ 1` under every assignment.
     pub fn is_never_zero(&self) -> bool {
         match self.kind() {
-            LevelKind::Zero | LevelKind::Param(_) => false,
+            LevelKind::Zero | LevelKind::Param(_) | LevelKind::MVar(_) => false,
             LevelKind::Succ(_) => true,
             LevelKind::Max(a, b) => a.is_never_zero() || b.is_never_zero(),
             LevelKind::IMax(_, b) => b.is_never_zero(),
@@ -153,7 +194,7 @@ impl Level {
 
     pub fn has_param(&self) -> bool {
         match self.kind() {
-            LevelKind::Zero => false,
+            LevelKind::Zero | LevelKind::MVar(_) => false,
             LevelKind::Param(_) => true,
             LevelKind::Succ(l) => l.has_param(),
             LevelKind::Max(a, b) | LevelKind::IMax(a, b) => a.has_param() || b.has_param(),
@@ -163,7 +204,7 @@ impl Level {
     /// Calls `f` on every parameter occurring in the level.
     pub fn for_each_param(&self, f: &mut impl FnMut(&Name)) {
         match self.kind() {
-            LevelKind::Zero => {}
+            LevelKind::Zero | LevelKind::MVar(_) => {}
             LevelKind::Param(n) => f(n),
             LevelKind::Succ(l) => l.for_each_param(f),
             LevelKind::Max(a, b) | LevelKind::IMax(a, b) => {
@@ -190,7 +231,7 @@ impl Level {
             return self.clone();
         }
         match self.kind() {
-            LevelKind::Zero => self.clone(),
+            LevelKind::Zero | LevelKind::MVar(_) => self.clone(),
             LevelKind::Param(n) => match ps.iter().position(|p| p == n) {
                 Some(i) => ls[i].clone(),
                 None => self.clone(),
@@ -203,22 +244,25 @@ impl Level {
 
     /// Decides `∀ σ, ⟦self⟧σ ≥ ⟦other⟧σ`.
     pub fn is_geq(&self, other: &Level) -> bool {
+        if self.has_mvar() || other.has_mvar() {
+            return geq(&self.mvars_as_params(), &other.mvars_as_params());
+        }
         geq(self, other)
     }
 
     /// Decides `∀ σ, ⟦self⟧σ = ⟦other⟧σ`.
     pub fn is_equiv(&self, other: &Level) -> bool {
-        self == other || (geq(self, other) && geq(other, self))
+        self == other || (self.is_geq(other) && other.is_geq(self))
     }
 
     /// `∀ σ, ⟦self⟧σ = 0`.
     pub fn is_zero(&self) -> bool {
-        geq(&Level::zero(), self)
+        Level::zero().is_geq(self)
     }
 
     /// `∀ σ, ⟦self⟧σ ≥ 1`.
     pub fn is_nonzero(&self) -> bool {
-        geq(self, &Level::one())
+        self.is_geq(&Level::one())
     }
 }
 
@@ -237,6 +281,7 @@ impl PartialEq for Level {
             (LevelKind::Max(a1, b1), LevelKind::Max(a2, b2))
             | (LevelKind::IMax(a1, b1), LevelKind::IMax(a2, b2)) => a1 == a2 && b1 == b2,
             (LevelKind::Param(a), LevelKind::Param(b)) => a == b,
+            (LevelKind::MVar(a), LevelKind::MVar(b)) => a == b,
             _ => false,
         }
     }
@@ -260,7 +305,7 @@ fn subst(l: &Level, p: &Name, r: &Level) -> Level {
 /// Resolve `imax` nodes whose right side is syntactically decided.
 fn simp(l: &Level) -> Level {
     match l.kind() {
-        LevelKind::Zero | LevelKind::Param(_) => l.clone(),
+        LevelKind::Zero | LevelKind::Param(_) | LevelKind::MVar(_) => l.clone(),
         LevelKind::Succ(x) => simp(x).succ(),
         LevelKind::Max(a, b) => Level::max(&simp(a), &simp(b)),
         LevelKind::IMax(a, b) => {
@@ -284,13 +329,13 @@ fn undecided_param(l: &Level) -> Option<Name> {
     fn zero_deciding(b: &Level) -> Option<Name> {
         match b.kind() {
             LevelKind::Param(p) => Some(p.clone()),
-            LevelKind::Zero | LevelKind::Succ(_) => None,
+            LevelKind::Zero | LevelKind::Succ(_) | LevelKind::MVar(_) => None,
             LevelKind::Max(x, y) => zero_deciding(x).or_else(|| zero_deciding(y)),
             LevelKind::IMax(_, y) => zero_deciding(y),
         }
     }
     match l.kind() {
-        LevelKind::Zero | LevelKind::Param(_) => None,
+        LevelKind::Zero | LevelKind::Param(_) | LevelKind::MVar(_) => None,
         LevelKind::Succ(x) => undecided_param(x),
         LevelKind::Max(a, b) => undecided_param(a).or_else(|| undecided_param(b)),
         LevelKind::IMax(a, b) => zero_deciding(b).or_else(|| undecided_param(a)).or_else(|| undecided_param(b)),
@@ -319,6 +364,7 @@ fn normal(l: &Level) -> Normal {
                 out.constant = out.constant.max(k);
             }
             LevelKind::IMax(..) => unreachable!("normal: imax must be eliminated first"),
+            LevelKind::MVar(_) => unreachable!("normal: metavariables are renamed to parameters first"),
         }
     }
     let mut out = Normal { constant: 0, params: FxHashMap::default() };
@@ -353,6 +399,7 @@ fn geq(l1: &Level, l2: &Level) -> bool {
             Some(p) => split(&l1, &l2, &p),
             None => geq_exhaustive(&l1, &l2),
         },
+        LevelKind::MVar(_) => unreachable!("geq: metavariables are renamed to parameters first"),
         LevelKind::Zero | LevelKind::Param(_) => {
             // Atom `p+k` or `k`: zero every other parameter of l1 (monotonicity).
             let keep = match base.kind() {
@@ -381,7 +428,7 @@ fn split(l1: &Level, l2: &Level, p: &Name) -> bool {
 fn zero_deciding_param(b: &Level) -> Option<Name> {
     match b.kind() {
         LevelKind::Param(p) => Some(p.clone()),
-        LevelKind::Zero | LevelKind::Succ(_) => None,
+        LevelKind::Zero | LevelKind::Succ(_) | LevelKind::MVar(_) => None,
         LevelKind::Max(x, y) => zero_deciding_param(x).or_else(|| zero_deciding_param(y)),
         LevelKind::IMax(_, y) => zero_deciding_param(y),
     }
@@ -426,6 +473,7 @@ impl fmt::Display for Level {
             LevelKind::Max(a, b) => write!(f, "(max {a} {b})"),
             LevelKind::IMax(a, b) => write!(f, "(imax {a} {b})"),
             LevelKind::Param(n) => write!(f, "{n}"),
+            LevelKind::MVar(m) => write!(f, "?u.{}", m.0),
         }
     }
 }

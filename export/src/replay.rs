@@ -203,7 +203,7 @@ fn uses_str_lit(d: &Declaration) -> bool {
 /// `Level::instantiate`, so `max u u` stays distinct from `u`).
 fn rename_level(l: &Level, from: &[Name], to: &[Level]) -> Level {
     match l.kind() {
-        LevelKind::Zero => l.clone(),
+        LevelKind::Zero | LevelKind::MVar(_) => l.clone(),
         LevelKind::Succ(a) => rename_level(a, from, to).succ(),
         LevelKind::Max(a, b) => Level::max_core(&rename_level(a, from, to), &rename_level(b, from, to)),
         LevelKind::IMax(a, b) => Level::imax_core(&rename_level(a, from, to), &rename_level(b, from, to)),

@@ -31,7 +31,7 @@ pub enum WriteError {
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            WriteError::FreeVariable { decl } => write!(f, "declaration `{decl}` contains a free variable"),
+            WriteError::FreeVariable { decl } => write!(f, "declaration `{decl}` contains a free variable or metavariable"),
             WriteError::TooLarge => write!(f, "a table exceeds 2^32-1 entries"),
         }
     }
@@ -205,6 +205,7 @@ impl Writer {
                         stack.push((a.clone(), false));
                     }
                     LevelKind::Zero | LevelKind::Param(_) => {}
+                    LevelKind::MVar(_) => return Err(WriteError::FreeVariable { decl: Name::anon() }),
                 }
                 continue;
             }
@@ -214,6 +215,7 @@ impl Writer {
                 LevelKind::Max(a, b) => ("LM", format!("{} {}", self.lid(a), self.lid(b))),
                 LevelKind::IMax(a, b) => ("LI", format!("{} {}", self.lid(a), self.lid(b))),
                 LevelKind::Param(n) => ("LP", self.name(n)?.to_string()),
+                LevelKind::MVar(_) => unreachable!("rejected before emission"),
             };
             let id = bump(&mut self.next_level)?;
             writeln!(self.out, "{kind} {id} {args}").expect("writing to a String cannot fail");
@@ -245,7 +247,9 @@ impl Writer {
                     // Children in reverse field order, so they pop in field order.
                     match e.kind() {
                         ExprKind::BVar(_) | ExprKind::Lit(_) => {}
-                        ExprKind::FVar(_) => return Err(WriteError::FreeVariable { decl: Name::anon() }),
+                        ExprKind::FVar(_) | ExprKind::MVar(_) => {
+                            return Err(WriteError::FreeVariable { decl: Name::anon() });
+                        }
                         ExprKind::Sort(l) => stack.push(Work::Level(l.clone())),
                         ExprKind::Const(n, ls) => {
                             stack.extend(ls.iter().rev().map(|l| Work::Level(l.clone())));
@@ -299,7 +303,7 @@ impl Writer {
         let nid = |n: &Name| if n.is_anon() { 0 } else { self.names[n] };
         match e.kind() {
             ExprKind::BVar(i) => ExprKey::BVar(*i),
-            ExprKind::FVar(_) => unreachable!("rejected before emission"),
+            ExprKind::FVar(_) | ExprKind::MVar(_) => unreachable!("rejected before emission"),
             ExprKind::Sort(l) => ExprKey::Sort(self.lid(l)),
             ExprKind::Const(n, ls) => ExprKey::Const(nid(n), ls.iter().map(|l| self.lid(l)).collect()),
             ExprKind::App(f, a) => ExprKey::App(eid(f), eid(a)),

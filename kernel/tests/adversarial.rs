@@ -229,6 +229,7 @@ fn eval_level(l: &Level, s: &[u64; 3]) -> u64 {
             if y == 0 { 0 } else { eval_level(a, s).max(y) }
         }
         LevelKind::Param(p) => s[PS.iter().position(|q| n(q) == *p).expect("unknown param")],
+        LevelKind::MVar(_) => unreachable!("no metavariables in generated levels"),
     }
 }
 

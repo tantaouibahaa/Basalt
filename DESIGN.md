@@ -107,6 +107,19 @@ Tested in `kernel/tests/basic.rs::universe_errors`.
   substituted values that contain loose bvars. `abstract_fvars` is its exact
   inverse. Both are covered by unit tests in `expr.rs`.
 
+### Metavariables **[soundness]**
+
+`ExprKind::MVar` and `LevelKind::MVar` exist so the elaborator can reuse the
+kernel's term representation and operations (substitution, hashing,
+printing), as Lean does. The kernel never accepts them:
+- `check_closed` rejects every declaration whose type or value contains one;
+- `infer` fails with `HasMetavariable` on one;
+- level checking rejects level metavariables.
+
+Every node caches `has_mvar`. In `whnf` a metavariable is stuck, and in
+level comparison it is an opaque atom. Covered by
+`tests/basic.rs::metavariables_are_rejected`.
+
 ## 5. Environment
 
 - Constants: Axiom, Definition (with a reducibility hint), Theorem, Opaque,

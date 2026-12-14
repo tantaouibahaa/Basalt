@@ -313,3 +313,20 @@ fn proof_irrelevance() {
         "DeclTypeMismatch",
     );
 }
+
+#[test]
+fn metavariables_are_rejected() {
+    use kernel::expr::MVarId;
+    use kernel::level::LMVarId;
+    let mut env = Environment::new();
+    rejects(&mut env, axiom("m1", &[], Expr::mvar(MVarId(1))), "HasMetavariable");
+    rejects(&mut env, axiom("m2", &[], sort(Level::mvar(LMVarId(1)))), "HasMetavariable");
+    rejects(&mut env, def("m3", &[], ty(), app(lam("x", ty(), b(0)), &[Expr::mvar(MVarId(2))])), "HasMetavariable");
+    ok(&mut env, id_decl());
+    rejects(&mut env, def("m4", &[], pi("α", ty(), pi("a", b(0), b(1))), cl("id", &[Level::mvar(LMVarId(3))])), "HasMetavariable");
+    // Level comparison treats metavariables as opaque atoms.
+    let m = Level::mvar(LMVarId(7));
+    assert!(m.succ().is_geq(&m));
+    assert!(!m.is_geq(&u()));
+    assert!(Level::max(&m, &u()).is_equiv(&Level::max(&u(), &m)));
+}
