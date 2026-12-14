@@ -329,6 +329,9 @@ theorem subNatNat_le_iff (a b c d : Nat) : subNatNat a b ≤ subNatNat c d ↔ a
 
 theorem zero_eq_subNatNat : (0 : Int) = subNatNat 0 0 := ofNat_eq_subNatNat 0
 
+/-- A numeral as a difference (used by `omega` on `Int`). -/
+theorem lit_eq_subNatNat (n : Nat) : (@OfNat.ofNat Int n instOfNat) = subNatNat n 0 := ofNat_eq_subNatNat n
+
 theorem one_eq_subNatNat : (1 : Int) = subNatNat 1 0 := ofNat_eq_subNatNat 1
 
 theorem subNatNat_lt_iff (a b c d : Nat) : subNatNat a b < subNatNat c d ↔ a + d < c + b := by

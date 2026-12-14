@@ -997,8 +997,11 @@ impl<'a> Elab<'a> {
     // is still unknown (numerals), and the operator applications are built
     // bottom-up. So `x + 1` with `x : BitVec 64` elaborates `1` at
     // `BitVec 64`, and `2 + 3 = 5` defaults all numerals to `Nat` together.
-    // There are no coercions: leaves with different known types are left
-    // to instance resolution (`HAdd Nat Int ?γ`).
+    // The only coercion is `Nat → Int` (Lean's `NatCast`): when the leaf
+    // types are `Nat` and `Int`, the maximal type is `Int` and the `Nat`
+    // leaves are wrapped in `Int.ofNat`, so `↑n + x` and `n + x` (with
+    // `x : Int`) elaborate as in Lean. Other leaves with different known
+    // types are left to instance resolution (`HAdd Nat Bool ?γ`).
 
     fn op_tree(&mut self, t: &Term, leaves: &mut Vec<Expr>) -> EResult<OpTree> {
         match &t.kind {
@@ -1032,8 +1035,14 @@ impl<'a> Elab<'a> {
         self.elab_term_ensuring(t, Some(&ty))
     }
 
-    /// Unify the unknown leaf types with the maximal known one.
-    fn op_unify_leaves(&mut self, leaves: &[Expr], expected: Option<&Expr>, span: Span) -> EResult<()> {
+    /// Unify the unknown leaf types with the maximal known one; returns
+    /// the leaves to coerce (`Nat` leaves of an `Int` tree).
+    fn op_unify_leaves(&mut self, leaves: &[Expr], expected: Option<&Expr>, span: Span) -> EResult<Vec<(Expr, Expr)>> {
+        let nat = Expr::cnst(Name::from("Nat"), Vec::new());
+        let int = Expr::cnst(Name::from("Int"), Vec::new());
+        let int_of_nat = Name::from_dotted("Int.ofNat");
+        let coercible = self.env().contains(&int_of_nat);
+        let mut nat_leaves = Vec::new();
         let mut max: Option<Expr> = None;
         if let Some(e) = expected {
             let e = self.instantiate(e);
@@ -1049,19 +1058,31 @@ impl<'a> Elab<'a> {
                 unknown.push(ty);
                 continue;
             }
+            if coercible && ty == nat {
+                nat_leaves.push(l.clone());
+            }
             match &max {
                 None => max = Some(ty),
                 Some(m) => {
+                    if coercible && ((*m == int && ty == nat) || (*m == nat && ty == int)) {
+                        max = Some(int.clone());
+                        continue;
+                    }
                     let cp = self.meta.mctx.save();
                     let m = m.clone();
                     if !self.meta.is_def_eq(&m, &ty).unwrap_or(false) {
                         // Uncomparable types: no unification at all.
                         self.meta.mctx.restore(cp);
-                        return Ok(());
+                        return Ok(Vec::new());
                     }
                 }
             }
         }
+        let coerce: Vec<(Expr, Expr)> = if max.as_ref() == Some(&int) {
+            nat_leaves.into_iter().map(|l| (l.clone(), Expr::app(Expr::cnst(int_of_nat.clone(), Vec::new()), l))).collect()
+        } else {
+            Vec::new()
+        };
         if let Some(m) = max
             && !unknown.is_empty()
         {
@@ -1076,15 +1097,15 @@ impl<'a> Elab<'a> {
                 self.resume_postponed(false)?;
             }
         }
-        Ok(())
+        Ok(coerce)
     }
 
-    fn op_build(&mut self, t: &OpTree) -> EResult<Expr> {
+    fn op_build(&mut self, t: &OpTree, coerce: &[(Expr, Expr)]) -> EResult<Expr> {
         match t {
-            OpTree::Leaf(e) => Ok(e.clone()),
+            OpTree::Leaf(e) => Ok(coerce.iter().find(|(l, _)| l == e).map_or_else(|| e.clone(), |(_, c)| c.clone())),
             OpTree::Node(c, l, r, span) => {
-                let l = self.op_build(l)?;
-                let r = self.op_build(r)?;
+                let l = self.op_build(l, coerce)?;
+                let r = self.op_build(r, coerce)?;
                 self.op_apply(c, l, r, *span, None)
             }
         }
@@ -1102,12 +1123,12 @@ impl<'a> Elab<'a> {
     fn elab_op_tree(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
         let mut leaves = Vec::new();
         let tree = self.op_tree(t, &mut leaves)?;
-        self.op_unify_leaves(&leaves, expected, t.span)?;
+        let coerce = self.op_unify_leaves(&leaves, expected, t.span)?;
         let OpTree::Node(c, l, r, span) = &tree else {
-            return self.op_build(&tree);
+            return self.op_build(&tree, &coerce);
         };
-        let l = self.op_build(l)?;
-        let r = self.op_build(r)?;
+        let l = self.op_build(l, &coerce)?;
+        let r = self.op_build(r, &coerce)?;
         self.op_apply(c, l, r, *span, expected)
     }
 
@@ -1115,9 +1136,9 @@ impl<'a> Elab<'a> {
         let mut leaves = Vec::new();
         let ta = self.op_tree(a, &mut leaves)?;
         let tb = self.op_tree(b, &mut leaves)?;
-        self.op_unify_leaves(&leaves, None, t.span)?;
-        let ea = self.op_build(&ta)?;
-        let eb = self.op_build(&tb)?;
+        let coerce = self.op_unify_leaves(&leaves, None, t.span)?;
+        let ea = self.op_build(&ta, &coerce)?;
+        let eb = self.op_build(&tb, &coerce)?;
         self.op_apply(c, ea, eb, t.span, expected)
     }
 

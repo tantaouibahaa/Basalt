@@ -1370,7 +1370,7 @@ fn reduce_pprod_proj(e: &Expr) -> Expr {
     }
 }
 
-fn push_lemma(cfg: &mut SimpCfg, cname: Option<Name>, proof: Expr, ty: Expr, rev: bool, name: String) {
+pub(crate) fn push_lemma(cfg: &mut SimpCfg, cname: Option<Name>, proof: Expr, ty: Expr, rev: bool, name: String) {
     let (head, perm) = lemma_head(&ty, rev);
     cfg.lemmas.push(Lemma { cname, proof, ty, rev, name, head, perm });
 }

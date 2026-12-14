@@ -163,23 +163,11 @@ impl<'e, 'a> TacM<'e, 'a> {
                 return err(self.span, format!("omega: the Prelude lemma `{c}` is missing"));
             }
         }
-        // Introduce leading binders.
-        let mut g = g;
-        loop {
-            let t = self.goal_type(g)?;
-            let t = self.instantiate(&t);
-            let tw = if t.is_pi() { t.clone() } else { self.in_goal(g, |tm| Ok(tm.whnf_r(&t)))? };
-            let is_not = app1(&t, "Not").is_some() || app2(&t, "Ne").is_some() || {
-                let (f, a) = t.get_app_fn_args();
-                f.is_const_named(&Name::from("Ne")) && a.len() == 3
-            };
-            if tw.is_pi() || is_not {
-                let (_, ng) = self.intro1(g, None)?;
-                g = ng;
-            } else {
-                break;
-            }
-        }
+        // Introduce leading binders; with the `Int` library loaded, turn
+        // `Int` facts into `Nat` facts first (`omega_int`).
+        let g = self.omega_intros(g)?;
+        let Some(g) = self.omega_int_preprocess(g)? else { return Ok(()) };
+        let g = self.omega_intros(g)?;
         let target = self.goal_type(g)?;
         let target = self.instantiate(&target);
         let lctx = self.goal_lctx(g)?;
@@ -219,6 +207,27 @@ impl<'e, 'a> TacM<'e, 'a> {
         })?;
         self.assign(g, pf);
         Ok(())
+    }
+
+    /// Introduce the leading `∀`/`→`/`¬` binders of the goal.
+    fn omega_intros(&mut self, g: MVarId) -> EResult<MVarId> {
+        let mut g = g;
+        loop {
+            let t = self.goal_type(g)?;
+            let t = self.instantiate(&t);
+            let tw = if t.is_pi() { t.clone() } else { self.in_goal(g, |tm| Ok(tm.whnf_r(&t)))? };
+            let is_not = app1(&t, "Not").is_some() || app2(&t, "Ne").is_some() || {
+                let (f, a) = t.get_app_fn_args();
+                f.is_const_named(&Name::from("Ne")) && a.len() == 3
+            };
+            if tw.is_pi() || is_not {
+                let (_, ng) = self.intro1(g, None)?;
+                g = ng;
+            } else {
+                break;
+            }
+        }
+        Ok(g)
     }
 
     fn fact(&mut self, st: &mut Omega, l: Expr, r: Expr, pf: Expr) -> Fact {

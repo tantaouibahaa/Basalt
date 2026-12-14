@@ -10,7 +10,8 @@
 //! * [`info`]: opt-in goal states per tactic, for the goal view;
 //! * [`decide`]: `decide` (kernel evaluation of a `Decidable` instance);
 //! * [`linnorm`], [`omega`]: linear arithmetic over `Nat` with
-//!   certificate-based proofs.
+//!   certificate-based proofs; [`omega_int`]: `Int` goals, translated to
+//!   `Nat` when the `Int` library is loaded.
 //!
 //! Tactics are untrusted: they only assign goal metavariables, and the
 //! resulting proof term is checked by the kernel when the declaration is
@@ -25,6 +26,7 @@ pub mod decide;
 pub mod info;
 pub mod linnorm;
 pub mod omega;
+pub mod omega_int;
 pub mod raw;
 pub mod rewrite;
 pub mod simp;
