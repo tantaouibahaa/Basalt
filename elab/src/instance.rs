@@ -229,6 +229,11 @@ impl<'a> Elab<'a> {
         let mut cands: Vec<Expr> = Vec::new();
         let decls = self.meta.lctx().decls().to_vec();
         for d in decls.iter().rev() {
+            // The definitions being elaborated (recursive references) are
+            // not local instances.
+            if self.pending_consts.iter().any(|(_, x)| x.as_fvar() == Some(d.fvar)) {
+                continue;
+            }
             let mut t = self.instantiate(&d.ty);
             loop {
                 if let ExprKind::Pi(_, _, _, b) = t.kind() {
@@ -258,19 +263,27 @@ impl<'a> Elab<'a> {
         let saved_postpone = self.meta.config.postpone;
         self.meta.config.postpone = false;
         let mut result = None;
-        for cand in cands {
-            let cp = self.meta.mctx.save();
-            if let Some(v) = self.try_instance(&cand, &goal, depth, steps) {
-                result = Some(v);
-                break;
+        // As in Lean, a candidate's conclusion is first matched against the
+        // goal unfolding only reducible definitions and instances, so that
+        // e.g. `Decidable (8 ≤ x)` is solved by `Nat.decLe 8 x` and not by
+        // `Nat.decLt 7 x` (through `n < m := n + 1 ≤ m`, which would also
+        // force evaluating the bound). Only if no candidate matches that
+        // way are they tried again with default transparency.
+        'outer: for strict in [true, false] {
+            for cand in &cands {
+                let cp = self.meta.mctx.save();
+                if let Some(v) = self.try_instance(cand, &goal, depth, steps, strict) {
+                    result = Some(v);
+                    break 'outer;
+                }
+                self.meta.mctx.restore(cp);
             }
-            self.meta.mctx.restore(cp);
         }
         self.meta.config.postpone = saved_postpone;
         result
     }
 
-    fn try_instance(&mut self, cand: &Expr, goal: &Expr, depth: usize, steps: &mut usize) -> Option<Expr> {
+    fn try_instance(&mut self, cand: &Expr, goal: &Expr, depth: usize, steps: &mut usize, strict: bool) -> Option<Expr> {
         let mut val = cand.clone();
         let mut ty = self.meta.infer_type(cand).ok()?;
         let mut subgoals = Vec::new();
@@ -290,7 +303,12 @@ impl<'a> Elab<'a> {
             val = Expr::app(val, m.clone());
             ty = b.instantiate1(&m);
         }
-        if !self.meta.is_def_eq(&ty, goal).unwrap_or(false) {
+        let ok = if strict {
+            self.meta.with_transparency(crate::meta::Transparency::Instances, |m| m.is_def_eq(&ty, goal).unwrap_or(false))
+        } else {
+            self.meta.is_def_eq(&ty, goal).unwrap_or(false)
+        };
+        if !ok {
             return None;
         }
         for sg in subgoals {

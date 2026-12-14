@@ -137,3 +137,37 @@ fn instance_heads_behind_reducible_abbreviations() {
          example : (⟨1, by decide⟩ : MyFin 3) ≠ ⟨2, by decide⟩ := by decide",
     );
 }
+
+/// The value of the constant `n` after elaborating `src` (printed).
+fn value_of(src: &str, n: &str) -> String {
+    let (src, n) = (src.to_string(), n.to_string());
+    big_stack(move || {
+        let mut fe = with_prelude();
+        let msgs = fe.process_source(&src);
+        assert!(msgs.iter().all(|m| !m.is_error()), "{msgs:?}");
+        match fe.env.get(&kernel::Name::from_dotted(&n)) {
+            Some(kernel::env::ConstantInfo::Definition { value, .. }) => format!("{value}"),
+            _ => panic!("`{n}` is not a definition"),
+        }
+    })
+}
+
+#[test]
+fn nat_le_instances_are_direct() {
+    let pre = "def mkD (p : Prop) [d : Decidable p] : Decidable p := d\n";
+    // Not `Nat.decLt 7 x` (found by unfolding `<` to `succ n ≤ m`).
+    let v = value_of(&format!("{pre}def i (x : Nat) : Decidable (8 ≤ x) := mkD (8 ≤ x)"), "i");
+    assert!(v.contains("Nat.decLe") && !v.contains("Nat.decLt"), "{v}");
+    let v = value_of(&format!("{pre}def i (x k : Nat) : Decidable (2 ^ k ≤ x) := mkD (2 ^ k ≤ x)"), "i");
+    assert!(v.contains("Nat.decLe") && !v.contains("Nat.decLt"), "{v}");
+    let v = value_of(&format!("{pre}def i (x : Nat) : Decidable (2 ^ 64 ≤ x) := mkD (2 ^ 64 ≤ x)"), "i");
+    assert!(v.contains("Nat.decLe") && !v.contains("Nat.decLt") && !v.contains("18446744073709551615"), "{v}");
+    let v = value_of(&format!("{pre}def i (x : Nat) : Decidable (x < 8) := mkD (x < 8)"), "i");
+    assert!(v.contains("Nat.decLt"), "{v}");
+    // The recursive reference of an instance being defined is not a local instance.
+    let v = value_of(&format!("{pre}def i (x : Nat) : Decidable (3 ≤ x) := mkD (3 ≤ x)"), "i");
+    assert!(!v.contains("BVar") && v.contains("Nat.decLe"), "{v}");
+    accepts("example : 2 ^ 10 ≤ 1024 := by decide");
+    accepts("example : ¬ (2 ^ 64 ≤ 2 ^ 63) := by decide");
+    accepts("example (k : Nat) (h : k = 3) : 2 ^ k ≤ 8 := by subst h; decide");
+}
