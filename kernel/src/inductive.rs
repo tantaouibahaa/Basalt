@@ -411,6 +411,9 @@ struct Builder<'a> {
     types: Vec<TypeInfo>,
 }
 
+/// `(xs, k, ts)` of a recursive field `Π xs, I_k params ts`.
+type RecArgument = (Vec<Expr>, usize, Vec<Expr>);
+
 impl<'a> Builder<'a> {
     fn new(env: &'a Environment, d: &'a InductiveDecl, block: Name) -> Builder<'a> {
         Builder {
@@ -464,7 +467,7 @@ impl<'a> Builder<'a> {
         let d = self.d;
         let np = self.nparams;
         for (j, it) in d.types.iter().enumerate() {
-            let mut t = self.tc.whnf(&it.ty);
+            let mut t = self.tc.whnf(&it.ty)?;
             let mut i = 0usize;
             let mut indices = Vec::new();
             while let ExprKind::Pi(n, bi, dom, body) = t.kind() {
@@ -491,7 +494,7 @@ impl<'a> Builder<'a> {
                     x
                 };
                 let next = body.instantiate1(&x);
-                t = self.tc.whnf(&next);
+                t = self.tc.whnf(&next)?;
                 i += 1;
             }
             if i < np {
@@ -502,7 +505,7 @@ impl<'a> Builder<'a> {
             };
             if j == 0 {
                 self.result_level = lvl;
-            } else if !lvl.is_equiv(&self.result_level) {
+            } else if !self.tc.level_equiv(&lvl, &self.result_level)? {
                 return Err(self.invalid(format!(
                     "mutually inductive types must live in the same universe (`{}` lives in {}, `{}` in {})",
                     it.name, lvl, d.types[0].name, self.result_level
@@ -515,7 +518,7 @@ impl<'a> Builder<'a> {
 
     /// Strict positivity of a field type.
     fn check_positivity(&mut self, ty: &Expr, ctor: &Name, arg: usize) -> KResult<()> {
-        let mut t = self.tc.whnf(ty);
+        let mut t = self.tc.whnf(ty)?;
         loop {
             if !self.has_ind_occ(&t) {
                 return Ok(());
@@ -530,7 +533,7 @@ impl<'a> Builder<'a> {
                     }
                     let x = self.tc.mk_local(n.clone(), *bi, dom.clone());
                     let next = body.instantiate1(&x);
-                    t = self.tc.whnf(&next);
+                    t = self.tc.whnf(&next)?;
                 }
                 _ => {
                     if self.which_ind_app(&t).is_some() {
@@ -547,21 +550,21 @@ impl<'a> Builder<'a> {
 
     /// If `ty` (a positive field type) is `Π (xs), I_k params ts`, return
     /// `(xs, k, ts)`.
-    fn rec_argument(&mut self, ty: &Expr) -> Option<(Vec<Expr>, usize, Vec<Expr>)> {
-        let mut t = self.tc.whnf(ty);
+    fn rec_argument(&mut self, ty: &Expr) -> KResult<Option<RecArgument>> {
+        let mut t = self.tc.whnf(ty)?;
         if !self.has_ind_occ(&t) {
-            return None;
+            return Ok(None);
         }
         let mut xs = Vec::new();
         while let ExprKind::Pi(n, bi, dom, body) = t.kind() {
             let x = self.tc.mk_local(n.clone(), *bi, dom.clone());
             xs.push(x.clone());
             let next = body.instantiate1(&x);
-            t = self.tc.whnf(&next);
+            t = self.tc.whnf(&next)?;
         }
-        let k = self.which_ind_app(&t)?;
-        let ts = t.get_app_args().get(self.nparams..)?.to_vec();
-        Some((xs, k, ts))
+        let Some(k) = self.which_ind_app(&t) else { return Ok(None) };
+        let Some(ts) = t.get_app_args().get(self.nparams..).map(|a| a.to_vec()) else { return Ok(None) };
+        Ok(Some((xs, k, ts)))
     }
 
     fn check_ctors(&mut self) -> KResult<()> {
@@ -584,7 +587,7 @@ impl<'a> Builder<'a> {
                         self.params[i].clone()
                     } else {
                         let s = self.tc.ensure_type(dom)?;
-                        if !(self.result_level.is_zero() || self.result_level.is_geq(&s)) {
+                        if !(self.tc.level_is_zero(&self.result_level)? || self.tc.level_geq(&self.result_level, &s)?) {
                             return Err(KernelError::UniverseTooBig {
                                 ctor: c.name.clone(),
                                 msg: format!(
@@ -619,7 +622,7 @@ impl<'a> Builder<'a> {
                     let Some(fty) = self.tc.local_decl(f).map(|l| l.ty.clone()) else {
                         return Err(self.invalid("internal error: unknown field local"));
                     };
-                    if let Some((xs, target, ts)) = self.rec_argument(&fty) {
+                    if let Some((xs, target, ts)) = self.rec_argument(&fty)? {
                         rec_fields.push(RecField { field: fi, xs, target, ts });
                     }
                 }
@@ -632,7 +635,7 @@ impl<'a> Builder<'a> {
 
     /// Lean's `elim_only_at_universe_zero`, negated.
     fn large_elim(&mut self) -> KResult<bool> {
-        if self.result_level.is_nonzero() {
+        if self.tc.level_is_nonzero(&self.result_level)? {
             return Ok(true);
         }
         if self.types.len() > 1 {
@@ -756,7 +759,7 @@ impl<'a> Builder<'a> {
         let nminors = u32_of(all_minors.len(), "constructors")?;
         let nmotives = u32_of(ntypes, "types")?;
         let nparams = d.nparams;
-        let is_prop = self.result_level.is_zero();
+        let is_prop = self.tc.level_is_zero(&self.result_level)?;
 
         // Flags shared by the whole block (as in Lean).
         let mut is_rec = false;
@@ -900,6 +903,8 @@ fn defense_check(env: &Environment, block: &Name, g: &Generated) -> KResult<()> 
         name: block.clone(),
         msg: format!("internal error: generated recursor failed self-check: {what}"),
     };
+    // A resource limit is not an internal error: report it as such.
+    let internal_err = |what: &str, e: KernelError| if e.is_resource() { e } else { internal(format!("{what}: {e}")) };
     let mut fin = env.clone();
     for c in &g.consts {
         fin.insert(c.clone()).map_err(|e| internal(format!("cannot insert: {e}")))?;
@@ -920,16 +925,16 @@ fn defense_check(env: &Environment, block: &Name, g: &Generated) -> KResult<()> 
             return Err(internal("recursor type is not closed".into()));
         }
         let mut tc = TypeChecker::new(&fin, &r.lparams);
-        tc.ensure_type(&r.ty).map_err(|e| internal(format!("recursor type: {e}")))?;
+        tc.ensure_type(&r.ty).map_err(|e| internal_err("recursor type", e))?;
         for rule in &r.rules {
             for e in [&rule.rhs, &rule.lhs] {
                 if e.has_loose_bvars() || e.has_fvar() {
                     return Err(internal("rule is not closed".into()));
                 }
             }
-            let t_rhs = tc.infer(&rule.rhs).map_err(|e| internal(format!("rule rhs: {e}")))?;
-            let t_lhs = tc.infer(&rule.lhs).map_err(|e| internal(format!("rule lhs: {e}")))?;
-            if !tc.is_def_eq(&t_rhs, &t_lhs).map_err(|e| internal(format!("rule type: {e}")))? {
+            let t_rhs = tc.infer(&rule.rhs).map_err(|e| internal_err("rule rhs", e))?;
+            let t_lhs = tc.infer(&rule.lhs).map_err(|e| internal_err("rule lhs", e))?;
+            if !tc.is_def_eq(&t_rhs, &t_lhs).map_err(|e| internal_err("rule type", e))? {
                 return Err(internal(format!("rule type mismatch: {t_rhs} vs {t_lhs}")));
             }
             // Open the binders of the left-hand side and check iota.
@@ -944,8 +949,9 @@ fn defense_check(env: &Environment, block: &Name, g: &Generated) -> KResult<()> 
                 return Err(internal("unexpected rule arity".into()));
             }
             let lhs = e.instantiate_rev(&xs);
-            let reduced = tc.whnf_core(&lhs);
-            let expected = tc.whnf_core(&Expr::apps(rule.rhs.clone(), xs.iter().cloned()));
+            let reduced = tc.whnf_core(&lhs).map_err(|e| internal_err("iota", e))?;
+            let expected =
+                tc.whnf_core(&Expr::apps(rule.rhs.clone(), xs.iter().cloned())).map_err(|e| internal_err("iota", e))?;
             if reduced != expected {
                 return Err(internal(format!("iota mismatch: {reduced} vs {expected}")));
             }
@@ -1045,7 +1051,7 @@ mod tests {
         let t = tc.infer(e).expect("term should type-check");
         let et = tc.infer(expected).expect("expected should type-check");
         assert!(tc.is_def_eq(&t, &et).unwrap(), "type mismatch: {t} vs {et}");
-        let w = tc.whnf(e);
+        let w = tc.whnf(e).unwrap();
         assert_ne!(&w, e, "no reduction happened");
         assert!(tc.is_def_eq(e, expected).unwrap(), "{e} should reduce to {expected}");
     }
@@ -1127,7 +1133,7 @@ mod tests {
         let mut tc = TypeChecker::new(&env, &[]);
         assert!(!tc.is_def_eq(&e, &zero()).unwrap());
         // whnf evaluates `succ (succ zero)` to the literal 2.
-        let w = tc.whnf(&e);
+        let w = tc.whnf(&e).unwrap();
         assert!(tc.is_def_eq(&w, &succ(succ(zero()))).unwrap());
     }
 
@@ -1165,7 +1171,7 @@ mod tests {
         let e = app(cl("Eq.rec", vec![one.clone(), one.clone()]), &[nat(), zero(), motive, succ(zero()), zero(), h]);
         let t = tc.infer(&e).unwrap();
         assert!(tc.is_def_eq(&t, &nat()).unwrap());
-        let w = tc.whnf(&e);
+        let w = tc.whnf(&e).unwrap();
         assert!(tc.is_def_eq(&w, &succ(zero())).unwrap());
     }
 
@@ -1402,7 +1408,7 @@ mod tests {
         let mut tc = TypeChecker::new(&env, &[]);
         let p1 = Expr::proj(nm("Prod"), 1, pair.clone());
         assert_eq!(tc.infer(&p1).unwrap(), nat());
-        let w = tc.whnf(&p1);
+        let w = tc.whnf(&p1).unwrap();
         assert!(tc.is_def_eq(&w, &succ(zero())).unwrap());
         // fst via the recursor
         let motive = lam("p", app(cl("Prod", vec![z.clone(), z.clone()]), &[nat(), nat()]), nat());

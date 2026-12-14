@@ -101,7 +101,7 @@ Tested in `kernel/tests/basic.rs::universe_errors`.
   from both equality and hashing, so they cannot influence checking.
   **[soundness]**
 - **Cached metadata per node:** structural hash, loose-bvar range,
-  `has_fvar`, `has_lparam`. Substitutions skip subterms that can't be
+  `has_fvar`, `has_lparam`, depth (§7a). Substitutions skip subterms that can't be
   affected, and every `replace` traversal memoizes on (node, depth), so
   shared DAGs are processed once.
 - **Hash-consing.** Not global yet. Nodes are `Arc`-shared, equality has a
@@ -203,9 +203,54 @@ conversion). Both modes have their own caches.
   defeq to the type of that constructor application. This is what makes
   `Eq.rec` compute on any proof of `a = a`.
 - **Termination.** Reduction is only run on terms that already typecheck in
-  CIC, where it terminates. Deep terms can exhaust the native stack, so
-  front-ends run the checker on a thread with a large stack (the CLI uses
-  256 MiB). An explicit work stack is a Phase 1 item. **[completeness]**
+  CIC, where it terminates. Deep terms are bounded by the resource limits of
+  §7a.
+
+## 7a. Resource limits
+
+The kernel never overflows the native stack; pathological depth is reported
+as `KernelError::DeepRecursion` (code `DeepRecursion`). It is a resource
+limit, not a verdict: export replay maps it to `RESOURCE` (EXPORT.md §9.1).
+
+- **Structural operations are iterative or depth-bounded.** Every `Expr`
+  caches its nesting depth. `replace` (and so `instantiate*`,
+  `abstract_fvars`, `lift`/`lower`, `instantiate_lparams`),
+  `has_loose_bvar`, `for_each` and `==` recurse natively only on subterms
+  shallower than 512 and use explicit work stacks above that, so the fast
+  path is unchanged. `Drop` of `Expr`, `Level` and `Name` frees deep,
+  uniquely owned chains iteratively (recursive `Drop` of `Arc` chains would
+  overflow). `Name` and `Level` equality are loops. Printing is
+  depth-limited (`…`).
+- **Checker recursion budget.** Every recursion cycle of the checker goes
+  through one of `infer_core`, `whnf_core`, `whnf` or `is_def_eq_core`; each
+  entry counts against a per-checker budget (`tc::DEFAULT_MAX_REC_DEPTH` =
+  4000, configurable with `Environment::set_max_rec_depth`). The budget is a
+  count, not a stack measurement, so verdicts are deterministic across
+  builds. Measured stack use is ≤ 0.75 KiB per unit in the test
+  (`opt-level = 1`) and release profiles (~3 MiB at the default, safe on an
+  8 MiB thread); unoptimized builds need up to ~8 KiB per unit, so they must
+  run on a big stack (the CLIs use 256 MiB) or lower the budget.
+- **Iterative where Lean is.** Application spines are checked argument by
+  argument without recursing on the function, `let` and binder telescopes
+  are opened in a loop (`infer_let`, `is_def_eq_binding` as in Lean 4),
+  `whnf_core` loops over its reduction steps, and common `Nat.succ`s are
+  stripped in a loop by the offset rule. So 10⁵-argument spines, 10⁵-deep
+  `fun`/`Pi`/`let` telescopes are checked, while 10⁵ nested applications in
+  argument position are `DeepRecursion`.
+- **Universe levels.** Levels cache depth, `has_param`, `has_mvar` and
+  "never zero", so building terms never traverses levels. The decision
+  procedure recurses on level structure, so the kernel refuses (with
+  `DeepRecursion`) to compare a level nested deeper than
+  `level::MAX_DEPTH` = 512, and `check_level` refuses such levels in the
+  input. **[soundness]** Refusing is always an error, never a `false`: a
+  wrong "not in Prop" could license data projections out of a proof.
+- **Errors are not swallowed.** Where an ordinary error means "don't reduce"
+  (structure eta and K-like reduction in iota), a resource error still
+  propagates, and the recursor self-check reports it as itself rather than
+  as an internal error. Caches only ever store completed results.
+- Tests: `kernel/tests/deep.rs` builds 10⁵–10⁶-deep applications, `succ`
+  towers, lets, lambdas, Pi telescopes, levels and names, on an 8 MiB
+  thread, and checks that each gives a verdict or `DeepRecursion`.
 
 ## 8. Definitional equality
 

@@ -122,14 +122,43 @@ impl Name {
     }
 }
 
+/// Iterative, so a name with very many components cannot exhaust the stack.
 impl PartialEq for Name {
     fn eq(&self, other: &Name) -> bool {
-        match (&self.0, &other.0) {
-            (None, None) => true,
-            (Some(a), Some(b)) => {
-                Arc::ptr_eq(a, b) || (a.hash == b.hash && a.part == b.part && a.prefix == b.prefix)
+        let (mut x, mut y) = (self, other);
+        loop {
+            match (&x.0, &y.0) {
+                (None, None) => return true,
+                (Some(a), Some(b)) => {
+                    if Arc::ptr_eq(a, b) {
+                        return true;
+                    }
+                    if a.hash != b.hash || a.part != b.part {
+                        return false;
+                    }
+                    x = &a.prefix;
+                    y = &b.prefix;
+                }
+                _ => return false,
             }
-            _ => false,
+        }
+    }
+}
+
+/// Dropped iteratively: a long chain of prefixes must not be freed by
+/// recursive `Drop`.
+impl Drop for Name {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(a) if Arc::strong_count(a) == 1 && a.prefix.0.is_some() => {}
+            _ => return,
+        }
+        let mut next = self.0.take();
+        while let Some(mut arc) = next {
+            next = match Arc::get_mut(&mut arc) {
+                Some(node) => node.prefix.0.take(),
+                None => None,
+            };
         }
     }
 }

@@ -20,7 +20,7 @@ next, and syntax and elab can start in parallel.
 | Nested inductives | Translate nested occurrences (`List I`) to an auxiliary mutual block, check that, and translate the recursors back. Follow Lean's `elim_nested_inductive`. | yes |
 | GMP Nat acceleration | `Nat.add/sub/mul/div/mod/gcd/beq/ble/pow/land/lor/xor/shiftLeft/shiftRight/log2` on literals. Each is enabled only if its declared body is alpha-equal to a reference body in the kernel (DESIGN §9). `Nat.pow` gets an exponent bound. | yes |
 | String literals | `String.mk (List Char)` expansion, enabled after a shape check. | yes |
-| Work stack | Replace deep recursion in `instantiate`/`whnf`/`infer` hot paths with explicit stacks, or check depth and fail with an error instead of overflowing. | no |
+| Work stack | **Done** (DESIGN §7a): iterative structural operations and drops, a deterministic recursion-depth budget with `DeepRecursion`, level-depth limit; replay maps it to `RESOURCE`. | no |
 | Hash-consing | Benchmark first (stdlib plus a synthetic large-numeral workload), then decide on an interner. | no |
 
 ## 2. Export format (`export/`)

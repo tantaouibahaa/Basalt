@@ -33,6 +33,11 @@ pub enum KernelError {
     BadConstructor { ctor: Name, msg: String },
     /// Reserved names / environment shape (e.g. Quot already initialized).
     InvalidDecl { name: Name, msg: String },
+    /// A resource limit was hit: the checker's recursion-depth budget, or a
+    /// universe level nested deeper than `level::MAX_DEPTH`. This is not a
+    /// verdict about the declaration (it may be well-typed); the kernel
+    /// refuses it instead of exhausting the native stack.
+    DeepRecursion(String),
 }
 
 pub type KResult<T> = Result<T, KernelError>;
@@ -63,7 +68,13 @@ impl KernelError {
             UniverseTooBig { .. } => "UniverseTooBig",
             BadConstructor { .. } => "BadConstructor",
             InvalidDecl { .. } => "InvalidDecl",
+            DeepRecursion(_) => "DeepRecursion",
         }
+    }
+
+    /// A resource limit, not a judgment about the input (see `DeepRecursion`).
+    pub fn is_resource(&self) -> bool {
+        matches!(self, KernelError::DeepRecursion(_))
     }
 }
 
@@ -100,6 +111,7 @@ impl fmt::Display for KernelError {
             UniverseTooBig { ctor, msg } => write!(f, "constructor `{ctor}`: universe too big: {msg}"),
             BadConstructor { ctor, msg } => write!(f, "constructor `{ctor}`: {msg}"),
             InvalidDecl { name, msg } => write!(f, "`{name}`: {msg}"),
+            DeepRecursion(m) => write!(f, "resource limit: {m}"),
         }
     }
 }

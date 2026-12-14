@@ -209,7 +209,7 @@ fn computes(env: &Environment, e: &Expr, expected: &Expr) {
     let t = tc.infer(e).expect("term should type-check");
     let et = tc.infer(expected).expect("expected should type-check");
     assert!(tc.is_def_eq(&t, &et).unwrap(), "type mismatch: {t} vs {et}");
-    assert_ne!(&tc.whnf(e), e, "no reduction happened");
+    assert_ne!(&tc.whnf(e).unwrap(), e, "no reduction happened");
     assert!(tc.is_def_eq(e, expected).unwrap(), "{e} should reduce to {expected}");
     assert!(!tc.is_def_eq(e, &succ(expected.clone())).unwrap());
 }
@@ -356,7 +356,7 @@ fn tree_iota() {
     let mut tc = TypeChecker::new(&env2, &[]);
     let e = tree_size(c("l"), "Tree.rec_1");
     tc.infer(&e).unwrap();
-    assert_eq!(tc.whnf(&e), e);
+    assert_eq!(tc.whnf(&e).unwrap(), e);
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +417,7 @@ fn rose_option_prod() {
     let expected = add(leaves("R.rec", p0), leaves("R.rec", p1));
     let mut tc = TypeChecker::new(&env, &[]);
     tc.infer(&e).unwrap();
-    assert_ne!(tc.whnf(&e), e);
+    assert_ne!(tc.whnf(&e).unwrap(), e);
     assert!(tc.is_def_eq(&e, &expected).unwrap());
 }
 

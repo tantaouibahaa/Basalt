@@ -83,7 +83,14 @@ struct ExprNode {
     has_lparam: bool,
     /// Contains an expression or universe metavariable.
     has_mvar: bool,
+    /// Nesting depth (1 for a leaf), saturating. Terms shallower than
+    /// `SHALLOW` are traversed recursively (fast); deeper ones with explicit
+    /// work stacks.
+    depth: u32,
 }
+
+/// Below this depth, structural operations may recurse natively.
+const SHALLOW: u32 = 512;
 
 #[derive(Clone)]
 pub struct Expr(Arc<ExprNode>);
@@ -157,7 +164,14 @@ impl Expr {
             Let(_, t, v, b) => t.has_mvar() || v.has_mvar() || b.has_mvar(),
             Proj(_, _, e) => e.has_mvar(),
         };
-        Expr(Arc::new(ExprNode { kind, hash, loose_bvar_range: range, has_fvar, has_lparam, has_mvar }))
+        let depth = match &kind {
+            App(a, b) | Lam(_, _, a, b) | Pi(_, _, a, b) => a.depth().max(b.depth()),
+            Let(_, t, v, b) => t.depth().max(v.depth()).max(b.depth()),
+            Proj(_, _, e) => e.depth(),
+            _ => 0,
+        }
+        .saturating_add(1);
+        Expr(Arc::new(ExprNode { kind, hash, loose_bvar_range: range, has_fvar, has_lparam, has_mvar, depth }))
     }
 
     // ----- constructors -----
@@ -227,6 +241,10 @@ impl Expr {
     }
     pub fn hash_val(&self) -> u64 {
         self.0.hash
+    }
+    /// Nesting depth (a leaf has depth 1), saturating at `u32::MAX`.
+    pub fn depth(&self) -> u32 {
+        self.0.depth
     }
     pub fn loose_bvar_range(&self) -> u32 {
         self.0.loose_bvar_range
@@ -326,9 +344,14 @@ impl Expr {
     /// Generic bottom-up rewrite with sharing-preserving cache. `f(e, depth)`
     /// may return a replacement; otherwise children are visited. `depth` is
     /// the number of binders crossed so far.
+    ///
+    /// Iterative (an explicit work stack), so arbitrarily deep terms cannot
+    /// exhaust the native stack. `f` is called in the same order as a
+    /// recursive pre-order traversal would (each node before its children,
+    /// children left to right).
     pub fn replace(&self, f: &mut impl FnMut(&Expr, u32) -> Option<Expr>) -> Expr {
         let mut cache: FxHashMap<(usize, u32), Expr> = FxHashMap::default();
-        replace_rec(self, 0, f, &mut cache)
+        if self.depth() < SHALLOW { replace_rec(self, 0, f, &mut cache) } else { replace_iter(self, f, &mut cache) }
     }
 
     /// Replace loose `BVar(i)` (for `i < xs.len()`) by `xs[xs.len() - 1 - i]`
@@ -439,7 +462,38 @@ impl Expr {
                 _ => false,
             }
         }
-        go(self, i)
+        if self.depth() < SHALLOW {
+            return go(self, i);
+        }
+        let mut stack: Vec<(&Expr, u32)> = vec![(self, i)];
+        while let Some((e, i)) = stack.pop() {
+            if e.loose_bvar_range() <= i {
+                continue;
+            }
+            match e.kind() {
+                ExprKind::BVar(j) => {
+                    if *j == i {
+                        return true;
+                    }
+                }
+                ExprKind::App(f, a) => {
+                    stack.push((a, i));
+                    stack.push((f, i));
+                }
+                ExprKind::Lam(_, _, t, b) | ExprKind::Pi(_, _, t, b) => {
+                    stack.push((b, i + 1));
+                    stack.push((t, i));
+                }
+                ExprKind::Let(_, t, v, b) => {
+                    stack.push((b, i + 1));
+                    stack.push((v, i));
+                    stack.push((t, i));
+                }
+                ExprKind::Proj(_, _, e) => stack.push((e, i)),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Substitute universe parameters.
@@ -463,34 +517,35 @@ impl Expr {
 
     /// Visit every subterm (with sharing: each node visited once per depth).
     /// `f` returns `false` to skip the children.
+    /// Pre-order, children left to right; iterative (explicit stack).
     pub fn for_each(&self, f: &mut impl FnMut(&Expr, u32) -> bool) {
         let mut seen: rustc_hash::FxHashSet<(usize, u32)> = Default::default();
-        fn go(e: &Expr, d: u32, f: &mut impl FnMut(&Expr, u32) -> bool, seen: &mut rustc_hash::FxHashSet<(usize, u32)>) {
+        let mut stack: Vec<(&Expr, u32)> = vec![(self, 0)];
+        while let Some((e, d)) = stack.pop() {
             if !seen.insert((e.ptr_id(), d)) {
-                return;
+                continue;
             }
             if !f(e, d) {
-                return;
+                continue;
             }
             match e.kind() {
                 ExprKind::App(a, b) => {
-                    go(a, d, f, seen);
-                    go(b, d, f, seen);
+                    stack.push((b, d));
+                    stack.push((a, d));
                 }
                 ExprKind::Lam(_, _, t, b) | ExprKind::Pi(_, _, t, b) => {
-                    go(t, d, f, seen);
-                    go(b, d + 1, f, seen);
+                    stack.push((b, d + 1));
+                    stack.push((t, d));
                 }
                 ExprKind::Let(_, t, v, b) => {
-                    go(t, d, f, seen);
-                    go(v, d, f, seen);
-                    go(b, d + 1, f, seen);
+                    stack.push((b, d + 1));
+                    stack.push((v, d));
+                    stack.push((t, d));
                 }
-                ExprKind::Proj(_, _, e) => go(e, d, f, seen),
+                ExprKind::Proj(_, _, e) => stack.push((e, d)),
                 _ => {}
             }
         }
-        go(self, 0, f, &mut seen);
     }
 
     /// Does any constant satisfying `p` occur?
@@ -529,6 +584,15 @@ impl Expr {
     }
 }
 
+enum ReplaceFrame<'a> {
+    /// Visit `e` at binder depth `d`.
+    Visit(&'a Expr, u32),
+    /// The children of `e` have been processed; their results are on top of
+    /// the result stack. Rebuild `e` and cache it under `(e, d)`.
+    Build(&'a Expr, u32),
+}
+
+/// Recursive `replace` for shallow terms (recursion depth < `SHALLOW`).
 fn replace_rec(
     e: &Expr,
     d: u32,
@@ -580,6 +644,102 @@ fn replace_rec(
     r
 }
 
+/// Iterative `replace` for deep terms; shallow subterms are handed to
+/// `replace_rec`.
+fn replace_iter(
+    root: &Expr,
+    f: &mut impl FnMut(&Expr, u32) -> Option<Expr>,
+    cache: &mut FxHashMap<(usize, u32), Expr>,
+) -> Expr {
+    let mut work: Vec<ReplaceFrame<'_>> = vec![ReplaceFrame::Visit(root, 0)];
+    let mut results: Vec<Expr> = Vec::new();
+    while let Some(fr) = work.pop() {
+        match fr {
+            ReplaceFrame::Visit(e, d) => {
+                if e.depth() < SHALLOW {
+                    let r = replace_rec(e, d, f, cache);
+                    results.push(r);
+                    continue;
+                }
+                if let Some(r) = cache.get(&(e.ptr_id(), d)) {
+                    results.push(r.clone());
+                    continue;
+                }
+                if let Some(r) = f(e, d) {
+                    cache.insert((e.ptr_id(), d), r.clone());
+                    results.push(r);
+                    continue;
+                }
+                match e.kind() {
+                    ExprKind::App(a, b) => {
+                        work.push(ReplaceFrame::Build(e, d));
+                        work.push(ReplaceFrame::Visit(b, d));
+                        work.push(ReplaceFrame::Visit(a, d));
+                    }
+                    ExprKind::Lam(_, _, t, b) | ExprKind::Pi(_, _, t, b) => {
+                        work.push(ReplaceFrame::Build(e, d));
+                        work.push(ReplaceFrame::Visit(b, d + 1));
+                        work.push(ReplaceFrame::Visit(t, d));
+                    }
+                    ExprKind::Let(_, t, v, b) => {
+                        work.push(ReplaceFrame::Build(e, d));
+                        work.push(ReplaceFrame::Visit(b, d + 1));
+                        work.push(ReplaceFrame::Visit(v, d));
+                        work.push(ReplaceFrame::Visit(t, d));
+                    }
+                    ExprKind::Proj(_, _, x) => {
+                        work.push(ReplaceFrame::Build(e, d));
+                        work.push(ReplaceFrame::Visit(x, d));
+                    }
+                    _ => {
+                        cache.insert((e.ptr_id(), d), e.clone());
+                        results.push(e.clone());
+                    }
+                }
+            }
+            ReplaceFrame::Build(e, d) => {
+                let r = match e.kind() {
+                    ExprKind::App(a, b) => {
+                        let b2 = results.pop().expect("replace: result stack underflow");
+                        let a2 = results.pop().expect("replace: result stack underflow");
+                        if a2.ptr_eq(a) && b2.ptr_eq(b) { e.clone() } else { Expr::app(a2, b2) }
+                    }
+                    ExprKind::Lam(n, bi, t, b) | ExprKind::Pi(n, bi, t, b) => {
+                        let b2 = results.pop().expect("replace: result stack underflow");
+                        let t2 = results.pop().expect("replace: result stack underflow");
+                        if t2.ptr_eq(t) && b2.ptr_eq(b) {
+                            e.clone()
+                        } else if e.is_lambda() {
+                            Expr::lam(n.clone(), *bi, t2, b2)
+                        } else {
+                            Expr::pi(n.clone(), *bi, t2, b2)
+                        }
+                    }
+                    ExprKind::Let(n, t, v, b) => {
+                        let b2 = results.pop().expect("replace: result stack underflow");
+                        let v2 = results.pop().expect("replace: result stack underflow");
+                        let t2 = results.pop().expect("replace: result stack underflow");
+                        if t2.ptr_eq(t) && v2.ptr_eq(v) && b2.ptr_eq(b) {
+                            e.clone()
+                        } else {
+                            Expr::let_(n.clone(), t2, v2, b2)
+                        }
+                    }
+                    ExprKind::Proj(sn, i, x) => {
+                        let x2 = results.pop().expect("replace: result stack underflow");
+                        if x2.ptr_eq(x) { e.clone() } else { Expr::proj(sn.clone(), *i, x2) }
+                    }
+                    _ => unreachable!("replace: leaf scheduled for rebuilding"),
+                };
+                cache.insert((e.ptr_id(), d), r.clone());
+                results.push(r);
+            }
+        }
+    }
+    debug_assert_eq!(results.len(), 1);
+    results.pop().expect("replace: no result")
+}
+
 /// Alpha-equivalence: structure only, binder names and info ignored.
 impl PartialEq for Expr {
     fn eq(&self, other: &Expr) -> bool {
@@ -588,30 +748,138 @@ impl PartialEq for Expr {
 }
 impl Eq for Expr {}
 
+/// Recursion depth after which `expr_eq` switches to an explicit stack.
+const EQ_RECURSION_LIMIT: u32 = 128;
+
+/// Recursive on shallow terms (fast, no allocation); below
+/// `EQ_RECURSION_LIMIT` nested calls the remaining comparison continues
+/// with an explicit stack, so deep terms cannot exhaust the native stack.
 fn expr_eq(a: &Expr, b: &Expr) -> bool {
+    expr_eq_rec(a, b, 0)
+}
+
+/// Compare the nodes themselves; `Some(children)` if the children still
+/// need to be compared pairwise.
+type EqChildren<'a> = [Option<(&'a Expr, &'a Expr)>; 3];
+
+#[inline]
+fn eq_node<'a>(a: &'a Expr, b: &'a Expr) -> Result<Option<EqChildren<'a>>, ()> {
     if a.ptr_eq(b) {
-        return true;
+        return Ok(None);
     }
     if a.hash_val() != b.hash_val() {
-        return false;
+        return Err(());
     }
     use ExprKind::*;
+    let ok = |c: bool| if c { Ok(None) } else { Err(()) };
     match (a.kind(), b.kind()) {
-        (BVar(i), BVar(j)) => i == j,
-        (FVar(i), FVar(j)) => i == j,
-        (Sort(l), Sort(m)) => l == m,
-        (Const(n, ls), Const(m, ms)) => n == m && ls == ms,
-        (App(f, x), App(g, y)) => expr_eq(f, g) && expr_eq(x, y),
+        (BVar(i), BVar(j)) => ok(i == j),
+        (FVar(i), FVar(j)) => ok(i == j),
+        (Sort(l), Sort(m)) => ok(l == m),
+        (Const(n, ls), Const(m, ms)) => ok(n == m && ls == ms),
+        (App(f, x), App(g, y)) => Ok(Some([Some((f, g)), Some((x, y)), None])),
         (Lam(_, _, t1, b1), Lam(_, _, t2, b2)) | (Pi(_, _, t1, b1), Pi(_, _, t2, b2)) => {
-            expr_eq(t1, t2) && expr_eq(b1, b2)
+            Ok(Some([Some((t1, t2)), Some((b1, b2)), None]))
         }
-        (Let(_, t1, v1, b1), Let(_, t2, v2, b2)) => expr_eq(t1, t2) && expr_eq(v1, v2) && expr_eq(b1, b2),
-        (Lit(l1), Lit(l2)) => l1 == l2,
-        (Proj(s1, i1, e1), Proj(s2, i2, e2)) => s1 == s2 && i1 == i2 && expr_eq(e1, e2),
-        (MVar(a), MVar(b)) => a == b,
-        _ => false,
+        (Let(_, t1, v1, b1), Let(_, t2, v2, b2)) => Ok(Some([Some((t1, t2)), Some((v1, v2)), Some((b1, b2))])),
+        (Lit(l1), Lit(l2)) => ok(l1 == l2),
+        (Proj(s1, i1, e1), Proj(s2, i2, e2)) => {
+            if s1 == s2 && i1 == i2 {
+                Ok(Some([Some((e1, e2)), None, None]))
+            } else {
+                Err(())
+            }
+        }
+        (MVar(a), MVar(b)) => ok(a == b),
+        _ => Err(()),
     }
 }
+
+fn expr_eq_rec(a: &Expr, b: &Expr, depth: u32) -> bool {
+    if depth >= EQ_RECURSION_LIMIT && a.depth() >= SHALLOW {
+        return expr_eq_iter(a, b);
+    }
+    match eq_node(a, b) {
+        Err(()) => false,
+        Ok(None) => true,
+        Ok(Some(children)) => children.into_iter().flatten().all(|(x, y)| expr_eq_rec(x, y, depth + 1)),
+    }
+}
+
+fn expr_eq_iter(a: &Expr, b: &Expr) -> bool {
+    let mut stack: Vec<(&Expr, &Expr)> = vec![(a, b)];
+    while let Some((a, b)) = stack.pop() {
+        if a.depth() < SHALLOW {
+            if !expr_eq_rec(a, b, 0) {
+                return false;
+            }
+            continue;
+        }
+        match eq_node(a, b) {
+            Err(()) => return false,
+            Ok(None) => {}
+            Ok(Some(children)) => {
+                for c in children.into_iter().rev().flatten() {
+                    stack.push(c);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Terms are dropped iteratively: freeing a deep, uniquely owned term
+/// (e.g. 10⁶ nested applications) through the recursive `Drop` of `Arc`s
+/// would exhaust the stack. Nodes that are still shared elsewhere are left
+/// alone (only their reference count drops).
+impl Drop for Expr {
+    fn drop(&mut self) {
+        // Shallow terms use the ordinary recursive drop: each child's own
+        // `drop` takes this fast path again, so the recursion is < SHALLOW.
+        if self.0.depth < SHALLOW || Arc::strong_count(&self.0) != 1 {
+            return;
+        }
+        let Some(node) = Arc::get_mut(&mut self.0) else { return };
+        // `cur` is processed without touching `stack`; the stack (and its
+        // allocation) is only needed when a node has two or more uniquely
+        // owned non-leaf children.
+        let mut cur = std::mem::replace(&mut node.kind, ExprKind::BVar(0));
+        let mut stack: Vec<ExprKind> = Vec::new();
+        loop {
+            let mut next: Option<ExprKind> = None;
+            let mut take = |mut e: Expr| {
+                // Shallow children are dropped recursively (bounded).
+                if e.0.depth >= SHALLOW
+                    && Arc::strong_count(&e.0) == 1
+                    && let Some(n) = Arc::get_mut(&mut e.0)
+                {
+                    let k = std::mem::replace(&mut n.kind, ExprKind::BVar(0));
+                    if let Some(prev) = next.replace(k) {
+                        stack.push(prev);
+                    }
+                }
+            };
+            match cur {
+                ExprKind::App(a, b) | ExprKind::Lam(_, _, a, b) | ExprKind::Pi(_, _, a, b) => {
+                    take(a);
+                    take(b);
+                }
+                ExprKind::Let(_, t, v, b) => {
+                    take(t);
+                    take(v);
+                    take(b);
+                }
+                ExprKind::Proj(_, _, e) => take(e),
+                _ => {}
+            }
+            match next.or_else(|| stack.pop()) {
+                Some(k) => cur = k,
+                None => break,
+            }
+        }
+    }
+}
+
 
 impl Hash for Expr {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -621,12 +889,17 @@ impl Hash for Expr {
 
 // ----- printing (for diagnostics only; never used for checking) -----
 
+/// Printing is depth-limited: below `PP_MAX_DEPTH` nested nodes a subterm
+/// is printed as `…`, so error messages about deep terms are finite in
+/// depth and cannot exhaust the stack.
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut names = Vec::new();
-        pp(self, &mut names, f, 0)
+        pp(self, &mut names, f, 0, PP_MAX_DEPTH)
     }
 }
+
+const PP_MAX_DEPTH: u32 = 64;
 
 impl fmt::Debug for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -646,8 +919,12 @@ fn binder_name(n: &Name, names: &[String]) -> String {
 }
 
 /// prec: 0 = top, 1 = function position / arrow lhs, 2 = argument.
-fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -> fmt::Result {
+fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8, fuel: u32) -> fmt::Result {
     use ExprKind::*;
+    if fuel == 0 {
+        return write!(f, "…");
+    }
+    let fuel = fuel - 1;
     match e.kind() {
         BVar(i) => {
             let i = *i as usize;
@@ -687,10 +964,10 @@ fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -
                 write!(f, "(")?;
             }
             let (h, args) = e.get_app_fn_args();
-            pp(h, names, f, 1)?;
+            pp(h, names, f, 1, fuel)?;
             for a in &args {
                 write!(f, " ")?;
-                pp(a, names, f, 2)?;
+                pp(a, names, f, 2, fuel)?;
             }
             if prec >= 2 {
                 write!(f, ")")?;
@@ -703,10 +980,10 @@ fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -
             }
             let x = binder_name(n, names);
             write!(f, "fun ({x} : ")?;
-            pp(t, names, f, 0)?;
+            pp(t, names, f, 0, fuel)?;
             write!(f, ") => ")?;
             names.push(x);
-            pp(b, names, f, 0)?;
+            pp(b, names, f, 0, fuel)?;
             names.pop();
             if prec >= 1 {
                 write!(f, ")")?;
@@ -720,16 +997,16 @@ fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -
             if b.has_loose_bvar(0) {
                 let x = binder_name(n, names);
                 write!(f, "({x} : ")?;
-                pp(t, names, f, 0)?;
+                pp(t, names, f, 0, fuel)?;
                 write!(f, ") -> ")?;
                 names.push(x);
-                pp(b, names, f, 0)?;
+                pp(b, names, f, 0, fuel)?;
                 names.pop();
             } else {
-                pp(t, names, f, 1)?;
+                pp(t, names, f, 1, fuel)?;
                 write!(f, " -> ")?;
                 names.push("_".into());
-                pp(b, names, f, 0)?;
+                pp(b, names, f, 0, fuel)?;
                 names.pop();
             }
             if prec >= 1 {
@@ -743,12 +1020,12 @@ fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -
             }
             let x = binder_name(n, names);
             write!(f, "let {x} : ")?;
-            pp(t, names, f, 0)?;
+            pp(t, names, f, 0, fuel)?;
             write!(f, " := ")?;
-            pp(v, names, f, 0)?;
+            pp(v, names, f, 0, fuel)?;
             write!(f, "; ")?;
             names.push(x);
-            pp(b, names, f, 0)?;
+            pp(b, names, f, 0, fuel)?;
             names.pop();
             if prec >= 1 {
                 write!(f, ")")?;
@@ -758,7 +1035,7 @@ fn pp(e: &Expr, names: &mut Vec<String>, f: &mut fmt::Formatter<'_>, prec: u8) -
         Lit(Literal::Nat(n)) => write!(f, "{n}"),
         Lit(Literal::Str(s)) => write!(f, "{s:?}"),
         Proj(s, i, x) => {
-            pp(x, names, f, 2)?;
+            pp(x, names, f, 2, fuel)?;
             write!(f, ".{}#{}", s, i)
         }
         MVar(m) => write!(f, "?m.{}", m.0),

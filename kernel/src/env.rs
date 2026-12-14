@@ -223,6 +223,8 @@ pub struct Extensions {
     /// Nat operations whose declarations matched the kernel's reference
     /// definitions and are therefore evaluated with big integers.
     pub nat_ops: Vec<crate::nat::NatOp>,
+    /// `String` literals may be typed and expanded (see `string.rs`).
+    pub string: bool,
 }
 
 impl Extensions {
@@ -239,6 +241,9 @@ pub struct Environment {
     parent: Option<Arc<Environment>>,
     consts: FxHashMap<Name, Arc<ConstantInfo>>,
     ext: Extensions,
+    /// Recursion-depth budget of the checkers this environment creates
+    /// (`0` = `tc::DEFAULT_MAX_REC_DEPTH`).
+    max_rec_depth: u32,
 }
 
 impl Environment {
@@ -249,7 +254,21 @@ impl Environment {
     /// A fresh layer on top of a frozen environment.
     pub fn extend(parent: Arc<Environment>) -> Environment {
         let ext = parent.ext.clone();
-        Environment { parent: Some(parent), consts: FxHashMap::default(), ext }
+        let max_rec_depth = parent.max_rec_depth;
+        Environment { parent: Some(parent), consts: FxHashMap::default(), ext, max_rec_depth }
+    }
+
+    /// The recursion-depth budget of every type checker working on this
+    /// environment. Exceeding it is `KernelError::DeepRecursion`. The
+    /// default (`tc::DEFAULT_MAX_REC_DEPTH`) is safe on an 8 MiB stack;
+    /// front ends that run the kernel on a bigger stack may raise it
+    /// (roughly proportionally to the stack size).
+    pub fn max_rec_depth(&self) -> u32 {
+        if self.max_rec_depth == 0 { crate::tc::DEFAULT_MAX_REC_DEPTH } else { self.max_rec_depth }
+    }
+
+    pub fn set_max_rec_depth(&mut self, depth: u32) {
+        self.max_rec_depth = depth.max(1);
     }
 
     pub fn freeze(self) -> Arc<Environment> {
@@ -464,6 +483,12 @@ pub mod names {
     }
     pub fn eq() -> Name {
         Name::from("Eq")
+    }
+    pub fn string() -> Name {
+        Name::from("String")
+    }
+    pub fn string_mk() -> Name {
+        Name::from("String.mk")
     }
     pub fn quot() -> Name {
         Name::from("Quot")

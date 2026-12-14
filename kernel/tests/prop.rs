@@ -257,7 +257,7 @@ proptest! {
         // the inferred type is a type
         prop_assert!(tc.ensure_type(&inferred).is_ok());
         // whnf preserves the type
-        let w = tc.whnf(&e);
+        let w = tc.whnf(&e).unwrap();
         let wt = tc.infer(&w).unwrap();
         prop_assert!(tc.is_def_eq(&wt, &te).unwrap(), "whnf changed type: {} ~> {}", e, w);
     }

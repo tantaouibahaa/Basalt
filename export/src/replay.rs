@@ -147,7 +147,13 @@ pub fn replay_with(text: &str, opts: &Options) -> (Verdict, Environment) {
             return (v, env);
         }
         if let Err(e) = env.add(d.clone()) {
-            v.outcome = Outcome::Reject { line, decl: Some(d.name()), code: e.code().into(), msg: e.to_string() };
+            // A kernel resource limit (`DeepRecursion`) is not a verdict
+            // about the file (§9.1).
+            v.outcome = if e.is_resource() {
+                Outcome::Resource { line, msg: e.to_string() }
+            } else {
+                Outcome::Reject { line, decl: Some(d.name()), code: e.code().into(), msg: e.to_string() }
+            };
             return (v, env);
         }
         // EXPORT.md §9.3: without `FEAT nested-inductive`, a nested occurrence

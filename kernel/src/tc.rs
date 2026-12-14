@@ -77,7 +77,20 @@ pub struct TypeChecker<'a> {
     whnf_cache: FxHashMap<Expr, Expr>,
     eqv: EquivManager,
     failure_cache: FxHashSet<(Expr, Expr)>,
+    /// Current nesting of the recursive hubs (`infer_core`, `whnf_core`,
+    /// `whnf`, `is_def_eq_core`). Every recursion cycle of the checker passes
+    /// through one of them, so bounding this bounds the native stack.
+    depth: u32,
+    max_depth: u32,
 }
+
+/// Default recursion-depth budget of a checker (see
+/// `Environment::set_max_rec_depth`). Measured stack use per unit of depth is
+/// at most ~0.75 KiB in the test (`opt-level = 1`) and release profiles, so
+/// the default needs about 3 MiB and is safe on an 8 MiB thread. Unoptimized
+/// (`opt-level = 0`) builds use up to ~8 KiB per unit: run them on a stack of
+/// at least 64 MiB (the CLIs use 256 MiB) or lower the budget.
+pub const DEFAULT_MAX_REC_DEPTH: u32 = 4000;
 
 impl<'a> TypeChecker<'a> {
     /// `lparams`: the universe parameters in scope (those of the declaration
@@ -93,6 +106,69 @@ impl<'a> TypeChecker<'a> {
             whnf_cache: FxHashMap::default(),
             eqv: EquivManager::default(),
             failure_cache: FxHashSet::default(),
+            depth: 0,
+            max_depth: env.max_rec_depth(),
+        }
+    }
+
+    /// Enter one of the recursive hubs; fails with `DeepRecursion` once the
+    /// budget is exhausted. Every successful `enter` is paired with `leave`.
+    #[inline]
+    fn enter(&mut self) -> KResult<()> {
+        if self.depth >= self.max_depth {
+            return Err(KernelError::DeepRecursion(format!("checker recursion depth exceeds {}", self.max_depth)));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    fn level_too_deep(l: &Level) -> KernelError {
+        KernelError::DeepRecursion(format!(
+            "universe level nested {} deep (limit {}): {l}",
+            l.depth(),
+            crate::level::MAX_DEPTH
+        ))
+    }
+
+    /// `∀σ. ⟦a⟧σ = ⟦b⟧σ`, refusing levels too deep for the decision procedure.
+    pub fn level_equiv(&self, a: &Level, b: &Level) -> KResult<bool> {
+        a.try_is_equiv(b).ok_or_else(|| Self::level_too_deep(if a.is_too_deep() { a } else { b }))
+    }
+
+    /// `∀σ. ⟦a⟧σ ≥ ⟦b⟧σ`, refusing levels too deep for the decision procedure.
+    pub fn level_geq(&self, a: &Level, b: &Level) -> KResult<bool> {
+        a.try_is_geq(b).ok_or_else(|| Self::level_too_deep(if a.is_too_deep() { a } else { b }))
+    }
+
+    pub fn level_is_zero(&self, l: &Level) -> KResult<bool> {
+        self.level_geq(&Level::zero(), l)
+    }
+
+    pub fn level_is_nonzero(&self, l: &Level) -> KResult<bool> {
+        self.level_geq(l, &Level::one())
+    }
+
+    fn levels_equiv(&self, a: &[Level], b: &[Level]) -> KResult<bool> {
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        for (x, y) in a.iter().zip(b) {
+            if !self.level_equiv(x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn same_head_const(&self, t: &Expr, s: &Expr) -> KResult<bool> {
+        match (t.get_app_fn().as_const(), s.get_app_fn().as_const()) {
+            (Some((n1, l1)), Some((n2, l2))) => Ok(n1 == n2 && self.levels_equiv(l1, l2)?),
+            _ => Ok(false),
         }
     }
 
@@ -169,7 +245,7 @@ impl<'a> TypeChecker<'a> {
         if let Some(l) = t.as_sort() {
             return Ok(l.clone());
         }
-        let w = self.whnf(t);
+        let w = self.whnf(t)?;
         match w.as_sort() {
             Some(l) => Ok(l.clone()),
             None => Err(KernelError::TypeExpected { expr: e.clone(), ty: t.clone() }),
@@ -181,15 +257,18 @@ impl<'a> TypeChecker<'a> {
         if t.is_pi() {
             return Ok(t.clone());
         }
-        let w = self.whnf(t);
+        let w = self.whnf(t)?;
         if w.is_pi() { Ok(w) } else { Err(KernelError::FunctionExpected { expr: e.clone(), ty: t.clone() }) }
     }
 
     /// Is `ty` a proposition, i.e. `ty : Prop`?
     pub fn is_prop(&mut self, ty: &Expr) -> KResult<bool> {
         let s = self.infer_only(ty)?;
-        let s = self.whnf(&s);
-        Ok(matches!(s.as_sort(), Some(l) if l.is_zero()))
+        let s = self.whnf(&s)?;
+        match s.as_sort() {
+            Some(l) => self.level_is_zero(l),
+            None => Ok(false),
+        }
     }
 
     /// Is `e` a proof, i.e. `e : p` with `p : Prop`?
@@ -201,6 +280,9 @@ impl<'a> TypeChecker<'a> {
     fn check_level(&self, l: &Level) -> KResult<()> {
         if l.has_mvar() {
             return Err(KernelError::HasMetavariable(Expr::sort(l.clone())));
+        }
+        if l.is_too_deep() {
+            return Err(Self::level_too_deep(l));
         }
         match l.undeclared_param(self.lparams) {
             Some(p) => Err(KernelError::UndeclaredLevelParam(p)),
@@ -216,7 +298,17 @@ impl<'a> TypeChecker<'a> {
         if let Some(t) = cache.get(e) {
             return Ok(t.clone());
         }
-        let r = match e.kind() {
+        self.enter()?;
+        let r = self.infer_core_uncached(e, infer_only);
+        self.leave();
+        let r = r?;
+        let cache = if infer_only { &mut self.infer_only_cache } else { &mut self.infer_cache };
+        cache.insert(e.clone(), r.clone());
+        Ok(r)
+    }
+
+    fn infer_core_uncached(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        Ok(match e.kind() {
             ExprKind::BVar(_) => unreachable!("handled by loose bvar check"),
             ExprKind::FVar(id) => match self.lctx.get(id) {
                 Some(d) => d.ty.clone(),
@@ -232,18 +324,7 @@ impl<'a> TypeChecker<'a> {
             ExprKind::App(..) => self.infer_app(e, infer_only)?,
             ExprKind::Lam(..) => self.infer_lambda(e, infer_only)?,
             ExprKind::Pi(..) => self.infer_pi(e, infer_only)?,
-            ExprKind::Let(n, ty, val, body) => {
-                if !infer_only {
-                    self.ensure_type(ty)?;
-                    let vt = self.infer(val)?;
-                    if !self.is_def_eq(&vt, ty)? {
-                        return Err(KernelError::LetTypeMismatch { expected: ty.clone(), got: vt });
-                    }
-                }
-                let x = self.mk_let_local(n.clone(), ty.clone(), val.clone());
-                let r = self.infer_core(&body.instantiate1(&x), infer_only)?;
-                r.abstract_fvars(&[x.as_fvar().unwrap()]).instantiate1(val)
-            }
+            ExprKind::Let(..) => self.infer_let(e, infer_only)?,
             ExprKind::Lit(Literal::Nat(_)) => {
                 if !self.env.extensions().nat {
                     return Err(KernelError::InvalidLiteral("Nat literal used before `Nat` is declared".into()));
@@ -251,14 +332,16 @@ impl<'a> TypeChecker<'a> {
                 Expr::cnst(names::nat(), Vec::<Level>::new())
             }
             ExprKind::Lit(Literal::Str(_)) => {
-                return Err(KernelError::InvalidLiteral("String literals are not supported yet".into()));
+                if !self.env.extensions().string {
+                    return Err(KernelError::InvalidLiteral(
+                        "String literal used before `String` is declared with the standard shape".into(),
+                    ));
+                }
+                Expr::cnst(names::string(), Vec::<Level>::new())
             }
             ExprKind::Proj(s, i, x) => self.infer_proj(e, s, *i, x, infer_only)?,
             ExprKind::MVar(_) => return Err(KernelError::HasMetavariable(e.clone())),
-        };
-        let cache = if infer_only { &mut self.infer_only_cache } else { &mut self.infer_cache };
-        cache.insert(e.clone(), r.clone());
-        Ok(r)
+        })
     }
 
     fn infer_const(&mut self, n: &Name, ls: &[Level], infer_only: bool) -> KResult<Expr> {
@@ -276,9 +359,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn infer_app(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        let (f, args) = e.get_app_fn_args();
         if infer_only {
             // Walk the spine instantiating the function type lazily.
-            let (f, args) = e.get_app_fn_args();
             let mut ft = self.infer_core(f, true)?;
             let mut j = 0;
             for i in 0..args.len() {
@@ -295,15 +378,28 @@ impl<'a> TypeChecker<'a> {
             }
             Ok(ft.instantiate_rev(&args[j..]))
         } else {
-            let ExprKind::App(f, a) = e.kind() else { unreachable!() };
-            let ft = self.infer_core(f, false)?;
-            let ft = self.ensure_pi(&ft, f)?;
-            let at = self.infer_core(a, false)?;
-            let ExprKind::Pi(_, _, dom, body) = ft.kind() else { unreachable!() };
-            if !self.is_def_eq(&at, dom)? {
-                return Err(KernelError::AppTypeMismatch { app: e.clone(), expected: dom.clone(), got: at });
+            // Iterate over the spine (no recursion on the function part), so
+            // an application to 10⁵ arguments is not a deep recursion.
+            // `apps[i]` is the partial application `f a₀ … aᵢ`.
+            let mut apps: Vec<&Expr> = Vec::with_capacity(args.len());
+            let mut cur = e;
+            while let ExprKind::App(g, _) = cur.kind() {
+                apps.push(cur);
+                cur = g;
             }
-            Ok(body.instantiate1(a))
+            apps.reverse();
+            let mut ft = self.infer_core(f, false)?;
+            for (i, a) in args.iter().enumerate() {
+                let fun = if i == 0 { f } else { apps[i - 1] };
+                ft = self.ensure_pi(&ft, fun)?;
+                let at = self.infer_core(a, false)?;
+                let ExprKind::Pi(_, _, dom, body) = ft.kind() else { unreachable!() };
+                if !self.is_def_eq(&at, dom)? {
+                    return Err(KernelError::AppTypeMismatch { app: apps[i].clone(), expected: dom.clone(), got: at });
+                }
+                ft = body.instantiate1(a);
+            }
+            Ok(ft)
         }
     }
 
@@ -343,10 +439,41 @@ impl<'a> TypeChecker<'a> {
         Ok(Expr::sort(r))
     }
 
+    /// `let x₁ := v₁; …; let xₙ := vₙ; b`: the whole telescope is opened
+    /// iteratively (as in Lean 4's `infer_let`), so deep `let` chains are not
+    /// a deep recursion. Each `vᵢ` is substituted back into the result type.
+    fn infer_let(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        let mut xs: Vec<Expr> = Vec::new();
+        let mut vals: Vec<Expr> = Vec::new();
+        let mut cur = e.clone();
+        while let ExprKind::Let(n, ty, val, body) = cur.kind() {
+            let ty = ty.instantiate_rev(&xs);
+            let val = val.instantiate_rev(&xs);
+            if !infer_only {
+                self.ensure_type(&ty)?;
+                let vt = self.infer(&val)?;
+                if !self.is_def_eq(&vt, &ty)? {
+                    return Err(KernelError::LetTypeMismatch { expected: ty, got: vt });
+                }
+            }
+            xs.push(self.mk_let_local(n.clone(), ty, val.clone()));
+            vals.push(val);
+            cur = body.clone();
+        }
+        let mut r = self.infer_core(&cur.instantiate_rev(&xs), infer_only)?;
+        for (x, v) in xs.iter().zip(&vals).rev() {
+            let id = x.as_fvar().expect("let local");
+            if r.has_fvar() {
+                r = r.abstract_fvars(&[id]).instantiate1(v);
+            }
+        }
+        Ok(r)
+    }
+
     fn infer_proj(&mut self, e: &Expr, s: &Name, idx: u32, x: &Expr, infer_only: bool) -> KResult<Expr> {
         let bad = || KernelError::InvalidProj(e.clone());
         let xt = self.infer_core(x, infer_only)?;
-        let xt = self.whnf(&xt);
+        let xt = self.whnf(&xt)?;
         let (head, args) = xt.get_app_fn_args();
         let (hn, ls) = head.as_const().ok_or_else(bad)?;
         if hn != s {
@@ -363,12 +490,12 @@ impl<'a> TypeChecker<'a> {
         }
         let mut r = cv.cval.ty.instantiate_lparams(&cv.cval.lparams, ls);
         for a in &args {
-            r = self.whnf(&r);
+            r = self.whnf(&r)?;
             let ExprKind::Pi(_, _, _, b) = r.kind() else { return Err(bad()) };
             r = b.instantiate1(a);
         }
         for i in 0..idx {
-            r = self.whnf(&r);
+            r = self.whnf(&r)?;
             let ExprKind::Pi(_, _, d, b) = r.kind() else { return Err(bad()) };
             if b.has_loose_bvar(0) {
                 // Later fields depend on this one: in a Prop structure, this
@@ -381,7 +508,7 @@ impl<'a> TypeChecker<'a> {
                 r = b.clone();
             }
         }
-        r = self.whnf(&r);
+        r = self.whnf(&r)?;
         let ExprKind::Pi(_, _, d, _) = r.kind() else { return Err(bad()) };
         let d = d.clone();
         if is_prop_struct && !self.is_prop(&d)? {
@@ -395,7 +522,7 @@ impl<'a> TypeChecker<'a> {
 
     /// Weak-head normalize without unfolding definitions (beta, zeta,
     /// zeta-delta for let-locals, iota, projections).
-    pub fn whnf_core(&mut self, e: &Expr) -> Expr {
+    pub fn whnf_core(&mut self, e: &Expr) -> KResult<Expr> {
         match e.kind() {
             ExprKind::BVar(_)
             | ExprKind::Sort(_)
@@ -403,96 +530,118 @@ impl<'a> TypeChecker<'a> {
             | ExprKind::Lam(..)
             | ExprKind::Lit(_)
             | ExprKind::Const(..)
-            | ExprKind::MVar(_) => {
-                return e.clone();
-            }
-            ExprKind::FVar(id) => {
-                return match self.lctx.get(id).and_then(|d| d.value.clone()) {
-                    Some(v) => self.whnf_core(&v),
-                    None => e.clone(),
-                };
-            }
+            | ExprKind::MVar(_) => return Ok(e.clone()),
+            ExprKind::FVar(id) if self.lctx.get(id).is_none_or(|d| d.value.is_none()) => return Ok(e.clone()),
             _ => {}
         }
         if let Some(r) = self.whnf_core_cache.get(e) {
-            return r.clone();
+            return Ok(r.clone());
         }
-        let r = match e.kind() {
-            ExprKind::App(..) => {
-                let (f, args) = e.get_app_fn_args();
-                let f2 = self.whnf_core(f);
-                if f2.is_lambda() {
-                    let mut body = f2.clone();
-                    let mut m = 0;
-                    while m < args.len() {
-                        match body.kind() {
-                            ExprKind::Lam(_, _, _, b) => {
-                                body = b.clone();
-                                m += 1;
-                            }
-                            _ => break,
-                        }
-                    }
-                    let r = Expr::apps(body.instantiate_rev(&args[..m]), args[m..].iter().cloned());
-                    self.whnf_core(&r)
-                } else if f2.ptr_eq(f) || f2 == *f {
-                    match self.reduce_quot(e).or_else(|| self.reduce_recursor(e)) {
-                        Some(r) => self.whnf_core(&r),
-                        None => e.clone(),
-                    }
-                } else {
-                    let r = Expr::apps(f2, args);
-                    self.whnf_core(&r)
-                }
-            }
-            ExprKind::Let(_, _, v, b) => {
-                let r = b.instantiate1(v);
-                self.whnf_core(&r)
-            }
-            ExprKind::Proj(_, i, x) => match self.reduce_proj(*i, x) {
-                Some(r) => self.whnf_core(&r),
-                None => e.clone(),
-            },
-            _ => unreachable!(),
-        };
+        self.enter()?;
+        let r = self.whnf_core_loop(e);
+        self.leave();
+        let r = r?;
         self.whnf_core_cache.insert(e.clone(), r.clone());
-        r
+        Ok(r)
     }
 
-    fn reduce_proj(&mut self, idx: u32, x: &Expr) -> Option<Expr> {
-        let x = self.whnf(x);
-        let x = self.nat_lit_to_ctor(&x).unwrap_or(x);
+    /// The reduction steps of `whnf_core`, as a loop (each step's result is
+    /// reduced further without recursion).
+    fn whnf_core_loop(&mut self, e: &Expr) -> KResult<Expr> {
+        let mut e = e.clone();
+        loop {
+            let next = match e.kind() {
+                ExprKind::BVar(_)
+                | ExprKind::Sort(_)
+                | ExprKind::Pi(..)
+                | ExprKind::Lam(..)
+                | ExprKind::Lit(_)
+                | ExprKind::Const(..)
+                | ExprKind::MVar(_) => return Ok(e),
+                ExprKind::FVar(id) => match self.lctx.get(id).and_then(|d| d.value.clone()) {
+                    Some(v) => v,
+                    None => return Ok(e),
+                },
+                ExprKind::App(..) => {
+                    let (f, args) = e.get_app_fn_args();
+                    let f2 = self.whnf_core(f)?;
+                    if f2.is_lambda() {
+                        let mut body = f2.clone();
+                        let mut m = 0;
+                        while m < args.len() {
+                            match body.kind() {
+                                ExprKind::Lam(_, _, _, b) => {
+                                    body = b.clone();
+                                    m += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        Expr::apps(body.instantiate_rev(&args[..m]), args[m..].iter().cloned())
+                    } else if f2.ptr_eq(f) || f2 == *f {
+                        let r = match self.reduce_quot(&e)? {
+                            Some(r) => Some(r),
+                            None => self.reduce_recursor(&e)?,
+                        };
+                        match r {
+                            Some(r) => r,
+                            None => return Ok(e),
+                        }
+                    } else {
+                        Expr::apps(f2, args)
+                    }
+                }
+                ExprKind::Let(_, _, v, b) => b.instantiate1(v),
+                ExprKind::Proj(_, i, x) => match self.reduce_proj(*i, x)? {
+                    Some(r) => r,
+                    None => return Ok(e),
+                },
+            };
+            e = next;
+        }
+    }
+
+    fn reduce_proj(&mut self, idx: u32, x: &Expr) -> KResult<Option<Expr>> {
+        let x = self.whnf(x)?;
+        let x = self.lit_to_ctor(&x).unwrap_or(x);
         let (h, args) = x.get_app_fn_args();
-        let (cn, _) = h.as_const()?;
-        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return None };
+        let Some((cn, _)) = h.as_const() else { return Ok(None) };
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return Ok(None) };
         let i = cv.nparams as usize + idx as usize;
-        args.get(i).cloned()
+        Ok(args.get(i).cloned())
     }
 
     /// Weak-head normal form, unfolding definitions.
-    pub fn whnf(&mut self, e: &Expr) -> Expr {
+    pub fn whnf(&mut self, e: &Expr) -> KResult<Expr> {
         match e.kind() {
             ExprKind::BVar(_) | ExprKind::Sort(_) | ExprKind::Pi(..) | ExprKind::Lam(..) | ExprKind::Lit(_) => {
-                return e.clone();
+                return Ok(e.clone());
             }
             _ => {}
         }
         if let Some(r) = self.whnf_cache.get(e) {
-            return r.clone();
+            return Ok(r.clone());
         }
+        self.enter()?;
+        let r = self.whnf_loop(e);
+        self.leave();
+        let r = r?;
+        self.whnf_cache.insert(e.clone(), r.clone());
+        Ok(r)
+    }
+
+    fn whnf_loop(&mut self, e: &Expr) -> KResult<Expr> {
         let mut t = e.clone();
-        let r = loop {
-            let t1 = self.whnf_core(&t);
-            if let Some(v) = self.reduce_nat(&t1) {
-                break v;
+        loop {
+            let t1 = self.whnf_core(&t)?;
+            if let Some(v) = self.reduce_nat(&t1)? {
+                return Ok(v);
             }
             match self.unfold_definition(&t1) {
                 Some(t2) => t = t2,
-                None => break t1,
+                None => return Ok(t1),
             }
-        };
-        self.whnf_cache.insert(e.clone(), r.clone());
-        r
+        }
     }
 
     /// Delta-unfold the head constant of `e`, if it is an unfoldable
@@ -520,37 +669,53 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// The value of `e` as a numeral, if its whnf is a literal or `Nat.zero`.
-    fn whnf_nat_value(&mut self, e: &Expr) -> Option<BigUint> {
-        let w = self.whnf(e);
-        match w.kind() {
+    fn whnf_nat_value(&mut self, e: &Expr) -> KResult<Option<BigUint>> {
+        let w = self.whnf(e)?;
+        Ok(match w.kind() {
             ExprKind::Lit(Literal::Nat(n)) => Some((**n).clone()),
             _ if w.is_const_named(&names::nat_zero()) => Some(BigUint::zero()),
             _ => None,
-        }
+        })
     }
 
     /// Big-integer evaluation of accelerated Nat operations (see `nat.rs`)
     /// and of `Nat.succ` on numerals.
-    fn reduce_nat(&mut self, e: &Expr) -> Option<Expr> {
-        if !self.env.extensions().nat || e.has_fvar() {
-            return None;
+    fn reduce_nat(&mut self, e: &Expr) -> KResult<Option<Expr>> {
+        if !self.env.extensions().nat || e.has_fvar() || !e.is_app() {
+            return Ok(None);
         }
         let (f, args) = e.get_app_fn_args();
-        let (n, ls) = f.as_const()?;
+        let Some((n, ls)) = f.as_const() else { return Ok(None) };
         if !ls.is_empty() {
-            return None;
+            return Ok(None);
         }
         if *n == names::nat_succ() && args.len() == 1 {
-            let a = self.whnf_nat_value(&args[0])?;
-            return Some(Expr::nat_lit(a + BigUint::one()));
+            return Ok(self.whnf_nat_value(&args[0])?.map(|a| Expr::nat_lit(a + BigUint::one())));
         }
-        let op = crate::nat::NatOp::from_name(n)?;
+        let Some(op) = crate::nat::NatOp::from_name(n) else { return Ok(None) };
         if !self.env.extensions().nat_op(op) || args.len() != op.arity() {
-            return None;
+            return Ok(None);
         }
-        let a = self.whnf_nat_value(&args[0])?;
-        let b = if op.arity() == 2 { self.whnf_nat_value(&args[1])? } else { BigUint::zero() };
-        Some(Expr::nat_lit(op.eval(&a, &b)?))
+        let Some(a) = self.whnf_nat_value(&args[0])? else { return Ok(None) };
+        let b = if op.arity() == 2 {
+            match self.whnf_nat_value(&args[1])? {
+                Some(b) => b,
+                None => return Ok(None),
+            }
+        } else {
+            BigUint::zero()
+        };
+        Ok(op.eval_expr(&a, &b))
+    }
+
+    /// A literal in constructor form: `n : Nat` becomes `Nat.zero` /
+    /// `Nat.succ (n-1)`, a string literal becomes `String.mk [chars]`.
+    fn lit_to_ctor(&self, e: &Expr) -> Option<Expr> {
+        match e.kind() {
+            ExprKind::Lit(Literal::Nat(_)) => self.nat_lit_to_ctor(e),
+            ExprKind::Lit(Literal::Str(s)) if self.env.extensions().string => Some(crate::string::str_lit_to_ctor(s)),
+            _ => None,
+        }
     }
 
     /// `n : Nat` literal → `Nat.zero` / `Nat.succ (n-1)`.
@@ -569,67 +734,67 @@ impl<'a> TypeChecker<'a> {
 
     /// `Quot.lift f h (Quot.mk r a) ⇒ f a` and `Quot.ind h (Quot.mk r a) ⇒ h a`
     /// (with any extra arguments re-applied).
-    fn reduce_quot(&mut self, e: &Expr) -> Option<Expr> {
+    fn reduce_quot(&mut self, e: &Expr) -> KResult<Option<Expr>> {
         if !self.env.extensions().quot {
-            return None;
+            return Ok(None);
         }
         let (f, args) = e.get_app_fn_args();
-        let (n, _) = f.as_const()?;
+        let Some((n, _)) = f.as_const() else { return Ok(None) };
         let (mk_pos, arg_pos) = if *n == names::quot_lift() {
             (5, 3)
         } else if *n == names::quot_ind() {
             (4, 3)
         } else {
-            return None;
+            return Ok(None);
         };
         if args.len() <= mk_pos {
-            return None;
+            return Ok(None);
         }
-        let mk = self.whnf(&args[mk_pos]);
+        let mk = self.whnf(&args[mk_pos])?;
         let (mk_f, mk_args) = mk.get_app_fn_args();
         if !mk_f.is_const_named(&names::quot_mk()) || mk_args.len() != 3 {
-            return None;
+            return Ok(None);
         }
         let r = Expr::app(args[arg_pos].clone(), mk_args[2].clone());
-        Some(Expr::apps(r, args[mk_pos + 1..].iter().cloned()))
+        Ok(Some(Expr::apps(r, args[mk_pos + 1..].iter().cloned())))
     }
 
     /// Iota reduction: `rec ... (ctor ...) ...`.
-    fn reduce_recursor(&mut self, e: &Expr) -> Option<Expr> {
+    fn reduce_recursor(&mut self, e: &Expr) -> KResult<Option<Expr>> {
         let (f, args) = e.get_app_fn_args();
-        let (n, ls) = f.as_const()?;
-        let Some(ConstantInfo::Recursor(rv)) = self.env.get(n) else { return None };
+        let Some((n, ls)) = f.as_const() else { return Ok(None) };
+        let Some(ConstantInfo::Recursor(rv)) = self.env.get(n) else { return Ok(None) };
         let rv: &RecursorVal = rv;
         let major_idx = rv.major_idx() as usize;
         if args.len() <= major_idx || ls.len() != rv.cval.lparams.len() {
-            return None;
+            return Ok(None);
         }
         let mut major = args[major_idx].clone();
         if rv.k {
-            major = self.k_major_to_ctor(rv, &major);
+            major = self.k_major_to_ctor(rv, &major)?;
         }
-        let mut major = self.whnf(&major);
-        if let Some(c) = self.nat_lit_to_ctor(&major) {
+        let mut major = self.whnf(&major)?;
+        if let Some(c) = self.lit_to_ctor(&major) {
             major = c;
         } else if !self.is_ctor_app(&major) {
-            major = self.struct_major_to_ctor(&rv.induct, &major);
+            major = self.struct_major_to_ctor(&rv.induct, &major)?;
         }
         let (mh, margs) = major.get_app_fn_args();
-        let (cn, _) = mh.as_const()?;
-        let rule = rv.rules.iter().find(|r| &r.ctor == cn)?;
+        let Some((cn, _)) = mh.as_const() else { return Ok(None) };
+        let Some(rule) = rv.rules.iter().find(|r| &r.ctor == cn) else { return Ok(None) };
         let nfields = rule.nfields as usize;
         // The constructor's own parameter count: for the auxiliary recursor
         // of a nested block (`I.rec_1` on `List.cons (I ..) a l`) it is `J`'s,
         // not the block's.
-        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return None };
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return Ok(None) };
         if cv.nfields != rule.nfields || margs.len() != cv.nparams as usize + nfields {
-            return None;
+            return Ok(None);
         }
         let pre = (rv.nparams + rv.nmotives + rv.nminors) as usize;
         let rhs = rule.rhs.instantiate_lparams(&rv.cval.lparams, ls);
         let rhs = Expr::apps(rhs, args[..pre].iter().cloned());
         let rhs = Expr::apps(rhs, margs[margs.len() - nfields..].iter().cloned());
-        Some(Expr::apps(rhs, args[major_idx + 1..].iter().cloned()))
+        Ok(Some(Expr::apps(rhs, args[major_idx + 1..].iter().cloned())))
     }
 
     fn is_ctor_app(&self, e: &Expr) -> bool {
@@ -638,41 +803,58 @@ impl<'a> TypeChecker<'a> {
 
     /// Structure eta for iota: if `major : S params` with `S` structure-like
     /// and not a Prop, replace it by `S.mk params (major.1) … (major.n)`.
-    fn struct_major_to_ctor(&mut self, induct: &Name, major: &Expr) -> Expr {
-        let Some(iv) = self.env.structure_like(induct) else { return major.clone() };
+    /// Ordinary errors mean "don't expand"; resource errors propagate.
+    fn struct_major_to_ctor(&mut self, induct: &Name, major: &Expr) -> KResult<Expr> {
+        let Some(iv) = self.env.structure_like(induct) else { return Ok(major.clone()) };
         let ctor = iv.ctors[0].clone();
-        let Ok(t) = self.infer_only(major) else { return major.clone() };
-        let t = self.whnf(&t);
+        let t = match self.infer_only(major) {
+            Ok(t) => t,
+            Err(e) if e.is_resource() => return Err(e),
+            Err(_) => return Ok(major.clone()),
+        };
+        let t = self.whnf(&t)?;
         let (h, targs) = t.get_app_fn_args();
         if !h.is_const_named(induct) || targs.len() != iv.nparams as usize {
-            return major.clone();
+            return Ok(major.clone());
         }
-        if matches!(self.is_prop(&t), Ok(true) | Err(_)) {
-            return major.clone();
+        match self.is_prop(&t) {
+            Ok(false) => {}
+            Err(e) if e.is_resource() => return Err(e),
+            Ok(true) | Err(_) => return Ok(major.clone()),
         }
-        let Some((_, ls)) = h.as_const() else { return major.clone() };
-        let Some(ConstantInfo::Constructor(cv)) = self.env.get(&ctor) else { return major.clone() };
+        let Some((_, ls)) = h.as_const() else { return Ok(major.clone()) };
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(&ctor) else { return Ok(major.clone()) };
         let fields = (0..cv.nfields).map(|i| Expr::proj(induct.clone(), i, major.clone()));
-        Expr::apps(Expr::apps(Expr::cnst(ctor, ls.to_vec()), targs), fields)
+        Ok(Expr::apps(Expr::apps(Expr::cnst(ctor, ls.to_vec()), targs), fields))
     }
 
     /// For K-like recursors: replace a major premise `h : I params indices`
     /// by the unique constructor `I.ctor params` when its type matches.
-    fn k_major_to_ctor(&mut self, rv: &RecursorVal, major: &Expr) -> Expr {
-        let Ok(t) = self.infer_only(major) else { return major.clone() };
-        let t = self.whnf(&t);
+    /// Ordinary errors mean "don't replace"; resource errors propagate.
+    fn k_major_to_ctor(&mut self, rv: &RecursorVal, major: &Expr) -> KResult<Expr> {
+        let t = match self.infer_only(major) {
+            Ok(t) => t,
+            Err(e) if e.is_resource() => return Err(e),
+            Err(_) => return Ok(major.clone()),
+        };
+        let t = self.whnf(&t)?;
         let (h, targs) = t.get_app_fn_args();
-        let Some((hn, ls)) = h.as_const() else { return major.clone() };
+        let Some((hn, ls)) = h.as_const() else { return Ok(major.clone()) };
         if hn != &rv.induct || targs.len() < rv.nparams as usize {
-            return major.clone();
+            return Ok(major.clone());
         }
-        let Some(ConstantInfo::Inductive(iv)) = self.env.get(hn) else { return major.clone() };
-        let Some(ctor) = iv.ctors.first() else { return major.clone() };
+        let Some(ConstantInfo::Inductive(iv)) = self.env.get(hn) else { return Ok(major.clone()) };
+        let Some(ctor) = iv.ctors.first() else { return Ok(major.clone()) };
         let c = Expr::apps(Expr::cnst(ctor.clone(), ls.to_vec()), targs[..rv.nparams as usize].iter().cloned());
-        let Ok(ct) = self.infer_only(&c) else { return major.clone() };
+        let ct = match self.infer_only(&c) {
+            Ok(ct) => ct,
+            Err(e) if e.is_resource() => return Err(e),
+            Err(_) => return Ok(major.clone()),
+        };
         match self.is_def_eq(&t, &ct) {
-            Ok(true) => c,
-            _ => major.clone(),
+            Ok(true) => Ok(c),
+            Err(e) if e.is_resource() => Err(e),
+            _ => Ok(major.clone()),
         }
     }
 
@@ -695,26 +877,55 @@ impl<'a> TypeChecker<'a> {
             (ExprKind::Lam(..), ExprKind::Lam(..)) | (ExprKind::Pi(..), ExprKind::Pi(..)) => {
                 Some(self.is_def_eq_binding(t, s)?)
             }
-            (ExprKind::Sort(l1), ExprKind::Sort(l2)) => Some(l1.is_equiv(l2)),
+            (ExprKind::Sort(l1), ExprKind::Sort(l2)) => Some(self.level_equiv(l1, l2)?),
             (ExprKind::Lit(a), ExprKind::Lit(b)) => Some(a == b),
             _ => None,
         })
     }
 
+    /// Two `Pi`s (or two `fun`s): compare the domains and then the bodies,
+    /// walking the whole telescope in a loop (as Lean's `is_def_eq_binding`),
+    /// so long telescopes are not a deep recursion.
     fn is_def_eq_binding(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
-        let (n, bi, d1, b1) = t.binding().unwrap();
-        let (_, _, d2, b2) = s.binding().unwrap();
-        if !self.is_def_eq(d1, d2)? {
-            return Ok(false);
+        let is_pi = t.is_pi();
+        let mut subst: Vec<Expr> = Vec::new();
+        let (mut t, mut s) = (t.clone(), s.clone());
+        loop {
+            let (n, bi, d1, b1) = t.binding().expect("binder");
+            let (_, _, d2, b2) = s.binding().expect("binder");
+            let d1 = d1.instantiate_rev(&subst);
+            if !d1.ptr_eq(d2) || !subst.is_empty() {
+                let d2 = d2.instantiate_rev(&subst);
+                if !self.is_def_eq(&d1, &d2)? {
+                    return Ok(false);
+                }
+            }
+            let x = if b1.has_loose_bvars() || b2.has_loose_bvars() {
+                self.mk_local(n.clone(), bi, d1)
+            } else {
+                // Neither body mentions any bound variable: no deeper term
+                // can refer to this one, so any closed placeholder works.
+                Expr::prop()
+            };
+            subst.push(x);
+            let (nt, ns) = (b1.clone(), b2.clone());
+            t = nt;
+            s = ns;
+            if !(t.is_pi() == is_pi && t.binding().is_some() && s.is_pi() == is_pi && s.binding().is_some()) {
+                break;
+            }
         }
-        if !b1.has_loose_bvar(0) && !b2.has_loose_bvar(0) {
-            return self.is_def_eq(&b1.lower_loose_bvars(1, 1), &b2.lower_loose_bvars(1, 1));
-        }
-        let x = self.mk_local(n.clone(), bi, d1.clone());
-        self.is_def_eq(&b1.instantiate1(&x), &b2.instantiate1(&x))
+        self.is_def_eq(&t.instantiate_rev(&subst), &s.instantiate_rev(&subst))
     }
 
     fn is_def_eq_core(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        self.enter()?;
+        let r = self.is_def_eq_core_impl(t, s);
+        self.leave();
+        r
+    }
+
+    fn is_def_eq_core_impl(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
         if let Some(r) = self.quick_is_def_eq(t, s)? {
             return Ok(r);
         }
@@ -725,8 +936,8 @@ impl<'a> TypeChecker<'a> {
             }
             return Ok(false);
         }
-        let t_n = self.whnf_core(t);
-        let s_n = self.whnf_core(s);
+        let t_n = self.whnf_core(t)?;
+        let s_n = self.whnf_core(s)?;
         if (!t_n.ptr_eq(t) || !s_n.ptr_eq(s))
             && let Some(r) = self.quick_is_def_eq(&t_n, &s_n)?
         {
@@ -737,7 +948,7 @@ impl<'a> TypeChecker<'a> {
             LazyDelta::Stuck(a, b) => (a, b),
         };
         match (t_n.kind(), s_n.kind()) {
-            (ExprKind::Const(n1, l1), ExprKind::Const(n2, l2)) if n1 == n2 && levels_equiv(l1, l2) => {
+            (ExprKind::Const(n1, l1), ExprKind::Const(n2, l2)) if n1 == n2 && self.levels_equiv(l1, l2)? => {
                 return Ok(true);
             }
             (ExprKind::FVar(a), ExprKind::FVar(b)) if a == b => return Ok(true),
@@ -758,10 +969,33 @@ impl<'a> TypeChecker<'a> {
         if self.try_eta_struct(&t_n, &s_n)? || self.try_eta_struct(&s_n, &t_n)? {
             return Ok(true);
         }
+        if self.try_string_lit_expansion(&t_n, &s_n)? {
+            return Ok(true);
+        }
         if self.is_def_eq_unit_like(&t_n, &s_n)? {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// A string literal against a non-literal: compare its constructor form
+    /// (Lean's `try_string_lit_expansion`).
+    fn try_string_lit_expansion(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        if !self.env.extensions().string {
+            return Ok(false);
+        }
+        let is_str = |e: &Expr| matches!(e.kind(), ExprKind::Lit(Literal::Str(_)));
+        match (is_str(t), is_str(s)) {
+            (true, false) if s.get_app_fn().is_const_named(&names::string_mk()) => {
+                let t2 = self.lit_to_ctor(t).expect("string literal");
+                self.is_def_eq(&t2, s)
+            }
+            (false, true) if t.get_app_fn().is_const_named(&names::string_mk()) => {
+                let s2 = self.lit_to_ctor(s).expect("string literal");
+                self.is_def_eq(t, &s2)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn is_def_eq_args(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
@@ -814,7 +1048,7 @@ impl<'a> TypeChecker<'a> {
     /// Any two values of a structure-like type with no fields are equal.
     fn is_def_eq_unit_like(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
         let tt = self.infer_only(t)?;
-        let tt = self.whnf(&tt);
+        let tt = self.whnf(&tt)?;
         let Some((n, _)) = tt.get_app_fn().as_const() else { return Ok(false) };
         let Some(iv) = self.env.structure_like(n) else { return Ok(false) };
         let Some(ConstantInfo::Constructor(cv)) = self.env.get(&iv.ctors[0]) else { return Ok(false) };
@@ -835,7 +1069,7 @@ impl<'a> TypeChecker<'a> {
             return Ok(false);
         }
         let st = self.infer_only(s)?;
-        let st = self.whnf(&st);
+        let st = self.whnf(&st)?;
         let ExprKind::Pi(n, bi, d, _) = st.kind() else { return Ok(false) };
         let expanded = Expr::lam(n.clone(), *bi, d.clone(), Expr::app(s.lift_loose_bvars(0, 1), Expr::bvar(0)));
         self.is_def_eq(t, &expanded)
@@ -862,14 +1096,26 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// `succ a =?= succ b` ⇐ `a =?= b`, treating literals as numerals.
+    /// Common `succ`s are stripped in a loop (a tower of `Nat.succ` is not a
+    /// deep recursion).
     fn is_def_eq_offset(&mut self, t: &Expr, s: &Expr) -> KResult<Option<bool>> {
         if self.is_nat_zero(t) && self.is_nat_zero(s) {
             return Ok(Some(true));
         }
-        match (self.nat_pred(t), self.nat_pred(s)) {
-            (Some(a), Some(b)) => Ok(Some(self.is_def_eq_core(&a, &b)?)),
-            _ => Ok(None),
+        let (Some(mut a), Some(mut b)) = (self.nat_pred(t), self.nat_pred(s)) else { return Ok(None) };
+        loop {
+            if let (ExprKind::Lit(x), ExprKind::Lit(y)) = (a.kind(), b.kind()) {
+                return Ok(Some(x == y));
+            }
+            match (self.nat_pred(&a), self.nat_pred(&b)) {
+                (Some(x), Some(y)) => {
+                    a = x;
+                    b = y;
+                }
+                _ => break,
+            }
         }
+        Ok(Some(self.is_def_eq_core(&a, &b)?))
     }
 
     fn lazy_delta_reduction(&mut self, mut t: Expr, mut s: Expr) -> KResult<LazyDelta> {
@@ -877,10 +1123,10 @@ impl<'a> TypeChecker<'a> {
             if let Some(r) = self.is_def_eq_offset(&t, &s)? {
                 return Ok(LazyDelta::Done(r));
             }
-            if let Some(v) = self.reduce_nat(&t) {
+            if let Some(v) = self.reduce_nat(&t)? {
                 return Ok(LazyDelta::Done(self.is_def_eq_core(&v, &s)?));
             }
-            if let Some(v) = self.reduce_nat(&s) {
+            if let Some(v) = self.reduce_nat(&s)? {
                 return Ok(LazyDelta::Done(self.is_def_eq_core(&t, &v)?));
             }
             let dt = self.delta_hint(&t);
@@ -888,17 +1134,17 @@ impl<'a> TypeChecker<'a> {
             match (dt, ds) {
                 (None, None) => return Ok(LazyDelta::Stuck(t, s)),
                 (Some(_), None) => {
-                    t = self.whnf_core(&self.unfold_definition(&t).unwrap());
+                    t = self.whnf_core(&self.unfold_definition(&t).unwrap())?;
                 }
                 (None, Some(_)) => {
-                    s = self.whnf_core(&self.unfold_definition(&s).unwrap());
+                    s = self.whnf_core(&self.unfold_definition(&s).unwrap())?;
                 }
                 (Some(ht), Some(hs)) => match compare_hints(ht, hs) {
-                    std::cmp::Ordering::Less => t = self.whnf_core(&self.unfold_definition(&t).unwrap()),
-                    std::cmp::Ordering::Greater => s = self.whnf_core(&self.unfold_definition(&s).unwrap()),
+                    std::cmp::Ordering::Less => t = self.whnf_core(&self.unfold_definition(&t).unwrap())?,
+                    std::cmp::Ordering::Greater => s = self.whnf_core(&self.unfold_definition(&s).unwrap())?,
                     std::cmp::Ordering::Equal => {
                         // Same head: try argument congruence before unfolding.
-                        if t.is_app() && s.is_app() && same_head_const(&t, &s) {
+                        if t.is_app() && s.is_app() && self.same_head_const(&t, &s)? {
                             let key = (t.clone(), s.clone());
                             if !self.failure_cache.contains(&key) {
                                 if self.is_def_eq_args(&t, &s)? {
@@ -907,8 +1153,8 @@ impl<'a> TypeChecker<'a> {
                                 self.failure_cache.insert(key);
                             }
                         }
-                        t = self.whnf_core(&self.unfold_definition(&t).unwrap());
-                        s = self.whnf_core(&self.unfold_definition(&s).unwrap());
+                        t = self.whnf_core(&self.unfold_definition(&t).unwrap())?;
+                        s = self.whnf_core(&self.unfold_definition(&s).unwrap())?;
                     }
                 },
             }
@@ -922,17 +1168,6 @@ impl<'a> TypeChecker<'a> {
 enum LazyDelta {
     Done(bool),
     Stuck(Expr, Expr),
-}
-
-fn levels_equiv(a: &[Level], b: &[Level]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.is_equiv(y))
-}
-
-fn same_head_const(t: &Expr, s: &Expr) -> bool {
-    match (t.get_app_fn().as_const(), s.get_app_fn().as_const()) {
-        (Some((n1, l1)), Some((n2, l2))) => n1 == n2 && levels_equiv(l1, l2),
-        _ => false,
-    }
 }
 
 /// `Less` ⇒ unfold the left side first; `Greater` ⇒ the right side.

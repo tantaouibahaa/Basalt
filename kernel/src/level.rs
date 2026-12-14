@@ -37,7 +37,18 @@ pub struct LMVarId(pub u64);
 struct LevelNode {
     kind: LevelKind,
     hash: u64,
+    /// Nesting depth (1 for a leaf), saturating. Recursive level operations
+    /// recurse at most this deep; the kernel refuses levels deeper than
+    /// [`MAX_DEPTH`] before running the decision procedure on them.
+    depth: u32,
+    has_param: bool,
+    has_mvar: bool,
+    never_zero: bool,
 }
+
+/// Levels deeper than this are refused by the kernel's level checks (with
+/// `KernelError::DeepRecursion`) instead of being traversed recursively.
+pub const MAX_DEPTH: u32 = 512;
 
 #[derive(Clone)]
 pub struct Level(Arc<LevelNode>);
@@ -50,15 +61,37 @@ fn mix(a: u64, b: u64) -> u64 {
 
 impl Level {
     fn mk(kind: LevelKind) -> Level {
-        let hash = match &kind {
-            LevelKind::Zero => 11,
-            LevelKind::Succ(l) => mix(13, l.hash_val()),
-            LevelKind::Max(a, b) => mix(mix(17, a.hash_val()), b.hash_val()),
-            LevelKind::IMax(a, b) => mix(mix(19, a.hash_val()), b.hash_val()),
-            LevelKind::Param(n) => mix(23, n.hash_val()),
-            LevelKind::MVar(m) => mix(29, m.0),
+        let (hash, depth, has_param, has_mvar, never_zero) = match &kind {
+            LevelKind::Zero => (11, 1, false, false, false),
+            LevelKind::Succ(l) => (mix(13, l.hash_val()), l.depth().saturating_add(1), l.has_param(), l.has_mvar(), true),
+            LevelKind::Max(a, b) => (
+                mix(mix(17, a.hash_val()), b.hash_val()),
+                a.depth().max(b.depth()).saturating_add(1),
+                a.has_param() || b.has_param(),
+                a.has_mvar() || b.has_mvar(),
+                a.is_never_zero() || b.is_never_zero(),
+            ),
+            LevelKind::IMax(a, b) => (
+                mix(mix(19, a.hash_val()), b.hash_val()),
+                a.depth().max(b.depth()).saturating_add(1),
+                a.has_param() || b.has_param(),
+                a.has_mvar() || b.has_mvar(),
+                b.is_never_zero(),
+            ),
+            LevelKind::Param(n) => (mix(23, n.hash_val()), 1, true, false, false),
+            LevelKind::MVar(m) => (mix(29, m.0), 1, false, true, false),
         };
-        Level(Arc::new(LevelNode { kind, hash }))
+        Level(Arc::new(LevelNode { kind, hash, depth, has_param, has_mvar, never_zero }))
+    }
+
+    /// Nesting depth (a leaf has depth 1), saturating at `u32::MAX`.
+    pub fn depth(&self) -> u32 {
+        self.0.depth
+    }
+
+    /// Deeper than [`MAX_DEPTH`]: the kernel refuses to decide anything about it.
+    pub fn is_too_deep(&self) -> bool {
+        self.depth() > MAX_DEPTH
     }
 
     pub fn zero() -> Level {
@@ -78,12 +111,7 @@ impl Level {
     }
 
     pub fn has_mvar(&self) -> bool {
-        match self.kind() {
-            LevelKind::Zero | LevelKind::Param(_) => false,
-            LevelKind::MVar(_) => true,
-            LevelKind::Succ(l) => l.has_mvar(),
-            LevelKind::Max(a, b) | LevelKind::IMax(a, b) => a.has_mvar() || b.has_mvar(),
-        }
+        self.0.has_mvar
     }
 
     /// Replace metavariables using `f` (unassigned ones: return `None`).
@@ -187,21 +215,11 @@ impl Level {
 
     /// Syntactic sufficient condition for `l ≥ 1` under every assignment.
     pub fn is_never_zero(&self) -> bool {
-        match self.kind() {
-            LevelKind::Zero | LevelKind::Param(_) | LevelKind::MVar(_) => false,
-            LevelKind::Succ(_) => true,
-            LevelKind::Max(a, b) => a.is_never_zero() || b.is_never_zero(),
-            LevelKind::IMax(_, b) => b.is_never_zero(),
-        }
+        self.0.never_zero
     }
 
     pub fn has_param(&self) -> bool {
-        match self.kind() {
-            LevelKind::Zero | LevelKind::MVar(_) => false,
-            LevelKind::Param(_) => true,
-            LevelKind::Succ(l) => l.has_param(),
-            LevelKind::Max(a, b) | LevelKind::IMax(a, b) => a.has_param() || b.has_param(),
-        }
+        self.0.has_param
     }
 
     /// Calls `f` on every parameter occurring in the level.
@@ -268,26 +286,79 @@ impl Level {
     pub fn is_nonzero(&self) -> bool {
         self.is_geq(&Level::one())
     }
+
+    /// `is_geq`, or `None` if either level is deeper than [`MAX_DEPTH`]
+    /// (the decision procedure recurses on level structure).
+    pub fn try_is_geq(&self, other: &Level) -> Option<bool> {
+        (!self.is_too_deep() && !other.is_too_deep()).then(|| self.is_geq(other))
+    }
+
+    /// `is_equiv`, or `None` if either level is too deep.
+    pub fn try_is_equiv(&self, other: &Level) -> Option<bool> {
+        (!self.is_too_deep() && !other.is_too_deep()).then(|| self.is_equiv(other))
+    }
+}
+
+/// Levels are dropped iteratively: a deep `succ` chain must not exhaust the
+/// stack through recursive `Drop` of `Arc`s.
+impl Drop for Level {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.0) != 1
+            || matches!(self.0.kind, LevelKind::Zero | LevelKind::Param(_) | LevelKind::MVar(_))
+        {
+            return;
+        }
+        let Some(node) = Arc::get_mut(&mut self.0) else { return };
+        if matches!(node.kind, LevelKind::Zero | LevelKind::Param(_) | LevelKind::MVar(_)) {
+            return;
+        }
+        let mut stack = vec![std::mem::replace(&mut node.kind, LevelKind::Zero)];
+        while let Some(k) = stack.pop() {
+            let mut take = |mut l: Level| {
+                if let Some(n) = Arc::get_mut(&mut l.0)
+                    && matches!(n.kind, LevelKind::Succ(_) | LevelKind::Max(..) | LevelKind::IMax(..))
+                {
+                    stack.push(std::mem::replace(&mut n.kind, LevelKind::Zero));
+                }
+            };
+            match k {
+                LevelKind::Succ(a) => take(a),
+                LevelKind::Max(a, b) | LevelKind::IMax(a, b) => {
+                    take(a);
+                    take(b);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Structural equality (not semantic equivalence; use `is_equiv` for that).
+/// Iterative (an explicit stack), so deep levels cannot exhaust the stack.
 impl PartialEq for Level {
     fn eq(&self, other: &Level) -> bool {
-        if Arc::ptr_eq(&self.0, &other.0) {
-            return true;
+        let mut stack: Vec<(&Level, &Level)> = vec![(self, other)];
+        while let Some((a, b)) = stack.pop() {
+            if Arc::ptr_eq(&a.0, &b.0) {
+                continue;
+            }
+            if a.0.hash != b.0.hash || a.0.depth != b.0.depth {
+                return false;
+            }
+            match (a.kind(), b.kind()) {
+                (LevelKind::Zero, LevelKind::Zero) => {}
+                (LevelKind::Succ(x), LevelKind::Succ(y)) => stack.push((x, y)),
+                (LevelKind::Max(a1, b1), LevelKind::Max(a2, b2))
+                | (LevelKind::IMax(a1, b1), LevelKind::IMax(a2, b2)) => {
+                    stack.push((b1, b2));
+                    stack.push((a1, a2));
+                }
+                (LevelKind::Param(x), LevelKind::Param(y)) if x == y => {}
+                (LevelKind::MVar(x), LevelKind::MVar(y)) if x == y => {}
+                _ => return false,
+            }
         }
-        if self.0.hash != other.0.hash {
-            return false;
-        }
-        match (self.kind(), other.kind()) {
-            (LevelKind::Zero, LevelKind::Zero) => true,
-            (LevelKind::Succ(a), LevelKind::Succ(b)) => a == b,
-            (LevelKind::Max(a1, b1), LevelKind::Max(a2, b2))
-            | (LevelKind::IMax(a1, b1), LevelKind::IMax(a2, b2)) => a1 == a2 && b1 == b2,
-            (LevelKind::Param(a), LevelKind::Param(b)) => a == b,
-            (LevelKind::MVar(a), LevelKind::MVar(b)) => a == b,
-            _ => false,
-        }
+        true
     }
 }
 impl Eq for Level {}
@@ -486,22 +557,37 @@ fn geq_exhaustive(l1: &Level, l2: &Level) -> bool {
     n2.params.iter().all(|(p, k)| n1.params.get(p).is_some_and(|k1| k1 >= k))
 }
 
+/// Printing is depth-limited (`…` below 64 levels of `max`/`imax`), so a
+/// deep level in an error message cannot exhaust the stack.
 impl fmt::Display for Level {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(n) = self.to_explicit() {
-            return write!(f, "{n}");
+        fmt_level(self, f, 64)
+    }
+}
+
+fn fmt_level(l: &Level, f: &mut fmt::Formatter<'_>, fuel: u32) -> fmt::Result {
+    if let Some(n) = l.to_explicit() {
+        return write!(f, "{n}");
+    }
+    if fuel == 0 {
+        return write!(f, "…");
+    }
+    match l.kind() {
+        LevelKind::Zero => write!(f, "0"),
+        LevelKind::Succ(_) => {
+            let (b, k) = l.offset();
+            fmt_level(b, f, fuel - 1)?;
+            write!(f, "+{k}")
         }
-        match self.kind() {
-            LevelKind::Zero => write!(f, "0"),
-            LevelKind::Succ(_) => {
-                let (b, k) = self.offset();
-                write!(f, "{b}+{k}")
-            }
-            LevelKind::Max(a, b) => write!(f, "(max {a} {b})"),
-            LevelKind::IMax(a, b) => write!(f, "(imax {a} {b})"),
-            LevelKind::Param(n) => write!(f, "{n}"),
-            LevelKind::MVar(m) => write!(f, "?u.{}", m.0),
+        LevelKind::Max(a, b) | LevelKind::IMax(a, b) => {
+            write!(f, "({} ", if matches!(l.kind(), LevelKind::Max(..)) { "max" } else { "imax" })?;
+            fmt_level(a, f, fuel - 1)?;
+            write!(f, " ")?;
+            fmt_level(b, f, fuel - 1)?;
+            write!(f, ")")
         }
+        LevelKind::Param(n) => write!(f, "{n}"),
+        LevelKind::MVar(m) => write!(f, "?u.{}", m.0),
     }
 }
 

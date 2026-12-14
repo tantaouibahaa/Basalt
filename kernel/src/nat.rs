@@ -95,6 +95,11 @@ impl NatOp {
         }
     }
 
+    /// The result as a term (a Nat literal).
+    pub fn eval_expr(self, a: &BigUint, b: &BigUint) -> Option<Expr> {
+        self.eval(a, b).map(Expr::nat_lit)
+    }
+
     /// Compute on literals; `None` if the result should not be computed
     /// eagerly (huge exponent).
     pub fn eval(self, a: &BigUint, b: &BigUint) -> Option<BigUint> {

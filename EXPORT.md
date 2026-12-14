@@ -820,3 +820,7 @@ referenced from the text it changes. The format version stays 1.0.
   constant to a block type (a syntactic over-approximation). Replay rejects a
   nested block with code `NonPositive` when the `FEAT` line is missing, as
   §9.3 requires. `checker2/` still reports `UNSUPPORTED` for the feature.
+* **Changelog 8 — kernel resource limits.** The kernel now reports
+  pathologically deep terms with the error code `DeepRecursion` (a
+  recursion-depth budget, and universe levels nested deeper than 512) instead
+  of exhausting the stack; replay maps it to `RESOURCE` (§9.1), not `REJECT`.

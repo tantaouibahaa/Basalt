@@ -15,6 +15,7 @@ pub mod level;
 pub mod name;
 pub mod nat;
 pub mod quot;
+pub mod string;
 pub mod tc;
 
 pub use env::{Constructor, Declaration, Environment, InductiveDecl, InductiveType};
