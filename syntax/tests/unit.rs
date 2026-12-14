@@ -1183,3 +1183,116 @@ fn infix_operator_precedences_follow_lean() {
     assert_eq!(t("s ⊂ t"), "(⊂ s t)");
     assert_eq!(t("a *> b <* c"), "(<* (*> a b) c)");
 }
+
+// ------------------------------------------------------------------ open / export / in / opaque commands
+
+fn names(ns: &[Name]) -> Vec<String> {
+    ns.iter().map(Name::dotted).collect()
+}
+
+#[test]
+fn open_forms_and_export() {
+    let m = file(
+        "open A.B C\nopen X (a b)\nopen X hiding a b\nopen X renaming a → b, c -> d\nopen scoped X Y\nexport Nat (succ zero)",
+    );
+    let ks: Vec<&CommandKind> = m.commands.iter().map(|c| &c.kind).collect();
+    assert!(matches!(ks[0], CommandKind::Open(ns) if names(ns) == ["A.B", "C"]));
+    assert!(
+        matches!(ks[1], CommandKind::OpenDecl(OpenDecl::Only { ns, names: xs }) if ns.dotted() == "X" && names(xs) == ["a", "b"])
+    );
+    assert!(
+        matches!(ks[2], CommandKind::OpenDecl(OpenDecl::Hiding { ns, names: xs }) if ns.dotted() == "X" && names(xs) == ["a", "b"])
+    );
+    match ks[3] {
+        CommandKind::OpenDecl(OpenDecl::Renaming { ns, renames }) => {
+            assert_eq!(ns.dotted(), "X");
+            let rs: Vec<(String, String)> = renames
+                .iter()
+                .map(|(a, b)| (a.dotted(), b.dotted()))
+                .collect();
+            assert_eq!(
+                rs,
+                vec![("a".into(), "b".into()), ("c".into(), "d".into())]
+            );
+        }
+        k => panic!("{k:?}"),
+    }
+    assert!(matches!(ks[4], CommandKind::OpenDecl(OpenDecl::Scoped(ns)) if names(ns) == ["X", "Y"]));
+    assert!(
+        matches!(ks[5], CommandKind::Export { ns, names: xs } if ns.dotted() == "Nat" && names(xs) == ["succ", "zero"])
+    );
+    // Errors.
+    assert_eq!(diag_positions("open X (\ndef y := 1"), vec!["2:1"]);
+    assert_eq!(diag_positions("export X\ndef y := 1"), vec!["2:1"]);
+    assert_eq!(diag_positions("open X renaming a b\ndef y := 1"), vec!["1:19"]);
+}
+
+#[test]
+fn command_in() {
+    let m = file("open Foo.Bar in\ndef x := 1\nset_option pp.all true in\nopen A in\ntheorem t : p := by\n  simp\ndef y := 2");
+    assert_eq!(m.commands.len(), 3);
+    match &m.commands[0].kind {
+        CommandKind::In { cmd, body } => {
+            assert!(matches!(&cmd.kind, CommandKind::Open(ns) if names(ns) == ["Foo.Bar"]));
+            assert!(matches!(&body.kind, CommandKind::Decl(_)));
+        }
+        k => panic!("{k:?}"),
+    }
+    match &m.commands[1].kind {
+        CommandKind::In { cmd, body } => {
+            assert!(matches!(&cmd.kind, CommandKind::SetOption { .. }));
+            assert!(matches!(&body.kind, CommandKind::In { .. }));
+        }
+        k => panic!("{k:?}"),
+    }
+    assert_eq!(m.decl_names(), vec!["x", "t", "y"]);
+    // `in` without a command after it.
+    assert_eq!(diag_positions("open X in\n"), vec!["2:1"]);
+    assert_eq!(diag_positions("open X in 3\ndef y := 1"), vec!["1:11"]);
+    // Deep chains do not overflow.
+    let deep = "open X in ".repeat(5000) + "def z := 1";
+    let (_, d) = parse_file(&deep);
+    assert!(!d.is_empty());
+}
+
+#[test]
+fn macro_and_syntax_commands_are_opaque() {
+    let src = "syntax \"⊞\" term : term\nmacro_rules\n  | `(⊞ $x) => `($x + $x)\n\n@[simp] local macro \"twice \" t:tactic : tactic => `(tactic| ($t; $t))\ndeclare_syntax_cat foo\nsyntax:65 term \" +++ \" term:66 : term\nelab \"bar\" : term => return default\nelab_rules : tactic\n  | `(tactic| bar) => pure ()\ndef after := 1";
+    let m = file(src);
+    let kws: Vec<String> = m
+        .commands
+        .iter()
+        .map(|c| match &c.kind {
+            CommandKind::Opaque(o) => o.keyword.clone(),
+            CommandKind::Decl(_) => "decl".into(),
+            k => format!("{k:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kws,
+        vec![
+            "syntax",
+            "macro_rules",
+            "macro",
+            "declare_syntax_cat",
+            "syntax",
+            "elab",
+            "elab_rules",
+            "decl"
+        ]
+    );
+    match &m.commands[2].kind {
+        CommandKind::Opaque(o) => {
+            assert!(o.mods.local);
+            assert_eq!(o.attrs.len(), 1);
+        }
+        k => panic!("{k:?}"),
+    }
+    // Atoms of `syntax` are lexed as symbols afterwards (no lexer errors at uses).
+    let (_, d) = parse_file("syntax \"⊞\" term : term\nmacro_rules | `(⊞ $x) => `($x)");
+    assert!(d.is_empty(), "{d:?}");
+    // An unbalanced bracket inside is reported, and the next command recovers.
+    let (m, d) = parse_file("macro_rules | `(foo => bar\ndef ok := 1");
+    assert_eq!(d.len(), 1);
+    assert_eq!(m.decl_names(), vec!["ok"]);
+}

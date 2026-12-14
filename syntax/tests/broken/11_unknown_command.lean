@@ -1,4 +1,4 @@
-macro_rules
+run_cmd_unknown
   | `(foo) => `(bar)
 
 def after : Nat := 1 ¤ 2

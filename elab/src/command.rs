@@ -169,6 +169,24 @@ impl Frontend {
                     }
                 }
             }
+            CommandKind::OpenDecl(_) => {
+                self.error(span, "this form of `open` (selective, hiding, renaming, scoped) is not supported yet")
+            }
+            CommandKind::Export { .. } => self.error(span, "`export` is not supported yet"),
+            CommandKind::In { cmd, body } => {
+                // `cmd in body`: `cmd` (an `open`, `set_option`, ...) is scoped to `body`.
+                let depth = self.st.scopes.len();
+                let mut s = self.st.scope().clone();
+                s.header = None;
+                s.is_namespace = false;
+                self.st.scopes.push(s);
+                self.command(cmd);
+                self.command(body);
+                self.st.scopes.truncate(depth);
+            }
+            CommandKind::Opaque(o) => {
+                self.error(span, format!("`{}` commands are not supported yet", o.keyword))
+            }
             CommandKind::Check(t) => self.check_cmd(t, span),
             CommandKind::Reduce(t) | CommandKind::Eval(t) => self.reduce_cmd(t, span),
             CommandKind::Print(n) => {

@@ -1040,6 +1040,56 @@ impl Printer {
                     self.name(n);
                 }
             }
+            CommandKind::OpenDecl(o) => {
+                self.w("open ");
+                match o {
+                    OpenDecl::Only { ns, names } => {
+                        self.name(ns);
+                        self.w(" (");
+                        self.names(names);
+                        self.w(")");
+                    }
+                    OpenDecl::Hiding { ns, names } => {
+                        self.name(ns);
+                        self.w(" hiding ");
+                        self.names(names);
+                    }
+                    OpenDecl::Renaming { ns, renames } => {
+                        self.name(ns);
+                        self.w(" renaming ");
+                        for (i, (a, b)) in renames.iter().enumerate() {
+                            if i > 0 {
+                                self.w(", ");
+                            }
+                            self.name(a);
+                            self.w(" → ");
+                            self.name(b);
+                        }
+                    }
+                    OpenDecl::Scoped(ns) => {
+                        self.w("scoped ");
+                        self.names(ns);
+                    }
+                }
+            }
+            CommandKind::Export { ns, names } => {
+                self.w("export ");
+                self.name(ns);
+                self.w(" (");
+                self.names(names);
+                self.w(")");
+            }
+            CommandKind::In { cmd, body } => {
+                self.command(cmd);
+                self.w(" in");
+                self.nl(0);
+                self.command(body);
+            }
+            CommandKind::Opaque(o) => {
+                self.decorations(&o.doc, &o.attrs, &o.mods);
+                self.w(&o.keyword);
+                self.token_trees(&o.tokens, Some(o.keyword_span.end));
+            }
             CommandKind::Error => self.w("-- <error>"),
         }
     }

@@ -89,7 +89,45 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// A command, possibly followed by `in` and the command it scopes over.
     fn parse_command(&mut self) -> Command {
+        let cmd = self.parse_single_command();
+        if !self.at("in") {
+            return cmd;
+        }
+        let start = cmd.span.start;
+        self.bump();
+        let t = self.peek();
+        let body = if self.is_command_start(t) && self.enter() {
+            let body = self.parse_command();
+            self.leave();
+            body
+        } else {
+            let found = if t.eof {
+                "end of input".to_string()
+            } else {
+                format!("'{}'", self.text(t))
+            };
+            self.error_expected(
+                t.span,
+                &format!("expected command after 'in', found {found}"),
+                &["command"],
+            );
+            Command {
+                kind: CommandKind::Error,
+                span: Span::point(t.span.start),
+            }
+        };
+        Command {
+            kind: CommandKind::In {
+                cmd: Box::new(cmd),
+                body: Box::new(body),
+            },
+            span: self.span_from(start),
+        }
+    }
+
+    fn parse_single_command(&mut self) -> Command {
         let start = self.peek().span.start;
         let doc = self.parse_doc();
         let attrs = if self.at("@[") {
@@ -129,6 +167,9 @@ impl<'s> Parser<'s> {
                 kind: CommandKind::Notation(Box::new(d)),
                 span,
             };
+        }
+        if t.kind == TokenKind::Keyword && OPAQUE_COMMAND_KEYWORDS.contains(&kw) {
+            return self.parse_opaque_command(start, doc, attrs, mods);
         }
         let decorated = doc.is_some() || !attrs.is_empty() || mods != Modifiers::default();
         if decorated && !(kw == "section" && mods.noncomputable) {
@@ -190,7 +231,21 @@ impl<'s> Parser<'s> {
                 }
                 CommandKind::Variable(binders)
             }
-            (TokenKind::Keyword, "universe") | (TokenKind::Keyword, "open") => {
+            (TokenKind::Keyword, "open") => {
+                self.bump();
+                self.parse_open()
+            }
+            (TokenKind::Keyword, "export") => {
+                self.bump();
+                match self.expect_ident("namespace") {
+                    Some(ns) => {
+                        let names = self.parse_paren_names();
+                        CommandKind::Export { ns, names }
+                    }
+                    None => CommandKind::Error,
+                }
+            }
+            (TokenKind::Keyword, "universe") => {
                 self.bump();
                 let mut names = Vec::new();
                 while self.at_ident() && !self.peek_stopped() {
@@ -205,11 +260,7 @@ impl<'s> Parser<'s> {
                         &["identifier"],
                     );
                 }
-                if kw == "open" {
-                    CommandKind::Open(names)
-                } else {
-                    CommandKind::Universe(names)
-                }
+                CommandKind::Universe(names)
             }
             (TokenKind::Keyword, "set_option") => {
                 self.bump();
@@ -263,6 +314,145 @@ impl<'s> Parser<'s> {
         Command {
             kind,
             span: self.span_from(start),
+        }
+    }
+
+    /// Identifiers on the current logical line (stopping at layout).
+    fn ident_run(&mut self) -> Vec<Name> {
+        let mut names = Vec::new();
+        while self.at_ident() && !self.peek_stopped() {
+            let n = self.bump();
+            names.push(self.name_of(n));
+        }
+        names
+    }
+
+    /// `(a b c)`; reports an error if the parenthesis or the names are missing.
+    fn parse_paren_names(&mut self) -> Vec<Name> {
+        if !self.at("(") || self.peek_stopped() {
+            let t = self.peek();
+            self.error_expected(t.span, "expected '('", &["("]);
+            return Vec::new();
+        }
+        let open = self.bump();
+        let names = self.with_pos_col(-1, |p| p.ident_run());
+        if names.is_empty() {
+            let t = self.peek();
+            self.error_expected(t.span, "expected identifier", &["identifier"]);
+        }
+        self.expect_closer(")", open.span);
+        names
+    }
+
+    /// After `open`: `A B`, `A (x y)`, `A hiding x y`, `A renaming x → y, …`
+    /// or `scoped A B`.
+    fn parse_open(&mut self) -> CommandKind {
+        if self.at("scoped") && !self.peek_stopped() {
+            self.bump();
+            let names = self.ident_run();
+            if names.is_empty() {
+                let t = self.peek();
+                self.error_expected(t.span, "expected namespace", &["identifier"]);
+            }
+            return CommandKind::OpenDecl(OpenDecl::Scoped(names));
+        }
+        if !self.at_ident() || self.peek_stopped() {
+            let t = self.peek();
+            self.error_expected(t.span, "expected identifier after 'open'", &["identifier"]);
+            return CommandKind::Open(Vec::new());
+        }
+        let first = self.bump();
+        let ns = self.name_of(first);
+        if self.peek_stopped() {
+            return CommandKind::Open(vec![ns]);
+        }
+        if self.at("(") {
+            let names = self.parse_paren_names();
+            return CommandKind::OpenDecl(OpenDecl::Only { ns, names });
+        }
+        if self.at("hiding") {
+            self.bump();
+            let names = self.ident_run();
+            if names.is_empty() {
+                let t = self.peek();
+                self.error_expected(t.span, "expected identifier after 'hiding'", &["identifier"]);
+            }
+            return CommandKind::OpenDecl(OpenDecl::Hiding { ns, names });
+        }
+        if self.at("renaming") {
+            self.bump();
+            let mut renames = Vec::new();
+            while let Some(from) = self.expect_ident("name to rename") {
+                if !self.eat("→") && !self.eat("->") {
+                    let t = self.peek();
+                    self.error_expected(t.span, "expected '→'", &["→"]);
+                    break;
+                }
+                let Some(to) = self.expect_ident("new name") else {
+                    break;
+                };
+                renames.push((from, to));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            return CommandKind::OpenDecl(OpenDecl::Renaming { ns, renames });
+        }
+        let mut names = vec![ns];
+        names.extend(self.ident_run());
+        CommandKind::Open(names)
+    }
+
+    /// `macro …`, `syntax …`, …: token trees up to the next command. String
+    /// atoms are added to the symbol table so that later uses still lex.
+    fn parse_opaque_command(
+        &mut self,
+        start: u32,
+        doc: Option<String>,
+        attrs: Vec<Attribute>,
+        mods: Modifiers,
+    ) -> Command {
+        let kw = self.bump();
+        let keyword = self.text(kw).to_string();
+        let mut tokens = Vec::new();
+        loop {
+            let t = self.peek();
+            if self.is_sync_point(t) {
+                break;
+            }
+            tokens.push(self.parse_token_tree());
+        }
+        if matches!(keyword.as_str(), "syntax" | "macro" | "elab") {
+            let mut atoms = Vec::new();
+            collect_str_atoms(&tokens, &mut atoms);
+            let mut changed = false;
+            for a in atoms {
+                let a = a.trim();
+                if !a.is_empty()
+                    && !a.chars().any(char::is_whitespace)
+                    && !is_plain_ident_part(a)
+                    && !self.syms_contains(a)
+                {
+                    self.add_symbol(a);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.relex();
+            }
+        }
+        let span = self.span_from(start);
+        Command {
+            kind: CommandKind::Opaque(Box::new(OpaqueCommand {
+                doc,
+                attrs,
+                mods,
+                keyword,
+                keyword_span: kw.span,
+                tokens,
+                span,
+            })),
+            span,
         }
     }
 
@@ -996,6 +1186,20 @@ impl<'s> Parser<'s> {
         }
         if changed {
             self.relex();
+        }
+    }
+}
+
+fn collect_str_atoms(trees: &[TokenTree], out: &mut Vec<String>) {
+    for t in trees {
+        match t {
+            TokenTree::Leaf {
+                kind: TokenKind::Str,
+                text,
+                ..
+            } => out.push(unescape_string(text)),
+            TokenTree::Leaf { .. } => {}
+            TokenTree::Group { trees, .. } => collect_str_atoms(trees, out),
         }
     }
 }

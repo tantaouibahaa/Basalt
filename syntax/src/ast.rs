@@ -629,8 +629,58 @@ pub enum CommandKind {
         attrs: Vec<Attribute>,
         names: Vec<Name>,
     },
+    /// `open` forms other than the plain `open A B` (which is [`CommandKind::Open`]).
+    OpenDecl(OpenDecl),
+    /// `export X (a b)`
+    Export {
+        ns: Name,
+        names: Vec<Name>,
+    },
+    /// `cmd in body`, e.g. `open X in def …`: `cmd` scoped to `body` only.
+    In {
+        cmd: Box<Command>,
+        body: Box<Command>,
+    },
+    /// `macro`, `macro_rules`, `syntax`, `elab`, `elab_rules`,
+    /// `declare_syntax_cat`: kept as an opaque run of token trees.
+    Opaque(Box<OpaqueCommand>),
     /// Unparseable command (a diagnostic was emitted).
     Error,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum OpenDecl {
+    /// `open X (a b)`
+    Only { ns: Name, names: Vec<Name> },
+    /// `open X hiding a b`
+    Hiding { ns: Name, names: Vec<Name> },
+    /// `open X renaming a → b, c → d`
+    Renaming { ns: Name, renames: Vec<(Name, Name)> },
+    /// `open scoped X Y`
+    Scoped(Vec<Name>),
+}
+
+/// Keywords of the commands that are parsed as [`OpaqueCommand`]s.
+pub const OPAQUE_COMMAND_KEYWORDS: &[&str] = &[
+    "macro",
+    "macro_rules",
+    "syntax",
+    "elab",
+    "elab_rules",
+    "declare_syntax_cat",
+];
+
+/// A command whose grammar is not modelled (macros and syntax extensions):
+/// its keyword and the token trees up to the next command.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OpaqueCommand {
+    pub doc: Option<String>,
+    pub attrs: Vec<Attribute>,
+    pub mods: Modifiers,
+    pub keyword: String,
+    pub keyword_span: Span,
+    pub tokens: Vec<TokenTree>,
+    pub span: Span,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -842,6 +892,7 @@ impl Module {
                         }
                     }
                     CommandKind::Mutual(cs) => go(cs, out),
+                    CommandKind::In { body, .. } => go(std::slice::from_ref(body), out),
                     _ => {}
                 }
             }

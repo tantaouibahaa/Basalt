@@ -112,6 +112,14 @@ pub const KEYWORDS: &[&str] = &[
     "Prop",
     "sorry",
     "forall",
+    "in",
+    "export",
+    "macro",
+    "macro_rules",
+    "syntax",
+    "elab",
+    "elab_rules",
+    "declare_syntax_cat",
 ];
 
 /// Keywords that begin a command.
@@ -150,6 +158,13 @@ pub const COMMAND_KEYWORDS: &[&str] = &[
     "unsafe",
     "local",
     "scoped",
+    "export",
+    "macro",
+    "macro_rules",
+    "syntax",
+    "elab",
+    "elab_rules",
+    "declare_syntax_cat",
 ];
 
 /// Does `rest` (the text right after a newline) start a new command?
