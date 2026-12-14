@@ -100,7 +100,8 @@ The recommended file extension is `.pexp`. The encoding is UTF-8.
 |----------------------------------------------------------------------|-----------------|
 | table ids, list counts                                               | 0 … 2³²−1       |
 | numeric name parts (`NI`)                                            | 0 … 2⁶⁴−1       |
-| de Bruijn indices (`EV`), projection indices (`EJ`), `nparams` and the `X…` counts | 0 … 2³²−1 |
+| de Bruijn indices (`EV`)                                             | 0 … 2³²−2 (Changelog 3) |
+| projection indices (`EJ`), `nparams` and the `X…` counts            | 0 … 2³²−1       |
 | Nat literals (`EN`)                                                  | unbounded       |
 
 If a table grows beyond what an implementation can hold, that is a resource
@@ -344,9 +345,10 @@ identical shapes, up to alpha-equivalence and renaming of level parameters.
 The normative reference is the Lean 4 kernel (`src/kernel/inductive.cpp`). The
 conventions are:
 
-* For each type `T` of the block, in order, the checker adds `T : type`, then
-  each constructor `T.c`, then the recursor **`T.rec`**. No other constants are
-  added. `casesOn` and the rest are definitions in the file.
+* For each type `T` of the block the checker adds `T : type`, each
+  constructor `T.c`, and the recursor **`T.rec`**: all types first, then all
+  constructors, then all recursors, each in block order (as in §5; Changelog 6).
+  No other constants are added. `casesOn` and the rest are definitions in the file.
 * **Recursor universe parameters:** if `T` eliminates into any sort ("large
   elimination"), the recursor's level parameters are `[u] ++ lparams`. Here
   `u` is a fresh motive universe, written first; its name is irrelevant. If `T`
@@ -400,7 +402,7 @@ conventions are:
 are irrelevant.
 
 ```lean
-Quot.{u}      : {α : Sort u} → (r : α → α → Prop) → Sort u
+Quot.{u}      : {α : Sort u} → (r : α → α → Prop) → Sort (max 1 u)   -- Changelog 1
 Quot.mk.{u}   : {α : Sort u} → (r : α → α → Prop) → (a : α) → @Quot.{u} α r
 Quot.lift.{u,v} : {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β) →
                   (∀ (a b : α), r a b → @Eq.{v} β (f a) (f b)) → @Quot.{u} α r → β
@@ -440,7 +442,7 @@ constants their statements use were declared with the reference shapes:
 |--------------------|---------------------|
 | `propext`          | `∀ {a b : Prop}, Iff a b → @Eq.{1} Prop a b` |
 | `Classical.choice` | `.{u} : {α : Sort u} → Nonempty.{u} α → α` |
-| `Quot.sound`       | `.{u} : ∀ {α : Sort u} {r : α → α → Prop} {a b : α}, r a b → @Eq.{u} (@Quot.{u} α r) (@Quot.mk.{u} α r a) (@Quot.mk.{u} α r b)`. This axiom is allowed only after `QUOT`. |
+| `Quot.sound`       | `.{u} : ∀ {α : Sort u} {r : α → α → Prop} {a b : α}, r a b → @Eq.{max 1 u} (@Quot.{u} α r) (@Quot.mk.{u} α r a) (@Quot.mk.{u} α r b)`, where `max 1 u` is exactly `LM` of `succ zero` and `u`, in that order (Changelog 1). This axiom is allowed only after `QUOT`. |
 
 The reference inductives are:
 
@@ -515,7 +517,8 @@ differential testing ignores runs that end in them.
   line kind or a new `FEAT` word. Anything that changes or removes the meaning
   of an existing line requires a new **major** version.
 * **Quotients** are already part of 1.0: the line kind `QUOT` is defined in §7.3.
-  Until the kernel implements it, both checkers report `UNSUPPORTED` on it.
+  A checker that does not implement it reports `UNSUPPORTED` on it. `kernel/`
+  implements it (Changelog 2).
 * **Nested inductives** (for example, a constructor field of type `List T`) are
   planned for **1.1**. They reuse the `IND` line unchanged, because the user's
   declaration looks the same. A file containing a nested block must therefore
@@ -756,7 +759,57 @@ How some of the declaration lines decode:
     `fun motive zero succ n => succ n (Nat.rec.{u} motive zero succ n)`.
 
 Replaying this file gives `ACCEPT`. The summary lists 4 declarations and no
-non-standard axioms. Suppose `NS 22 0 "cheat"` and `AX 22 0 20` were inserted
-just before `EXPECTED`. They declare `axiom cheat : Prop`. The file would
-still be accepted, and the summary would then report
-`non-standard axiom: cheat : Prop`.
+non-standard axioms. Suppose the `EXPECTED` section were dropped and
+`NS 18 0 "cheat"` and `AX 18 0 20` were inserted just before `END` (Changelog 4).
+They declare `axiom cheat : Prop`. The file would still be accepted, and the
+summary would then report `non-standard axiom: cheat : Prop`.
+
+---
+
+## Changelog
+
+Changes made while implementing `export/` against the kernel. Each is
+referenced from the text it changes. The format version stays 1.0.
+
+1. **`Quot` lives in `Sort (max 1 u)`** (§7.3, §8.2). The kernel
+   (`kernel/src/quot.rs`) gives `Quot.{u}` the type
+   `{α : Sort u} → (α → α → Prop) → Sort (max 1 u)`, not Lean 4's `Sort u`.
+   The data model is authoritative here, so §7.3 now says so. As a
+   consequence, the reference statement of `Quot.sound` uses `@Eq.{max 1 u}`:
+   with `@Eq.{u}` it would not type-check. The other quotient constants are
+   unchanged. The kernel's `Declaration::QuotInit` (no arguments) is exactly
+   the `QUOT` line.
+2. **`QUOT` is implemented** (§9.3): the sentence saying both checkers report
+   `UNSUPPORTED` on it was out of date for `kernel/`.
+3. **`EV` indices range over 0 … 2³²−2** (§2.1). The kernel caches each
+   term's loose-bound-variable range (`index + 1`) in a `u32`, so the index
+   2³²−1 cannot be represented. `EV n 4294967295` is malformed.
+4. **Worked example** (§11): `NS 22 0 "cheat"` could not be inserted before
+   `EXPECTED`, because names 18–21 are defined inside the `EXPECTED` section,
+   so the next free name id there is 18 (§4.1). The example now drops the
+   section and uses id 18.
+5. **Clarifications** of the reader rules (no change for well-formed files):
+   * A first token of the form `[A-Z][A-Z0-9-]*` that is not a kind known to
+     the reader is an *unknown line kind* (`UNSUPPORTED`, §9.2). Any other
+     first token is malformed. A known kind in the wrong place (a declaration
+     after `EXPECTED`, an `X…` line before it, `FEAT` after the first body
+     line, a second `EXPECTED`) is malformed.
+   * "MUST NOT be anonymous" (§4.2) is a syntactic rule: an `EC`, `EJ` or
+     `LP` line, a declaration name, a level-parameter list, an inductive type
+     or constructor name, or a name field of an `X…` line that references
+     name `0` is malformed. Binder names may still be `0`.
+   * A raw CR is malformed in comment lines too (§2 rule 2). Comments may
+     contain any other character, including TAB.
+   * A missing `END` is reported on the line after the last line. A last
+     line without its LF is malformed on that line.
+   * A `REJECT` for an `IND` line names the block's first type; for `QUOT`,
+     `Quot`.
+   * Implementation limits of the reference reader (`RESOURCE`, §9.1):
+     names deeper than 1 000 components, levels nested deeper than 1 000 and
+     expressions nested deeper than 10 000. The kernel recurses on term
+     structure, so unbounded nesting would exhaust the stack.
+6. **Order of derived constants** (§7.1): the first bullet of §7.1 read as if
+   each type were followed by its own constructors and recursor. §5, the
+   `EXPECTED` order of §10 and the kernel all use "all types, then all
+   constructors, then all recursors"; §7.1 now says the same. Names are unique,
+   so the order affects nothing else.
