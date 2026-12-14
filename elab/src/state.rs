@@ -1,0 +1,246 @@
+//! State that persists across commands of a file: scopes (namespaces,
+//! sections, `open`, `universe`, `variable`), the notation table, classes
+//! and instances, structure metadata and reducibility attributes.
+
+use crate::meta::Reducibility;
+use kernel::Name;
+use rustc_hash::{FxHashMap, FxHashSet};
+use syntax::{Binder, Span, Term, TermKind};
+
+/// One level of `namespace` / `section` nesting.
+#[derive(Clone, Debug)]
+pub struct Scope {
+    /// The name given to `namespace X` / `section X` (for `end X`).
+    pub header: Option<String>,
+    pub is_namespace: bool,
+    /// The full current namespace.
+    pub namespace: Name,
+    pub opens: Vec<Name>,
+    pub universes: Vec<Name>,
+    pub variables: Vec<Binder>,
+}
+
+impl Scope {
+    fn root() -> Scope {
+        Scope {
+            header: None,
+            is_namespace: false,
+            namespace: Name::anon(),
+            opens: Vec::new(),
+            universes: Vec::new(),
+            variables: Vec::new(),
+        }
+    }
+}
+
+/// Which syntactic shape a notation has.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NotationKey {
+    Binop(String),
+    Prefix(String),
+    Postfix(String),
+    /// Any other notation, keyed by its atoms.
+    Mixfix(Vec<String>),
+}
+
+/// What a notation expands to.
+#[derive(Clone, Debug)]
+pub enum Expansion {
+    /// Apply the named constant to the operands, in order.
+    Const(String),
+    /// Apply the named constant to the operands in reverse order
+    /// (`a > b` is `b < a`).
+    ConstFlip(String),
+    /// Apply a term to the operands, in order (`infixl:65 " +' " => f`).
+    Fun(Term),
+    /// Substitute the operands for the variables of `rhs` (`notation`).
+    Macro { vars: Vec<String>, rhs: Term },
+    /// `f $ x`, `f <| x`: application.
+    ApplyLeft,
+    /// `x |> f`: reversed application.
+    ApplyRight,
+}
+
+/// The default operator table: Lean's notation mapped to the standard
+/// library names, without type classes (so `+` is always `Nat.add`).
+/// `infixl` / `notation` commands extend or override it.
+pub fn default_notations() -> FxHashMap<NotationKey, Expansion> {
+    let mut m = FxHashMap::default();
+    let bin = |m: &mut FxHashMap<NotationKey, Expansion>, op: &str, c: &str| {
+        m.insert(NotationKey::Binop(op.into()), Expansion::Const(c.into()));
+    };
+    for (op, c) in [
+        ("+", "Nat.add"),
+        ("*", "Nat.mul"),
+        ("-", "Nat.sub"),
+        ("^", "Nat.pow"),
+        ("/", "Nat.div"),
+        ("%", "Nat.mod"),
+        ("=", "Eq"),
+        ("≠", "Ne"),
+        ("!=", "bne"),
+        ("==", "BEq.beq"),
+        ("∧", "And"),
+        ("∨", "Or"),
+        ("↔", "Iff"),
+        ("<->", "Iff"),
+        ("×", "Prod"),
+        ("++", "List.append"),
+        ("::", "List.cons"),
+        ("<", "Nat.lt"),
+        ("≤", "Nat.le"),
+        ("<=", "Nat.le"),
+        ("∘", "Function.comp"),
+        ("&&", "and"),
+        ("||", "or"),
+        ("∣", "Dvd.dvd"),
+        ("∈", "Membership.mem"),
+    ] {
+        bin(&mut m, op, c);
+    }
+    for (op, c) in [(">", "Nat.lt"), ("≥", "Nat.le"), (">=", "Nat.le")] {
+        m.insert(NotationKey::Binop(op.into()), Expansion::ConstFlip(c.into()));
+    }
+    m.insert(NotationKey::Binop("$".into()), Expansion::ApplyLeft);
+    m.insert(NotationKey::Binop("<|".into()), Expansion::ApplyLeft);
+    m.insert(NotationKey::Binop("|>".into()), Expansion::ApplyRight);
+    m.insert(NotationKey::Prefix("¬".into()), Expansion::Const("Not".into()));
+    m.insert(NotationKey::Prefix("!".into()), Expansion::Const("not".into()));
+    m
+}
+
+#[derive(Clone, Debug)]
+pub struct InstanceInfo {
+    pub name: Name,
+    pub class: Name,
+    pub priority: u32,
+}
+
+/// Metadata of a structure (a one-constructor, index-free inductive
+/// declared with `structure` / `class`).
+#[derive(Clone, Debug)]
+pub struct StructInfo {
+    pub ctor: Name,
+    pub nparams: usize,
+    /// Field names, in constructor order.
+    pub fields: Vec<Name>,
+    /// `(field, parent structure)` for each `extends` parent; the field
+    /// (`toB`) is one of `fields`.
+    pub parents: Vec<(Name, Name)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct State {
+    pub scopes: Vec<Scope>,
+    pub notations: FxHashMap<NotationKey, Expansion>,
+    pub classes: FxHashSet<Name>,
+    pub instances: Vec<InstanceInfo>,
+    pub structures: FxHashMap<Name, StructInfo>,
+    pub reducibility: Reducibility,
+    pub protected: FxHashSet<Name>,
+    /// Counter for generated names (`u_1`, instance names, ...).
+    pub fresh: u64,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State::new()
+    }
+}
+
+impl State {
+    pub fn new() -> State {
+        State {
+            scopes: vec![Scope::root()],
+            notations: default_notations(),
+            classes: FxHashSet::default(),
+            instances: Vec::new(),
+            structures: FxHashMap::default(),
+            reducibility: Reducibility::default(),
+            protected: FxHashSet::default(),
+            fresh: 0,
+        }
+    }
+
+    pub fn scope(&self) -> &Scope {
+        self.scopes.last().expect("root scope")
+    }
+    pub fn scope_mut(&mut self) -> &mut Scope {
+        self.scopes.last_mut().expect("root scope")
+    }
+    pub fn namespace(&self) -> &Name {
+        &self.scope().namespace
+    }
+
+    /// The enclosing namespaces, innermost first, ending with the root.
+    pub fn namespaces(&self) -> Vec<Name> {
+        let mut out = Vec::new();
+        let mut n = self.namespace().clone();
+        loop {
+            out.push(n.clone());
+            if n.is_anon() {
+                break;
+            }
+            n = n.prefix();
+        }
+        out
+    }
+
+    pub fn is_class(&self, n: &Name) -> bool {
+        self.classes.contains(n)
+    }
+
+    pub fn instances_of(&self, class: &Name) -> Vec<&InstanceInfo> {
+        let mut v: Vec<&InstanceInfo> = self.instances.iter().filter(|i| &i.class == class).collect();
+        // Later instances and higher priorities first.
+        v.reverse();
+        v.sort_by(|a, b| b.priority.cmp(&a.priority));
+        v
+    }
+}
+
+/// Kernel name of a syntax name.
+pub fn kname(n: &syntax::Name) -> Name {
+    let mut r = Name::anon();
+    for p in &n.parts {
+        r = r.str(p);
+    }
+    r
+}
+
+/// Kernel name from string components.
+pub fn kname_parts(parts: &[String]) -> Name {
+    let mut r = Name::anon();
+    for p in parts {
+        r = r.str(p);
+    }
+    r
+}
+
+/// String components of a kernel name.
+pub fn name_parts(n: &Name) -> Vec<String> {
+    n.components()
+        .into_iter()
+        .map(|c| match c {
+            kernel::name::NamePart::Str(s) => s.to_string(),
+            kernel::name::NamePart::Num(k) => k.to_string(),
+        })
+        .collect()
+}
+
+/// The last component of a name, as a string.
+pub fn last_part(n: &Name) -> String {
+    name_parts(n).pop().unwrap_or_default()
+}
+
+/// An identifier term.
+pub fn ident(s: &str, span: Span) -> Term {
+    Term::new(TermKind::Ident { name: syntax::Name::new(s, span), univs: None }, span)
+}
+
+/// An identifier resolved from the root namespace (`_root_.n`).
+pub fn root_ident(s: &str, span: Span) -> Term {
+    let mut parts = vec!["_root_".to_string()];
+    parts.extend(s.split('.').map(str::to_string));
+    Term::new(TermKind::Ident { name: syntax::Name { parts, span }, univs: None }, span)
+}

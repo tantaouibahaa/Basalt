@@ -278,8 +278,11 @@ version = "0.0.1"
 dependencies = [
  "num-bigint",
  "num-traits",
+ "prover-checker2",
+ "prover-export",
  "prover-kernel",
  "prover-sexp",
+ "prover-syntax",
  "rustc-hash",
 ]
 

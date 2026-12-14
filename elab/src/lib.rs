@@ -11,17 +11,42 @@
 //! - [`whnf`], [`infer`]: reduction and type inference with metavariables;
 //! - [`defeq`], [`level`]: unification of terms and universe levels;
 //! - [`check`]: re-checking finished terms with the kernel.
+//!
+//! On top of it, the front end (Lean's `Lean.Elab`) turns the `syntax`
+//! crate's AST into kernel declarations:
+//! - [`term`], [`app`], [`binders`]: term elaboration with expected types,
+//!   implicit arguments, postponement and field notation;
+//! - [`matcher`], [`structural`]: pattern matching compiled to recursors
+//!   and structural recursion through the recursors' induction hypotheses;
+//! - [`instance`]: instance resolution;
+//! - [`synth`]: synthesis of pending metavariables;
+//! - [`command`], [`inductive`]: commands, definitions, inductive types and
+//!   structures; [`command::Frontend`] is the entry point;
+//! - [`tactic_hook`]: the interface a tactic framework implements.
 
 #![forbid(unsafe_code)]
 
+pub mod app;
+pub mod binders;
 pub mod check;
+pub mod command;
 pub mod defeq;
+pub mod diag;
 pub mod error;
+pub mod inductive;
 pub mod infer;
+pub mod instance;
 pub mod lctx;
 pub mod level;
+pub mod matcher;
 pub mod mctx;
 pub mod meta;
+pub mod pp;
+pub mod state;
+pub mod structural;
+pub mod synth;
+pub mod tactic_hook;
+pub mod term;
 pub mod util;
 pub mod whnf;
 
@@ -29,3 +54,8 @@ pub use error::{MetaError, MetaResult};
 pub use lctx::{LocalContext, LocalDecl};
 pub use mctx::{Checkpoint, DelayedAssignment, MVarDecl, MVarKind, MetaCtx, PostponedEq, PostponedLevelEq};
 pub use meta::{Meta, MetaConfig, Reducibility, ReducibilityStatus, Transparency};
+pub use command::Frontend;
+pub use diag::{EResult, ElabError, Message, Severity};
+pub use state::State;
+pub use tactic_hook::TacticRunner;
+pub use term::Elab;

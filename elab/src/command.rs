@@ -1,0 +1,943 @@
+//! Commands (Lean's `Lean.Elab.Command` / `Declaration`): the
+//! [`Frontend`] owns the kernel environment and the persistent [`State`],
+//! elaborates each command of a parsed module and hands the results to the
+//! kernel. Every accepted declaration is kept in [`Frontend::decls`] (for
+//! export); every error becomes a [`Message`] with a span.
+//!
+//! **Section variables** are re-elaborated for each declaration and
+//! included only if the declaration uses them (or, for instance-implicit
+//! ones, if everything their type mentions is included), as in Lean 4.
+//!
+//! **Universe parameters**: explicit `.{u}` parameters, `universe u`
+//! variables and auto-bound names used in the signature, then one
+//! parameter `u_i` per universe metavariable left in the type (as Lean's
+//! `levelMVarToParam`). Universe metavariables left only in a value become
+//! `0`.
+
+use crate::diag::{ElabError, Message};
+use crate::state::{InstanceInfo, Expansion, NotationKey, State, kname, last_part, name_parts};
+use crate::tactic_hook::TacticRunner;
+use crate::term::Elab;
+use crate::util::{collect_fvars, collect_level_mvars};
+use kernel::env::{ConstantInfo, ReducibilityHint};
+use kernel::{BinderInfo, Declaration, Environment, Expr, ExprKind, FVarId, Level, Name};
+use rustc_hash::FxHashSet;
+use syntax::{Command, CommandKind, Decl, DeclKind, DeclValue, Module, NotationDecl, NotationItem, NotationKind, Span, Term, TermKind};
+
+pub struct Frontend {
+    pub env: Environment,
+    pub st: State,
+    /// Every declaration the kernel accepted, in order.
+    pub decls: Vec<Declaration>,
+    pub messages: Vec<Message>,
+    pub tactics: Option<Box<dyn TacticRunner>>,
+}
+
+impl Default for Frontend {
+    fn default() -> Frontend {
+        Frontend::new()
+    }
+}
+
+/// The result of elaborating one declaration, before touching the
+/// environment.
+#[derive(Default)]
+pub(crate) struct DeclOut {
+    pub decls: Vec<Declaration>,
+    pub errors: Vec<ElabError>,
+    pub infos: Vec<(Span, String)>,
+    pub instance: Option<(Name, u32)>,
+    pub reducible: Vec<Name>,
+}
+
+impl Frontend {
+    pub fn new() -> Frontend {
+        Frontend { env: Environment::new(), st: State::new(), decls: Vec::new(), messages: Vec::new(), tactics: None }
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.messages.iter().any(|m| m.is_error())
+    }
+
+    /// Parse and elaborate a source file. Returns the messages produced
+    /// for this source (they are also appended to `self.messages`).
+    pub fn process_source(&mut self, src: &str) -> Vec<Message> {
+        let start = self.messages.len();
+        let (module, diags) = syntax::parse_file(src);
+        for d in diags {
+            if d.severity == syntax::Severity::Error {
+                let mut text = d.message.clone();
+                if !d.expected.is_empty() {
+                    text.push_str(&format!(" (expected {})", d.expected.join(", ")));
+                }
+                self.messages.push(Message::error(d.span, text));
+            }
+        }
+        self.process_module(&module);
+        self.messages[start..].to_vec()
+    }
+
+    pub fn process_module(&mut self, m: &Module) {
+        for c in &m.commands {
+            self.command(c);
+        }
+    }
+
+    fn error(&mut self, span: Span, msg: impl Into<String>) {
+        self.messages.push(Message::error(span, msg));
+    }
+
+    fn command(&mut self, c: &Command) {
+        let span = c.span;
+        match &c.kind {
+            CommandKind::Decl(d) => self.decl(d),
+            CommandKind::Import(_) | CommandKind::SetOption { .. } | CommandKind::Error => {}
+            CommandKind::Namespace(n) => {
+                let mut s = self.st.scope().clone();
+                s.header = Some(n.dotted());
+                s.is_namespace = true;
+                s.namespace = s.namespace.append(&kname(n));
+                self.st.scopes.push(s);
+            }
+            CommandKind::Section { name, .. } => {
+                let mut s = self.st.scope().clone();
+                s.header = name.as_ref().map(|n| n.dotted());
+                s.is_namespace = false;
+                self.st.scopes.push(s);
+            }
+            CommandKind::End(name) => {
+                if self.st.scopes.len() <= 1 {
+                    self.error(span, "invalid `end`, there is no open namespace or section");
+                    return;
+                }
+                let top = self.st.scope();
+                let given = name.as_ref().map(|n| n.dotted());
+                if top.header != given {
+                    let msg = match &top.header {
+                        Some(h) => format!("invalid `end`, expected `end {h}`"),
+                        None => "invalid `end`, the open section is anonymous".to_string(),
+                    };
+                    self.error(span, msg);
+                    return;
+                }
+                self.st.scopes.pop();
+            }
+            CommandKind::Universe(ns) => {
+                for n in ns {
+                    let k = kname(n);
+                    if !self.st.scope().universes.contains(&k) {
+                        self.st.scope_mut().universes.push(k);
+                    }
+                }
+            }
+            CommandKind::Variable(bs) => {
+                // Check the binders now (errors are reported here), then keep
+                // the syntax: it is re-elaborated in each declaration.
+                let errors = {
+                    let mut el = Elab::new(&self.env, &self.st);
+                    el.auto_bound_levels = true;
+                    let mut all = self.st.scope().variables.clone();
+                    all.extend(bs.iter().cloned());
+                    let r = el.elab_binders(&all).and_then(|_| el.synthesize(true, span));
+                    let mut errs = el.errors.clone();
+                    if let Err(e) = r {
+                        errs.push(e);
+                    }
+                    errs
+                };
+                if errors.is_empty() {
+                    self.st.scope_mut().variables.extend(bs.iter().cloned());
+                } else {
+                    for e in errors {
+                        self.report(e, span);
+                    }
+                }
+            }
+            CommandKind::Open(ns) => {
+                for n in ns {
+                    let k = kname(n);
+                    let mut cands: Vec<Name> =
+                        self.st.namespaces().into_iter().filter(|p| !p.is_anon()).map(|p| p.append(&k)).collect();
+                    cands.push(k);
+                    for c in cands.into_iter().rev() {
+                        if !self.st.scope().opens.contains(&c) {
+                            self.st.scope_mut().opens.push(c);
+                        }
+                    }
+                }
+            }
+            CommandKind::Check(t) => self.check_cmd(t, span),
+            CommandKind::Reduce(t) | CommandKind::Eval(t) => self.reduce_cmd(t, span),
+            CommandKind::Print(n) => {
+                let k = kname(n);
+                match self.env.get(&k) {
+                    Some(c) => {
+                        let text = match c.unfoldable_value() {
+                            Some(v) => format!("{} : {} :=\n  {}", k, c.ty(), v),
+                            None => format!("{} : {}", k, c.ty()),
+                        };
+                        self.messages.push(Message::info(span, text));
+                    }
+                    None => self.error(n.span, format!("unknown constant `{}`", n.dotted())),
+                }
+            }
+            CommandKind::Mutual(cmds) => self.mutual(cmds, span),
+            CommandKind::Notation(d) => self.notation(d),
+            CommandKind::Attribute { attrs, names } => {
+                for a in attrs {
+                    let an = a.name.dotted();
+                    for n in names {
+                        let Some(full) = self.resolve_decl_name(n) else {
+                            self.error(n.span, format!("unknown constant `{}`", n.dotted()));
+                            continue;
+                        };
+                        self.apply_attr(&an, &full, a.span);
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_decl_name(&self, n: &syntax::Name) -> Option<Name> {
+        let k = kname(n);
+        for ns in self.st.namespaces() {
+            let c = if ns.is_anon() { k.clone() } else { ns.append(&k) };
+            if self.env.contains(&c) {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    fn apply_attr(&mut self, attr: &str, n: &Name, span: Span) {
+        match attr {
+            "instance" => match self.instance_class(n) {
+                Some(cls) => self.st.instances.push(InstanceInfo { name: n.clone(), class: cls, priority: 1000 }),
+                None => self.error(span, format!("`{n}` is not an instance of a class")),
+            },
+            "reducible" | "inline" => self.st.reducibility.set_status(n.clone(), crate::ReducibilityStatus::Reducible),
+            "irreducible" => self.st.reducibility.set_status(n.clone(), crate::ReducibilityStatus::Irreducible),
+            "simp" | "class" | "match_pattern" | "refl" | "symm" | "trans" | "ext" | "specialize" | "macro_inline" => {}
+            other => self.error(span, format!("unknown attribute `{other}`")),
+        }
+    }
+
+    /// The class an instance's type concludes with.
+    fn instance_class(&self, n: &Name) -> Option<Name> {
+        let c = self.env.get(n)?;
+        let mut t = c.ty().clone();
+        while let ExprKind::Pi(_, _, _, b) = t.kind() {
+            t = b.clone();
+        }
+        let (h, _) = t.get_app_fn().as_const()?;
+        self.st.is_class(h).then(|| h.clone())
+    }
+
+    pub(crate) fn report(&mut self, e: ElabError, fallback: Span) {
+        if e.msg.is_empty() {
+            return;
+        }
+        let span = if e.span == Span::default() { fallback } else { e.span };
+        let m = Message::error(span, e.msg);
+        if !self.messages.contains(&m) {
+            self.messages.push(m);
+        }
+    }
+
+    /// Add elaborated declarations to the environment (in order).
+    pub(crate) fn commit(&mut self, out: DeclOut, span: Span) -> bool {
+        let ok = out.errors.is_empty();
+        for e in out.errors {
+            self.report(e, span);
+        }
+        for (s, t) in out.infos {
+            self.messages.push(Message::info(s, t));
+        }
+        if !ok {
+            return false;
+        }
+        for d in out.decls {
+            let name = d.name();
+            match self.env.add(d.clone()) {
+                Ok(()) => self.decls.push(d),
+                Err(e) => {
+                    self.error(span, format!("(kernel) declaration `{name}` rejected: {e}"));
+                    return false;
+                }
+            }
+        }
+        for n in out.reducible {
+            self.st.reducibility.set_status(n, crate::ReducibilityStatus::Reducible);
+        }
+        if let Some((n, prio)) = out.instance {
+            match self.instance_class(&n) {
+                Some(cls) => self.st.instances.push(InstanceInfo { name: n, class: cls, priority: prio }),
+                None => self.error(span, format!("instance `{n}` does not conclude with a class")),
+            }
+        }
+        true
+    }
+
+    fn decl_name(&self, d: &Decl) -> Option<Name> {
+        let n = d.name.as_ref()?;
+        if n.parts.first().is_some_and(|p| p == "_root_") {
+            return Some(crate::state::kname_parts(&n.parts[1..]));
+        }
+        let ns = self.st.namespace();
+        Some(if ns.is_anon() { kname(n) } else { ns.append(&kname(n)) })
+    }
+
+    fn decl(&mut self, d: &Decl) {
+        let span = d.span;
+        if d.mods.partial || d.mods.unsafe_ {
+            self.error(span, "`partial` and `unsafe` declarations are not supported");
+            return;
+        }
+        if d.termination_by.is_some() || d.decreasing_by.is_some() {
+            self.error(span, "`termination_by` / `decreasing_by` are not supported yet (only structural recursion)");
+            return;
+        }
+        if !d.where_decls.is_empty() {
+            self.error(span, "auxiliary `where` declarations are not supported yet");
+            return;
+        }
+        let name = self.decl_name(d);
+        if let Some(n) = &name
+            && self.env.contains(n)
+        {
+            self.error(d.name.as_ref().map_or(span, |n| n.span), format!("`{n}` has already been declared"));
+            return;
+        }
+        if let Some(n) = &name
+            && d.mods.protected
+        {
+            self.st.protected.insert(n.clone());
+        }
+        match &d.kind {
+            DeclKind::Inductive { ctors, is_class } => {
+                let out = crate::inductive::elab_inductives(&self.env, &self.st, &[(d, ctors)], span);
+                if self.commit(out, span) && *is_class {
+                    if let Some(n) = name {
+                        self.st.classes.insert(n);
+                    }
+                }
+            }
+            DeclKind::Structure { .. } => self.structure(d, span),
+            _ => {
+                let mut name = name;
+                if name.is_none() && matches!(d.kind, DeclKind::Instance { .. }) {
+                    name = None; // named after its type, below
+                }
+                let out = elab_def(&self.env, &self.st, self.tactics.as_deref(), d, name);
+                let mut out = out;
+                for a in &d.attrs {
+                    let an = a.name.dotted();
+                    if an == "reducible" {
+                        if let Some(n) = out.decls.first().map(|x| x.name()) {
+                            out.reducible.push(n);
+                        }
+                    } else if an == "instance" {
+                        if let Some(n) = out.decls.first().map(|x| x.name()) {
+                            out.instance = Some((n, 1000));
+                        }
+                    }
+                }
+                self.commit(out, span);
+            }
+        }
+    }
+
+    fn mutual(&mut self, cmds: &[Command], span: Span) {
+        let mut inds: Vec<(&Decl, &Vec<syntax::Ctor>)> = Vec::new();
+        for c in cmds {
+            match &c.kind {
+                CommandKind::Decl(d) => match &d.kind {
+                    DeclKind::Inductive { ctors, is_class: false } => inds.push((d, ctors)),
+                    _ => {
+                        self.error(c.span, "only `inductive` declarations are supported in `mutual` blocks (mutual recursion is not supported yet)");
+                        return;
+                    }
+                },
+                _ => {
+                    self.error(c.span, "unexpected command in `mutual` block");
+                    return;
+                }
+            }
+        }
+        if inds.is_empty() {
+            return;
+        }
+        for (d, _) in &inds {
+            if let Some(n) = self.decl_name(d)
+                && self.env.contains(&n)
+            {
+                self.error(d.span, format!("`{n}` has already been declared"));
+                return;
+            }
+        }
+        let out = crate::inductive::elab_inductives(&self.env, &self.st, &inds, span);
+        self.commit(out, span);
+    }
+
+    fn structure(&mut self, d: &Decl, span: Span) {
+        let out = crate::inductive::elab_structure(&self.env, &self.st, d, self.decl_name(d), span);
+        let (out, info) = out;
+        if !self.commit(out, span) {
+            return;
+        }
+        let Some((sname, info, is_class)) = info else { return };
+        // Projections, built directly from the constructor type.
+        let projs = crate::inductive::projections(&self.env, &sname, &info, is_class);
+        match projs {
+            Ok(ds) => {
+                for d in ds {
+                    let n = d.name();
+                    match self.env.add(d.clone()) {
+                        Ok(()) => {
+                            self.decls.push(d);
+                            self.st.reducibility.set_status(n, crate::ReducibilityStatus::Reducible);
+                        }
+                        Err(e) => {
+                            self.error(span, format!("(kernel) projection `{n}` rejected: {e}"));
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                self.error(span, e);
+                return;
+            }
+        }
+        if is_class {
+            self.st.classes.insert(sname.clone());
+            for (f, parent) in &info.parents {
+                if self.st.is_class(parent) {
+                    self.st.instances.push(InstanceInfo { name: sname.append(f), class: parent.clone(), priority: 100 });
+                }
+            }
+        }
+        self.st.structures.insert(sname, info);
+    }
+
+    fn notation(&mut self, d: &NotationDecl) {
+        let atoms: Vec<String> = d
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                NotationItem::Atom(a) => Some(a.trim().to_string()),
+                NotationItem::Var { .. } => None,
+            })
+            .collect();
+        if atoms.is_empty() {
+            return; // the parser reported it
+        }
+        let key = match d.kind {
+            NotationKind::Infix | NotationKind::Infixl | NotationKind::Infixr => NotationKey::Binop(atoms[0].clone()),
+            NotationKind::Prefix => NotationKey::Prefix(atoms[0].clone()),
+            NotationKind::Postfix => NotationKey::Postfix(atoms[0].clone()),
+            NotationKind::Notation => {
+                let shape: Vec<bool> = d.items.iter().map(|i| matches!(i, NotationItem::Atom(_))).collect();
+                match shape.as_slice() {
+                    [false, true, false] => NotationKey::Binop(atoms[0].clone()),
+                    [true, false] => NotationKey::Prefix(atoms[0].clone()),
+                    [false, true] => NotationKey::Postfix(atoms[0].clone()),
+                    _ => NotationKey::Mixfix(atoms.clone()),
+                }
+            }
+        };
+        let exp = match d.kind {
+            NotationKind::Notation => {
+                let vars = d
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        NotationItem::Var { name, .. } => Some(name.dotted()),
+                        NotationItem::Atom(_) => None,
+                    })
+                    .collect();
+                Expansion::Macro { vars, rhs: d.rhs.clone() }
+            }
+            _ => Expansion::Fun(d.rhs.clone()),
+        };
+        self.st.notations.insert(key, exp);
+    }
+
+    fn check_cmd(&mut self, t: &Term, span: Span) {
+        // `#check c` / `#check @c` for a constant shows its signature.
+        let id = match &t.kind {
+            TermKind::Ident { name, univs } if univs.is_none() => Some(name),
+            TermKind::Explicit(inner) => match &inner.kind {
+                TermKind::Ident { name, univs } if univs.is_none() => Some(name),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = id {
+            let found = {
+                let mut el = Elab::new(&self.env, &self.st);
+                match el.resolve_global(&kname(n)) {
+                    Some(crate::app::Resolved::Const(c)) => {
+                        let info = self.env.get(&c).expect("resolved");
+                        let ty = info.ty().clone();
+                        let lps = info.lparams();
+                        let us = if lps.is_empty() {
+                            String::new()
+                        } else {
+                            format!(".{{{}}}", lps.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(", "))
+                        };
+                        Some(format!("{c}{us} : {}", el.pp(&ty)))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(text) = found {
+                self.messages.push(Message::info(span, text));
+                return;
+            }
+        }
+        let r = {
+            let mut el = Elab::new(&self.env, &self.st);
+            el.auto_bound_levels = true;
+            let r = elab_closed_term(&mut el, t, span);
+            match r {
+                Ok(e) => {
+                    let ty = el.meta.infer_type(&e).map(|t| el.instantiate(&t));
+                    let errs = el.errors.clone();
+                    match ty {
+                        Ok(ty) => Ok((format!("{} : {}", el.pp(&e), el.pp(&ty)), errs)),
+                        Err(err) => Err(vec![el.merr(span, err)]),
+                    }
+                }
+                Err(mut errs) => {
+                    errs.extend(el.errors.clone());
+                    Err(errs)
+                }
+            }
+        };
+        match r {
+            Ok((text, errs)) if errs.is_empty() => self.messages.push(Message::info(span, text)),
+            Ok((_, errs)) | Err(errs) => {
+                for e in errs {
+                    self.report(e, span);
+                }
+            }
+        }
+    }
+
+    fn reduce_cmd(&mut self, t: &Term, span: Span) {
+        let r = {
+            let mut el = Elab::new(&self.env, &self.st);
+            el.auto_bound_levels = true;
+            match elab_closed_term(&mut el, t, span) {
+                Ok(e) => {
+                    let mut fuel = 100_000usize;
+                    let r = reduce(&mut el, &e, &mut fuel);
+                    if fuel == 0 { Err(vec![ElabError::new(span, "#reduce: out of fuel")]) } else { Ok(format!("{r}")) }
+                }
+                Err(mut errs) => {
+                    errs.extend(el.errors.clone());
+                    Err(errs)
+                }
+            }
+        };
+        match r {
+            Ok(text) => self.messages.push(Message::info(span, text)),
+            Err(errs) => {
+                for e in errs {
+                    self.report(e, span);
+                }
+            }
+        }
+    }
+}
+
+/// Elaborate a standalone term (for `#check` / `#reduce`).
+fn elab_closed_term(el: &mut Elab, t: &Term, span: Span) -> Result<Expr, Vec<ElabError>> {
+    let e = match el.elab_term_ensuring(t, None) {
+        Ok(e) => e,
+        Err(err) => return Err(vec![err]),
+    };
+    if let Err(err) = el.synthesize(true, span) {
+        return Err(vec![err]);
+    }
+    if !el.errors.is_empty() {
+        return Err(el.errors.clone());
+    }
+    Ok(el.instantiate(&e))
+}
+
+/// Strong normalization (for `#reduce`), with fuel.
+fn reduce(el: &mut Elab, e: &Expr, fuel: &mut usize) -> Expr {
+    if *fuel == 0 {
+        return e.clone();
+    }
+    *fuel -= 1;
+    let w = el.meta.with_transparency(crate::Transparency::All, |m| m.whnf(e));
+    match w.kind() {
+        ExprKind::App(..) => {
+            let (f, args) = w.get_app_fn_args();
+            let f = reduce(el, f, fuel);
+            let args: Vec<Expr> = args.iter().map(|a| reduce(el, a, fuel)).collect();
+            Expr::apps(f, args)
+        }
+        ExprKind::Lam(..) | ExprKind::Pi(..) => {
+            let len = el.meta.num_locals();
+            let mut xs = Vec::new();
+            let mut cur = w.clone();
+            let mut lam_bi = Vec::new();
+            loop {
+                let next = match cur.kind() {
+                    ExprKind::Lam(n, bi, d, b) | ExprKind::Pi(n, bi, d, b) if cur.is_lambda() == w.is_lambda() => {
+                        Some((n.clone(), *bi, d.clone(), b.clone()))
+                    }
+                    _ => None,
+                };
+                let Some((n, bi, d, b)) = next else { break };
+                let d = reduce(el, &d, fuel);
+                let x = el.meta.push_local(n, bi, d);
+                cur = b.instantiate1(&x);
+                xs.push(x);
+                lam_bi.push(bi);
+            }
+            let body = reduce(el, &cur, fuel);
+            let r = if w.is_lambda() { el.meta.mk_lambda_fvars(&xs, &body) } else { el.meta.mk_pi_fvars(&xs, &body) };
+            el.meta.pop_locals_to(len);
+            r.unwrap_or(w)
+        }
+        _ => w,
+    }
+}
+
+/// The namespaces a declaration's body sees: its name's prefixes
+/// (Lean opens the namespace of `def A.B.f` inside it).
+pub(crate) fn decl_namespaces(st: &State, name: Option<&Name>) -> Vec<Name> {
+    let Some(n) = name else { return st.namespaces() };
+    let mut out = Vec::new();
+    let mut p = n.prefix();
+    loop {
+        out.push(p.clone());
+        if p.is_anon() {
+            break;
+        }
+        p = p.prefix();
+    }
+    for ns in st.namespaces() {
+        if !out.contains(&ns) {
+            out.push(ns);
+        }
+    }
+    out
+}
+
+/// Section variables used by a declaration (see the module docs).
+pub(crate) fn used_variables(el: &mut Elab, vars: &[Expr], es: &[&Expr]) -> Vec<Expr> {
+    let mut used: FxHashSet<FVarId> = FxHashSet::default();
+    for e in es {
+        let e = el.instantiate(e);
+        used.extend(collect_fvars(&e));
+    }
+    for v in vars.iter().rev() {
+        let id = v.as_fvar().expect("local");
+        if used.contains(&id) {
+            let ty = el.meta.lctx().get(id).map(|d| d.ty.clone()).unwrap_or_else(Expr::prop);
+            let ty = el.instantiate(&ty);
+            used.extend(collect_fvars(&ty));
+        }
+    }
+    let var_ids: Vec<FVarId> = vars.iter().filter_map(|v| v.as_fvar()).collect();
+    loop {
+        let mut changed = false;
+        for v in vars {
+            let id = v.as_fvar().expect("local");
+            if used.contains(&id) {
+                continue;
+            }
+            let Some(d) = el.meta.lctx().get(id).cloned() else { continue };
+            if d.bi != BinderInfo::InstImplicit {
+                continue;
+            }
+            let ty = el.instantiate(&d.ty);
+            let fv: Vec<FVarId> = collect_fvars(&ty).into_iter().filter(|x| var_ids.contains(x)).collect();
+            if !fv.is_empty() && fv.iter().all(|x| used.contains(x)) {
+                used.insert(id);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    vars.iter().filter(|v| v.as_fvar().is_some_and(|x| used.contains(&x))).cloned().collect()
+}
+
+/// Turn the universe metavariables left in `ty` into parameters, set those
+/// left only in the values to `0`, and compute the parameter list.
+pub(crate) fn generalize_levels(el: &mut Elab, tys: &[Expr], vals: &[Expr], explicit: &[Name]) -> (Vec<Name>, Vec<Expr>, Vec<Expr>) {
+    let mut names = el.level_names.clone();
+    let mut k = 1;
+    for ty in tys {
+        let ty = el.instantiate(ty);
+        for m in collect_level_mvars(&ty) {
+            if el.meta.mctx.is_level_assigned(m) {
+                continue;
+            }
+            let n = loop {
+                let n = Name::from(format!("u_{k}").as_str());
+                k += 1;
+                if !names.contains(&n) {
+                    break n;
+                }
+            };
+            el.meta.mctx.assign_level(m, Level::param(n.clone()));
+            names.push(n);
+        }
+    }
+    for v in vals {
+        let v = el.instantiate(v);
+        for m in collect_level_mvars(&v) {
+            if !el.meta.mctx.is_level_assigned(m) {
+                el.meta.mctx.assign_level(m, Level::zero());
+            }
+        }
+    }
+    let tys: Vec<Expr> = tys.iter().map(|t| el.instantiate(t)).collect();
+    let vals: Vec<Expr> = vals.iter().map(|v| el.instantiate(v)).collect();
+    let mut used: FxHashSet<Name> = FxHashSet::default();
+    for e in tys.iter().chain(vals.iter()) {
+        collect_level_params(e, &mut used);
+    }
+    let lparams: Vec<Name> = names.into_iter().filter(|n| explicit.contains(n) || used.contains(n)).collect();
+    el.meta.lparams = lparams.clone();
+    (lparams, tys, vals)
+}
+
+pub(crate) fn collect_level_params(e: &Expr, out: &mut FxHashSet<Name>) {
+    e.for_each(&mut |s, _| {
+        if !s.has_lparam() {
+            return false;
+        }
+        match s.kind() {
+            ExprKind::Sort(l) => l.for_each_param(&mut |n| {
+                out.insert(n.clone());
+            }),
+            ExprKind::Const(_, ls) => {
+                for l in ls.iter() {
+                    l.for_each_param(&mut |n| {
+                        out.insert(n.clone());
+                    });
+                }
+            }
+            _ => {}
+        }
+        true
+    });
+}
+
+/// `inst` followed by the head constants of the instance type, e.g.
+/// `instInhabitedNat`.
+fn instance_name(ty: &Expr) -> Name {
+    let mut t = ty.clone();
+    while let ExprKind::Pi(_, _, _, b) = t.kind() {
+        t = b.clone();
+    }
+    let mut s = String::from("inst");
+    let (h, args) = t.get_app_fn_args();
+    if let Some((n, _)) = h.as_const() {
+        s.push_str(&last_part(n));
+    }
+    for a in args {
+        if let Some((n, _)) = a.get_app_fn().as_const() {
+            s.push_str(&name_parts(n).join(""));
+        }
+    }
+    Name::anon().str(&s)
+}
+
+/// Elaborate a `def` / `theorem` / `abbrev` / `opaque` / `axiom` /
+/// `example` / `instance`.
+pub(crate) fn elab_def(env: &Environment, st: &State, tactics: Option<&dyn TacticRunner>, d: &Decl, name: Option<Name>) -> DeclOut {
+    let mut out = DeclOut::default();
+    let mut el = Elab::new(env, st);
+    el.tactics = tactics;
+    el.namespaces = decl_namespaces(st, name.as_ref());
+    match elab_def_core(&mut el, d, name, &mut out) {
+        Ok(()) => {}
+        Err(e) => el.report(e),
+    }
+    out.errors.extend(el.errors.clone());
+    if !out.errors.is_empty() {
+        out.decls.clear();
+    }
+    out
+}
+
+fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut) -> Result<(), ElabError> {
+    let span = d.span;
+    let explicit: Vec<Name> = d.univ_params.iter().map(kname).collect();
+    el.level_names = explicit.clone();
+    el.auto_bound_levels = true;
+    let vars = el.elab_binders(&st_vars(el.st))?;
+    let xs = el.elab_binders(&d.binders)?;
+    let is_thm = matches!(d.kind, DeclKind::Theorem | DeclKind::Lemma);
+    let needs_type = matches!(d.kind, DeclKind::Theorem | DeclKind::Lemma | DeclKind::Axiom | DeclKind::Instance { .. } | DeclKind::Opaque);
+    let ty = match &d.ty {
+        Some(t) => el.elab_type(t)?,
+        None if needs_type => return Err(ElabError::new(span, format!("`{}` needs a type", d.kind.keyword()))),
+        None => el.fresh_type(),
+    };
+    if needs_type || matches!(d.value, DeclValue::Equations(_)) {
+        el.synthesize(true, span)?;
+        if !el.errors.is_empty() {
+            return Ok(());
+        }
+        if !el.check_unsolved(&ty, d.ty.as_ref().map_or(span, |t| t.span)) {
+            return Ok(());
+        }
+    }
+    el.auto_bound_levels = false;
+    let name = match name {
+        Some(n) => Some(n),
+        None if matches!(d.kind, DeclKind::Instance { .. }) => {
+            let t = el.instantiate(&ty);
+            let base = instance_name(&t);
+            let ns = el.st.namespace().clone();
+            let mut n = if ns.is_anon() { base.clone() } else { ns.append(&base) };
+            let mut k = 1;
+            while el.env().contains(&n) {
+                k += 1;
+                let b = Name::from(format!("{base}_{k}").as_str());
+                n = if ns.is_anon() { b } else { ns.append(&b) };
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    if let DeclKind::Axiom = d.kind {
+        if !matches!(d.value, DeclValue::None) {
+            return Err(ElabError::new(span, "axioms cannot have a value"));
+        }
+        let used = used_variables(el, &vars, &[&ty]);
+        let ty = el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(span, e))?;
+        let ty = el.meta.mk_pi_fvars(&used, &ty).map_err(|e| el.merr(span, e))?;
+        let (lparams, tys, _) = generalize_levels(el, &[ty], &[], &explicit);
+        let name = name.ok_or_else(|| ElabError::new(span, "axiom needs a name"))?;
+        out.decls.push(Declaration::Axiom { name, lparams, ty: tys[0].clone() });
+        return Ok(());
+    }
+    // The function itself, for recursive calls.
+    let fty = el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(span, e))?;
+    let len = el.meta.num_locals();
+    let fname = name.clone().unwrap_or_else(|| Name::from("_example"));
+    let f = el.meta.push_local(fname.clone(), BinderInfo::Default, fty);
+    el.pending_consts.push((fname, f.clone()));
+    let value = match &d.value {
+        DeclValue::Term(t) => el.elab_term_ensuring(t, Some(&ty)),
+        DeclValue::Equations(alts) => el.elab_equations(alts, &ty, span),
+        DeclValue::Where(fields) => {
+            let t = Term::new(TermKind::StructInst { base: None, fields: fields.clone() }, span);
+            el.elab_term_ensuring(&t, Some(&ty))
+        }
+        DeclValue::None => Err(ElabError::new(span, format!("`{}` needs a value (`:= …`)", d.kind.keyword()))),
+    };
+    let value = match value {
+        Ok(v) => v,
+        Err(e) => {
+            el.report(e);
+            el.pending_consts.pop();
+            el.meta.pop_locals_to(len);
+            return Ok(());
+        }
+    };
+    el.synthesize(true, span)?;
+    if !el.errors.is_empty() {
+        return Ok(());
+    }
+    if !el.check_unsolved(&value, span) || !el.check_unsolved(&ty, span) {
+        return Ok(());
+    }
+    let value = el.instantiate(&value);
+    let value = if crate::util::has_any_fvar(&value, &[f.as_fvar().expect("local")]) {
+        let fspan = d.name.as_ref().map_or(span, |n| n.span);
+        finish_recursive(el, &f, &xs, &ty, &value, fspan)?
+    } else {
+        value
+    };
+    el.pending_consts.pop();
+    el.meta.pop_locals_to(len);
+    let val = el.meta.mk_lambda_fvars(&xs, &value).map_err(|e| el.merr(span, e))?;
+    let ty = el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(span, e))?;
+    let used = used_variables(el, &vars, &[&ty, &val]);
+    let val = el.meta.mk_lambda_fvars(&used, &val).map_err(|e| el.merr(span, e))?;
+    let ty = el.meta.mk_pi_fvars(&used, &ty).map_err(|e| el.merr(span, e))?;
+    let (lparams, tys, vals) = generalize_levels(el, &[ty], &[val], &explicit);
+    let (ty, val) = (tys[0].clone(), vals[0].clone());
+    if crate::util::has_expr_mvar(&ty) || crate::util::has_expr_mvar(&val) || ty.has_mvar() || val.has_mvar() {
+        return Err(ElabError::new(span, "internal: metavariables left after elaboration"));
+    }
+    let Some(name) = name else {
+        // `example`: check with the kernel, do not add.
+        if let Err(e) = el.meta.kernel_check(&val, Some(&ty)) {
+            return Err(ElabError::new(span, format!("(kernel) example rejected: {e}")));
+        }
+        return Ok(());
+    };
+    let decl = match &d.kind {
+        DeclKind::Theorem | DeclKind::Lemma => Declaration::Theorem { name: name.clone(), lparams, ty, value: val },
+        DeclKind::Opaque => Declaration::Opaque { name: name.clone(), lparams, ty, value: val },
+        DeclKind::Abbrev => {
+            out.reducible.push(name.clone());
+            Declaration::Definition { name: name.clone(), lparams, ty, value: val, hint: Some(ReducibilityHint::Abbrev) }
+        }
+        DeclKind::Instance { priority } => {
+            let prio = priority
+                .as_ref()
+                .and_then(|p| match &p.kind {
+                    TermKind::Num(s) => s.parse().ok(),
+                    _ => None,
+                })
+                .unwrap_or(1000);
+            out.instance = Some((name.clone(), prio));
+            out.reducible.push(name.clone());
+            Declaration::Definition { name: name.clone(), lparams, ty, value: val, hint: None }
+        }
+        _ => Declaration::Definition { name: name.clone(), lparams, ty, value: val, hint: None },
+    };
+    let _ = is_thm;
+    out.decls.push(decl);
+    Ok(())
+}
+
+fn st_vars(st: &State) -> Vec<syntax::Binder> {
+    st.scope().variables.clone()
+}
+
+/// Structural recursion: open the binders of `ty` that the value
+/// abstracts (equations), then eliminate `f`.
+fn finish_recursive(el: &mut Elab, f: &Expr, xs: &[Expr], ty: &Expr, value: &Expr, span: Span) -> Result<Expr, ElabError> {
+    let len = el.meta.num_locals();
+    let r = (|| {
+        let mut ys = Vec::new();
+        let mut t = el.instantiate(ty);
+        let mut v = value.clone();
+        loop {
+            let w = el.whnf(&t);
+            let ExprKind::Pi(n, bi, d, b) = w.kind() else { break };
+            let y = el.meta.push_local(n.clone(), *bi, d.clone());
+            t = b.instantiate1(&y);
+            v = crate::util::beta(&v, std::slice::from_ref(&y));
+            ys.push(y);
+        }
+        let mut args = xs.to_vec();
+        args.extend(ys.iter().cloned());
+        let body = el.structural(f, &args, &v, &t, span)?;
+        el.meta.mk_lambda_fvars(&ys, &body).map_err(|e| el.merr(span, e))
+    })();
+    el.meta.pop_locals_to(len);
+    r
+}
+
+#[allow(dead_code)]
+fn _is_info(c: &ConstantInfo) -> bool {
+    matches!(c, ConstantInfo::Definition { .. })
+}

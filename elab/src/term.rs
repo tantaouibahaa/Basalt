@@ -1,0 +1,965 @@
+//! Term elaboration (Lean's `Lean.Elab.Term` / `BuiltinNotation`):
+//! bidirectional, with expected types, implicit lambdas, postponement of
+//! terms that need their expected type, and recovery to keep reporting
+//! errors.
+//!
+//! The elaborator works on top of the Meta layer ([`Meta`]): every
+//! syntax node becomes a kernel term possibly containing metavariables,
+//! solved by unification ([`Meta::is_def_eq`]), by instance resolution
+//! (`instance.rs`), by resuming postponed terms or by tactic blocks
+//! (`synth.rs`).
+//!
+//! **Numerals.** There is no `OfNat` yet: a numeral at expected type `Nat`
+//! (or at a type that is still unknown when elaboration finishes, Lean's
+//! default instance) is a kernel Nat literal. At any other type it is an
+//! error. A numeral whose expected type is an unassigned metavariable is
+//! postponed until the type is known.
+
+use crate::diag::{EResult, ElabError};
+use crate::error::MetaError;
+use crate::lctx::LocalContext;
+use crate::mctx::MVarKind;
+use crate::meta::Meta;
+use crate::pp::Printer;
+use crate::state::{Expansion, NotationKey, State, kname, root_ident};
+use crate::tactic_hook::TacticRunner;
+use kernel::env::ConstantInfo;
+use kernel::expr::MVarId;
+use kernel::{BinderInfo, Environment, Expr, ExprKind, Level, Name};
+use num_bigint::BigUint;
+use std::sync::Arc;
+use syntax::{Arg, BinderKind, MixPart, ShowFrom, SortKind, Span, TacticSeq, Term, TermKind};
+
+/// Why a metavariable was created (for "unsolved" diagnostics).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Hole,
+    SyntheticHole,
+    ImplicitArg,
+    Instance,
+    Tactic,
+    Postponed,
+    /// Stands for a subterm that failed to elaborate (already reported).
+    Error,
+}
+
+/// A term whose elaboration waits for its expected type.
+#[derive(Clone)]
+pub(crate) struct Postponed {
+    pub mvar: MVarId,
+    pub term: Term,
+    pub expected: Expr,
+    pub lctx: Arc<LocalContext>,
+    pub ctx: SynCtx,
+}
+
+/// The syntactic context a postponed term must be resumed in.
+#[derive(Clone, Default)]
+pub(crate) struct SynCtx {
+    pub aliases: Vec<(String, Expr)>,
+    pub syn_aliases: Vec<SynAlias>,
+    pub cdots: Vec<(Span, Expr)>,
+}
+
+/// A notation variable bound to its operand syntax.
+#[derive(Clone)]
+pub(crate) struct SynAlias {
+    pub name: String,
+    pub term: Term,
+    /// The syntactic context the operand must be elaborated in.
+    pub outer: Box<SynCtx>,
+}
+
+#[derive(Clone)]
+pub(crate) struct InstProblem {
+    pub mvar: MVarId,
+    pub span: Span,
+}
+
+#[derive(Clone)]
+pub(crate) struct TacticProblem {
+    pub mvar: MVarId,
+    pub tactics: TacticSeq,
+    pub span: Span,
+}
+
+/// An application argument: syntax still to elaborate, or a value.
+#[derive(Clone)]
+pub(crate) enum AppArg<'t> {
+    Stx(&'t Term),
+    Val(Expr, Span),
+}
+
+impl AppArg<'_> {
+    pub fn span(&self) -> Span {
+        match self {
+            AppArg::Stx(t) => t.span,
+            AppArg::Val(_, s) => *s,
+        }
+    }
+}
+
+pub(crate) struct NamedArg<'t> {
+    pub name: String,
+    pub val: AppArg<'t>,
+    pub span: Span,
+}
+
+const MAX_DEPTH: usize = 1500;
+
+pub struct Elab<'a> {
+    pub meta: Meta<'a>,
+    pub st: &'a State,
+    pub tactics: Option<&'a dyn TacticRunner>,
+    /// Universe parameters in scope for the current declaration.
+    pub level_names: Vec<Name>,
+    /// Unknown universe names may be auto-bound (in signatures).
+    pub auto_bound_levels: bool,
+    /// Namespaces used for name resolution, innermost first.
+    pub namespaces: Vec<Name>,
+    /// Constants being defined (recursive functions, the types of an
+    /// inductive block), represented by locals.
+    pub pending_consts: Vec<(Name, Expr)>,
+    pub(crate) ctx: SynCtx,
+    pub(crate) postponed: Vec<Postponed>,
+    pub(crate) inst_problems: Vec<InstProblem>,
+    pub(crate) tactic_problems: Vec<TacticProblem>,
+    pub(crate) origins: Vec<(MVarId, Span, Origin)>,
+    /// May elaboration postpone terms that need their expected type?
+    pub(crate) may_postpone: bool,
+    pub errors: Vec<ElabError>,
+    depth: usize,
+}
+
+impl<'a> Elab<'a> {
+    pub fn new(env: &'a Environment, st: &'a State) -> Elab<'a> {
+        let mut meta = Meta::new(env);
+        meta.reducibility = st.reducibility.clone();
+        Elab {
+            meta,
+            st,
+            tactics: None,
+            level_names: Vec::new(),
+            auto_bound_levels: false,
+            namespaces: st.namespaces(),
+            pending_consts: Vec::new(),
+            ctx: SynCtx::default(),
+            postponed: Vec::new(),
+            inst_problems: Vec::new(),
+            tactic_problems: Vec::new(),
+            origins: Vec::new(),
+            may_postpone: true,
+            errors: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    pub fn env(&self) -> &'a Environment {
+        self.meta.env()
+    }
+
+    // ------------------------------------------------------------------
+    // Diagnostics helpers
+
+    pub fn pp(&mut self, e: &Expr) -> String {
+        let e = self.meta.instantiate_mvars(e);
+        let lctx = self.meta.lctx_arc();
+        Printer::new(self.env(), &lctx, self.st).print(&e)
+    }
+
+    pub fn merr(&mut self, span: Span, e: MetaError) -> ElabError {
+        let msg = match &e {
+            MetaError::UnificationFailed { lhs, rhs } => {
+                format!("type mismatch: failed to unify {} =?= {}", self.pp(lhs), self.pp(rhs))
+            }
+            MetaError::Stuck(cs) => {
+                let cs: Vec<String> = cs.iter().map(|(a, b)| format!("{} =?= {}", self.pp(a), self.pp(b))).collect();
+                format!("could not solve unification constraints: {}", cs.join(", "))
+            }
+            MetaError::StuckLevels(cs) => {
+                let cs: Vec<String> = cs.iter().map(|(a, b)| format!("{a} =?= {b}")).collect();
+                format!("universe level mismatch: could not solve {}", cs.join(", "))
+            }
+            MetaError::FunctionExpected { expr, ty } => {
+                format!("function expected: {} : {}", self.pp(expr), self.pp(ty))
+            }
+            MetaError::TypeExpected { expr, ty } => format!("type expected: {} : {}", self.pp(expr), self.pp(ty)),
+            _ => e.to_string(),
+        };
+        ElabError::new(span, msg)
+    }
+
+    /// Record a recoverable error.
+    pub fn report(&mut self, e: ElabError) {
+        if !e.msg.is_empty() && !self.errors.contains(&e) {
+            self.errors.push(e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Small Meta wrappers with span-carrying errors
+
+    pub fn infer(&mut self, e: &Expr, span: Span) -> EResult<Expr> {
+        self.meta.infer_type(e).map_err(|err| self.merr(span, err))
+    }
+
+    pub fn is_def_eq(&mut self, a: &Expr, b: &Expr, span: Span) -> EResult<bool> {
+        self.meta.is_def_eq(a, b).map_err(|err| self.merr(span, err))
+    }
+
+    pub fn whnf(&mut self, e: &Expr) -> Expr {
+        let e = self.meta.instantiate_mvars(e);
+        self.meta.whnf(&e)
+    }
+
+    pub fn instantiate(&mut self, e: &Expr) -> Expr {
+        self.meta.instantiate_mvars(e)
+    }
+
+    pub fn get_level(&mut self, ty: &Expr, span: Span) -> EResult<Level> {
+        self.meta.get_level(ty).map_err(|err| self.merr(span, err))
+    }
+
+    pub fn new_mvar(&mut self, ty: Expr, kind: MVarKind, origin: Origin, span: Span) -> Expr {
+        let m = self.meta.mk_fresh_expr_mvar(ty, kind);
+        self.origins.push((m.as_mvar().expect("mvar"), span, origin));
+        m
+    }
+
+    pub fn fresh_type(&mut self) -> Expr {
+        self.meta.mk_fresh_type_mvar()
+    }
+
+    /// `e : expected`, by unification.
+    pub fn ensure_has_type(&mut self, expected: &Expr, e: &Expr, span: Span) -> EResult<()> {
+        let ty = self.infer(e, span)?;
+        if self.is_def_eq(&ty, expected, span)? {
+            return Ok(());
+        }
+        Err(ElabError::new(
+            span,
+            format!(
+                "type mismatch\n  {}\nhas type\n  {}\nbut is expected to have type\n  {}",
+                self.pp(e),
+                self.pp(&ty),
+                self.pp(expected)
+            ),
+        ))
+    }
+
+    /// `e` is a type; returns its universe level.
+    pub fn ensure_type(&mut self, e: &Expr, span: Span) -> EResult<Level> {
+        let ty = self.infer(e, span)?;
+        let w = self.whnf(&ty);
+        if let Some(l) = w.as_sort() {
+            return Ok(l.clone());
+        }
+        if w.get_app_fn().as_mvar().is_some() {
+            let u = self.meta.mk_fresh_level_mvar();
+            if self.is_def_eq(&w, &Expr::sort(u.clone()), span)? {
+                return Ok(u);
+            }
+        }
+        Err(ElabError::new(span, format!("type expected, got\n  {} : {}", self.pp(e), self.pp(&ty))))
+    }
+
+    // ------------------------------------------------------------------
+    // Entry points
+
+    /// Elaborate a type.
+    pub fn elab_type(&mut self, t: &Term) -> EResult<Expr> {
+        let u = self.meta.mk_fresh_level_mvar();
+        let e = self.elab_term(t, Some(&Expr::sort(u)))?;
+        self.ensure_type(&e, t.span)?;
+        Ok(e)
+    }
+
+    /// Elaborate `t` and make sure it has the expected type (inserting
+    /// implicit lambdas first, as Lean does).
+    pub fn elab_term_ensuring(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+        let Some(exp) = expected else { return self.elab_term(t, None) };
+        if !blocks_implicit_lambda(t) {
+            let w = self.instantiate(exp);
+            let w = self.meta.whnf_r(&w);
+            if let ExprKind::Pi(_, bi, _, _) = w.kind()
+                && *bi != BinderInfo::Default
+            {
+                return self.elab_implicit_lambda(t, &w);
+            }
+        }
+        let e = self.elab_term(t, Some(exp))?;
+        self.ensure_has_type(exp, &e, t.span)?;
+        Ok(e)
+    }
+
+    fn elab_implicit_lambda(&mut self, t: &Term, ty: &Expr) -> EResult<Expr> {
+        let len = self.meta.num_locals();
+        let mut xs = Vec::new();
+        let mut cur = ty.clone();
+        loop {
+            let w = self.instantiate(&cur);
+            let w = self.meta.whnf_r(&w);
+            match w.kind() {
+                ExprKind::Pi(n, bi, d, b) if *bi != BinderInfo::Default => {
+                    let x = self.meta.push_local(n.clone(), *bi, d.clone());
+                    cur = b.instantiate1(&x);
+                    xs.push(x);
+                }
+                _ => break,
+            }
+        }
+        let r = self.elab_term_ensuring(t, Some(&cur)).and_then(|body| {
+            self.meta.mk_lambda_fvars(&xs, &body).map_err(|e| self.merr(t.span, e))
+        });
+        self.meta.pop_locals_to(len);
+        r
+    }
+
+    /// Elaborate `t` (the result may not have the expected type yet; use
+    /// [`Elab::elab_term_ensuring`] for that).
+    pub fn elab_term(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+        if self.depth > MAX_DEPTH {
+            return Err(ElabError::new(t.span, "term is nested too deeply"));
+        }
+        self.depth += 1;
+        let r = self.elab_term_core(t, expected);
+        self.depth -= 1;
+        r
+    }
+
+    /// Elaborate, recording the error and returning a placeholder
+    /// metavariable on failure (so elaboration can go on and report more).
+    pub fn elab_term_recover(&mut self, t: &Term, expected: Option<&Expr>) -> Expr {
+        match self.elab_term_ensuring(t, expected) {
+            Ok(e) => e,
+            Err(err) => {
+                self.report(err);
+                let ty = match expected {
+                    Some(e) => e.clone(),
+                    None => self.fresh_type(),
+                };
+                self.new_mvar(ty, MVarKind::SyntheticOpaque, Origin::Error, t.span)
+            }
+        }
+    }
+
+    fn elab_term_core(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+        let span = t.span;
+        match &t.kind {
+            TermKind::Ident { name, .. } => {
+                if name.parts.len() == 1
+                    && let Some(i) = self.ctx.syn_aliases.iter().rposition(|a| a.name == name.parts[0])
+                {
+                    return self.elab_syn_alias(i, expected);
+                }
+                self.elab_app(t, t, Vec::new(), Vec::new(), expected)
+            }
+            TermKind::DotIdent(_) | TermKind::Explicit(_) | TermKind::Proj { .. } => {
+                self.elab_app(t, t, Vec::new(), Vec::new(), expected)
+            }
+            TermKind::App { func, args } => {
+                let (pos, named) = split_args(args);
+                self.elab_app(t, func, pos, named, expected)
+            }
+            TermKind::PipeProj { term, field, args } => {
+                let base = self.elab_term(term, None)?;
+                let (pos, named) = split_args(args);
+                let fields = vec![crate::app::FieldLV::Name(field.parts.join("."), field.span)];
+                self.elab_field_chain(base, &fields, pos, named, expected, span)
+            }
+            TermKind::Num(s) => self.elab_num(t, s, expected),
+            TermKind::Str(_) | TermKind::Char(_) => {
+                Err(ElabError::new(span, "string and character literals are not supported yet"))
+            }
+            TermKind::Hole => {
+                let ty = match expected {
+                    Some(e) => e.clone(),
+                    None => self.fresh_type(),
+                };
+                Ok(self.new_mvar(ty, MVarKind::Natural, Origin::Hole, span))
+            }
+            TermKind::SyntheticHole(n) => {
+                let ty = match expected {
+                    Some(e) => e.clone(),
+                    None => self.fresh_type(),
+                };
+                let m = match n {
+                    Some(n) => self.meta.mk_fresh_expr_mvar_named(ty, MVarKind::SyntheticOpaque, kname(n)),
+                    None => self.meta.mk_fresh_expr_mvar(ty, MVarKind::SyntheticOpaque),
+                };
+                self.origins.push((m.as_mvar().expect("mvar"), span, Origin::SyntheticHole));
+                Ok(m)
+            }
+            TermKind::Sorry => Err(ElabError::new(span, "`sorry` is not supported (there is no `sorryAx` axiom)")),
+            TermKind::Cdot => match self.ctx.cdots.iter().find(|(s, _)| *s == span) {
+                Some((_, x)) => Ok(x.clone()),
+                None => Err(ElabError::new(span, "invalid occurrence of `·` notation")),
+            },
+            TermKind::Sort { kind, level, star } => self.elab_sort(*kind, level.as_ref(), *star),
+            TermKind::Binop { op, lhs, rhs } => {
+                self.elab_notation(t, NotationKey::Binop(op.clone()), vec![lhs, rhs], expected)
+            }
+            TermKind::Prefix { op, arg } => self.elab_notation(t, NotationKey::Prefix(op.clone()), vec![arg], expected),
+            TermKind::Postfix { op, arg } => self.elab_notation(t, NotationKey::Postfix(op.clone()), vec![arg], expected),
+            TermKind::Mixfix { parts } => {
+                let atoms: Vec<String> = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        MixPart::Atom(a) => Some(a.clone()),
+                        MixPart::Arg(_) => None,
+                    })
+                    .collect();
+                let args: Vec<&Term> = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        MixPart::Arg(a) => Some(a),
+                        MixPart::Atom(_) => None,
+                    })
+                    .collect();
+                self.elab_notation(t, NotationKey::Mixfix(atoms), args, expected)
+            }
+            TermKind::Arrow { dom, cod } => {
+                let d = self.elab_type(dom)?;
+                let c = self.elab_type(cod)?;
+                Ok(Expr::pi(Name::from("a"), BinderInfo::Default, d, c))
+            }
+            TermKind::Pi { binders, body, .. } => self.elab_pi(binders, body),
+            TermKind::Exists { binders, body } => self.elab_exists(binders, body, span),
+            TermKind::Fun { binders, body } => self.elab_fun(t, binders, body, expected),
+            TermKind::FunMatch { alts } => self.elab_fun_match(t, alts, expected),
+            TermKind::Let { decl, body } => self.elab_let(decl, body, expected, false),
+            TermKind::Have { decl, body } => self.elab_let(decl, body, expected, true),
+            TermKind::Show { ty, from } => {
+                let ty_e = self.elab_type(ty)?;
+                if let Some(exp) = expected {
+                    // Unify early so the body sees a fully known type.
+                    let _ = self.is_def_eq(&ty_e, exp, span)?;
+                }
+                match from {
+                    ShowFrom::From(e) => self.elab_term_ensuring(e, Some(&ty_e)),
+                    ShowFrom::By(tacs) => Ok(self.elab_by(tacs, Some(&ty_e), span)),
+                    ShowFrom::None => Err(ElabError::new(span, "`show T` needs `from e` or `by tac` in a term")),
+                }
+            }
+            TermKind::If { .. } => Err(ElabError::new(span, "`if … then … else` is not supported yet (no `Decidable`)")),
+            TermKind::Match { discrs, alts } => self.elab_match(t, discrs, alts, expected),
+            TermKind::AnonCtor(args) => self.elab_anon_ctor(t, args, expected),
+            TermKind::Tuple(args) => self.elab_tuple(args, span, expected),
+            TermKind::Unit => {
+                let u = root_ident("Unit.unit", span);
+                self.elab_app(&u, &u, Vec::new(), Vec::new(), expected)
+            }
+            TermKind::Paren(inner) => self.elab_paren(inner, expected),
+            TermKind::Ascription { term, ty } => {
+                let ty_e = self.elab_type(ty)?;
+                self.elab_term_ensuring(term, Some(&ty_e))
+            }
+            TermKind::StructInst { base, fields } => self.elab_struct_inst(t, base.as_deref(), fields, expected),
+            TermKind::Subtype { var, ty, pred } => self.elab_subtype(var, ty.as_deref(), pred, span),
+            TermKind::ListLit(xs) => self.elab_list_lit(xs, span, expected),
+            TermKind::Assumption(ty) => {
+                let ty_e = self.elab_type(ty)?;
+                let decls: Vec<_> = self.meta.lctx().decls().to_vec();
+                for d in decls.iter().rev() {
+                    if self.is_def_eq(&d.ty, &ty_e, span)? {
+                        return Ok(d.to_expr());
+                    }
+                }
+                Err(ElabError::new(span, format!("no hypothesis of type {} found", self.pp(&ty_e))))
+            }
+            TermKind::By(tacs) => Ok(self.elab_by(tacs, expected, span)),
+            TermKind::Calc(c) => self.elab_calc(c, expected),
+            TermKind::Error | TermKind::Missing => Err(ElabError::new(span, "")),
+        }
+    }
+
+    /// `by tacs`: a synthetic-opaque goal, solved after everything else.
+    pub(crate) fn elab_by(&mut self, tacs: &TacticSeq, expected: Option<&Expr>, span: Span) -> Expr {
+        let ty = match expected {
+            Some(e) => e.clone(),
+            None => self.fresh_type(),
+        };
+        let m = self.new_mvar(ty, MVarKind::SyntheticOpaque, Origin::Tactic, span);
+        self.tactic_problems.push(TacticProblem { mvar: m.as_mvar().expect("mvar"), tactics: tacs.clone(), span });
+        m
+    }
+
+    /// Wait for the expected type: a synthetic-opaque metavariable stands
+    /// for `t` until it is elaborated in `synth.rs`.
+    pub(crate) fn postpone(&mut self, t: &Term, expected: &Expr) -> Expr {
+        let m = self.new_mvar(expected.clone(), MVarKind::SyntheticOpaque, Origin::Postponed, t.span);
+        self.postponed.push(Postponed {
+            mvar: m.as_mvar().expect("mvar"),
+            term: t.clone(),
+            expected: expected.clone(),
+            lctx: self.meta.lctx_arc(),
+            ctx: self.ctx.clone(),
+        });
+        m
+    }
+
+    /// Is `e` (instantiated, after whnf) headed by an unassigned
+    /// metavariable?
+    pub(crate) fn is_stuck_type(&mut self, e: &Expr) -> bool {
+        let w = self.whnf(e);
+        match w.get_app_fn().as_mvar() {
+            Some(m) => !self.meta.mctx.is_assigned(m),
+            None => false,
+        }
+    }
+
+    fn elab_syn_alias(&mut self, i: usize, expected: Option<&Expr>) -> EResult<Expr> {
+        let a = self.ctx.syn_aliases[i].clone();
+        let saved = std::mem::replace(&mut self.ctx, (*a.outer).clone());
+        // Keep the pattern aliases and cdots introduced since (they are
+        // locals of the current context), but not notation variables.
+        self.ctx.aliases = saved.aliases.clone();
+        self.ctx.cdots = saved.cdots.clone();
+        let r = self.elab_term(&a.term, expected);
+        self.ctx = saved;
+        r
+    }
+
+    // ------------------------------------------------------------------
+    // Universes and sorts
+
+    pub fn elab_level(&mut self, l: &syntax::Level) -> EResult<Level> {
+        use syntax::LevelKind as L;
+        Ok(match &l.kind {
+            L::Num(n) => {
+                if *n > 10_000 {
+                    return Err(ElabError::new(l.span, "universe level too large"));
+                }
+                Level::of_nat(*n as u32)
+            }
+            L::Param(s) => {
+                let n = Name::anon().str(s);
+                if self.level_names.contains(&n) {
+                    Level::param(n)
+                } else if self.st.scope().universes.contains(&n) || self.auto_bound_levels {
+                    self.level_names.push(n.clone());
+                    Level::param(n)
+                } else {
+                    return Err(ElabError::new(l.span, format!("unknown universe level `{s}`")));
+                }
+            }
+            L::Add(b, k) => {
+                if *k > 10_000 {
+                    return Err(ElabError::new(l.span, "universe level too large"));
+                }
+                let mut r = self.elab_level(b)?;
+                for _ in 0..*k {
+                    r = r.succ();
+                }
+                r
+            }
+            L::Max(ls) | L::IMax(ls) => {
+                let is_max = matches!(l.kind, L::Max(_));
+                let mut v = Vec::new();
+                for x in ls {
+                    v.push(self.elab_level(x)?);
+                }
+                let Some(last) = v.pop() else { return Err(ElabError::new(l.span, "empty max")) };
+                v.into_iter().rev().fold(last, |acc, x| if is_max { Level::max(&x, &acc) } else { Level::imax(&x, &acc) })
+            }
+            L::Hole => self.meta.mk_fresh_level_mvar(),
+            L::Paren(x) => self.elab_level(x)?,
+            L::Missing => return Err(ElabError::new(l.span, "")),
+        })
+    }
+
+    fn elab_sort(&mut self, kind: SortKind, level: Option<&syntax::Level>, star: bool) -> EResult<Expr> {
+        Ok(match kind {
+            SortKind::Prop => Expr::prop(),
+            SortKind::Sort => match level {
+                Some(l) => Expr::sort(self.elab_level(l)?),
+                None if star => Expr::sort(self.meta.mk_fresh_level_mvar()),
+                None => Expr::prop(),
+            },
+            SortKind::Type => match level {
+                Some(l) => Expr::sort(self.elab_level(l)?.succ()),
+                None if star => Expr::sort(self.meta.mk_fresh_level_mvar().succ()),
+                None => Expr::sort(Level::one()),
+            },
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // Numerals
+
+    fn elab_num(&mut self, t: &Term, s: &str, expected: Option<&Expr>) -> EResult<Expr> {
+        let n = parse_num(s).ok_or_else(|| ElabError::new(t.span, format!("invalid numeral `{s}`")))?;
+        if !self.env().extensions().nat {
+            return Err(ElabError::new(t.span, "numerals need `Nat` (with constructors `Nat.zero`, `Nat.succ`)"));
+        }
+        let lit = Expr::nat_lit(n);
+        let nat = Expr::cnst(Name::from("Nat"), Vec::<Level>::new());
+        let Some(exp) = expected else { return Ok(lit) };
+        let w = self.whnf(exp);
+        if w == nat {
+            return Ok(lit);
+        }
+        if let Some(m) = w.get_app_fn().as_mvar()
+            && !self.meta.mctx.is_assigned(m)
+        {
+            if self.may_postpone {
+                return Ok(self.postpone(t, exp));
+            }
+            if self.is_def_eq(exp, &nat, t.span)? {
+                return Ok(lit);
+            }
+        }
+        Err(ElabError::new(
+            t.span,
+            format!("numerals are only supported at type Nat (no `OfNat` yet); expected type is\n  {}", self.pp(exp)),
+        ))
+    }
+
+    // ------------------------------------------------------------------
+    // Notation
+
+    fn elab_notation(&mut self, t: &Term, key: NotationKey, operands: Vec<&Term>, expected: Option<&Expr>) -> EResult<Expr> {
+        let span = t.span;
+        let Some(exp) = self.st.notations.get(&key).cloned() else {
+            let op = match &key {
+                NotationKey::Binop(o) | NotationKey::Prefix(o) | NotationKey::Postfix(o) => o.clone(),
+                NotationKey::Mixfix(a) => a.join(" "),
+            };
+            return Err(ElabError::new(span, format!("unknown notation `{op}`")));
+        };
+        if key == NotationKey::Binop("▸".into()) {
+            return Err(ElabError::new(span, "`▸` is not supported yet"));
+        }
+        match exp {
+            Expansion::Const(ref c) | Expansion::ConstFlip(ref c) => {
+                let flip = matches!(exp, Expansion::ConstFlip(_));
+                let c = c.clone();
+                let head = root_ident(&c, span);
+                if self.resolve_global(&Name::from_dotted(&c)).is_none() {
+                    return Err(ElabError::new(span, format!("notation needs `{c}`, which is not declared")));
+                }
+                let mut args: Vec<AppArg> = operands.iter().map(|o| AppArg::Stx(o)).collect();
+                if flip {
+                    args.reverse();
+                }
+                self.elab_app(t, &head, args, Vec::new(), expected)
+            }
+            Expansion::Fun(f) => {
+                let args: Vec<AppArg> = operands.iter().map(|o| AppArg::Stx(o)).collect();
+                self.elab_app(t, &f, args, Vec::new(), expected)
+            }
+            Expansion::Macro { vars, rhs } => {
+                if vars.len() != operands.len() {
+                    return Err(ElabError::new(span, "notation arity mismatch"));
+                }
+                let outer = Box::new(self.ctx.clone());
+                let n = self.ctx.syn_aliases.len();
+                for (v, o) in vars.iter().zip(&operands) {
+                    self.ctx.syn_aliases.push(SynAlias { name: v.clone(), term: (*o).clone(), outer: outer.clone() });
+                }
+                let r = self.elab_term(&rhs, expected);
+                self.ctx.syn_aliases.truncate(n);
+                r
+            }
+            Expansion::ApplyLeft | Expansion::ApplyRight => {
+                let (f, a) =
+                    if matches!(exp, Expansion::ApplyLeft) { (operands[0], operands[1]) } else { (operands[1], operands[0]) };
+                self.elab_app(t, f, vec![AppArg::Stx(a)], Vec::new(), expected)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Parentheses and `·`
+
+    fn elab_paren(&mut self, inner: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+        let mut spans = Vec::new();
+        collect_cdots(inner, &mut spans);
+        if spans.is_empty() {
+            return self.elab_term(inner, expected);
+        }
+        // `(f · x)` is `fun a => f a x`.
+        let len = self.meta.num_locals();
+        let saved = self.ctx.cdots.len();
+        let mut xs = Vec::new();
+        let mut exp = expected.map(|e| self.instantiate(e));
+        for (i, s) in spans.iter().enumerate() {
+            let dom = match exp.as_ref().map(|e| self.whnf(e)) {
+                Some(w) if w.is_pi() => {
+                    let ExprKind::Pi(_, _, d, _) = w.kind() else { unreachable!() };
+                    let d = d.clone();
+                    exp = Some(w);
+                    d
+                }
+                _ => {
+                    exp = None;
+                    self.fresh_type()
+                }
+            };
+            let x = self.meta.push_local(Name::from(format!("x{}", i + 1).as_str()), BinderInfo::Default, dom);
+            if let Some(w) = &exp {
+                let ExprKind::Pi(_, _, _, b) = w.kind() else { unreachable!() };
+                exp = Some(b.instantiate1(&x));
+            }
+            self.ctx.cdots.push((*s, x.clone()));
+            xs.push(x);
+        }
+        let r = self.elab_term_ensuring(inner, exp.as_ref()).and_then(|b| {
+            self.meta.mk_lambda_fvars(&xs, &b).map_err(|e| self.merr(inner.span, e))
+        });
+        self.ctx.cdots.truncate(saved);
+        self.meta.pop_locals_to(len);
+        r
+    }
+
+    // ------------------------------------------------------------------
+    // Constructors
+
+    fn elab_anon_ctor(&mut self, t: &Term, args: &[Term], expected: Option<&Expr>) -> EResult<Expr> {
+        let span = t.span;
+        let Some(exp) = expected else {
+            return Err(ElabError::new(span, "invalid constructor ⟨...⟩, expected type must be known"));
+        };
+        let w = self.whnf(exp);
+        if let Some(m) = w.get_app_fn().as_mvar()
+            && !self.meta.mctx.is_assigned(m)
+        {
+            if self.may_postpone {
+                return Ok(self.postpone(t, exp));
+            }
+            return Err(ElabError::new(span, "invalid constructor ⟨...⟩, expected type must be known"));
+        }
+        let env = self.env();
+        let ind = w.get_app_fn().as_const().and_then(|(n, _)| match env.get(n) {
+            Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 => Some(iv),
+            _ => None,
+        });
+        let Some(iv) = ind else {
+            return Err(ElabError::new(
+                span,
+                format!(
+                    "invalid constructor ⟨...⟩, expected type must be an inductive type with only one constructor\n  {}",
+                    self.pp(exp)
+                ),
+            ));
+        };
+        let ctor = iv.ctors[0].clone();
+        let nexplicit = explicit_fields(env, &ctor, iv.nparams as usize);
+        let ctor_term = root_ident(&ctor.to_string(), span);
+        if args.len() > nexplicit && nexplicit >= 1 {
+            let rest = &args[nexplicit - 1..];
+            let rspan = rest[0].span.to(rest[rest.len() - 1].span);
+            let nested = Term::new(TermKind::AnonCtor(rest.to_vec()), rspan);
+            let mut pos: Vec<AppArg> = args[..nexplicit - 1].iter().map(AppArg::Stx).collect();
+            pos.push(AppArg::Stx(&nested));
+            return self.elab_app(t, &ctor_term, pos, Vec::new(), expected);
+        }
+        if args.len() < nexplicit {
+            return Err(ElabError::new(
+                span,
+                format!("invalid constructor ⟨...⟩, insufficient number of arguments: `{ctor}` has {nexplicit} explicit fields"),
+            ));
+        }
+        let pos: Vec<AppArg> = args.iter().map(AppArg::Stx).collect();
+        self.elab_app(t, &ctor_term, pos, Vec::new(), expected)
+    }
+
+    fn elab_tuple(&mut self, args: &[Term], span: Span, expected: Option<&Expr>) -> EResult<Expr> {
+        if args.len() < 2 {
+            return match args.first() {
+                Some(a) => self.elab_term(a, expected),
+                None => Err(ElabError::new(span, "empty tuple")),
+            };
+        }
+        let head = root_ident("Prod.mk", span);
+        let rest = if args.len() == 2 {
+            args[1].clone()
+        } else {
+            Term::new(TermKind::Tuple(args[1..].to_vec()), args[1].span.to(args[args.len() - 1].span))
+        };
+        let whole = Term::new(TermKind::Tuple(args.to_vec()), span);
+        self.elab_app(&whole, &head, vec![AppArg::Stx(&args[0]), AppArg::Stx(&rest)], Vec::new(), expected)
+    }
+
+    fn elab_list_lit(&mut self, xs: &[Term], span: Span, expected: Option<&Expr>) -> EResult<Expr> {
+        // [a, b] = List.cons a (List.cons b List.nil)
+        let mut acc = root_ident("List.nil", span);
+        for x in xs.iter().rev() {
+            acc = Term::new(
+                TermKind::App { func: Box::new(root_ident("List.cons", x.span)), args: vec![Arg::Pos(x.clone()), Arg::Pos(acc)] },
+                span,
+            );
+        }
+        self.elab_term(&acc, expected)
+    }
+
+    fn elab_subtype(&mut self, var: &syntax::Name, ty: Option<&Term>, pred: &Term, span: Span) -> EResult<Expr> {
+        let dom = match ty {
+            Some(t) => self.elab_type(t)?,
+            None => self.fresh_type(),
+        };
+        let x = self.meta.push_local(kname(var), BinderInfo::Default, dom.clone());
+        let len = self.meta.num_locals() - 1;
+        let p = self.elab_term_ensuring(pred, Some(&Expr::prop()));
+        let lam = p.and_then(|p| self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &p).map_err(|e| self.merr(span, e)));
+        self.meta.pop_locals_to(len);
+        let lam = lam?;
+        self.mk_app_m("Subtype", vec![lam], span)
+    }
+
+    fn elab_calc(&mut self, c: &syntax::Calc, expected: Option<&Expr>) -> EResult<Expr> {
+        let mut acc: Option<(Expr, Expr)> = None; // (proof, its type)
+        for step in &c.steps {
+            let Some(proof) = &step.proof else {
+                return Err(ElabError::new(step.span, "calc: a bare first term is not supported"));
+            };
+            let ty = self.elab_type(&step.term)?;
+            if let Some((_, prev_ty)) = &acc {
+                let (prev_rhs, lhs) = match (eq_sides(&self.instantiate(prev_ty)), eq_sides(&self.instantiate(&ty))) {
+                    (Some((_, _, r)), Some((_, l, _))) => (r, l),
+                    _ => return Err(ElabError::new(step.span, "calc: only chains of `=` are supported")),
+                };
+                if !self.is_def_eq(&prev_rhs, &lhs, step.span)? {
+                    return Err(ElabError::new(
+                        step.span,
+                        format!("calc: step starts with {} but the previous step ends with {}", self.pp(&lhs), self.pp(&prev_rhs)),
+                    ));
+                }
+            }
+            let p = self.elab_term_ensuring(proof, Some(&ty))?;
+            acc = Some(match acc {
+                None => (p, ty),
+                Some((p0, _)) => {
+                    let r = self.mk_app_m("Eq.trans", vec![p0, p], step.span)?;
+                    let rt = self.infer(&r, step.span)?;
+                    (r, rt)
+                }
+            });
+        }
+        let Some((p, ty)) = acc else { return Err(ElabError::new(c.span, "empty calc")) };
+        if let Some(exp) = expected {
+            let _ = self.is_def_eq(&ty, exp, c.span)?;
+        }
+        Ok(p)
+    }
+}
+
+/// `(α, a, b)` for `@Eq α a b`.
+pub(crate) fn eq_sides(e: &Expr) -> Option<(Expr, Expr, Expr)> {
+    let (f, args) = e.get_app_fn_args();
+    if f.is_const_named(&Name::from("Eq")) && args.len() == 3 {
+        Some((args[0].clone(), args[1].clone(), args[2].clone()))
+    } else {
+        None
+    }
+}
+
+/// Number of explicit fields of constructor `c` (after `nparams` params).
+pub(crate) fn explicit_fields(env: &Environment, c: &Name, nparams: usize) -> usize {
+    let Some(info) = env.get(c) else { return 0 };
+    let mut t = info.ty().clone();
+    let mut i = 0;
+    let mut k = 0;
+    while let ExprKind::Pi(_, bi, _, b) = t.kind() {
+        if i >= nparams && *bi == BinderInfo::Default {
+            k += 1;
+        }
+        i += 1;
+        t = b.clone();
+    }
+    k
+}
+
+pub(crate) fn split_args(args: &[Arg]) -> (Vec<AppArg<'_>>, Vec<NamedArg<'_>>) {
+    let mut pos = Vec::new();
+    let mut named = Vec::new();
+    for a in args {
+        match a {
+            Arg::Pos(t) => pos.push(AppArg::Stx(t)),
+            Arg::Named { name, val, span } => {
+                named.push(NamedArg { name: name.parts.join("."), val: AppArg::Stx(val), span: *span })
+            }
+        }
+    }
+    (pos, named)
+}
+
+/// Terms that must not get implicit lambdas inserted around them.
+fn blocks_implicit_lambda(t: &Term) -> bool {
+    match &t.kind {
+        TermKind::Fun { binders, .. } => binders.first().is_some_and(|b| match b {
+            syntax::FunBinder::Binder(b) => b.kind != BinderKind::Explicit,
+            syntax::FunBinder::Pattern(_) => false,
+        }),
+        TermKind::Explicit(_) | TermKind::Hole | TermKind::SyntheticHole(_) | TermKind::Sorry => true,
+        TermKind::App { func, .. } => matches!(func.kind, TermKind::Explicit(_)),
+        TermKind::Paren(inner) => blocks_implicit_lambda(inner),
+        _ => false,
+    }
+}
+
+/// Spans of `·` occurrences in `t`, not inside nested parentheses.
+fn collect_cdots(t: &Term, out: &mut Vec<Span>) {
+    match &t.kind {
+        TermKind::Cdot => out.push(t.span),
+        TermKind::App { func, args } => {
+            collect_cdots(func, out);
+            for a in args {
+                match a {
+                    Arg::Pos(x) => collect_cdots(x, out),
+                    Arg::Named { val, .. } => collect_cdots(val, out),
+                }
+            }
+        }
+        TermKind::Binop { lhs, rhs, .. } => {
+            collect_cdots(lhs, out);
+            collect_cdots(rhs, out);
+        }
+        TermKind::Prefix { arg, .. } | TermKind::Postfix { arg, .. } => collect_cdots(arg, out),
+        TermKind::Mixfix { parts } => {
+            for p in parts {
+                if let MixPart::Arg(a) = p {
+                    collect_cdots(a, out);
+                }
+            }
+        }
+        TermKind::Proj { term, .. } => collect_cdots(term, out),
+        TermKind::PipeProj { term, args, .. } => {
+            collect_cdots(term, out);
+            for a in args {
+                if let Arg::Pos(x) = a {
+                    collect_cdots(x, out);
+                }
+            }
+        }
+        TermKind::AnonCtor(xs) | TermKind::Tuple(xs) | TermKind::ListLit(xs) => {
+            for x in xs {
+                collect_cdots(x, out);
+            }
+        }
+        TermKind::Ascription { term, .. } => collect_cdots(term, out),
+        TermKind::Arrow { dom, cod } => {
+            collect_cdots(dom, out);
+            collect_cdots(cod, out);
+        }
+        _ => {}
+    }
+}
+
+/// Parse a numeral in its source spelling.
+pub(crate) fn parse_num(s: &str) -> Option<BigUint> {
+    let s: String = s.chars().filter(|c| *c != '_').collect();
+    let (digits, radix) = if let Some(r) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (r.to_string(), 16)
+    } else if let Some(r) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        (r.to_string(), 2)
+    } else if let Some(r) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+        (r.to_string(), 8)
+    } else {
+        (s, 10)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    BigUint::parse_bytes(digits.as_bytes(), radix)
+}

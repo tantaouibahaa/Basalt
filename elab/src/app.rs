@@ -1,0 +1,749 @@
+//! Identifiers, applications and field notation (Lean's `Lean.Elab.App`).
+//!
+//! * Name resolution: pattern-variable aliases, then locals (by user
+//!   name), then global constants through the enclosing namespaces and
+//!   `open`s (protected names need a qualifier). For a dotted name the
+//!   longest prefix that resolves wins and the rest are fields:
+//!   `h.symm` is `Eq.symm h` when `h` is a local of type `a = b`.
+//! * Applications: arguments are elaborated in order against the binder
+//!   types; implicit binders get natural metavariables, strict-implicit
+//!   ones only when explicit arguments follow, instance-implicit ones get
+//!   synthetic metavariables solved by instance resolution. Named arguments
+//!   `(x := e)` fill the binder named `x`. Before the first explicit
+//!   argument the expected type is unified with the result type when the
+//!   latter does not depend on the remaining explicit arguments (Lean's
+//!   `propagateExpectedType`). `@f` makes every binder explicit.
+//! * Generalized field notation: `e.f args` with `e : C …` is `C.f` applied
+//!   with `e` as its first explicit argument of type `C …`; `e.i` is the
+//!   `i`-th field of a structure. Types are unfolded to find `C`.
+
+use crate::diag::{EResult, ElabError};
+use crate::mctx::MVarKind;
+use crate::state::{kname, kname_parts, last_part, name_parts};
+use crate::term::{AppArg, Elab, InstProblem, NamedArg, Origin};
+use kernel::env::ConstantInfo;
+use kernel::{BinderInfo, Expr, ExprKind, Level, Name};
+use std::collections::VecDeque;
+use syntax::{FieldVal, FunBinder, ProjField, Span, Term, TermKind};
+
+#[derive(Clone, Debug)]
+pub(crate) enum FieldLV {
+    Name(String, Span),
+    Index(u32, Span),
+}
+
+impl FieldLV {
+    fn span(&self) -> Span {
+        match self {
+            FieldLV::Name(_, s) | FieldLV::Index(_, s) => *s,
+        }
+    }
+}
+
+pub(crate) enum Resolved {
+    Const(Name),
+    Local(Expr),
+}
+
+enum FieldRes {
+    Value(Expr),
+    /// A function and the position of its `self` argument.
+    Fn(Expr, usize),
+}
+
+fn fields_of(parts: &[String], span: Span) -> Vec<FieldLV> {
+    parts
+        .iter()
+        .map(|p| match p.parse::<u32>() {
+            Ok(i) => FieldLV::Index(i, span),
+            Err(_) => FieldLV::Name(p.clone(), span),
+        })
+        .collect()
+}
+
+impl<'a> Elab<'a> {
+    // ------------------------------------------------------------------
+    // Name resolution
+
+    pub(crate) fn lookup_const(&self, n: &Name) -> Option<Resolved> {
+        if let Some((_, e)) = self.pending_consts.iter().rev().find(|(m, _)| m == n) {
+            return Some(Resolved::Local(e.clone()));
+        }
+        if self.env().contains(n) {
+            return Some(Resolved::Const(n.clone()));
+        }
+        None
+    }
+
+    /// Resolve a global name through namespaces and `open`s.
+    pub(crate) fn resolve_global(&self, n: &Name) -> Option<Resolved> {
+        let parts = name_parts(n);
+        if parts.is_empty() {
+            return None;
+        }
+        if parts[0] == "_root_" {
+            return self.lookup_const(&kname_parts(&parts[1..]));
+        }
+        let single = parts.len() == 1;
+        for ns in &self.namespaces {
+            let cand = if ns.is_anon() { n.clone() } else { ns.append(n) };
+            if let Some(r) = self.lookup_const(&cand) {
+                if single && !ns.is_anon() && self.st.protected.contains(&cand) {
+                    continue;
+                }
+                return Some(r);
+            }
+        }
+        for o in self.st.scope().opens.iter().rev() {
+            let cand = o.append(n);
+            if let Some(r) = self.lookup_const(&cand) {
+                if single && self.st.protected.contains(&cand) {
+                    continue;
+                }
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    /// `c.{ls}` with the given universe levels, or fresh level
+    /// metavariables.
+    pub(crate) fn mk_const(&mut self, n: &Name, univs: Option<&Vec<syntax::Level>>, span: Span) -> EResult<Expr> {
+        let Some(info) = self.env().get(n) else {
+            return Err(ElabError::new(span, format!("unknown constant `{n}`")));
+        };
+        let np = info.lparams().len();
+        let ls: Vec<Level> = match univs {
+            Some(us) => {
+                if us.len() != np {
+                    return Err(ElabError::new(
+                        span,
+                        format!("`{n}` expects {np} universe level(s), {} given", us.len()),
+                    ));
+                }
+                let mut v = Vec::new();
+                for u in us {
+                    v.push(self.elab_level(u)?);
+                }
+                v
+            }
+            None => (0..np).map(|_| self.meta.mk_fresh_level_mvar()).collect(),
+        };
+        Ok(Expr::cnst(n.clone(), ls))
+    }
+
+    fn resolve_ident(
+        &mut self,
+        name: &syntax::Name,
+        univs: Option<&Vec<syntax::Level>>,
+        span: Span,
+    ) -> EResult<(Expr, Vec<FieldLV>)> {
+        let parts = &name.parts;
+        let Some(first) = parts.first() else { return Err(ElabError::new(span, "empty identifier")) };
+        if first != "_root_" {
+            if let Some((_, e)) = self.ctx.aliases.iter().rev().find(|(n, _)| n == first) {
+                return Ok((e.clone(), fields_of(&parts[1..], span)));
+            }
+            let nm = Name::anon().str(first);
+            if let Some(d) = self.meta.lctx().decls().iter().rev().find(|d| d.name == nm) {
+                return Ok((d.to_expr(), fields_of(&parts[1..], span)));
+            }
+        }
+        for k in (1..=parts.len()).rev() {
+            let n = kname_parts(&parts[..k]);
+            if let Some(r) = self.resolve_global(&n) {
+                let head = match r {
+                    Resolved::Const(c) => self.mk_const(&c, univs, span)?,
+                    Resolved::Local(e) => e,
+                };
+                return Ok((head, fields_of(&parts[k..], span)));
+            }
+        }
+        Err(ElabError::new(span, format!("unknown identifier `{}`", name.dotted())))
+    }
+
+    // ------------------------------------------------------------------
+    // Applications
+
+    /// Elaborate `f args` (`whole` is the complete term, for postponing).
+    pub(crate) fn elab_app(
+        &mut self,
+        whole: &Term,
+        f: &Term,
+        args: Vec<AppArg>,
+        named: Vec<NamedArg>,
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
+        let span = whole.span;
+        match &f.kind {
+            TermKind::Ident { name, univs } => {
+                if name.parts.len() == 1 && self.ctx.syn_aliases.iter().any(|a| a.name == name.parts[0]) {
+                    let fe = self.elab_term(f, None)?;
+                    return self.elab_app_args(fe, args, named, expected, false, None, span);
+                }
+                let (head, fields) = self.resolve_ident(name, univs.as_ref(), f.span)?;
+                if fields.is_empty() {
+                    self.elab_app_args(head, args, named, expected, false, None, span)
+                } else {
+                    self.elab_field_chain(head, &fields, args, named, expected, span)
+                }
+            }
+            TermKind::Explicit(inner) => {
+                let head = match &inner.kind {
+                    TermKind::Ident { name, univs } => {
+                        let (head, fields) = self.resolve_ident(name, univs.as_ref(), inner.span)?;
+                        if !fields.is_empty() {
+                            return Err(ElabError::new(inner.span, "`@` with field notation is not supported"));
+                        }
+                        head
+                    }
+                    _ => self.elab_term(inner, None)?,
+                };
+                self.elab_app_args(head, args, named, expected, true, None, span)
+            }
+            TermKind::DotIdent(n) => {
+                let Some(exp) = expected else {
+                    return Err(ElabError::new(
+                        f.span,
+                        format!("invalid dotted identifier notation `.{}`, expected type must be known", n.dotted()),
+                    ));
+                };
+                if self.is_stuck_result_type(exp) {
+                    if self.may_postpone {
+                        return Ok(self.postpone(whole, exp));
+                    }
+                    return Err(ElabError::new(
+                        f.span,
+                        format!("invalid dotted identifier notation `.{}`, expected type must be known", n.dotted()),
+                    ));
+                }
+                let head = self.resolve_dot_ident(n, exp, f.span)?;
+                self.elab_app_args(head, args, named, expected, false, None, span)
+            }
+            TermKind::Proj { term, field } => {
+                let base = self.elab_term(term, None)?;
+                let fld = match field {
+                    ProjField::Index(i) => FieldLV::Index(*i, f.span),
+                    ProjField::Name(n) => FieldLV::Name(n.parts.join("."), n.span),
+                };
+                self.elab_field_chain(base, &[fld], args, named, expected, span)
+            }
+            _ => {
+                let fe = self.elab_term(f, None)?;
+                self.elab_app_args(fe, args, named, expected, false, None, span)
+            }
+        }
+    }
+
+    /// The expected type's result (after `Π`s) is headed by an unassigned
+    /// metavariable.
+    fn is_stuck_result_type(&mut self, exp: &Expr) -> bool {
+        let mut t = self.whnf(exp);
+        let len = self.meta.num_locals();
+        while let ExprKind::Pi(n, bi, d, b) = t.kind() {
+            let x = self.meta.push_local(n.clone(), *bi, d.clone());
+            let b = b.instantiate1(&x);
+            t = self.whnf(&b);
+        }
+        let r = matches!(t.get_app_fn().as_mvar(), Some(m) if !self.meta.mctx.is_assigned(m));
+        self.meta.pop_locals_to(len);
+        r
+    }
+
+    fn resolve_dot_ident(&mut self, n: &syntax::Name, exp: &Expr, span: Span) -> EResult<Expr> {
+        let len = self.meta.num_locals();
+        let r = (|| {
+            let mut t = self.whnf(exp);
+            while let ExprKind::Pi(nm, bi, d, b) = t.kind() {
+                let x = self.meta.push_local(nm.clone(), *bi, d.clone());
+                let b = b.instantiate1(&x);
+                t = self.whnf(&b);
+            }
+            let mut cur = self.instantiate(exp);
+            let mut cur_res = t;
+            for _ in 0..64 {
+                let w = self.meta.whnf_core(&cur_res);
+                if let Some((c, _)) = w.get_app_fn().as_const() {
+                    let cand = c.append(&kname(n));
+                    if let Some(r) = self.lookup_const(&cand) {
+                        return match r {
+                            Resolved::Const(c) => self.mk_const(&c, None, span),
+                            Resolved::Local(e) => Ok(e),
+                        };
+                    }
+                    if let Some(u) = self.meta.unfold_definition(&w) {
+                        cur_res = u;
+                        continue;
+                    }
+                    return Err(ElabError::new(span, format!("unknown constant `{cand}`")));
+                }
+                break;
+            }
+            cur = self.instantiate(&cur);
+            Err(ElabError::new(
+                span,
+                format!("invalid dotted identifier notation `.{}` for expected type\n  {}", n.dotted(), self.pp(&cur)),
+            ))
+        })();
+        self.meta.pop_locals_to(len);
+        r
+    }
+
+    /// `e.f₁.f₂ … args`.
+    pub(crate) fn elab_field_chain(
+        &mut self,
+        base: Expr,
+        fields: &[FieldLV],
+        args: Vec<AppArg>,
+        named: Vec<NamedArg>,
+        expected: Option<&Expr>,
+        span: Span,
+    ) -> EResult<Expr> {
+        if fields.is_empty() {
+            return self.elab_app_args(base, args, named, expected, false, None, span);
+        }
+        let mut e = base;
+        let n = fields.len();
+        let mut args = Some(args);
+        let mut named = Some(named);
+        for (i, f) in fields.iter().enumerate() {
+            let last = i + 1 == n;
+            let r = self.resolve_field(&e, f)?;
+            let (a, na, exp) = if last {
+                (args.take().unwrap_or_default(), named.take().unwrap_or_default(), expected)
+            } else {
+                (Vec::new(), Vec::new(), None)
+            };
+            e = match r {
+                FieldRes::Value(v) => {
+                    if last {
+                        self.elab_app_args(v, a, na, exp, false, None, span)?
+                    } else {
+                        v
+                    }
+                }
+                FieldRes::Fn(fe, pos) => self.elab_app_args(fe, a, na, exp, false, Some((pos, e)), span)?,
+            };
+        }
+        Ok(e)
+    }
+
+    fn resolve_field(&mut self, e: &Expr, f: &FieldLV) -> EResult<FieldRes> {
+        let span = f.span();
+        let ty = self.infer(e, span)?;
+        let mut cur = self.instantiate(&ty);
+        for _ in 0..64 {
+            let w = self.meta.whnf_core(&cur);
+            let head = w.get_app_fn().clone();
+            let Some((c, _)) = head.as_const() else {
+                return Err(ElabError::new(
+                    span,
+                    format!("invalid field notation, type is not of the form (C ...)\n  {}", self.pp(&w)),
+                ));
+            };
+            let c = c.clone();
+            match f {
+                FieldLV::Index(i, _) => {
+                    let env = self.env();
+                    let ind = match env.get(&c) {
+                        Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 && iv.nindices == 0 => Some(iv.clone()),
+                        _ => None,
+                    };
+                    if let Some(iv) = ind {
+                        let nfields = match env.get(&iv.ctors[0]) {
+                            Some(ConstantInfo::Constructor(cv)) => cv.nfields,
+                            _ => 0,
+                        };
+                        if *i == 0 || *i > nfields {
+                            return Err(ElabError::new(
+                                span,
+                                format!("invalid projection `.{i}`, structure `{c}` has {nfields} field(s)"),
+                            ));
+                        }
+                        if let Some(si) = self.st.structures.get(&c) {
+                            let pf = c.append(&si.fields[*i as usize - 1]);
+                            if self.env().contains(&pf) {
+                                let fe = self.mk_const(&pf, None, span)?;
+                                return Ok(FieldRes::Fn(fe, si.nparams));
+                            }
+                        }
+                        return Ok(FieldRes::Value(Expr::proj(c, i - 1, e.clone())));
+                    }
+                }
+                FieldLV::Name(s, _) => {
+                    let cand = c.append(&Name::from_dotted(s));
+                    if let Some(r) = self.lookup_const(&cand) {
+                        let fe = match r {
+                            Resolved::Const(k) => self.mk_const(&k, None, span)?,
+                            Resolved::Local(x) => x,
+                        };
+                        let fty = self.infer(&fe, span)?;
+                        let Some(pos) = self_position(&fty, &c) else {
+                            return Err(ElabError::new(
+                                span,
+                                format!("invalid field notation, `{cand}` does not have an explicit argument of type ({c} ...)"),
+                            ));
+                        };
+                        return Ok(FieldRes::Fn(fe, pos));
+                    }
+                    // A field of a parent structure: go through `toB`.
+                    if let Some(si) = self.st.structures.get(&c).cloned() {
+                        for (pf, parent) in &si.parents {
+                            if self.struct_has_field(parent, s) {
+                                let pe = self.elab_field_chain(
+                                    e.clone(),
+                                    &[FieldLV::Name(last_part(pf), span)],
+                                    Vec::new(),
+                                    Vec::new(),
+                                    None,
+                                    span,
+                                )?;
+                                return self.resolve_field(&pe, f);
+                            }
+                        }
+                    }
+                }
+            }
+            match self.meta.unfold_definition(&w) {
+                Some(u) => cur = u,
+                None => {
+                    let what = match f {
+                        FieldLV::Name(s, _) => format!("invalid field `{s}`, the environment does not contain `{c}.{s}`"),
+                        FieldLV::Index(i, _) => format!("invalid projection `.{i}` on a value of type `{c} ...`"),
+                    };
+                    return Err(ElabError::new(span, format!("{what}\n  {}\nhas type\n  {}", self.pp(e), self.pp(&w))));
+                }
+            }
+        }
+        Err(ElabError::new(span, "invalid field notation"))
+    }
+
+    pub(crate) fn struct_has_field(&self, s: &Name, f: &str) -> bool {
+        let Some(si) = self.st.structures.get(s) else {
+            return self.env().contains(&s.append(&Name::from_dotted(f)));
+        };
+        si.fields.iter().any(|x| x.to_string() == f) || si.parents.iter().any(|(_, p)| self.struct_has_field(p, f))
+    }
+
+    /// The main application loop.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn elab_app_args(
+        &mut self,
+        f: Expr,
+        args: Vec<AppArg>,
+        named: Vec<NamedArg>,
+        expected: Option<&Expr>,
+        explicit: bool,
+        self_arg: Option<(usize, Expr)>,
+        span: Span,
+    ) -> EResult<Expr> {
+        let len = self.meta.num_locals();
+        let ninst = self.inst_problems.len();
+        let r = self.app_loop(f, args, named, expected, explicit, self_arg, span);
+        self.meta.pop_locals_to(len);
+        let r = r?;
+        if let Some(exp) = expected {
+            self.ensure_has_type(exp, &r, span)?;
+        }
+        // Try the new instance problems right away.
+        if self.inst_problems.len() > ninst {
+            self.synth_instances_from(ninst, false)?;
+        }
+        Ok(r)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn app_loop(
+        &mut self,
+        f: Expr,
+        args: Vec<AppArg>,
+        mut named: Vec<NamedArg>,
+        expected: Option<&Expr>,
+        explicit: bool,
+        mut self_arg: Option<(usize, Expr)>,
+        span: Span,
+    ) -> EResult<Expr> {
+        let mut f = f;
+        let mut fty = self.infer(&f, span)?;
+        let mut pos: VecDeque<AppArg> = args.into();
+        let mut idx = 0usize;
+        let mut eta: Vec<Expr> = Vec::new();
+        let mut propagated = false;
+        loop {
+            let fty_pi = if fty.is_pi() { fty.clone() } else { self.whnf(&fty) };
+            let ExprKind::Pi(bn, bi, d, b) = fty_pi.kind() else {
+                if pos.is_empty() && named.is_empty() && self_arg.is_none() {
+                    break;
+                }
+                if !named.is_empty() && pos.is_empty() && self_arg.is_none() {
+                    let na = &named[0];
+                    return Err(ElabError::new(
+                        na.span,
+                        format!("invalid argument name `{}` for function\n  {}", na.name, self.pp(&f)),
+                    ));
+                }
+                if let Some(m) = fty_pi.get_app_fn().as_mvar()
+                    && !self.meta.mctx.is_assigned(m)
+                {
+                    let a = self.fresh_type();
+                    let bt = self.fresh_type();
+                    let arrow = Expr::pi(Name::from("a"), BinderInfo::Default, a, bt);
+                    if self.is_def_eq(&fty_pi, &arrow, span)? {
+                        fty = arrow;
+                        continue;
+                    }
+                }
+                let at = pos.front().map(|a| a.span()).unwrap_or(span);
+                return Err(ElabError::new(
+                    at,
+                    format!("function expected\n  {}\nterm has type\n  {}", self.pp(&f), self.pp(&fty_pi)),
+                ));
+            };
+            let (bn, bi, d, b) = (bn.clone(), *bi, d.clone(), b.clone());
+            let v = if self_arg.as_ref().is_some_and(|(p, _)| *p == idx) {
+                let (_, v) = self_arg.take().expect("self");
+                self.ensure_has_type(&d, &v, span)?;
+                v
+            } else if let Some(k) = named.iter().position(|a| bn.to_string() == a.name) {
+                let na = named.remove(k);
+                self.elab_arg(na.val, &d)?
+            } else {
+                let eff = if explicit && bi != BinderInfo::InstImplicit { BinderInfo::Default } else { bi };
+                let eff = if explicit { BinderInfo::Default } else { eff };
+                match eff {
+                    BinderInfo::Default => {
+                        if let Some(a) = pos.pop_front() {
+                            if !propagated {
+                                propagated = true;
+                                if let Some(exp) = expected {
+                                    self.propagate_expected(&fty_pi, pos.len() + 1, &named, exp);
+                                }
+                            }
+                            self.elab_arg(a, &d)?
+                        } else if !named.is_empty() || self_arg.is_some() {
+                            let x = self.meta.push_local(bn.clone(), BinderInfo::Default, d.clone());
+                            eta.push(x.clone());
+                            x
+                        } else {
+                            break;
+                        }
+                    }
+                    BinderInfo::StrictImplicit if pos.is_empty() && named.is_empty() && self_arg.is_none() => break,
+                    BinderInfo::Implicit | BinderInfo::StrictImplicit => {
+                        self.new_mvar(d.clone(), MVarKind::Natural, Origin::ImplicitArg, span)
+                    }
+                    BinderInfo::InstImplicit => {
+                        let m = self.new_mvar(d.clone(), MVarKind::Synthetic, Origin::Instance, span);
+                        self.inst_problems.push(InstProblem { mvar: m.as_mvar().expect("mvar"), span });
+                        m
+                    }
+                }
+            };
+            f = Expr::app(f, v.clone());
+            fty = b.instantiate1(&v);
+            idx += 1;
+        }
+        if !eta.is_empty() {
+            f = self.meta.mk_lambda_fvars(&eta, &f).map_err(|e| self.merr(span, e))?;
+        }
+        Ok(f)
+    }
+
+    fn elab_arg(&mut self, a: AppArg, d: &Expr) -> EResult<Expr> {
+        match a {
+            AppArg::Stx(t) => Ok(self.elab_term_recover(t, Some(d))),
+            AppArg::Val(v, sp) => {
+                self.ensure_has_type(d, &v, sp)?;
+                Ok(v)
+            }
+        }
+    }
+
+    /// Unify the expected type with the result type of `fty` after `npos`
+    /// explicit (and the named) arguments, if it does not depend on them.
+    fn propagate_expected(&mut self, fty: &Expr, npos: usize, named: &[NamedArg], expected: &Expr) {
+        let mut t = fty.clone();
+        let mut k = npos;
+        let mut nn = named.len();
+        while k > 0 || nn > 0 {
+            let ExprKind::Pi(n, bi, _, b) = t.kind() else { return };
+            let s = n.to_string();
+            if named.iter().any(|a| a.name == s) {
+                nn -= 1;
+            } else if *bi == BinderInfo::Default {
+                if k == 0 {
+                    return;
+                }
+                k -= 1;
+            }
+            t = b.clone();
+        }
+        if t.has_loose_bvars() {
+            return;
+        }
+        if let ExprKind::Pi(_, bi, _, _) = t.kind()
+            && *bi != BinderInfo::Default
+        {
+            return;
+        }
+        let exp = self.instantiate(expected);
+        if exp.as_mvar().is_some() {
+            return;
+        }
+        let _ = self.meta.is_def_eq(&t, &exp);
+    }
+
+    /// Lean's `mkAppM`: apply constant `c` to explicit `args`, with
+    /// implicit arguments found by unification.
+    pub(crate) fn mk_app_m(&mut self, c: &str, args: Vec<Expr>, span: Span) -> EResult<Expr> {
+        let n = Name::from_dotted(c);
+        if !self.env().contains(&n) {
+            return Err(ElabError::new(span, format!("`{c}` is needed here but is not declared")));
+        }
+        let head = self.mk_const(&n, None, span)?;
+        let vals: Vec<AppArg> = args.into_iter().map(|a| AppArg::Val(a, span)).collect();
+        self.elab_app_args(head, vals, Vec::new(), None, false, None, span)
+    }
+
+    // ------------------------------------------------------------------
+    // Structure instances
+
+    pub(crate) fn elab_struct_inst(
+        &mut self,
+        t: &Term,
+        base: Option<&Term>,
+        fields: &[FieldVal],
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
+        let span = t.span;
+        let Some(exp) = expected else {
+            return Err(ElabError::new(span, "invalid structure instance, expected type must be known"));
+        };
+        if self.is_stuck_type(exp) {
+            if self.may_postpone {
+                return Ok(self.postpone(t, exp));
+            }
+            return Err(ElabError::new(span, "invalid structure instance, expected type must be known"));
+        }
+        let w = self.whnf(exp);
+        let env = self.env();
+        let Some((sname, _)) = w.get_app_fn().as_const() else {
+            return Err(ElabError::new(span, format!("invalid structure instance, {} is not a structure", self.pp(exp))));
+        };
+        let sname = sname.clone();
+        let (ctor, nparams) = match env.get(&sname) {
+            Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 && iv.nindices == 0 => {
+                (iv.ctors[0].clone(), iv.nparams as usize)
+            }
+            _ => {
+                return Err(ElabError::new(
+                    span,
+                    format!("invalid structure instance, {} is not a structure", self.pp(exp)),
+                ));
+            }
+        };
+        // Field names: from the structure info, or the constructor binders.
+        let field_names: Vec<String> = match self.st.structures.get(&sname) {
+            Some(si) => si.fields.iter().map(|f| f.to_string()).collect(),
+            None => {
+                let mut v = Vec::new();
+                let mut ty = env.get(&ctor).map(|c| c.ty().clone()).unwrap_or_else(Expr::prop);
+                let mut i = 0;
+                while let ExprKind::Pi(n, _, _, b) = ty.kind() {
+                    if i >= nparams {
+                        v.push(n.to_string());
+                    }
+                    i += 1;
+                    ty = b.clone();
+                }
+                v
+            }
+        };
+        let parents: Vec<(String, Name)> = self
+            .st
+            .structures
+            .get(&sname)
+            .map(|si| si.parents.iter().map(|(f, p)| (f.to_string(), p.clone())).collect())
+            .unwrap_or_default();
+        // Unknown fields.
+        for fv in fields {
+            let fname = fv.name.dotted();
+            let known = field_names.contains(&fname) || parents.iter().any(|(_, p)| self.struct_has_field(p, &fname));
+            if !known {
+                return Err(ElabError::new(fv.name.span, format!("`{fname}` is not a field of structure `{sname}`")));
+            }
+        }
+        let mut built: Vec<(String, Term)> = Vec::new();
+        for fname in &field_names {
+            if let Some(fv) = fields.iter().find(|fv| &fv.name.dotted() == fname) {
+                let val = if fv.binders.is_empty() {
+                    fv.val.clone()
+                } else {
+                    Term::new(
+                        TermKind::Fun {
+                            binders: fv.binders.iter().cloned().map(FunBinder::Binder).collect(),
+                            body: Box::new(fv.val.clone()),
+                        },
+                        fv.span,
+                    )
+                };
+                built.push((fname.clone(), val));
+                continue;
+            }
+            if let Some((_, parent)) = parents.iter().find(|(f, _)| f == fname) {
+                let sub: Vec<FieldVal> =
+                    fields.iter().filter(|fv| self.struct_has_field(parent, &fv.name.dotted())).cloned().collect();
+                if !sub.is_empty() {
+                    let sub_base = base.map(|b| {
+                        Box::new(Term::new(
+                            TermKind::Proj {
+                                term: Box::new(b.clone()),
+                                field: ProjField::Name(syntax::Name::new(fname, b.span)),
+                            },
+                            b.span,
+                        ))
+                    });
+                    built.push((fname.clone(), Term::new(TermKind::StructInst { base: sub_base, fields: sub }, span)));
+                    continue;
+                }
+            }
+            match base {
+                Some(b) => built.push((
+                    fname.clone(),
+                    Term::new(
+                        TermKind::Proj { term: Box::new(b.clone()), field: ProjField::Name(syntax::Name::new(fname, b.span)) },
+                        b.span,
+                    ),
+                )),
+                None => return Err(ElabError::new(span, format!("fields missing: `{fname}`"))),
+            }
+        }
+        let named: Vec<NamedArg> =
+            built.iter().map(|(n, t)| NamedArg { name: n.clone(), val: AppArg::Stx(t), span: t.span }).collect();
+        let head = self.mk_const(&ctor, None, span)?;
+        self.elab_app_args(head, Vec::new(), named, expected, false, None, span)
+    }
+}
+
+/// Position of the first explicit binder of `fty` whose type is headed by
+/// constant `c`.
+fn self_position(fty: &Expr, c: &Name) -> Option<usize> {
+    let mut t = fty;
+    let mut i = 0;
+    while let ExprKind::Pi(_, bi, d, b) = t.kind() {
+        if *bi == BinderInfo::Default && d.get_app_fn().is_const_named(c) {
+            return Some(i);
+        }
+        i += 1;
+        t = b;
+    }
+    None
+}
+
+/// Kernel name of a syntax identifier term, if it is one.
+pub(crate) fn ident_name(t: &Term) -> Option<Name> {
+    match &t.kind {
+        TermKind::Ident { name, .. } => Some(kname(name)),
+        _ => None,
+    }
+}
