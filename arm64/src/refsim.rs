@@ -858,7 +858,7 @@ mod tests {
         // UBFM lsl #4 (immr=60, imms=59)
         let (w, t) = decode_bit_masks(true, 59, 60, false, 64).unwrap();
         assert_eq!(w, !0xf);
-        assert_eq!(t, ones(60));
+        assert_eq!(t, u64::MAX);
     }
 
     #[test]
