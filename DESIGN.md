@@ -1,0 +1,280 @@
+# Kernel design
+
+This document records every kernel decision and the reason for it. Items
+marked **[soundness]** affect what the kernel accepts; changing them needs an
+explicit review. Items marked **[perf]** or **[completeness]** only affect
+speed or which true judgments the kernel can confirm.
+
+The kernel (`kernel/`) is the trusted computing base (TCB). Everything else
+in this repository (the reader, elaborator, tactics, LSP, agent) produces
+declarations that the kernel re-checks from scratch.
+
+## 1. Scope and trust base
+
+- **Logic.** A Calculus of Inductive Constructions close to Lean 4's: a
+  non-cumulative hierarchy `Sort u` with impredicative, proof-irrelevant
+  `Prop = Sort 0`; Pi, lambda, application, let; constants with universe
+  polymorphism; inductive families (mutual now, nested in Phase 1) with
+  generated recursors; projections; Nat literals.
+- **Axioms.** The kernel itself introduces no axioms. User `axiom`
+  declarations are accepted (they're how `propext`, `Classical.choice` and
+  `Quot.sound` will enter), but tooling must report every axiom a theorem
+  depends on. The project-level policy is that only those three are allowed.
+- **TCB dependencies.** `num-bigint` / `num-traits` (arbitrary-precision
+  naturals for literals) and `rustc-hash` (hash maps). Both are widely used
+  and pure Rust. The kernel itself is `#![forbid(unsafe_code)]`.
+- **No unchecked insertion.** `Environment::add` is the only public way to
+  extend an environment. The crate-private `insert` is used only after
+  checking. **[soundness]**
+- **No panics on input.** Every rejection is a `KernelError` with a stable
+  `code()`. Internal invariants that would indicate a kernel bug use
+  `unreachable!`, but only after the condition has been checked.
+
+## 2. Names
+
+Hierarchical (`Nat.rec`), with string and numeric components, shared by
+`Arc`, with a cached deterministic hash (FNV + splitmix, so it doesn't depend
+on std's randomized hasher). Equality is structural, with a pointer fast path.
+
+## 3. Universe levels
+
+`Zero | Succ | Max | IMax | Param`. `imax a b` is `0` if `b = 0`, otherwise
+`max a b`. This is what makes `Prop` impredicative: `(x : A) → B` lives in
+`Sort (imax u v)`.
+
+**Decision procedure: complete, not heuristic.** **[soundness]**
+`is_geq(l₁, l₂)` decides `∀σ. ⟦l₁⟧σ ≥ ⟦l₂⟧σ` over all assignments of
+naturals to parameters:
+
+1. Simplify. `imax a b` becomes `max a b` when `b` is syntactically never
+   zero (it has a `succ` on every path that matters), and becomes `0` when
+   `b` is literally `0`.
+2. While some `imax` remains undecided, pick a parameter `p` that decides
+   whether its right side is zero. Recurse on both `p := 0` and
+   `p := succ p` and require both cases to hold. After `p := succ p`, every
+   occurrence of `p` sits under a `succ`, so `p` is never picked again.
+   This terminates after at most 2^(#params) branches. Universe expressions
+   are tiny in practice.
+3. With no `imax` left, normalize each side to `max(c, p₁+k₁, …)`. Then
+   `l₁ ≥ l₂` holds iff `c₁ ≥ c₂` (compare at σ = 0) and every `p+k` in `l₂`
+   has a `p+k'` with `k' ≥ k` in `l₁` (send σ(p) to infinity). Both
+   conditions are necessary and sufficient, so the procedure is complete.
+
+`is_equiv` is `geq` in both directions. `is_zero(l)` is `0 ≥ l`, and
+`is_nonzero(l)` is `l ≥ 1`.
+
+Lean's kernel uses a normalization-based check that is sound but incomplete.
+Ours accepts a superset of Lean's level equalities, and only true ones.
+
+**Non-cumulativity.** `Sort u : Sort (u+1)` only. `Prop` is not a `Type`.
+Tested in `kernel/tests/basic.rs::universe_errors`.
+
+## 4. Terms
+
+- **Locally nameless.** De Bruijn indices for bound variables, and globally
+  unique free variables (`FVarId`, from an atomic counter) when the checker
+  goes under a binder. Because ids are globally unique and a local's type
+  never changes after creation, caches keyed on terms with free variables
+  stay valid for a checker's whole lifetime. **[soundness]**
+- **Alpha-equivalence is `==`.** Binder names and binder info are excluded
+  from both equality and hashing, so they cannot influence checking.
+  **[soundness]**
+- **Cached metadata per node:** structural hash, loose-bvar range,
+  `has_fvar`, `has_lparam`. Substitutions skip subterms that can't be
+  affected, and every `replace` traversal memoizes on (node, depth), so
+  shared DAGs are processed once.
+- **Hash-consing.** Not global yet. Nodes are `Arc`-shared, equality has a
+  pointer fast path followed by a hash mismatch fast path, and caches hash in
+  O(1). Full hash-consing (an interner, so structural equality becomes
+  pointer equality) is deferred until benchmarks show it pays off. A global
+  interner would also need careful design to avoid contention between
+  parallel checkers. **[perf]**
+- **Substitution conventions.** `instantiate_rev(xs)` replaces `BVar(i)`
+  by `xs[n-1-i]` (for telescopes opened outermost first) and lifts
+  substituted values that contain loose bvars. `abstract_fvars` is its exact
+  inverse. Both are covered by unit tests in `expr.rs`.
+
+## 5. Environment
+
+- Constants: Axiom, Definition (with a reducibility hint), Theorem, Opaque,
+  Quot (Phase 1), Inductive, Constructor, Recursor.
+- **Layered.** `Environment::extend(Arc<Environment>)` stacks a mutable
+  layer on a frozen base, so a big checked library can be shared by many
+  parallel proof attempts without copying.
+- **Per-declaration checks** **[soundness]:** the name is fresh; universe
+  params are distinct; type and value are closed (no loose bvars, no fvars);
+  every universe param used is declared (checked in `Sort` and `Const` during
+  checking-mode inference); the type is a type; the value's inferred type is
+  defeq to the declared type; and a theorem's type is a `Prop`.
+- **Reducibility hints are computed, not trusted.** For a regular
+  definition the kernel computes its height as 1 + the maximum height of the
+  definitions it mentions. The user can only ask for `Abbrev` or `Opaque`.
+  Hints affect only the order of lazy delta unfolding, so a wrong hint can't
+  cause unsoundness, only slowness. **[perf]**
+- **Opaque declarations** are never delta-unfolded. **Theorems** can be
+  unfolded (as in Lean), with the lowest priority.
+
+## 6. Type inference
+
+Lean's `infer_type_core` structure, with a checking mode and an
+"infer only" mode (the latter assumes well-typedness and is used inside
+conversion). Both modes have their own caches.
+
+- `Sort l : Sort (l+1)`.
+- `Const c.{ls}`: the number of `ls` must equal the number of `c`'s params
+  (always checked, also in infer-only mode). In checking mode, the params of
+  each level must be declared.
+- `App f a` (checking): `f : Π (x : A), B`, and `a : A'` with `A' ≡ A`.
+  The result is `B[a/x]`. Infer-only mode walks the spine and instantiates
+  lazily.
+- `Lam`: every binder domain must be a type. The result is a Pi over the
+  inferred body type.
+- `Pi`: domains and codomain must be sorts. The result is
+  `Sort (imax u₁ (imax u₂ … v))`.
+- `Let x : T := v; b`: `T` must be a type and `v : T'` with `T' ≡ T`. The
+  body is checked with `x` as a let-bound local (zeta-delta is available in
+  whnf), and `v` is substituted into the resulting type.
+- `Lit (Nat n) : Nat`, but only once the environment has a `Nat` with
+  exactly the standard shape (see §9). String literals are rejected until
+  Phase 1.
+- `Proj S i e`: `e : S params` where `S` is a structure (one constructor,
+  no indices, not mutual). Field types are computed from the constructor
+  type, with earlier fields instantiated by projections of `e`. **[soundness]**
+  In a Prop structure, projecting a non-Prop field is rejected, and so is
+  passing through a non-Prop field that later fields depend on. Without
+  this, data could be extracted from a proof, as in Lean.
+
+## 7. Reduction
+
+- `whnf_core`: beta (multi-argument), zeta (`let`), zeta-delta (let-bound
+  locals), iota (recursors), and projection of constructor applications
+  (the structure argument is reduced with full `whnf`). It never unfolds
+  definitions.
+- `whnf`: loops `whnf_core` and delta-unfolding the head constant.
+  Unfolding requires the level-argument count to match.
+- **Iota** **[soundness]:** for `rec params motives minors indices major extra`,
+  - `major` is put in whnf;
+  - a Nat literal major becomes `Nat.zero` or `Nat.succ (n-1)`;
+  - the major must be a constructor application with exactly
+    `nparams + nfields` arguments, and the rule must belong to this
+    recursor;
+  - the rule's RHS (a closed term) is instantiated with the recursor's level
+    arguments and applied to `params motives minors fields extra`.
+- **K-like reduction** **[soundness]:** for recursors flagged `k` (Prop,
+  one type, one constructor, zero fields, e.g. `Eq`), a major premise that
+  isn't a constructor is replaced by `I.ctor params`. This happens only if
+  the major's type, put in whnf, is headed by the same inductive and is
+  defeq to the type of that constructor application. This is what makes
+  `Eq.rec` compute on any proof of `a = a`.
+- **Termination.** Reduction is only run on terms that already typecheck in
+  CIC, where it terminates. Deep terms can exhaust the native stack, so
+  front-ends run the checker on a thread with a large stack (the CLI uses
+  256 MiB). An explicit work stack is a Phase 1 item. **[completeness]**
+
+## 8. Definitional equality
+
+Order, following Lean's `is_def_eq_core`:
+
+1. **Quick:** alpha-equality or the union-find cache of proven equalities;
+   sorts by level equivalence; Pi/Pi and Lam/Lam by comparing domains and
+   then the bodies under one fresh local; literals by value.
+2. **Proof irrelevance** **[soundness]:** if `t : p` with `p : Prop`, then
+   `t ≡ s` iff `s`'s type is defeq to `p`. If `t` is a proof and `s` is not,
+   they are different.
+3. `whnf_core` on both sides, then quick again.
+4. **Lazy delta:**
+   - At each step, first try Nat offsets (`succ a ≡ succ b` iff `a ≡ b`,
+     with literals read as numerals; `0 ≡ Nat.zero`).
+   - Then unfold the side with the greater definitional height (Abbrev
+     first, Opaque-hinted last), or both sides when the heights are equal.
+     With equal heights and the same head constant, first try argument-wise
+     congruence, and record failures in a failure cache.
+5. If stuck: the same constant with equivalent levels; the same free
+   variable; the same projection with defeq structures.
+6. **Application congruence** (same arity, defeq heads and arguments).
+7. **Function eta:** `(fun x => f x) ≡ f`, implemented by eta-expanding
+   the non-lambda side using its whnf'd Pi type.
+8. **Nat literal expansion:** a literal against a non-literal is expanded
+   one step to constructor form.
+
+Successful results are cached in a union-find `EquivManager`. Only positive
+results go there; negative results are cached only for same-head argument
+congruence. Results computed under the same checker stay valid because the
+local context only grows (§4).
+
+**Phase 1 additions:** structure eta, unit-like types, and String literal
+expansion.
+
+## 9. Built-in extensions are shape-checked **[soundness]**
+
+Lean's kernel trusts that `Nat`, `Nat.zero` and `Nat.succ` mean what their
+names say. Ours enables Nat literals (`Extensions::nat`) only after verifying
+the exact declaration: no universe params, no params, no indices, `Nat :
+Type`, and constructors `Nat.zero : Nat` and `Nat.succ : Nat → Nat` in that
+order. If anything else is declared under those names, literals are simply
+unavailable.
+
+Phase 1 extends this to GMP-accelerated `Nat.add`, `Nat.mul` and the
+others. Acceleration of a function will turn on only if its declared body is
+alpha-equal to a reference body hardcoded in the kernel, so the fast path
+can never disagree with ordinary reduction. This is stricter than Lean,
+which trusts the names.
+
+## 10. Inductive types
+
+See `kernel/src/inductive.rs`. The checks follow Lean 4's `inductive.cpp`:
+
+- **Types.** Each type checks, has at least `nparams` leading Pis, and ends
+  in a sort. All types in a mutual block share the parameter types and the
+  result level.
+- **Constructors** **[soundness]:**
+  - The constructor's first `nparams` binder domains are defeq to the
+    parameters.
+  - Each field's sort is ≤ the inductive's level, unless the inductive is
+    in Prop. The check uses the complete `is_geq`.
+  - **Strict positivity:** after whnf, a field type either doesn't mention
+    any type of the block, or it is `Π ys, I_k params ts` where `ys` and
+    `ts` don't mention the block and the params are exactly the declared
+    params.
+  - The constructor returns its own type applied to the params and indices
+    that don't mention the block.
+  - Nested occurrences (`List I`) are rejected until Phase 1.
+- **Elimination level** **[soundness]:** large elimination is allowed
+  unless the inductive may be a Prop (its level isn't provably ≥ 1) and
+  either the block is mutual, or it has two or more constructors, or it has
+  exactly one constructor with a field that is neither a proof nor one of
+  the result indices. Without large elimination, the recursor has no extra
+  universe param and its motive targets `Prop`. This rule is what prevents
+  extracting the `Or` branch or the `Exists` witness as data.
+- **Recursors.** `I.rec` has universe params `[u] ++ I's params` (where `u`
+  is fresh). Its arguments are params, motives (one per type of the block),
+  minors (one per constructor of the block), indices, and the major
+  premise. Minor premises take fields, then induction hypotheses for
+  recursive fields, including function-typed (reflexive) ones.
+- **Defense in depth** **[soundness]:** after generating the recursors,
+  the kernel type-checks each recursor's type and each iota rule's RHS
+  against its expected type. A bug in recursor generation therefore surfaces
+  as a rejected declaration rather than as an inconsistent iota rule. Lean
+  doesn't do this.
+
+## 11. Testing strategy
+
+- `kernel/tests/basic.rs`: lambda calculus, Church encodings, universes,
+  let, eta, proof irrelevance, and structural errors, each with matching
+  rejection cases.
+- `kernel/src/inductive.rs` unit tests: inductive acceptance and rejection.
+- `tests/corpus/{accept,reject}`: s-expression corpus run through the
+  reader. Every rejection test asserts the exact error code.
+  **Any reject-corpus acceptance is a P0 soundness bug.**
+- Property tests (`kernel/tests/prop.rs`): random well-typed terms must
+  check; mutations must be rejected or remain well-typed; the checker never
+  panics and is deterministic.
+
+## 12. Project decisions (not kernel-internal)
+
+- `Nat.add` in the stdlib recurses on the **first** argument, so
+  `0 + n = n` holds by computation and `n + 0 = n` needs induction, as the
+  Phase 0 spec requires. This is the mirror image of Lean's convention and
+  will be revisited when the elaborator lands.
+- The temporary input format is s-expressions (`sexp/`). It isn't trusted:
+  it only builds `Declaration` values.
