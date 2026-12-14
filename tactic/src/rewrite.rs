@@ -273,8 +273,51 @@ impl<'e, 'a> TacM<'e, 'a> {
         Ok(())
     }
 
+    /// `rw [f]` with a definition `f`: unfold it (by its equations, i.e.
+    /// smart unfolding). `Ok(false)` if `r` is not a definition name.
+    fn rewrite_unfold(&mut self, g: MVarId, r: &RwRule, loc: Option<&Location>) -> EResult<bool> {
+        let syntax::TermKind::Ident { name, univs: None } = &r.term.kind else { return Ok(false) };
+        if name.parts.len() == 1 && self.find_hyp(g, &crate::core::kname(&name.dotted())).is_ok() {
+            return Ok(false);
+        }
+        let Some(elab::app::Resolved::Const(c)) = self.el.resolve_global(&Name::from_dotted(&name.dotted())) else {
+            return Ok(false);
+        };
+        let Some(info) = self.env().get(&c) else { return Ok(false) };
+        if !matches!(info, kernel::env::ConstantInfo::Definition { .. }) || self.el.meta.is_prop(info.ty()).unwrap_or(true) {
+            return Ok(false);
+        }
+        let cfg = crate::simp::SimpCfg { unfold: vec![c.clone()], ..Default::default() };
+        let mut cur = Some(g);
+        let mut progress = false;
+        if let Some(l) = loc {
+            for h in &l.hyps {
+                let Some(gq) = cur else { break };
+                let d = self.find_hyp(gq, &crate::core::kname(&h.dotted()))?;
+                let (ng, p) = self.simp_hyp(gq, d.fvar, &cfg)?;
+                progress |= p;
+                cur = ng;
+            }
+        }
+        if loc.is_none_or(|l| l.goal)
+            && let Some(gq) = cur
+        {
+            let (ng, p) = self.simp_target(gq, &cfg)?;
+            progress |= p;
+            cur = ng;
+        }
+        if !progress {
+            return err(r.span, format!("failed to rewrite using equation theorems for `{c}`"));
+        }
+        self.replace_main(cur.into_iter().collect());
+        Ok(true)
+    }
+
     fn rewrite_rule(&mut self, r: &RwRule, loc: Option<&Location>) -> EResult<()> {
         let g = self.main_goal()?;
+        if !r.rev && self.rewrite_unfold(g, r, loc)? {
+            return Ok(());
+        }
         // A bare local or constant is used as is; other terms are elaborated.
         let rule = self.elab_in(g, &r.term, None)?;
         let (hyps, goal, wildcard) = match loc {

@@ -45,6 +45,8 @@ pub struct CaseGoal {
     pub goal: Option<MVarId>,
     /// The introduced fields (and induction hypotheses).
     pub fields: Vec<FVarId>,
+    /// Which of the (remaining) fields are explicit.
+    pub explicit: Vec<bool>,
 }
 
 /// Beta-reduce every redex whose head is a lambda.
@@ -74,6 +76,22 @@ pub fn replace_fvars(e: &Expr, xs: &[FVarId], vs: &[Expr]) -> Expr {
 }
 
 impl<'e, 'a> TacM<'e, 'a> {
+    /// For each field of the constructor: is its binder explicit?
+    pub fn ctor_field_explicit(&self, cv: &kernel::env::ConstructorVal) -> Vec<bool> {
+        let mut t = cv.cval.ty.clone();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while let ExprKind::Pi(_, bi, _, b) = t.kind() {
+            if i >= cv.nparams as usize {
+                out.push(*bi == BinderInfo::Default);
+            }
+            i += 1;
+            t = b.clone();
+        }
+        out.truncate(cv.nfields as usize);
+        out
+    }
+
     pub fn recursor(&self, iv: &InductiveVal) -> EResult<RecursorVal> {
         let rn = iv.cval.name.str("rec");
         match self.env().get(&rn) {
@@ -343,9 +361,19 @@ impl<'e, 'a> TacM<'e, 'a> {
                     t = b.clone();
                 }
             }
+            // User names go to the explicit fields (then the induction
+            // hypotheses); implicit fields get inaccessible names.
+            let explicit = self.ctor_field_explicit(&cv);
             let mut ns: Vec<Option<Name>> = Vec::new();
+            let mut ui = 0;
             for (i, bn) in bnames.iter().enumerate() {
-                let given = if induction || i < nf { user.get(i).cloned().flatten() } else { None };
+                let is_explicit = if i < nf { explicit.get(i).copied().unwrap_or(true) } else { induction };
+                let given = if is_explicit {
+                    ui += 1;
+                    user.get(ui - 1).cloned().flatten()
+                } else {
+                    None
+                };
                 ns.push(Some(given.unwrap_or_else(|| inaccessible(bn))));
             }
             let (xs, mut cg) = self.intro_n(m, &ns)?;
@@ -365,11 +393,28 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let ns: Vec<Option<Name>> = dep_names.iter().map(|n| Some(n.clone())).collect();
                 let (_, gq) = self.intro_n(gq, &ns)?;
                 open = Some(gq);
-                // Fields may have been substituted away by the equations.
-                let l = self.goal_lctx(gq)?;
-                fields.retain(|x| l.contains(*x));
             }
-            out.push(CaseGoal { ctor: iv.ctors[k].clone(), goal: open, fields });
+            // Fields may have been substituted away by the equations, or
+            // reverted and reintroduced (same name, new local).
+            let mut fs = Vec::new();
+            let mut ex = Vec::new();
+            if let Some(gq) = open {
+                let l = self.goal_lctx(gq)?;
+                for (i, x) in fields.iter().enumerate() {
+                    let e = explicit.get(i).copied().unwrap_or(true);
+                    if l.contains(*x) {
+                        fs.push(*x);
+                        ex.push(e);
+                    } else if let Some(n) = ns.get(i).cloned().flatten()
+                        && let Some(d) = l.decls().iter().rev().find(|d| d.name == n)
+                    {
+                        fs.push(d.fvar);
+                        ex.push(e);
+                    }
+                }
+            }
+            let _ = &mut fields;
+            out.push(CaseGoal { ctor: iv.ctors[k].clone(), goal: open, fields: fs, explicit: ex });
         }
         Ok(out)
     }
@@ -721,7 +766,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         let _ = fa;
         let cg_ty = self.infer(&cg)?;
         let args = cg_ty.get_app_args();
-        Ok(Expr::apps(Expr::cnst(Name::from("Eq.mp"), vec![Level::one()]), [args[1].clone(), args[2].clone(), cg, c0("True.intro")]))
+        Ok(Expr::apps(Expr::cnst(Name::from("Eq.mp"), vec![Level::zero()]), [args[1].clone(), args[2].clone(), cg, c0("True.intro")]))
     }
 
     /// A proof of `False` from `h : a = b` with different Nat numerals.
@@ -863,15 +908,10 @@ impl<'e, 'a> TacM<'e, 'a> {
                 }
             }
         }
-        if !alts.is_empty() {
-            for (k, a) in alt_of.iter_mut().enumerate() {
+        if let Some(w) = wildcard {
+            for a in alt_of.iter_mut() {
                 if a.is_none() {
-                    match wildcard {
-                        Some(w) => *a = Some(w),
-                        None => {
-                            return err(self.span, format!("alternative `{}` has not been provided", short(&ctors[k])));
-                        }
-                    }
+                    *a = Some(w);
                 }
             }
         }
@@ -891,7 +931,10 @@ impl<'e, 'a> TacM<'e, 'a> {
         let rest = std::mem::take(&mut self.goals);
         for (k, c) in cases.iter().enumerate() {
             let Some(cg) = c.goal else { continue };
-            let a = alt_of[k].expect("alternative");
+            let Some(a) = alt_of[k] else {
+                self.goals = rest;
+                return err(self.span, format!("alternative `{}` has not been provided", short(&ctors[k])));
+            };
             self.goals = vec![cg];
             self.eval_seq(&a.body)?;
             self.done(a.span)?;
@@ -1006,11 +1049,11 @@ impl<'e, 'a> TacM<'e, 'a> {
                         v
                     }
                 };
-                // Field patterns for each constructor.
+                // Field patterns for each constructor (explicit fields only).
                 let mut field_pats: Vec<Vec<RPat>> = Vec::new();
                 for (k, cp) in per.iter().enumerate() {
                     let cv = self.ctor_val(&iv.ctors[k]).expect("ctor");
-                    let nf = cv.nfields as usize;
+                    let nf = self.ctor_field_explicit(&cv).iter().filter(|e| **e).count();
                     let mut fs = match cp {
                         RPat::Tuple(qs, _) => qs.clone(),
                         other => vec![other.clone()],
@@ -1033,7 +1076,9 @@ impl<'e, 'a> TacM<'e, 'a> {
                     let Some(cg) = c.goal else { continue };
                     let mut gs = vec![];
                     let mut pending: Vec<(FVarId, RPat)> = Vec::new();
-                    for (f, q) in c.fields.iter().zip(field_pats[k].iter()) {
+                    let exp_fields: Vec<FVarId> =
+                        c.fields.iter().zip(c.explicit.iter()).filter(|(_, e)| **e).map(|(f, _)| *f).collect();
+                    for (f, q) in exp_fields.iter().zip(field_pats[k].iter()) {
                         if !matches!(q, RPat::Name(..)) {
                             pending.push((*f, q.clone()));
                         }

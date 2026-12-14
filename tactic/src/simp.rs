@@ -52,6 +52,8 @@ enum Head {
 
 #[derive(Clone)]
 pub struct Lemma {
+    /// A global lemma: re-instantiated (fresh universe levels) at each use.
+    pub cname: Option<Name>,
     pub proof: Expr,
     pub ty: Expr,
     pub rev: bool,
@@ -199,12 +201,12 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
         let r1 = self.congr(&e)?;
         let r1 = Res { e: self.pre(&r1.e), pf: r1.pf };
         match self.post(&r1.e)? {
-            Some(r2) => {
+            Some(r2) if r2.e != r1.e => {
                 let r12 = self.trans(&ty, &e, r1, r2)?;
                 let r3 = self.visit(&r12.e)?;
                 self.trans(&ty, &e, r12, r3)
             }
-            None => Ok(r1),
+            _ => Ok(r1),
         }
     }
 
@@ -313,6 +315,18 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
         }
     }
 
+    /// `Sort u` (u ≠ 0) or `… → Sort u`: arguments of this type are types.
+    fn is_type_former_type(&mut self, d: &Expr) -> bool {
+        let mut t = self.tm.whnf(d);
+        loop {
+            match t.kind() {
+                ExprKind::Sort(l) => return !l.is_zero(),
+                ExprKind::Pi(_, _, _, b) => t = b.clone(),
+                _ => return false,
+            }
+        }
+    }
+
     fn refl_or(&mut self, e: &Expr, pf: Option<Expr>) -> EResult<Expr> {
         match pf {
             Some(p) => Ok(p),
@@ -343,8 +357,7 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
             };
             let (n, bi, d, b) = (n.clone(), *bi, d.clone(), b.clone());
             let dep = b.has_loose_bvar(0);
-            let dw = self.tm.whnf(&d);
-            let simplify = !dep && bi != BinderInfo::InstImplicit && !dw.is_sort() && !self.tm.is_prop(&d);
+            let simplify = !dep && bi != BinderInfo::InstImplicit && !self.is_type_former_type(&d) && !self.tm.is_prop(&d);
             let r = if simplify { self.visit(a)? } else { Res { e: a.clone(), pf: None } };
             if r.e != *a {
                 changed = true;
@@ -448,9 +461,17 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
     }
 
     fn try_lemma_core(&mut self, l: &Lemma, e: &Expr) -> EResult<Option<Res>> {
-        let (ms, bis, concl) = self.tm.forall_meta(&l.ty, usize::MAX)?;
+        let (proof0, ty0) = match &l.cname {
+            Some(c) => {
+                let p = self.tm.mk_const(c)?;
+                let t = self.tm.infer(&p)?;
+                (p, t)
+            }
+            None => (l.proof.clone(), l.ty.clone()),
+        };
+        let (ms, bis, concl) = self.tm.forall_meta(&ty0, usize::MAX)?;
         let concl = self.tm.instantiate(&concl);
-        let mut proof = Expr::apps(l.proof.clone(), ms.iter().cloned());
+        let mut proof = Expr::apps(proof0, ms.iter().cloned());
         let (f, args) = concl.get_app_fn_args();
         let (mut lhs, mut rhs, kind) = if f.is_const_named(&Name::from("Eq")) && args.len() == 3 {
             (args[1].clone(), args[2].clone(), 0)
@@ -486,6 +507,11 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
             .with_transparency(elab::Transparency::Instances, |m| m.is_def_eq(&lhs, e))
             .map_err(|x| self.tm.el.merr(self.tm.span, x))?;
         if !ok {
+            if std::env::var("SIMP_DEBUG").is_ok() {
+                let (a, b) = (format!("{}", self.tm.instantiate(&lhs)), format!("{}", e));
+                let ty = self.tm.el.pp(&ty0);
+                eprintln!("simp: {} failed: {a} vs {b} ; {ty}", l.name);
+            }
             return Ok(None);
         }
         // Remaining arguments: instances, then hypotheses.
@@ -673,9 +699,10 @@ impl<'e, 'a> TacM<'e, 'a> {
         let Some(ConstantInfo::Recursor(rv)) = self.env().get(rn) else { return plain };
         let rv = rv.clone();
         let mi = rv.major_idx() as usize;
-        if rv.nindices != 0 || rv.nmotives != 1 || rargs.len() <= mi {
+        if rv.nmotives != 1 || rargs.len() <= mi {
             return if smart_only { None } else { plain };
         }
+        let ni = rv.nindices as usize;
         let pos_of = |x: &Expr| -> Option<usize> {
             match x.kind() {
                 ExprKind::BVar(i) if (*i as usize) < lam_n => Some(lam_n - 1 - *i as usize),
@@ -687,6 +714,13 @@ impl<'e, 'a> TacM<'e, 'a> {
         for x in &rargs[mi + 1..] {
             match pos_of(x) {
                 Some(q) => extra_pos.push(q),
+                None => return if smart_only { None } else { plain },
+            }
+        }
+        let mut idx_pos = Vec::new();
+        for x in &rargs[mi - ni..mi] {
+            match pos_of(x) {
+                Some(q) => idx_pos.push(q),
                 None => return if smart_only { None } else { plain },
             }
         }
@@ -726,7 +760,19 @@ impl<'e, 'a> TacM<'e, 'a> {
         let m = extra_pos.len();
         let mut ihs = Vec::new();
         for y in rec_fields {
-            let mt = elab::util::head_beta(&Expr::app(motive.clone(), y.clone()));
+            // The indices of the recursive field's type.
+            let yidx: Vec<Expr> = if ni == 0 {
+                Vec::new()
+            } else {
+                let Ok(yt) = self.infer(&y) else { return if smart_only { None } else { plain } };
+                let yt = self.whnf(&yt);
+                let ya = yt.get_app_args();
+                if ya.len() < ni {
+                    return if smart_only { None } else { plain };
+                }
+                ya[ya.len() - ni..].to_vec()
+            };
+            let mt = elab::util::head_beta(&Expr::app(Expr::apps(motive.clone(), yidx.iter().cloned()), y.clone()));
             let mut doms = Vec::new();
             let mut t = mt;
             for _ in 0..m {
@@ -739,6 +785,9 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
             let mut call_args: Vec<Expr> = args[..lam_n].to_vec();
             call_args[p] = y.clone();
+            for (q, ix) in idx_pos.iter().zip(yidx.iter()) {
+                call_args[*q] = ix.clone();
+            }
             for (k, q) in extra_pos.iter().enumerate() {
                 call_args[*q] = Expr::bvar((m - 1 - k) as u32);
             }
@@ -762,7 +811,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         let mut erased: Vec<Name> = Vec::new();
         for a in args {
             if let SimpArg::Erase(n) = a {
-                erased.push(kname(&n.dotted()));
+                erased.push(Name::from_dotted(&n.dotted()));
             }
         }
         if !only {
@@ -779,7 +828,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                 }
                 let proof = self.in_goal(g, |tm| tm.mk_const(&n))?;
                 let ty = self.in_goal(g, |tm| tm.infer(&proof))?;
-                push_lemma(&mut cfg, proof, ty, false, n.to_string());
+                push_lemma(&mut cfg, Some(n.clone()), proof, ty, false, n.to_string());
             }
         }
         for a in args {
@@ -792,24 +841,33 @@ impl<'e, 'a> TacM<'e, 'a> {
                         }
                         let isp = self.in_goal(g, |tm| Ok(tm.is_prop(&d.ty)))?;
                         if isp {
-                            push_lemma(&mut cfg, Expr::fvar(d.fvar), d.ty.clone(), false, d.name.to_string());
+                            push_lemma(&mut cfg, None, Expr::fvar(d.fvar), d.ty.clone(), false, d.name.to_string());
                         }
                     }
                 }
                 SimpArg::Lemma { rev, term, span } => {
-                    // A definition name: unfold it.
+                    // A definition name: unfold it; a theorem name: the constant.
                     if let syntax::TermKind::Ident { name, univs: None } = &term.kind {
-                        let k = kname(&name.dotted());
+                        let k = Name::from_dotted(&name.dotted());
                         let r = self.el.resolve_global(&k);
                         let is_local = self.find_hyp(g, &kname(&name.dotted())).is_ok() && name.parts.len() == 1;
                         if !is_local
                             && let Some(elab::app::Resolved::Const(c)) = r
                             && let Some(info) = self.env().get(&c)
-                            && matches!(info, ConstantInfo::Definition { .. })
-                            && !self.el.meta.is_prop(info.ty()).unwrap_or(false)
                         {
-                            cfg.unfold.push(c);
-                            continue;
+                            let is_def = matches!(info, ConstantInfo::Definition { .. });
+                            let ty = info.ty().clone();
+                            let is_thm = self.el.meta.is_prop(&ty).unwrap_or(false);
+                            if is_def && !is_thm {
+                                cfg.unfold.push(c);
+                                continue;
+                            }
+                            if is_thm || !is_def {
+                                let proof = self.in_goal(g, |tm| tm.mk_const(&c))?;
+                                let ty = self.in_goal(g, |tm| tm.infer(&proof))?;
+                                push_lemma(&mut cfg, Some(c.clone()), proof, ty, *rev, c.to_string());
+                                continue;
+                            }
                         }
                     }
                     let saved = self.span;
@@ -818,8 +876,8 @@ impl<'e, 'a> TacM<'e, 'a> {
                     self.span = saved;
                     let e = e?;
                     let ty = self.in_goal(g, |tm| tm.infer(&e))?;
-                    let name = format!("{term:?}");
-                    push_lemma(&mut cfg, e, ty, *rev, name);
+                    let name = self.el.pp(&e);
+                    push_lemma(&mut cfg, None, e, ty, *rev, name);
                 }
             }
         }
@@ -1038,7 +1096,7 @@ impl<'e, 'a> TacM<'e, 'a> {
     }
 }
 
-fn push_lemma(cfg: &mut SimpCfg, proof: Expr, ty: Expr, rev: bool, name: String) {
+fn push_lemma(cfg: &mut SimpCfg, cname: Option<Name>, proof: Expr, ty: Expr, rev: bool, name: String) {
     let (head, perm) = lemma_head(&ty, rev);
-    cfg.lemmas.push(Lemma { proof, ty, rev, name, head, perm });
+    cfg.lemmas.push(Lemma { cname, proof, ty, rev, name, head, perm });
 }

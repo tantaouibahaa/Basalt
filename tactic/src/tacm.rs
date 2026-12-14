@@ -112,9 +112,9 @@ impl<'e, 'a> TacM<'e, 'a> {
         }
     }
 
-    /// Replace the main goal by `new` (followed by the other goals).
+    /// Replace the main goal (the first goal, as returned by the last
+    /// `main_goal`; it may have been assigned since) by `new`.
     pub fn replace_main(&mut self, new: Vec<MVarId>) {
-        self.prune();
         if !self.goals.is_empty() {
             self.goals.remove(0);
         }

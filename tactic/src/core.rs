@@ -1048,6 +1048,28 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let p = raw::parse_rpat(&args[i + 1..])?;
                 self.rcases_term(&t, &p)
             }
+            "rintro" | "rintros" => {
+                if args.is_empty() {
+                    return self.intros_tac(&[]);
+                }
+                for t in args {
+                    let p = raw::parse_rpat(std::slice::from_ref(t))?;
+                    let g = self.main_goal()?;
+                    match &p {
+                        RPat::Name(n, _) => {
+                            let name = n.as_deref().map(kname).unwrap_or_else(|| crate::tacm::inaccessible(&Name::from("a")));
+                            let (_, ng) = self.intro1(g, Some(name))?;
+                            self.replace_main(vec![ng]);
+                        }
+                        _ => {
+                            let (x, ng) = self.intro1(g, Some(Name::from("h✝")))?;
+                            self.replace_main(vec![ng]);
+                            self.rcases_fvar(ng, x, &p)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
             "obtain" => {
                 let Some(i) = raw::find(args, ":=") else {
                     return err(span, "`obtain pat := e` expected");
@@ -1121,6 +1143,14 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let e = self.elab_in(g, &t, None)?;
                 let ng = self.injection(g, &e, &with)?;
                 self.replace_main(ng.into_iter().collect());
+                // Like Lean, close the goal if it is now an assumption.
+                if let Ok(g2) = self.main_goal() {
+                    let s = self.save();
+                    match self.assumption(g2) {
+                        Ok(()) => self.replace_main(vec![]),
+                        Err(_) => self.restore(&s),
+                    }
+                }
                 Ok(())
             }
             "symm" => {
