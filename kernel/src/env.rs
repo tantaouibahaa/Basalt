@@ -34,6 +34,10 @@ pub enum Declaration {
     /// Like a definition, but never unfolded: the value is only checked.
     Opaque { name: Name, lparams: Vec<Name>, ty: Expr, value: Expr },
     Inductive(InductiveDecl),
+    /// Introduce the built-in quotient constants `Quot`, `Quot.mk`,
+    /// `Quot.lift`, `Quot.ind`. Requires `Eq` with exactly Lean's shape.
+    /// (`Quot.sound` is an ordinary axiom, declared by the library.)
+    QuotInit,
 }
 
 impl Declaration {
@@ -44,6 +48,7 @@ impl Declaration {
             | Declaration::Theorem { name, .. }
             | Declaration::Opaque { name, .. } => name.clone(),
             Declaration::Inductive(d) => d.types.first().map(|t| t.name.clone()).unwrap_or_else(Name::anon),
+            Declaration::QuotInit => names::quot(),
         }
     }
 }
@@ -206,6 +211,8 @@ pub struct Extensions {
     /// `Nat`, `Nat.zero`, `Nat.succ` exist with the standard shape, so Nat
     /// literals may be typed and converted to constructors.
     pub nat: bool,
+    /// The quotient constants are present (reduction of `Quot.lift`/`Quot.ind`).
+    pub quot: bool,
 }
 
 /// An environment: a map from names to checked constants. Environments are
@@ -323,6 +330,14 @@ impl Environment {
                 self.update_extensions();
                 Ok(())
             }
+            Declaration::QuotInit => {
+                let consts = crate::quot::quot_constants(self)?;
+                for c in consts {
+                    self.insert(c)?;
+                }
+                self.ext.quot = true;
+                Ok(())
+            }
         }
     }
 
@@ -396,6 +411,21 @@ pub mod names {
     }
     pub fn nat_succ() -> Name {
         Name::from("Nat.succ")
+    }
+    pub fn eq() -> Name {
+        Name::from("Eq")
+    }
+    pub fn quot() -> Name {
+        Name::from("Quot")
+    }
+    pub fn quot_mk() -> Name {
+        Name::from("Quot.mk")
+    }
+    pub fn quot_lift() -> Name {
+        Name::from("Quot.lift")
+    }
+    pub fn quot_ind() -> Name {
+        Name::from("Quot.ind")
     }
 }
 

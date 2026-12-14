@@ -426,7 +426,7 @@ impl<'a> TypeChecker<'a> {
                     let r = Expr::apps(body.instantiate_rev(&args[..m]), args[m..].iter().cloned());
                     self.whnf_core(&r)
                 } else if f2.ptr_eq(f) || f2 == *f {
-                    match self.reduce_recursor(e) {
+                    match self.reduce_quot(e).or_else(|| self.reduce_recursor(e)) {
                         Some(r) => self.whnf_core(&r),
                         None => e.clone(),
                     }
@@ -518,6 +518,33 @@ impl<'a> TypeChecker<'a> {
             let pred: BigUint = (**n).clone() - BigUint::one();
             Expr::app(Expr::cnst(names::nat_succ(), Vec::<Level>::new()), Expr::nat_lit(pred))
         })
+    }
+
+    /// `Quot.lift f h (Quot.mk r a) ⇒ f a` and `Quot.ind h (Quot.mk r a) ⇒ h a`
+    /// (with any extra arguments re-applied).
+    fn reduce_quot(&mut self, e: &Expr) -> Option<Expr> {
+        if !self.env.extensions().quot {
+            return None;
+        }
+        let (f, args) = e.get_app_fn_args();
+        let (n, _) = f.as_const()?;
+        let (mk_pos, arg_pos) = if *n == names::quot_lift() {
+            (5, 3)
+        } else if *n == names::quot_ind() {
+            (4, 3)
+        } else {
+            return None;
+        };
+        if args.len() <= mk_pos {
+            return None;
+        }
+        let mk = self.whnf(&args[mk_pos]);
+        let (mk_f, mk_args) = mk.get_app_fn_args();
+        if !mk_f.is_const_named(&names::quot_mk()) || mk_args.len() != 3 {
+            return None;
+        }
+        let r = Expr::app(args[arg_pos].clone(), mk_args[2].clone());
+        Some(Expr::apps(r, args[mk_pos + 1..].iter().cloned()))
     }
 
     /// Iota reduction: `rec ... (ctor ...) ...`.

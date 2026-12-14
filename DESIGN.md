@@ -257,6 +257,28 @@ See `kernel/src/inductive.rs`. The checks follow Lean 4's `inductive.cpp`:
   as a rejected declaration rather than as an inconsistent iota rule. Lean
   doesn't do this.
 
+## 10a. Quotients **[soundness]**
+
+`Declaration::QuotInit` adds `Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind` with
+the types of Lean 4's `quot.cpp`. As in current Lean, `Quot.{u}` lives in
+`Sort (max 1 u)`.
+
+- **Preconditions:**
+  - `Eq` must already exist with exactly Lean's shape: one universe param,
+    type `{α : Sort u} → α → α → Prop`, a single constructor
+    `Eq.refl : {α} (a : α) → Eq a a`. Otherwise `f a = f b` in `Quot.lift`'s
+    side condition could mean something weaker.
+  - The four names must be fresh.
+  - Initialization happens only once.
+- **Reduction:** `Quot.lift f h (Quot.mk r a) ⇒ f a` and
+  `Quot.ind h (Quot.mk r a) ⇒ h a`, with extra arguments re-applied. The
+  quotient argument is put in whnf first, and `Quot.mk` must have exactly
+  three arguments.
+- **`Quot.sound` is not built in.** It's one of the three allowed axioms,
+  declared by the library.
+- **Defense in depth:** each generated type is checked to be closed and
+  well-formed.
+
 ## 11. Testing strategy
 
 - `kernel/tests/basic.rs`: lambda calculus, Church encodings, universes,
