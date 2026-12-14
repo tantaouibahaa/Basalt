@@ -417,6 +417,12 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
         }
         if let Some((n, _)) = e.get_app_fn().as_const()
             && self.cfg.unfold.contains(n)
+            && let Some(eqn) = self.tm.el.st.eqn_lemmas.get(n).cloned()
+        {
+            return self.unfold_eqn(e, &eqn);
+        }
+        if let Some((n, _)) = e.get_app_fn().as_const()
+            && self.cfg.unfold.contains(n)
         {
             let always = self.cfg.unfold_always;
             if let Some(v) = self.tm.unfold_app(e, !always) {
@@ -447,6 +453,129 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
             if let Some(r) = self.try_lemma(&l, e)? {
                 return Ok(Some(r));
             }
+        }
+        Ok(None)
+    }
+
+    /// Unfold a definition by well-founded recursion with its equation
+    /// `f.eq_def`. Unless unfolding is forced (`unfold`), this only happens
+    /// when the unfolded body then reduces at its head (an `if` whose
+    /// condition simplifies to `True` / `False`, or a `match` on a
+    /// constructor), so `simp [f]` does not unfold recursive calls forever.
+    fn unfold_eqn(&mut self, e: &Expr, eqn: &Name) -> EResult<Option<Res>> {
+        let s = self.tm.save();
+        let r = self.unfold_eqn_core(e, eqn);
+        match r {
+            Ok(Some(r)) => Ok(Some(r)),
+            Ok(None) | Err(_) => {
+                self.tm.restore(&s);
+                Ok(None)
+            }
+        }
+    }
+
+    fn unfold_eqn_core(&mut self, e: &Expr, eqn: &Name) -> EResult<Option<Res>> {
+        let c = self.tm.mk_const(eqn)?;
+        let cty = self.tm.infer(&c)?;
+        let mut k = 0;
+        let mut t = &cty;
+        while let ExprKind::Pi(_, _, _, b) = t.kind() {
+            k += 1;
+            t = b;
+        }
+        let args = e.get_app_args();
+        if args.len() != k {
+            return Ok(None);
+        }
+        let pf0 = Expr::apps(c, args.iter().cloned());
+        let pty = self.tm.infer(&pf0)?;
+        let pty = self.tm.instantiate(&pty);
+        let (_, eargs) = pty.get_app_fn_args();
+        if eargs.len() != 3 || !self.tm.is_def_eq(&eargs[1], e)? {
+            return Ok(None);
+        }
+        let rhs = self.tm.instantiate(&eargs[2]);
+        let ty = self.tm.infer(e)?;
+        let mut cur = Res { e: rhs, pf: Some(self.tm.instantiate(&pf0)) };
+        let mut progressed = false;
+        for _ in 0..32 {
+            match self.reduce_head(&cur.e)? {
+                Some(r) => {
+                    cur = self.trans(&ty, e, cur, r)?;
+                    progressed = true;
+                }
+                None => break,
+            }
+        }
+        if self.cfg.unfold_always || (progressed && !self.stuck_head(&cur.e)) { Ok(Some(cur)) } else { Ok(None) }
+    }
+
+    /// `x` is an undecided `if` or a recursor application (a `match` whose
+    /// discriminant is not a constructor).
+    fn stuck_head(&mut self, x: &Expr) -> bool {
+        let (h, args) = x.get_app_fn_args();
+        let Some((hn, _)) = h.as_const() else { return false };
+        let hs = hn.to_string();
+        ((hs == "ite" || hs == "dite") && args.len() == 5) || matches!(self.tm.env().get(hn), Some(ConstantInfo::Recursor(_)))
+    }
+
+    /// One reduction at the head of `x`: a decided `if`, or a recursor on
+    /// a constructor.
+    fn reduce_head(&mut self, x: &Expr) -> EResult<Option<Res>> {
+        let x = self.pre(x);
+        let (h, args) = x.get_app_fn_args();
+        let Some((hn, ls)) = h.as_const() else { return Ok(None) };
+        let hs = hn.to_string();
+        if (hs == "ite" || hs == "dite") && args.len() == 5 {
+            let c = args[1].clone();
+            let r = self.visit(&c)?;
+            let is_true = r.e.is_const_named(&Name::from("True"));
+            let is_false = r.e.is_const_named(&Name::from("False"));
+            if !is_true && !is_false {
+                return Ok(None);
+            }
+            let hc = match (&r.pf, is_true) {
+                (Some(p), true) => Expr::apps(c0("of_eq_true"), [c.clone(), p.clone()]),
+                (Some(p), false) => Expr::apps(c0("of_eq_false"), [c.clone(), p.clone()]),
+                (None, true) => c0("True.intro"),
+                (None, false) => return Ok(None),
+            };
+            let lemma = match (hs.as_str(), is_true) {
+                ("ite", true) => "if_pos",
+                ("ite", false) => "if_neg",
+                ("dite", true) => "dif_pos",
+                _ => "dif_neg",
+            };
+            if !self.tm.has_const(lemma) {
+                return Ok(None);
+            }
+            let pf = Expr::apps(
+                Expr::cnst(Name::from(lemma), ls.to_vec()),
+                [c, args[2].clone(), hc.clone(), args[0].clone(), args[3].clone(), args[4].clone()],
+            );
+            let branch = if is_true { &args[3] } else { &args[4] };
+            let new = if hs == "dite" { elab::util::head_beta(&Expr::app(branch.clone(), hc)) } else { branch.clone() };
+            return Ok(Some(Res { e: new, pf: Some(pf) }));
+        }
+        if let Some(ConstantInfo::Recursor(rv)) = self.tm.env().get(hn) {
+            let mi = rv.major_idx() as usize;
+            if args.len() <= mi {
+                return Ok(None);
+            }
+            let w = self.tm.whnf(&args[mi]);
+            let is_ctor = matches!(w.kind(), ExprKind::Lit(_))
+                || w.get_app_fn().as_const().is_some_and(|(c, _)| matches!(self.tm.env().get(c), Some(ConstantInfo::Constructor(_))));
+            if !is_ctor {
+                return Ok(None);
+            }
+            let mut a2 = args.to_vec();
+            a2[mi] = w;
+            let x2 = Expr::apps(h.clone(), a2);
+            let r = self.tm.el.meta.whnf_core(&x2);
+            if r == x2 {
+                return Ok(None);
+            }
+            return Ok(Some(Res { e: r, pf: None }));
         }
         Ok(None)
     }
@@ -1063,6 +1192,14 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     /// `unfold f g (at h)`.
     pub fn unfold_tac(&mut self, names: &[String], at: Option<&[syntax::TokenTree]>) -> EResult<()> {
+        // Definitions by well-founded recursion: rewrite each occurrence once
+        // with its `f.eq_def`.
+        if at.is_none() && names.len() == 1
+            && let Some(elab::app::Resolved::Const(c)) = self.el.resolve_global(&Name::from_dotted(&names[0]))
+            && let Some(eqn) = self.el.st.eqn_lemmas.get(&c).cloned()
+        {
+            return self.unfold_eqn_tac(&c, &eqn);
+        }
         let g = self.main_goal()?;
         let mut cfg = SimpCfg { unfold_always: true, ..Default::default() };
         for n in names {
@@ -1093,6 +1230,45 @@ impl<'e, 'a> TacM<'e, 'a> {
             return err(self.span, format!("unfold failed: nothing to unfold ({})", names.join(", ")));
         }
         self.replace_main(cur.into_iter().collect());
+        Ok(())
+    }
+}
+
+impl<'e, 'a> TacM<'e, 'a> {
+    fn unfold_eqn_tac(&mut self, c: &Name, eqn: &Name) -> EResult<()> {
+        let g = self.main_goal()?;
+        let target = self.goal_type(g)?;
+        let target = self.instantiate(&target);
+        let eq_c = self.mk_const(eqn)?;
+        let eq_ty = self.infer(&eq_c)?;
+        let mut arity = 0;
+        let mut t = &eq_ty;
+        while let ExprKind::Pi(_, _, _, b) = t.kind() {
+            arity += 1;
+            t = b;
+        }
+        let mut occs: Vec<Expr> = Vec::new();
+        target.for_each(&mut |s, _| {
+            let (h, args) = s.get_app_fn_args();
+            if h.is_const_named(c) && args.len() == arity && !s.has_loose_bvars() && !occs.contains(s) {
+                occs.push(s.clone());
+            }
+            true
+        });
+        if occs.is_empty() {
+            return err(self.span, format!("unfold failed: nothing to unfold ({c})"));
+        }
+        let mut cur = g;
+        for o in occs {
+            let eq_c = self.mk_const(eqn)?;
+            let rule = Expr::apps(eq_c, o.get_app_args().iter().cloned());
+            let s = self.save();
+            match self.rewrite_target(cur, &rule, false) {
+                Ok((ng, _)) => cur = ng,
+                Err(_) => self.restore(&s),
+            }
+        }
+        self.replace_main(vec![cur]);
         Ok(())
     }
 }

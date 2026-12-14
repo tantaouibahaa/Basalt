@@ -51,6 +51,7 @@ pub mod synth;
 pub mod tactic_hook;
 pub mod term;
 pub mod util;
+pub mod wf;
 pub mod whnf;
 
 pub use error::{MetaError, MetaResult};

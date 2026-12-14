@@ -82,7 +82,7 @@ impl<'a> Elab<'a> {
         Err(ElabError::new(
             span,
             format!(
-                "fail to show termination: structural recursion cannot be used (non-structural recursion and well-founded recursion are not supported yet)\n{}",
+                "fail to show termination: structural recursion cannot be used\n{}",
                 reasons.join("\n")
             ),
         ))

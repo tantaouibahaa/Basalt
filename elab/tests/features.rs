@@ -329,7 +329,8 @@ fn structural_recursion() {
     accepts("def g (k : Nat) : Nat → Nat\n  | 0 => k\n  | n + 1 => g k n + 1");
     accepts("def h : Nat → Nat := fun n => match n with\n  | 0 => 0\n  | m + 1 => h m");
     rejects("def bad : Nat → Nat\n  | n => bad n", "structural recursion cannot be used");
-    rejects("def f (n : Nat) : Nat := f n\ntermination_by n", "not supported yet");
+    rejects("def f (n : Nat) : Nat := f n\ntermination_by n", "well-founded recursion needs the tactic framework");
+    rejects("def f (n : Nat) : Nat := n\ntermination_by n", "the function is not recursive");
 }
 
 #[test]

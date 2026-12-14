@@ -295,6 +295,42 @@ impl<'e, 'a> TacM<'e, 'a> {
         if !matches!(info, kernel::env::ConstantInfo::Definition { .. }) || self.el.meta.is_prop(info.ty()).unwrap_or(true) {
             return Ok(false);
         }
+        // A definition by well-founded recursion: unfold with `f.eq_def` where
+        // the unfolded body reduces (a decided `if`, a `match` on a
+        // constructor), else rewrite with `f.eq_def`.
+        if let Some(eqn) = self.el.st.eqn_lemmas.get(&c).cloned() {
+            if loc.is_none() {
+                let cfg = crate::simp::SimpCfg { unfold: vec![c.clone()], builtins: true, ..Default::default() };
+                let s = self.save();
+                match self.simp_target(g, &cfg) {
+                    Ok((ng, true)) => {
+                        self.replace_main(ng.into_iter().collect());
+                        return Ok(true);
+                    }
+                    _ => self.restore(&s),
+                }
+            }
+            let rule = self.mk_const(&eqn)?;
+            let mut cur = g;
+            let mut extra_all = Vec::new();
+            if let Some(l) = loc {
+                for h in &l.hyps {
+                    let d = self.find_hyp(cur, &crate::core::kname(&h.dotted()))?;
+                    let (ng, extra) = self.rewrite_hyp(cur, d.fvar, &rule, false)?;
+                    cur = ng;
+                    extra_all.extend(extra);
+                }
+            }
+            if loc.is_none_or(|l| l.goal) {
+                let (ng, extra) = self.rewrite_target(cur, &rule, false)?;
+                cur = ng;
+                extra_all.extend(extra);
+            }
+            let mut gs = vec![cur];
+            gs.extend(extra_all);
+            self.replace_main(gs);
+            return Ok(true);
+        }
         let cfg = crate::simp::SimpCfg { unfold: vec![c.clone()], ..Default::default() };
         let mut cur = Some(g);
         let mut progress = false;

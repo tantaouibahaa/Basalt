@@ -53,6 +53,8 @@ pub(crate) struct DeclOut {
     pub reducible: Vec<Name>,
     /// Declarations tagged `@[simp]`.
     pub simp: Vec<Name>,
+    /// Unfolding equations: (definition, `f.eq_def`).
+    pub eqns: Vec<(Name, Name)>,
 }
 
 impl Frontend {
@@ -356,6 +358,9 @@ impl Frontend {
                 self.st.simp_lemmas.push(n);
             }
         }
+        for (f, l) in out.eqns {
+            self.st.eqn_lemmas.insert(f, l);
+        }
         if let Some((n, prio)) = out.instance {
             match self.instance_class(&n) {
                 Some(cls) => self.st.instances.push(InstanceInfo { name: n, class: cls, priority: prio }),
@@ -378,10 +383,6 @@ impl Frontend {
         let span = d.span;
         if d.mods.partial || d.mods.unsafe_ {
             self.error(span, "`partial` and `unsafe` declarations are not supported");
-            return;
-        }
-        if d.termination_by.is_some() || d.decreasing_by.is_some() {
-            self.error(span, "`termination_by` / `decreasing_by` are not supported yet (only structural recursion)");
             return;
         }
         if !d.where_decls.is_empty() {
@@ -973,6 +974,9 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         }
         None => None,
     };
+    if (d.termination_by.is_some() || d.decreasing_by.is_some()) && matches!(d.kind, DeclKind::Theorem | DeclKind::Lemma) {
+        return Err(ElabError::new(span, "`termination_by` / `decreasing_by` on theorems are not supported"));
+    }
     if let DeclKind::Axiom = d.kind {
         if !matches!(d.value, DeclValue::None) {
             return Err(ElabError::new(span, "axioms cannot have a value"));
@@ -1017,11 +1021,45 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         return Ok(());
     }
     let value = el.instantiate(&value);
+    let mut eq_def: Option<(Expr, Expr)> = None;
     let value = if crate::util::has_any_fvar(&value, &[f.as_fvar().expect("local")]) {
         let fspan = d.name.as_ref().map_or(span, |n| n.span);
-        finish_recursive(el, &f, &xs, &ty, &value, fspan)?
+        let force_wf = d.termination_by.is_some() || d.decreasing_by.is_some();
+        let structural = if force_wf { None } else { Some(finish_recursive(el, &f, &xs, &ty, &value, fspan)) };
+        match structural {
+            Some(Ok(v)) => v,
+            Some(Err(e)) if el.tactics.is_none() => {
+                return Err(ElabError::new(e.span, format!("{}\n(well-founded recursion needs the tactic framework)", e.msg)));
+            }
+            structural => match el.wf_recursion(d, &f, &xs, &ty, fspan) {
+                Ok(out) => {
+                    eq_def = Some(out.eq_def);
+                    out.value
+                }
+                Err(we) => {
+                    let msg = match structural {
+                        Some(Err(e)) => format!("{}\n{}", e.msg, we.msg),
+                        _ => format!("fail to show termination: {}", we.msg),
+                    };
+                    return Err(ElabError::new(we.span, msg));
+                }
+            },
+        }
     } else {
+        if d.termination_by.is_some() || d.decreasing_by.is_some() {
+            return Err(ElabError::new(span, "unused `termination_by` / `decreasing_by`: the function is not recursive"));
+        }
         value
+    };
+    // The unfolding equation of a well-founded definition: `∀ xs ys, f xs ys = …`
+    // with `f` the local, abstracted like the definition.
+    let eq_def = match eq_def {
+        Some((t, p)) => {
+            let t = el.meta.mk_pi_fvars(&xs, &t).map_err(|e| el.merr(span, e))?;
+            let p = el.meta.mk_lambda_fvars(&xs, &p).map_err(|e| el.merr(span, e))?;
+            Some((t, p))
+        }
+        None => None,
     };
     el.pending_consts.pop();
     el.meta.pop_locals_to(len);
@@ -1030,8 +1068,33 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
     let used = used_variables(el, &vars, &[&ty, &val]);
     let val = el.meta.mk_lambda_fvars(&used, &val).map_err(|e| el.merr(span, e))?;
     let ty = el.meta.mk_pi_fvars(&used, &ty).map_err(|e| el.merr(span, e))?;
-    let (lparams, tys, vals) = generalize_levels(el, &[ty], &[val], &explicit);
+    let fconst_name = name.clone().unwrap_or_else(|| Name::from("_example"));
+    let mut gen_tys = vec![ty];
+    let mut gen_vals = vec![val];
+    if let Some((t, p)) = &eq_def {
+        // `f` ↦ `f used` (the constant's levels are fixed below).
+        let fid = f.as_fvar().expect("local");
+        let fc = Expr::apps(Expr::cnst(fconst_name.clone(), Vec::new()), used.iter().cloned());
+        let subst = |e: &Expr| e.replace(&mut |s, _| (s.as_fvar() == Some(fid)).then(|| fc.clone()));
+        let t = el.meta.mk_pi_fvars(&used, &subst(t)).map_err(|e| el.merr(span, e))?;
+        let p = el.meta.mk_lambda_fvars(&used, &subst(p)).map_err(|e| el.merr(span, e))?;
+        gen_tys.push(t);
+        gen_vals.push(p);
+    }
+    let (lparams, tys, vals) = generalize_levels(el, &gen_tys, &gen_vals, &explicit);
     let (ty, val) = (tys[0].clone(), vals[0].clone());
+    let eq_def = if eq_def.is_some() {
+        let lvls: Vec<Level> = lparams.iter().map(|n| Level::param(n.clone())).collect();
+        let fix = |e: &Expr| {
+            e.replace(&mut |s, _| match s.kind() {
+                ExprKind::Const(c, _) if *c == fconst_name => Some(Expr::cnst(c.clone(), lvls.clone())),
+                _ => None,
+            })
+        };
+        Some((fix(&tys[1]), fix(&vals[1])))
+    } else {
+        None
+    };
     if crate::util::has_expr_mvar(&ty) || crate::util::has_expr_mvar(&val) || ty.has_mvar() || val.has_mvar() {
         return Err(ElabError::new(span, "internal: metavariables left after elaboration"));
     }
@@ -1042,6 +1105,7 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         }
         return Ok(());
     };
+    let eq_lparams = lparams.clone();
     let decl = match &d.kind {
         DeclKind::Theorem | DeclKind::Lemma => Declaration::Theorem { name: name.clone(), lparams, ty, value: val },
         DeclKind::Opaque => Declaration::Opaque { name: name.clone(), lparams, ty, value: val },
@@ -1070,6 +1134,11 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         _ => Declaration::Definition { name: name.clone(), lparams, ty, value: val, hint: None },
     };
     out.decls.push(decl);
+    if let Some((t, p)) = eq_def {
+        let eqn = name.append(&Name::from("eq_def"));
+        out.decls.push(Declaration::Theorem { name: eqn.clone(), lparams: eq_lparams, ty: t, value: p });
+        out.eqns.push((name, eqn));
+    }
     Ok(())
 }
 

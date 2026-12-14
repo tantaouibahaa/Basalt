@@ -961,6 +961,106 @@ attribute [simp] add_zero zero_add mul_zero zero_mul mul_one one_mul succ_ne_zer
 
 end Nat
 
+/-! ## Well-founded recursion
+
+`WellFounded.fix` is defined from `Acc.rec` (no axioms). Definitions by
+well-founded recursion (`termination_by`, or a decreasing `Nat` argument
+found automatically) are compiled to `WellFounded.fix Nat.lt_wfRel` on a
+`Nat` measure; their unfolding equation `f.eq_def` is proved from
+`WellFounded.fix_eq`. Such definitions do not reduce by evaluation in the
+kernel (the accessibility proof blocks `Acc.rec`), so `decide` / `rfl` on
+them generally fail: use `simp [f]` / `rw [f]` / `unfold f`. -/
+
+inductive Acc {α : Sort u} (r : α → α → Prop) : α → Prop where
+  | intro (x : α) (h : (y : α) → r y x → Acc r y) : Acc r x
+
+theorem Acc.inv {α : Sort u} {r : α → α → Prop} {x y : α} (h₁ : Acc r x) (h₂ : r y x) : Acc r y :=
+  Acc.rec (motive := fun x _ => (y : α) → r y x → Acc r y) (fun _ h _ => h) h₁ y h₂
+
+inductive WellFounded {α : Sort u} (r : α → α → Prop) : Prop where
+  | intro (h : (a : α) → Acc r a) : WellFounded r
+
+theorem WellFounded.apply {α : Sort u} {r : α → α → Prop} (wf : WellFounded r) (a : α) : Acc r a :=
+  WellFounded.rec (motive := fun _ => Acc r a) (fun p => p a) wf
+
+def WellFounded.fixF {α : Sort u} {r : α → α → Prop} {C : α → Sort v}
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) (a : Acc r x) : C x :=
+  Acc.rec (motive := fun x _ => C x) (fun x _ ih => F x ih) a
+
+theorem WellFounded.fixF_eq {α : Sort u} {r : α → α → Prop} {C : α → Sort v}
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) (acx : Acc r x) :
+    fixF F x acx = F x (fun (y : α) (p : r y x) => fixF F y (Acc.inv acx p)) :=
+  Acc.rec (motive := fun x acx => fixF F x acx = F x (fun (y : α) (p : r y x) => fixF F y (Acc.inv acx p)))
+    (fun _ _ _ => rfl) acx
+
+def WellFounded.fix {α : Sort u} {C : α → Sort v} {r : α → α → Prop} (hwf : WellFounded r)
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) : C x :=
+  fixF F x (apply hwf x)
+
+theorem WellFounded.fix_eq {α : Sort u} {C : α → Sort v} {r : α → α → Prop} (hwf : WellFounded r)
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) :
+    fix hwf F x = F x (fun (y : α) (_ : r y x) => fix hwf F y) :=
+  fixF_eq F x (apply hwf x)
+
+theorem Nat.acc_lt : (n : Nat) → (m : Nat) → m < n → Acc Nat.lt m
+  | .zero, m, h => absurd h (Nat.not_succ_le_zero m)
+  | .succ n, m, h =>
+    Or.elim (Nat.eq_or_lt_of_le (Nat.le_of_succ_le_succ h))
+      (fun e => Eq.subst (motive := fun k => Acc Nat.lt k) (Eq.symm e)
+        (Acc.intro n (fun k hk => Nat.acc_lt n k hk)))
+      (fun hlt => Nat.acc_lt n m hlt)
+
+/-- `<` on `Nat` is well-founded. -/
+theorem Nat.lt_wfRel : WellFounded Nat.lt :=
+  WellFounded.intro (fun n => Acc.intro n (fun m h => Nat.acc_lt n m h))
+
+namespace Nat
+
+theorem ble_eq_true_of_le : (n m : Nat) → n ≤ m → ble n m = true
+  | .zero, _, _ => rfl
+  | .succ n, .zero, h => absurd h (not_succ_le_zero n)
+  | .succ n, .succ m, h => ble_eq_true_of_le n m (le_of_succ_le_succ h)
+
+theorem ble_eq_false_of_not_le (n m : Nat) (h : ¬n ≤ m) : ble n m = false :=
+  Bool.rec (motive := fun b => ble n m = b → ble n m = false) (fun e => e)
+    (fun e => absurd (le_of_ble_eq_true n m e) h) (ble n m) rfl
+
+/-- One step of the `Nat.mod` loop. -/
+def modStep (m r : Nat) : Nat := Bool.rec (motive := fun _ => Nat) r (Nat.sub r m) (Nat.ble m r)
+
+/-- The `Nat.mod` loop after `k` steps. -/
+def modLoop (n m k : Nat) : Nat := Nat.rec (motive := fun _ => Nat) n (fun _ r => modStep m r) k
+
+theorem modStep_of_le {m r : Nat} (h : m ≤ r) : modStep m r = r - m :=
+  congrArg (fun b => Bool.rec (motive := fun _ => Nat) r (Nat.sub r m) b) (ble_eq_true_of_le m r h)
+
+theorem modStep_of_not_le {m r : Nat} (h : ¬m ≤ r) : modStep m r = r :=
+  congrArg (fun b => Bool.rec (motive := fun _ => Nat) r (Nat.sub r m) b) (ble_eq_false_of_not_le m r h)
+
+theorem sub_add_one_le {m r : Nat} (hm : 0 < m) (h : m ≤ r) : r - m + 1 ≤ r :=
+  Eq.subst (motive := fun x => r - m + 1 ≤ x) (sub_add_cancel h) (add_le_add_left (r - m) hm)
+
+theorem modLoop_inv (n m : Nat) (hm : 0 < m) : (k : Nat) → modLoop n m k < m ∨ modLoop n m k + k ≤ n
+  | .zero => Or.inr (le_refl n)
+  | .succ k =>
+    Decidable.byCases (p := m ≤ modLoop n m k)
+      (fun hle => Or.elim (modLoop_inv n m hm k)
+        (fun hlt => absurd hle (Nat.not_succ_le_self _ ∘ fun h => le_trans hlt h))
+        (fun hk => Or.inr (Eq.subst (motive := fun x => x + succ k ≤ n) (Eq.symm (modStep_of_le hle))
+          (le_trans
+            (le_of_eq (Eq.symm (succ_add (modLoop n m k - m) k)) :
+              modLoop n m k - m + succ k ≤ modLoop n m k - m + 1 + k)
+            (le_trans (add_le_add_right (sub_add_one_le hm hle) k) hk)))))
+      (fun hnle => Or.inl (Eq.subst (motive := fun x => x < m) (Eq.symm (modStep_of_not_le hnle))
+        (lt_of_not_le hnle)))
+
+theorem mod_lt (a : Nat) {b : Nat} (h : 0 < b) : a % b < b :=
+  Or.elim (modLoop_inv a b h a) (fun hl => hl)
+    (fun hl => le_trans (succ_le_succ (le_of_add_le_add_right a
+      (Eq.subst (motive := fun x => modLoop a b a + a ≤ x) (Eq.symm (zero_add a)) hl))) h)
+
+end Nat
+
 /-! ## Lists -/
 
 inductive List (α : Type u) where
