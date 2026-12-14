@@ -716,4 +716,203 @@ theorem toNat_eq_zero {a : Int} : toNat a = 0 ↔ a ≤ 0 := by
     constructor <;> intro h <;> omega
   | negSucc n => exact ⟨fun _ => le_of_lt (negSucc_lt_zero n), fun _ => rfl⟩
 
+/-! ## Division
+
+Lean core's conventions: `/` and `%` are `ediv`/`emod` (`0 ≤ a % b < |b|`
+for `b ≠ 0`), `tdiv`/`tmod` truncate toward zero (`tmod a b` has the sign
+of `a`), and division by zero gives `0`, with `a % 0 = a`. -/
+
+/-- Division rounding toward zero (ARM64 `sdiv`, C, Rust). -/
+def tdiv (m n : Int) : Int :=
+  match m, n with
+  | ofNat m, ofNat n => ofNat (m / n)
+  | ofNat m, negSucc n => -(ofNat (m / (n + 1)))
+  | negSucc m, ofNat n => -(ofNat ((m + 1) / n))
+  | negSucc m, negSucc n => ofNat ((m + 1) / (n + 1))
+
+/-- The remainder of `tdiv`, with the sign of the dividend. -/
+def tmod (m n : Int) : Int :=
+  match m with
+  | ofNat m => ofNat (m % natAbs n)
+  | negSucc m => -(ofNat ((m + 1) % natAbs n))
+
+/-- Lean's historical name for `tdiv`. -/
+abbrev div : Int → Int → Int := tdiv
+
+/-- Lean's historical name for `tmod`. -/
+abbrev mod : Int → Int → Int := tmod
+
+/-- Euclidean division (`/` on `Int`). -/
+def ediv (m n : Int) : Int :=
+  match m, n with
+  | ofNat m, ofNat n => ofNat (m / n)
+  | ofNat m, negSucc n => -(ofNat (m / (n + 1)))
+  | negSucc _, ofNat 0 => ofNat 0
+  | negSucc m, ofNat (n + 1) => negSucc (m / (n + 1))
+  | negSucc m, negSucc n => ofNat (m / (n + 1) + 1)
+
+/-- Euclidean remainder (`%` on `Int`): `0 ≤ m % n` for `n ≠ 0`. -/
+def emod (m n : Int) : Int :=
+  match m with
+  | ofNat m => ofNat (m % natAbs n)
+  | negSucc m => subNatNat (natAbs n) (m % natAbs n + 1)
+
+instance instDiv : Div Int := ⟨ediv⟩
+
+instance instMod : Mod Int := ⟨emod⟩
+
+example : (-7 : Int) / 2 = -4 := by decide
+example : (-7 : Int) % 2 = 1 := by decide
+example : tdiv (-7) 2 = -3 := by decide
+example : tmod (-7) 2 = -1 := by decide
+example : (7 : Int) / (-2) = -3 := by decide
+example : (7 : Int) % (-2) = 1 := by decide
+example : (5 : Int) / 0 = 0 := by decide
+example : (-5 : Int) % 0 = -5 := by decide
+
+theorem ofNat_ediv (m n : Nat) : ofNat (m / n) = ofNat m / ofNat n := rfl
+
+theorem ofNat_emod (m n : Nat) : ofNat (m % n) = ofNat m % ofNat n := rfl
+
+theorem ofNat_tdiv (m n : Nat) : ofNat (m / n) = tdiv (ofNat m) (ofNat n) := rfl
+
+theorem ofNat_tmod (m n : Nat) : ofNat (m % n) = tmod (ofNat m) (ofNat n) := rfl
+
+theorem ediv_zero (a : Int) : a / 0 = 0 := by
+  cases a with
+  | ofNat m => show ofNat (m / 0) = 0; rw [Nat.div_zero]
+  | negSucc m => rfl
+
+theorem emod_zero (a : Int) : a % 0 = a := by
+  cases a with
+  | ofNat m => show ofNat (m % 0) = _; rw [Nat.mod_zero]
+  | negSucc m =>
+    show subNatNat 0 (m % 0 + 1) = _
+    rw [Nat.mod_zero, negSucc_eq_subNatNat]
+
+theorem tdiv_zero (a : Int) : tdiv a 0 = 0 := by
+  cases a with
+  | ofNat m => show ofNat (m / 0) = 0; rw [Nat.div_zero]
+  | negSucc m => show -(ofNat ((m + 1) / 0)) = 0; rw [Nat.div_zero]; rfl
+
+theorem tmod_zero (a : Int) : tmod a 0 = a := by
+  cases a with
+  | ofNat m => show ofNat (m % 0) = _; rw [Nat.mod_zero]
+  | negSucc m => show -(ofNat ((m + 1) % 0)) = _; rw [Nat.mod_zero]; rfl
+
+/-- `a % b + b * (a / b) = a`. -/
+theorem emod_add_ediv (a b : Int) : a % b + b * (a / b) = a := by
+  cases a with
+  | ofNat m =>
+    cases b with
+    | ofNat n =>
+      show ofNat (m % n + n * (m / n)) = ofNat m
+      rw [Nat.mod_add_div]
+    | negSucc n =>
+      show ofNat (m % (n + 1)) + negSucc n * -(ofNat (m / (n + 1))) = ofNat m
+      have := Nat.mod_add_div m (n + 1)
+      rw [negSucc_eq_subNatNat, ofNat_eq_subNatNat (m / (n + 1)), neg_subNatNat, subNatNat_mul,
+        ofNat_eq_subNatNat (m % (n + 1)), ofNat_eq_subNatNat m, subNatNat_add]
+      apply subNatNat_congr
+      simp only [Nat.zero_mul, Nat.mul_zero, Nat.zero_add, Nat.add_zero]
+      omega
+  | negSucc m =>
+    cases b with
+    | ofNat n =>
+      cases n with
+      | zero =>
+        show subNatNat 0 (m % 0 + 1) + 0 * 0 = negSucc m
+        rw [Nat.mod_zero, negSucc_eq_subNatNat]
+        rfl
+      | succ n =>
+        show subNatNat (n + 1) (m % (n + 1) + 1) + ofNat (n + 1) * negSucc (m / (n + 1)) = negSucc m
+        have := Nat.mod_add_div m (n + 1)
+        rw [negSucc_eq_subNatNat (m / (n + 1)), ofNat_eq_subNatNat (n + 1), subNatNat_mul, subNatNat_add,
+          negSucc_eq_subNatNat]
+        apply subNatNat_congr
+        simp only [Nat.zero_mul, Nat.mul_zero, Nat.zero_add, Nat.add_zero, Nat.mul_succ]
+        omega
+    | negSucc n =>
+      show subNatNat (n + 1) (m % (n + 1) + 1) + negSucc n * ofNat (m / (n + 1) + 1) = negSucc m
+      have := Nat.mod_add_div m (n + 1)
+      rw [negSucc_eq_subNatNat n, ofNat_eq_subNatNat (m / (n + 1) + 1), subNatNat_mul, subNatNat_add,
+        negSucc_eq_subNatNat]
+      apply subNatNat_congr
+      simp only [Nat.zero_mul, Nat.mul_zero, Nat.zero_add, Nat.add_zero, Nat.mul_succ]
+      omega
+
+theorem ediv_add_emod (a b : Int) : b * (a / b) + a % b = a := by
+  rw [add_comm]; exact emod_add_ediv a b
+
+theorem emod_nonneg (a : Int) {b : Int} (h : b ≠ 0) : 0 ≤ a % b := by
+  cases a with
+  | ofNat m => exact ofNat_nonneg _
+  | negSucc m =>
+    show 0 ≤ subNatNat (natAbs b) (m % natAbs b + 1)
+    have hb : 0 < natAbs b := Nat.pos_of_ne_zero (fun e => h (natAbs_eq_zero.1 e))
+    have := Nat.mod_lt m hb
+    rw [zero_eq_subNatNat, subNatNat_le_iff]
+    omega
+
+theorem emod_lt_of_pos (a : Int) {b : Int} (h : 0 < b) : a % b < b := by
+  obtain ⟨n, rfl⟩ := (nonneg_iff b).1 (le_of_lt h)
+  have hn : 0 < n := (ofNat_lt 0 n).1 h
+  cases a with
+  | ofNat m => exact (ofNat_lt _ _).2 (Nat.mod_lt m hn)
+  | negSucc m =>
+    show subNatNat n (m % n + 1) < ofNat n
+    rw [ofNat_eq_subNatNat n, subNatNat_lt_iff]
+    omega
+
+/-- `tmod a b + b * tdiv a b = a`. -/
+theorem tmod_add_tdiv (a b : Int) : tmod a b + b * tdiv a b = a := by
+  cases a with
+  | ofNat m =>
+    cases b with
+    | ofNat n =>
+      show ofNat (m % n + n * (m / n)) = ofNat m
+      rw [Nat.mod_add_div]
+    | negSucc n =>
+      show ofNat (m % (n + 1)) + negSucc n * -(ofNat (m / (n + 1))) = ofNat m
+      have := Nat.mod_add_div m (n + 1)
+      rw [negSucc_eq_subNatNat, ofNat_eq_subNatNat (m / (n + 1)), neg_subNatNat, subNatNat_mul,
+        ofNat_eq_subNatNat (m % (n + 1)), ofNat_eq_subNatNat m, subNatNat_add]
+      apply subNatNat_congr
+      simp only [Nat.zero_mul, Nat.mul_zero, Nat.zero_add, Nat.add_zero]
+      omega
+  | negSucc m =>
+    cases b with
+    | ofNat n =>
+      show -(ofNat ((m + 1) % n)) + ofNat n * -(ofNat ((m + 1) / n)) = negSucc m
+      have := Nat.mod_add_div (m + 1) n
+      rw [ofNat_eq_subNatNat ((m + 1) % n), ofNat_eq_subNatNat ((m + 1) / n), ofNat_eq_subNatNat n,
+        neg_subNatNat, neg_subNatNat, subNatNat_mul, subNatNat_add, negSucc_eq_subNatNat]
+      apply subNatNat_congr
+      simp only [Nat.zero_mul, Nat.mul_zero, Nat.zero_add, Nat.add_zero]
+      omega
+    | negSucc n =>
+      show -(ofNat ((m + 1) % (n + 1))) + negSucc n * ofNat ((m + 1) / (n + 1)) = negSucc m
+      have := Nat.mod_add_div (m + 1) (n + 1)
+      rw [ofNat_eq_subNatNat ((m + 1) % (n + 1)), ofNat_eq_subNatNat ((m + 1) / (n + 1)),
+        negSucc_eq_subNatNat n, neg_subNatNat, subNatNat_mul, subNatNat_add, negSucc_eq_subNatNat]
+      apply subNatNat_congr
+      simp only [Nat.zero_mul, Nat.mul_zero, Nat.zero_add, Nat.add_zero]
+      omega
+
+theorem tdiv_add_tmod (a b : Int) : b * tdiv a b + tmod a b = a := by
+  rw [add_comm]; exact tmod_add_tdiv a b
+
+theorem natAbs_tmod_lt (a : Int) {b : Int} (h : b ≠ 0) : natAbs (tmod a b) < natAbs b := by
+  have hb : 0 < natAbs b := Nat.pos_of_ne_zero (fun e => h (natAbs_eq_zero.1 e))
+  cases a with
+  | ofNat m => exact Nat.mod_lt m hb
+  | negSucc m =>
+    show natAbs (-(ofNat ((m + 1) % natAbs b))) < _
+    rw [natAbs_neg]
+    exact Nat.mod_lt (m + 1) hb
+
+theorem tmod_nonneg {a : Int} (b : Int) (h : 0 ≤ a) : 0 ≤ tmod a b := by
+  obtain ⟨m, rfl⟩ := (nonneg_iff a).1 h
+  exact ofNat_nonneg _
+
 end Int
