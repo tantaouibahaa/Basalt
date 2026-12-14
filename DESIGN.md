@@ -338,6 +338,25 @@ ordinary reduction. This is stricter than Lean, which trusts the names.
 
 ## 9a. Nat acceleration
 
+**Precise gating, for independent reimplementations.** `checker2`
+reimplemented acceleration from this section alone, and these points came
+out of that:
+- Only a `DEF` (a `Definition`) with no universe parameters is eligible.
+  Theorems and opaque constants with a reference body never compute.
+- The kernel also requires the declared type to be alpha-equal to the
+  reference type: `Nat → Nat` for `pred` and `log2`, `Nat → Nat → Bool` for
+  `beq` and `ble`, `Nat → Nat → Nat` otherwise. `checker2` checks only the
+  body. That difference can change resource use, never a verdict, because
+  evaluation always agrees with unfolding.
+- Binder types in the reference bodies are the beta-reduced motive types
+  (`Nat`, `Bool`, `Nat → Bool`, `Nat → Nat → Nat`).
+- Levels are compared structurally (`Nat.rec.{1}`, not `.{max 1 0}`).
+- `pow` and `shiftLeft` are evaluated when the exponent or shift is at most
+  2^24, inclusive.
+- Evaluation fires only on applications with exactly the operation's arity
+  whose arguments reduce to numerals. It is tried in `whnf` before delta,
+  and at each lazy-delta step.
+
 See `kernel/src/nat.rs`. Sixteen operations are evaluated with big integers
 on numerals (literals or `Nat.zero`), on terms without free variables. Each
 is enabled only when its definition is alpha-equal to the kernel's reference
