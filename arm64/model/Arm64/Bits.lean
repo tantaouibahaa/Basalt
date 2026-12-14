@@ -98,9 +98,11 @@ def readLE (mem : BitVec 64 → BitVec 8) (a : BitVec 64) : Nat → Nat
 def write8 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (b : BitVec 8) : BitVec 64 → BitVec 8 :=
   fun x => if x = a then b else mem x
 
-/-- Write the `n` low bytes of `v`, little-endian, at `a`. -/
-def writeLE (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (v : Nat) : Nat → (BitVec 64 → BitVec 8)
-  | 0 => mem
-  | n + 1 => writeLE (write8 mem a (BitVec.ofNat 8 v)) (a + 1) (v / 256) n
+/-- Write the `n` low bytes of `v`, little-endian, at `a` (one closure
+layer per write; addresses wrap modulo 2^64). -/
+def writeLE (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (v n : Nat) : BitVec 64 → BitVec 8 :=
+  fun x =>
+    let off := (x - a).toNat
+    if off < n then BitVec.ofNat 8 (v >>> (8 * off)) else mem x
 
 end Arm64

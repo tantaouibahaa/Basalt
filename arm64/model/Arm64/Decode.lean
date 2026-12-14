@@ -448,7 +448,7 @@ def decode (w : BitVec 32) : Instr :=
   let op0 := fld w 25 4
   if op0 / 2 == 4 then decodeDPImm w
   else if op0 / 2 == 5 then decodeBranchSys w
-  else if op0 % 2 == 0 && (op0 / 2) % 2 == 1 then decodeLdSt w
+  else if op0 % 2 == 0 && (op0 / 4) % 2 == 1 then decodeLdSt w
   else if op0 % 8 == 5 then decodeDPReg w
   else .UNDEFINED
 
