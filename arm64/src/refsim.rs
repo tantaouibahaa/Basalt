@@ -176,9 +176,27 @@ pub fn condition_holds(cond: u32, nzcv: u8) -> bool {
 // The machine
 // ---------------------------------------------------------------------------
 
+/// The local exclusive monitor: the (address, size) of the reservation,
+/// or `None` in the Open Access state. Every vector starts Open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Monitor(pub Option<(u64, u64)>);
+
+/// How an instruction left the PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    /// Fall through to the next instruction.
+    Next,
+    /// A branch or exception return set the PC.
+    Jump,
+    /// An exception was taken; the PC is the vector.
+    Exception,
+}
+
 struct M<'a> {
     st: &'a mut State,
     insn: u32,
+    mon: &'a mut Monitor,
+    flow: Flow,
 }
 
 impl M<'_> {
@@ -237,21 +255,24 @@ impl M<'_> {
 }
 
 /// Execute one instruction on `st`.
-pub fn step(st: &mut State, insn: u32) -> R<()> {
-    let mut m = M { st, insn };
-    let r = exec(&mut m);
-    if r.is_ok()
+pub fn step(st: &mut State, mon: &mut Monitor, insn: u32) -> R<Flow> {
+    let mut m = M { st, insn, mon, flow: Flow::Next };
+    exec(&mut m)?;
+    if m.flow == Flow::Next
         && let Some(pc) = m.st.pc
     {
         m.st.pc = Some(pc.wrapping_add(4));
     }
-    r
+    Ok(m.flow)
 }
 
 fn exec(m: &mut M) -> R<()> {
     let i = m.insn;
     if i == 0xd503_201f {
         return Ok(()); // NOP
+    }
+    if let Some(r) = sys_exec(m) {
+        return r;
     }
     let op0 = bits(i, 28, 25);
     match op0 {
@@ -817,14 +838,274 @@ fn ldst_pair(m: &mut M) -> R<()> {
 }
 
 // ---------------------------------------------------------------------------
+// System instructions, exceptions and exclusives
+// (MRS/MSR, AArch64.TakeException, AArch64.ExceptionReturn, the exclusive
+// monitor). The machine has EL0 and EL1 only, as QEMU's virt board.
+// ---------------------------------------------------------------------------
+
+/// Exception classes (ESR_ELx.EC).
+const EC_UNKNOWN: u64 = 0x00;
+const EC_SVC64: u64 = 0x15;
+const EC_DABORT_LOWER: u64 = 0x24;
+const EC_DABORT_SAME: u64 = 0x25;
+const EC_BRK: u64 = 0x3c;
+/// Fault status code of an alignment fault.
+const FSC_ALIGNMENT: u64 = 0x21;
+
+impl M<'_> {
+    fn el(&self) -> R<u8> {
+        self.st.el.ok_or_else(|| SimError::Unspecified("EL".into()))
+    }
+    fn sysreg(&self, name: &str) -> R<u64> {
+        self.st.sys.get(name).copied().ok_or_else(|| SimError::Unspecified(name.into()))
+    }
+    fn pc(&self) -> R<u64> {
+        self.st.pc.ok_or_else(|| SimError::Unspecified("PC".into()))
+    }
+    fn daif(&self) -> R<u8> {
+        self.st.daif.ok_or_else(|| SimError::Unspecified("DAIF".into()))
+    }
+    /// SCTLR_EL1.UMA: EL0 may access DAIF.
+    fn uma(&self) -> R<bool> {
+        Ok(self.sysreg("SCTLR_EL1")? >> 9 & 1 == 1)
+    }
+
+    /// AArch64.TakeException to EL1 (synchronous): SPSR from PSTATE, ELR,
+    /// ESR (IL = 1), FAR for aborts; PSTATE.{EL, SP, D, A, I, F} set and
+    /// NZCV left unchanged; PC := VBAR_EL1 + offset.
+    fn take_exception(&mut self, ec: u64, iss: u64, preferred_return: u64, far: Option<u64>) -> R<()> {
+        let el = self.el()?;
+        let spsel = if el == 0 { 0 } else { self.st.spsel.ok_or_else(|| SimError::Unspecified("SPSEL".into()))? };
+        let vbar = self.sysreg("VBAR_EL1")?;
+        let offset = if el == 0 {
+            0x400
+        } else if spsel == 1 {
+            0x200
+        } else {
+            0
+        };
+        let spsr = (self.nzcv()? as u64) << 28 | (self.daif()? as u64) << 6 | (el as u64) << 2 | spsel as u64;
+        self.st.sys.insert("SPSR_EL1".into(), spsr);
+        self.st.sys.insert("ELR_EL1".into(), preferred_return);
+        self.st.sys.insert("ESR_EL1".into(), ec << 26 | 1 << 25 | iss);
+        if let Some(far) = far {
+            self.st.sys.insert("FAR_EL1".into(), far);
+        }
+        self.st.el = Some(1);
+        self.st.spsel = Some(1);
+        self.st.daif = Some(0xf);
+        self.st.pc = Some((vbar & !0x7ff) + offset);
+        self.flow = Flow::Exception;
+        Ok(())
+    }
+
+    fn undefined_exception(&mut self) -> R<()> {
+        let pc = self.pc()?;
+        self.take_exception(EC_UNKNOWN, 0, pc, None)
+    }
+
+    fn alignment_fault(&mut self, addr: u64, write: bool) -> R<()> {
+        let ec = if self.el()? == 0 { EC_DABORT_LOWER } else { EC_DABORT_SAME };
+        let pc = self.pc()?;
+        self.take_exception(ec, (write as u64) << 6 | FSC_ALIGNMENT, pc, Some(addr))
+    }
+}
+
+/// System register by its MRS/MSR encoding (o0:op1:CRn:CRm:op2 = bits
+/// 19:5, op0 = 2 + o0), with whether EL0 may access it.
+fn sysreg_name(key: u32) -> Option<(&'static str, bool)> {
+    let k = |op0: u32, op1: u32, crn: u32, crm: u32, op2: u32| (op0 & 1) << 14 | op1 << 11 | crn << 7 | crm << 3 | op2;
+    let table = [
+        (k(3, 3, 4, 2, 0), "NZCV", true),
+        (k(3, 3, 4, 2, 1), "DAIF", true),
+        (k(3, 0, 13, 0, 4), "TPIDR_EL1", false),
+        (k(3, 0, 4, 0, 1), "ELR_EL1", false),
+        (k(3, 0, 4, 0, 0), "SPSR_EL1", false),
+        (k(3, 0, 4, 2, 2), "CurrentEL", false),
+        (k(3, 0, 4, 2, 0), "SPSel", false),
+        (k(3, 0, 12, 0, 0), "VBAR_EL1", false),
+    ];
+    table.iter().find(|e| e.0 == key).map(|e| (e.1, e.2))
+}
+
+/// System instructions; None if `m.insn` is not one.
+fn sys_exec(m: &mut M) -> Option<R<()>> {
+    let i = m.insn;
+    let imm16 = bits(i, 20, 5) as u64;
+    let r = if i & 0xffe0_001f == 0xd400_0001 {
+        // SVC: preferred return is the next instruction.
+        (|| {
+            let pc = m.pc()?;
+            m.take_exception(EC_SVC64, imm16, pc.wrapping_add(4), None)
+        })()
+    } else if i & 0xffe0_001f == 0xd400_0002 || i & 0xffe0_001f == 0xd400_0003 {
+        // HVC/SMC: UNDEFINED without EL2/EL3.
+        m.undefined_exception()
+    } else if i & 0xffe0_001f == 0xd420_0000 {
+        (|| {
+            let pc = m.pc()?;
+            m.take_exception(EC_BRK, imm16, pc, None)
+        })()
+    } else if i >> 16 == 0 {
+        m.undefined_exception() // UDF
+    } else if i == 0xd69f_03e0 {
+        eret(m)
+    } else if i & 0xffff_f0ff == 0xd503_305f {
+        *m.mon = Monitor(None); // CLREX
+        Ok(())
+    } else if i & 0xffd0_0000 == 0xd510_0000 {
+        mrs_msr(m)
+    } else if i & 0xfff8_f01f == 0xd500_401f {
+        msr_imm(m)
+    } else if bits(i, 29, 24) == 0b001000 {
+        exclusive(m)
+    } else {
+        return None;
+    };
+    Some(r)
+}
+
+/// AArch64.ExceptionReturn from EL1 to EL0t, EL1t or EL1h.
+fn eret(m: &mut M) -> R<()> {
+    if m.el()? == 0 {
+        return m.undefined_exception();
+    }
+    let spsr = m.sysreg("SPSR_EL1")?;
+    let elr = m.sysreg("ELR_EL1")?;
+    let mode = spsr & 0x1f;
+    if !matches!(mode, 0b00000 | 0b00100 | 0b00101) || spsr >> 20 & 3 != 0 {
+        return m.unsupported(); // illegal return, IL or SS set
+    }
+    m.st.nzcv = Some((spsr >> 28) as u8 & 15);
+    m.st.daif = Some((spsr >> 6) as u8 & 15);
+    m.st.el = Some((mode >> 2) as u8);
+    m.st.spsel = Some((mode & 1) as u8);
+    m.st.pc = Some(elr);
+    *m.mon = Monitor(None);
+    m.flow = Flow::Jump;
+    Ok(())
+}
+
+fn mrs_msr(m: &mut M) -> R<()> {
+    let i = m.insn;
+    let read = bit(i, 21);
+    let rt = bits(i, 4, 0);
+    let Some((name, el0_ok)) = sysreg_name(bits(i, 19, 5)) else {
+        return m.unsupported();
+    };
+    let el = m.el()?;
+    if el == 0 && !el0_ok {
+        return m.undefined_exception();
+    }
+    if el == 0 && name == "DAIF" && !m.uma()? {
+        return m.unsupported(); // trapped to EL1 (EC 0x18): not modelled
+    }
+    if read {
+        let v = match name {
+            "NZCV" => (m.nzcv()? as u64) << 28,
+            "DAIF" => (m.daif()? as u64) << 6,
+            "CurrentEL" => (el as u64) << 2,
+            "SPSel" => m.st.spsel.ok_or_else(|| SimError::Unspecified("SPSEL".into()))? as u64,
+            _ => m.sysreg(name)?,
+        };
+        m.set_x(rt, v, 64);
+    } else {
+        let v = m.x(rt, 64)?;
+        match name {
+            "NZCV" => m.st.nzcv = Some((v >> 28) as u8 & 15),
+            "DAIF" => m.st.daif = Some((v >> 6) as u8 & 15),
+            "CurrentEL" => return m.undef(),
+            "SPSel" => return m.unsupported(), // would move SP
+            _ => {
+                m.st.sys.insert(name.into(), v);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// MSR DAIFSet/DAIFClr, #imm.
+fn msr_imm(m: &mut M) -> R<()> {
+    let i = m.insn;
+    let (op1, crm, op2) = (bits(i, 18, 16), bits(i, 11, 8) as u8, bits(i, 7, 5));
+    if op1 != 3 || !matches!(op2, 6 | 7) {
+        return m.unsupported();
+    }
+    if m.el()? == 0 && !m.uma()? {
+        return m.unsupported();
+    }
+    let d = m.daif()?;
+    m.st.daif = Some(if op2 == 6 { d | crm } else { d & !crm });
+    Ok(())
+}
+
+/// LDXR/LDAXR/STXR/STLXR and LDAR/STLR (single register).
+fn exclusive(m: &mut M) -> R<()> {
+    let i = m.insn;
+    let size = bits(i, 31, 30);
+    let (o2, load, o1, o0) = (bit(i, 23), bit(i, 22), bit(i, 21), bit(i, 15));
+    let (rs, rn, rt) = (bits(i, 20, 16), bits(i, 9, 5), bits(i, 4, 0));
+    if o1 || (o2 && !o0) {
+        return m.unsupported(); // pairs, CAS, LDLAR/STLLR
+    }
+    let bytes = 1u64 << size;
+    let regsize = if size == 3 { 64 } else { 32 };
+    let address = m.x_or_sp(rn, 64)?;
+    // Exclusives and load-acquire/store-release check alignment whatever
+    // SCTLR_EL1.A says (Armv8.0).
+    if address % bytes != 0 {
+        return m.alignment_fault(address, !load);
+    }
+    if o2 {
+        // LDAR/STLR: ordinary single-copy access with ordering.
+        if load {
+            let v = m.mem_read(address, bytes as u32)?;
+            m.set_x(rt, v, regsize);
+        } else {
+            let v = m.x(rt, regsize)?;
+            m.mem_write(address, bytes as u32, v);
+        }
+        return Ok(());
+    }
+    if load {
+        let v = m.mem_read(address, bytes as u32)?;
+        m.set_x(rt, v, regsize);
+        *m.mon = Monitor(Some((address, bytes)));
+    } else {
+        if rs == rt || (rs == rn && rn != 31) {
+            return Err(SimError::Unpredictable(i, "store-exclusive status register overlaps"));
+        }
+        // The store succeeds only while the monitor holds this reservation
+        // (a successful store may also fail spuriously architecturally;
+        // that outcome is not modelled).
+        let ok = m.mon.0 == Some((address, bytes));
+        if ok {
+            let v = m.x(rt, regsize)?;
+            m.mem_write(address, bytes as u32, v);
+        }
+        m.set_x(rs, (!ok) as u64, 32);
+        *m.mon = Monitor(None);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Vectors
 // ---------------------------------------------------------------------------
 
-/// Run a vector's instructions on its pre-state.
+/// Run a vector's instructions on its pre-state, stopping after an
+/// instruction that takes an exception or returns from one.
 pub fn run_vector(file: &VecFile, v: &Vector) -> R<State> {
     let mut st = v.pre_state(&file.reserved);
+    if st.sys.contains_key("TTBR0_EL1") {
+        // Translated memory (the `mmu` class) is not modelled.
+        return Err(SimError::Unsupported(v.insns[0].0));
+    }
+    let mut mon = Monitor::default();
     for (enc, _) in &v.insns {
-        step(&mut st, *enc)?;
+        if step(&mut st, &mut mon, *enc)? != Flow::Next {
+            break;
+        }
     }
     Ok(st)
 }

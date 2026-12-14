@@ -374,6 +374,8 @@ fn pre_items(class: &str, sc: &SysCase, pc0: u64) -> Vec<Item> {
     pre.push(Item::Sys("TPIDR_EL1".into(), f.get(F_TPIDR)));
     pre.push(Item::Sys("VBAR_EL1".into(), VBAR));
     match class {
+        // EL0 access to DAIF depends on SCTLR_EL1.UMA.
+        "exc" => pre.push(Item::Sys("SCTLR_EL1".into(), qemu::SCTLR)),
         "excl" => pre.push(Item::Mem(SANDBOX, f.mem().to_vec())),
         "mmu" => {
             pre.push(Item::Sys("SCTLR_EL1".into(), qemu::SCTLR));
