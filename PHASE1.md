@@ -19,7 +19,7 @@ next, and syntax and elab can start in parallel.
 | Unit-like defeq | Values of a type with one zero-field constructor and no indices are equal. | yes |
 | Nested inductives | Translate nested occurrences (`List I`) to an auxiliary mutual block, check that, and translate the recursors back. Follow Lean's `elim_nested_inductive`. | yes |
 | GMP Nat acceleration | **Done** (DESIGN §9a): `Nat.add/pred/sub/mul/pow/beq/ble/mod/div/gcd/log2/land/lor/xor/shiftLeft/shiftRight` on literals, each enabled only if its body is alpha-equal to a structural (fuel-based where Lean uses well-founded recursion) reference body, its dependencies are enabled and `Bool` has the standard shape. `Nat.pow`/`shiftLeft` have an exponent bound. Cross-checked exhaustively against unary reduction. | yes |
-| String literals | `String.mk (List Char)` expansion, enabled after a shape check. | yes |
+| String literals | **Done** (DESIGN §9b): `String.mk [Char.mk c (Eq.refl true), …]` expansion over `Char.mk : (val : Nat) → Nat.isValidChar val → Char` (a simplification of Lean's UInt32-based `Char`), enabled only after exact shape checks of `List`, `Char`, `String`, `Eq` and the reference `Nat.isValidChar`/`Nat.ble`. Export replay still reports `UNSUPPORTED` for `ET` (Lean's shapes differ). | yes |
 | Work stack | **Done** (DESIGN §7a): iterative structural operations and drops, a deterministic recursion-depth budget with `DeepRecursion`, level-depth limit; replay maps it to `RESOURCE`. | no |
 | Hash-consing | Benchmark first (stdlib plus a synthetic large-numeral workload), then decide on an interner. | no |
 

@@ -392,8 +392,9 @@ conventions are:
   big-number acceleration, but the results MUST agree with unfolding.
 * **String literals** (`ET`) have the Lean 4 semantics: `"s"` is
   `String.mk [c₁, …]` with `Char.ofNat` code points. This requires `String`,
-  `Char` and `List` of the standard Lean shapes. The current kernel does not
-  implement string literals yet. A checker that does not implement them MUST
+  `Char` and `List` of the standard Lean shapes. The kernel's string literals
+  use a simpler `Char` (DESIGN.md §9b), not Lean's, so its replay treats `ET`
+  as unsupported. A checker that does not implement them MUST
   report `UNSUPPORTED` for the first declaration that uses one, not `REJECT`.
 
 ### 7.3 Quotients

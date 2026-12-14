@@ -359,6 +359,7 @@ impl Environment {
                 if let Some(op) = op {
                     self.ext.nat_ops.push(op);
                 }
+                self.update_extensions();
                 Ok(())
             }
             Declaration::Theorem { name, lparams, ty, value } => {
@@ -455,6 +456,9 @@ impl Environment {
         if !self.ext.bool && bool_shape_ok(self) {
             self.ext.bool = true;
         }
+        if !self.ext.string && crate::string::string_shape_ok(self) {
+            self.ext.string = true;
+        }
     }
 }
 
@@ -500,6 +504,7 @@ pub mod names {
         bool_true => "Bool.true",
         bool_rec => "Bool.rec",
         eq => "Eq",
+        eq_refl => "Eq.refl",
         string => "String",
         string_mk => "String.mk",
         quot => "Quot",

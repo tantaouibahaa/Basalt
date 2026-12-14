@@ -25,7 +25,7 @@ fn invalid(msg: &str) -> KernelError {
 
 /// `Eq.{u} : {α : Sort u} → α → α → Prop` with the single constructor
 /// `Eq.refl.{u} : {α : Sort u} → (a : α) → Eq a a`, no further params.
-fn check_eq_shape(env: &Environment) -> KResult<()> {
+pub(crate) fn check_eq_shape(env: &Environment) -> KResult<()> {
     let Some(ConstantInfo::Inductive(iv)) = env.get(&names::eq()) else {
         return Err(invalid("`Eq` must be declared as an inductive type before quotients"));
     };

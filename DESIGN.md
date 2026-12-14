@@ -169,8 +169,9 @@ conversion). Both modes have their own caches.
   body is checked with `x` as a let-bound local (zeta-delta is available in
   whnf), and `v` is substituted into the resulting type.
 - `Lit (Nat n) : Nat`, but only once the environment has a `Nat` with
-  exactly the standard shape (see §9). String literals are rejected until
-  Phase 1.
+  exactly the standard shape (see §9). `Lit (Str s) : String`, but only
+  once the string types have exactly the shapes of §9b; before that string
+  literals are rejected.
 - `Proj S i e`: `e : S params` where `S` is a structure (one constructor,
   no indices, not mutual; it **may** be recursive, unlike for structure eta). Field types are computed from the constructor
   type, with earlier fields instantiated by projections of `e`. **[soundness]**
@@ -298,7 +299,11 @@ type that isn't a constructor application is expanded to
 `S.mk ps (major.1) … (major.n)`. Prop structures are excluded because their
 data fields must not be projected. **[soundness]**
 
-String literal expansion is still to come in Phase 1.
+A string literal major premise (and a projection out of one) is first
+expanded to its constructor form (§9b), as a Nat literal is to
+`Nat.zero`/`Nat.succ`. Definitional equality compares a string literal with
+a `String.mk …` term through the same expansion (Lean's
+`try_string_lit_expansion`); two literals are equal iff the strings are.
 
 ## 9. Built-in extensions are shape-checked **[soundness]**
 
@@ -426,6 +431,71 @@ replaced by an unaccelerated copy, i.e. pure unary reduction (for `div` and
 (up to a few thousand) are checked against (a). Further tests: boundary
 values (division by zero, `gcd 0 0`, `log2 0`, huge numbers), the Bool shape
 gate, and dependency order.
+
+## 9b. String literals **[soundness]**
+
+See `kernel/src/string.rs`. A string literal `"s"` stands for
+```text
+String.mk [Char.mk c₁ h, …, Char.mk cₙ h]      -- List.{0} Char, via List.cons/List.nil
+  where cᵢ = the Unicode scalar values of s, as Nat literals
+        h  = @Eq.refl.{1} Bool Bool.true
+```
+It is typed (`: String`) and expanded only once all of the following exist
+with exactly these shapes (`Extensions::string`, re-checked after every
+declaration until it holds; then it stays on because names can't be
+redeclared):
+```text
+Nat, Bool                              standard shapes (§9, §9a)
+Eq.{u}, Eq.refl.{u}                    Lean's shape (the check used for quotients, §10a)
+Nat.ble                                accelerated (its body is the reference body, §9a)
+List.{u} : Type u → Type u             one param, no indices, not mutual/nested,
+  List.nil  : {α : Type u} → List α     constructors in this order
+  List.cons : {α : Type u} → (head : α) → (tail : List α) → List α
+Nat.isValidChar : Nat → Prop := fun n =>          (definition, alpha-equal)
+  @Eq.{1} Bool
+    (Bool.rec.{1} (fun _ => Bool)
+       (Bool.rec.{1} (fun _ => Bool) Bool.false (Nat.ble (Nat.succ n) 1114112) (Nat.ble 57344 n))
+       Bool.true
+       (Nat.ble (Nat.succ n) 55296))
+    Bool.true
+Char : Type,   Char.mk : (val : Nat) → Nat.isValidChar val → Char       (only constructor)
+String : Type, String.mk : List.{0} Char → String                       (only constructor)
+```
+(the numerals in `Nat.isValidChar` are Nat literals). With the standard
+`Bool.rec` (false case first), the body says
+`n < 0xD800 ∨ (0xE000 ≤ n ∧ n < 0x110000)` (as `Bool.true = …`), Lean's
+`Nat.isValidChar`.
+
+**Why this design, not Lean's.** Lean 4's `Char` is
+`structure Char where val : UInt32; valid : val.isValidChar`, where
+`UInt32` is a structure over `Fin`, `Nat.isValidChar` is a disjunction of
+`<`/`∧`, and literals are expanded with `Char.ofNat`, whose proof is a
+decision procedure computed at elaboration time. Matching that exactly
+means checking the shapes of `UInt32`, `Fin`, `LT.lt`, `Or`, `And`,
+`Char.ofNat` and its `decide`-based proof terms (and they have changed
+across Lean versions, e.g. String is now byte-based). Our `Char` keeps the
+essential invariant (a valid code point, with a proof) but over `Nat`, and
+states validity as a Boolean equation, so the proof for every literal code
+point is the same closed term `Eq.refl true`, and the kernel never has to
+construct a decision-procedure proof. Front ends can define Lean's
+`Char.ofNat`, `UInt32` etc. on top of this.
+
+**Soundness argument.** The gate makes expansion a pure abbreviation of a
+term that the kernel would accept anyway: for every `char` of a Rust `str`
+(a Unicode scalar value, i.e. `c < 0xD800 ∨ 0xE000 ≤ c < 0x110000`),
+`Nat.isValidChar c` reduces, by `delta` and the reference `Nat.ble` (exact
+by §9a) and `Bool.rec` on the standard `Bool`, to `@Eq Bool true true`,
+which is the type of `h`. So the typing rule `"s" : String` agrees with
+type-checking the expansion, and every rule (iota, projections, defeq)
+treats a literal like its expansion. Nothing about `Char` is trusted beyond
+what the declarations say: an invalid code point can't be packed with `h`
+(tested for surrogates and `≥ 0x110000`). Each gate condition is tested: a
+wrong `Nat.ble`, a different predicate, a `Char` without the proof field, a
+`String` over something else all leave literals rejected.
+
+**Export.** The export format (EXPORT.md §7) gives `ET` Lean 4 semantics,
+which these shapes are not, so replay keeps reporting `UNSUPPORTED` for
+string literals. The native front ends (S-expressions) can use them.
 
 ## 10. Inductive types
 
