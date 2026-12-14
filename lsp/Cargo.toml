@@ -4,4 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "prover_lsp"
+
+[[bin]]
+name = "prover-lsp"
+path = "src/main.rs"
+
 [dependencies]
+prover-kernel.workspace = true
+prover-syntax = { path = "../syntax" }
+prover-elab = { path = "../elab" }
+prover-tactic = { path = "../tactic" }
