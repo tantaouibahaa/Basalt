@@ -32,6 +32,8 @@ next, and syntax and elab can start in parallel.
 
 ## 3. checker2
 
+**Done.** `checker2/` (about 2,800 lines, written without reading `kernel/` or `export/`). It runs differentially against the kernel in `difftest/` on the whole corpus, on its own 89 cases and on term-level mutants of real exports. Nested inductives, string literals and Nat acceleration are reported as UNSUPPORTED or RESOURCE.
+
 - A separate crate, written by someone who has not read `kernel/`: only
   `EXPORT.md` and the logic spec (DESIGN §3–10, but not the code).
 - Minimal and slow on purpose: substitution-based, no caches beyond what's
@@ -44,6 +46,8 @@ next, and syntax and elab can start in parallel.
   export.
 
 ## 4. Syntax (`syntax/`)
+
+**Done.** `syntax/`: lexer, Pratt parser with Lean's precedences and user notations, layout, error recovery, and a printer that round-trips through the parser. It is fuzzed. Gaps (`do`, `if let`, set-builder notation, `macro`/`syntax`) are listed in the crate docs.
 
 - A hand-written lexer and a Pratt parser for a Lean 4-like subset:
   `def/theorem/axiom/inductive/structure`, binders `(x : A) {x : A} [inst : C]`,
