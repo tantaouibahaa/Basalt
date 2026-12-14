@@ -10,7 +10,7 @@ pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
 
 /// System registers a vector may mention, in canonical order.
-pub const SYSREGS: [&str; 11] = [
+pub const SYSREGS: [&str; 10] = [
     "TPIDR_EL1",
     "ELR_EL1",
     "SPSR_EL1",
@@ -21,7 +21,6 @@ pub const SYSREGS: [&str; 11] = [
     "TCR_EL1",
     "MAIR_EL1",
     "TTBR0_EL1",
-    "MONITOR",
 ];
 
 /// One state item of a `PRE` or `POST` line.
@@ -49,6 +48,20 @@ impl Item {
             Item::Pc(_) => (5, 0),
             Item::Sys(n, _) => (6, SYSREGS.iter().position(|s| s == n).unwrap_or(99) as u64),
             Item::Mem(a, _) => (7, *a),
+        }
+    }
+
+    /// The item's name: `X3`, `NZCV`, `SYS ELR_EL1`, `MEM <addr>`, ...
+    pub fn name(&self) -> String {
+        match self {
+            Item::X(n, _) => format!("X{n}"),
+            Item::Nzcv(_) => "NZCV".into(),
+            Item::Daif(_) => "DAIF".into(),
+            Item::El(_) => "EL".into(),
+            Item::SpSel(_) => "SPSEL".into(),
+            Item::Pc(_) => "PC".into(),
+            Item::Sys(n, _) => format!("SYS {n}"),
+            Item::Mem(a, _) => format!("MEM {a:016x}"),
         }
     }
 
@@ -147,6 +160,9 @@ pub struct Vector {
     pub insns: Vec<(u32, String)>,
     pub pre: Vec<Item>,
     pub post: Vec<Item>,
+    /// Items whose post value the harness could not observe (`UNOBSERVED`
+    /// lines): evaluators must not compare them.
+    pub unobserved: Vec<String>,
 }
 
 /// A vector file.
@@ -269,6 +285,24 @@ impl Vector {
     pub fn post_state(&self, reserved: &[String]) -> State {
         let mut s = self.pre_state(reserved);
         s.apply(&self.post);
+        for u in &self.unobserved {
+            match u.as_str() {
+                "NZCV" => s.nzcv = None,
+                "DAIF" => s.daif = None,
+                "EL" => s.el = None,
+                "SPSEL" => s.spsel = None,
+                "PC" => s.pc = None,
+                _ if u.starts_with("SYS ") => {
+                    s.sys.remove(&u[4..]);
+                }
+                _ if u.starts_with('X') => {
+                    if let Ok(n) = u[1..].parse::<usize>() {
+                        s.x[n] = None;
+                    }
+                }
+                _ => {}
+            }
+        }
         s
     }
 
@@ -367,6 +401,9 @@ impl VecFile {
             for it in &v.post {
                 let _ = writeln!(s, "POST {}", it.render());
             }
+            for u in &v.unobserved {
+                let _ = writeln!(s, "UNOBSERVED {u}");
+            }
         }
         let _ = writeln!(s, "END {}", self.vectors.len());
         s
@@ -417,11 +454,11 @@ impl VecFile {
                     if toks.len() != 2 || idx != f.vectors.len() {
                         return Err(err(ln, format!("expected `VECTOR {}`", f.vectors.len())));
                     }
-                    f.vectors.push(Vector { index: idx, insns: vec![], pre: vec![], post: vec![] });
+                    f.vectors.push(Vector { index: idx, insns: vec![], pre: vec![], post: vec![], unobserved: vec![] });
                 }
                 "INSN" => {
                     let v = f.vectors.last_mut().ok_or_else(|| err(ln, "INSN outside a vector".into()))?;
-                    if !v.pre.is_empty() || !v.post.is_empty() {
+                    if !v.pre.is_empty() || !v.post.is_empty() || !v.unobserved.is_empty() {
                         return Err(err(ln, "INSN after PRE/POST".into()));
                     }
                     if toks.len() < 3 || toks[1].len() != 8 {
@@ -440,8 +477,8 @@ impl VecFile {
                     }
                     let it = Item::parse(&toks[1..]).map_err(|m| err(ln, m))?;
                     let post = toks[0] == "POST";
-                    if post == false && !v.post.is_empty() {
-                        return Err(err(ln, "PRE after POST".into()));
+                    if (!post && !v.post.is_empty()) || !v.unobserved.is_empty() {
+                        return Err(err(ln, "PRE/POST out of order".into()));
                     }
                     let list = if post { &mut v.post } else { &mut v.pre };
                     let dup = list.iter().any(|o| match (o, &it) {
@@ -452,6 +489,17 @@ impl VecFile {
                         return Err(err(ln, "duplicate item".into()));
                     }
                     list.push(it);
+                }
+                "UNOBSERVED" => {
+                    let v = f.vectors.last_mut().ok_or_else(|| err(ln, "UNOBSERVED outside a vector".into()))?;
+                    let name = toks[1..].join(" ");
+                    let known = matches!(name.as_str(), "NZCV" | "DAIF" | "EL" | "SPSEL" | "PC")
+                        || name.strip_prefix("SYS ").is_some_and(|r| SYSREGS.contains(&r))
+                        || Item::parse(&[&toks[1], "0000000000000000"]).is_ok_and(|i| matches!(i, Item::X(..)));
+                    if !known || v.insns.is_empty() || v.unobserved.contains(&name) {
+                        return Err(err(ln, format!("bad UNOBSERVED item `{name}`")));
+                    }
+                    v.unobserved.push(name);
                 }
                 "END" => {
                     let n: usize = toks.get(1).and_then(|t| t.parse().ok()).ok_or_else(|| err(ln, "bad END".into()))?;
@@ -492,6 +540,7 @@ mod tests {
                     insns: vec![(0x8b020020, "add x0, x1, x2".into())],
                     pre: vec![Item::X(1, 1), Item::X(2, u64::MAX), Item::Nzcv(6)],
                     post: vec![Item::X(0, 0)],
+                    unobserved: vec![],
                 },
                 Vector {
                     index: 1,
@@ -505,6 +554,7 @@ mod tests {
                         Item::SpSel(1),
                         Item::Pc(0x4020_0400),
                     ],
+                    unobserved: vec!["SYS SPSR_EL1".into()],
                 },
             ],
         }
@@ -536,6 +586,8 @@ mod tests {
             good.replace("MEM 0000000800000000 0102030405060708", "MEM 0000000800000000 010"),
             good.replace("POST X0 0000000000000000", "POST X0 0000000000000000\nPRE X3 0000000000000000"),
             good.clone() + "trailing\n",
+            good.replace("UNOBSERVED SYS SPSR_EL1", "UNOBSERVED SYS FOO"),
+            good.replace("UNOBSERVED SYS SPSR_EL1", "UNOBSERVED SYS SPSR_EL1\nPOST X5 0000000000000000"),
         ];
         for (i, b) in bad.iter().enumerate() {
             assert!(VecFile::parse(b).is_err(), "case {i} parsed:\n{b}");
