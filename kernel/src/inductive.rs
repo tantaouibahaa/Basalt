@@ -2,22 +2,33 @@
 //! constraints, elimination level, and recursor generation.
 //!
 //! The checks follow Lean 4's `src/kernel/inductive.cpp`. Nested inductives
-//! (occurrences of a type of the block inside the arguments of another
-//! inductive type, e.g. `List I`) are not supported and are rejected by the
-//! positivity check.
+//! (occurrences of a type of the block inside the parameters of another,
+//! existing inductive type, e.g. `List I`) are handled as in Lean: they are
+//! eliminated into an auxiliary mutual block, which is checked, and the
+//! results are translated back (see [`nested`]).
 //!
 //! Outline of [`check_inductive`]:
 //! 1. names fresh and distinct, level parameters distinct, types closed;
 //! 2. every type is checked in the *original* environment (so a type cannot
-//!    mention the block), its parameters agree across the block, and all
-//!    types end in the same sort;
-//! 3. constructors are checked in a temporary environment where the types
+//!    mention the block); every occurrence of a type of the block in a
+//!    constructor type is applied to exactly the block's parameters and
+//!    universe levels;
+//! 3. nested occurrences are eliminated (if any, the original constructor
+//!    types are type-checked first, since parts of them may not survive
+//!    into the auxiliary block);
+//! 4. the parameters agree across the (auxiliary) block, and all types end
+//!    in the same sort;
+//! 5. constructors are checked in a temporary environment where the types
 //!    of the block are *axioms* (as in current Lean: nothing may use the
 //!    fact that they are inductive while their constructors are checked);
-//! 4. the elimination level is computed;
-//! 5. recursors and their iota rules are generated;
-//! 6. defense in depth: the generated recursors and rules are re-checked by
-//!    the type checker in an environment containing all the new constants.
+//! 6. the elimination level is computed;
+//! 7. recursors and their iota rules are generated, and for a nested block
+//!    translated back to the original types;
+//! 8. defense in depth: the generated recursors and rules (after
+//!    translation) are re-checked by the type checker in an environment
+//!    containing all the new constants.
+
+mod nested;
 
 use crate::env::{
     ConstantInfo, ConstantVal, ConstructorVal, Environment, InductiveDecl, InductiveVal, RecursorRule, RecursorVal,
@@ -44,7 +55,7 @@ pub fn check_inductive(env: &Environment, d: &InductiveDecl) -> KResult<Vec<Cons
     Ok(g.consts)
 }
 
-/// Steps 1-5: check the block and generate its constants (not yet
+/// Steps 1-7: check the block and generate its constants (not yet
 /// self-checked).
 fn generate(env: &Environment, d: &InductiveDecl) -> KResult<(Name, Generated)> {
     let Some(first) = d.types.first() else {
@@ -67,23 +78,242 @@ fn generate(env: &Environment, d: &InductiveDecl) -> KResult<(Name, Generated)> 
     for t in &d.types {
         TypeChecker::new(env, &d.lparams).ensure_type(&t.ty)?;
     }
+    // 2b. Occurrences of the block are uniform.
+    check_uniform_occs(d)?;
 
-    // Temporary environment: the block's types as axioms.
-    let mut tmp = env.clone();
-    for t in &d.types {
-        tmp.insert(ConstantInfo::Axiom(ConstantVal {
-            name: t.name.clone(),
-            lparams: d.lparams.clone(),
-            ty: t.ty.clone(),
-        }))?;
+    // 3. Nested occurrences.
+    let el = nested::eliminate(env, d, &block)?;
+    let is_nested = !el.aux.is_empty();
+    if is_nested {
+        // The parameters `Ds` of a nested occurrence `J Ds` only survive in
+        // the auxiliary block where `J`'s constructors use them, so check
+        // the constructor types as written (Lean checks `J Ds` and the
+        // restored constructor types at the end; we do both, see
+        // `defense_check`, and also check here for early, precise errors).
+        let tmp = env_with_axioms(env, d)?;
+        for t in &d.types {
+            for c in &t.ctors {
+                TypeChecker::new(&tmp, &d.lparams).ensure_type(&c.ty)?;
+            }
+        }
+        // The auxiliary types must be types before the block, too.
+        for t in &el.decl.types[d.types.len()..] {
+            check_closed(&t.name, &t.ty)?;
+            for c in &t.ctors {
+                check_closed(&c.name, &c.ty)?;
+            }
+            TypeChecker::new(env, &d.lparams).ensure_type(&t.ty)?;
+        }
     }
+    let ad = &el.decl;
 
-    let mut b = Builder::new(&tmp, d, block.clone());
+    // Temporary environment: the (auxiliary) block's types as axioms.
+    let tmp = env_with_axioms(env, ad)?;
+    let mut b = Builder::new(&tmp, ad, block.clone());
     b.check_types()?;
-    b.check_ctors()?;
+    b.check_ctors().map_err(|e| explain_aux_error(e, &el))?;
     let large = b.large_elim()?;
     let g = b.generate(large)?;
+    if !is_nested {
+        return Ok((block, g));
+    }
+    let g = restore_nested(env, d, &el, &block, g)?;
     Ok((block, g))
+}
+
+/// Errors about a constructor of an auxiliary type name the auxiliary
+/// constructor; say which nested occurrence it comes from.
+fn explain_aux_error(e: KernelError, el: &nested::Elim) -> KernelError {
+    let explain = |ctor: &Name, msg: String| {
+        for a in &el.aux {
+            if let Some((_, jc)) = a.ctors.iter().find(|(ac, _)| ac == ctor) {
+                return format!("{msg} (in the copy of `{jc}` for the nested occurrence {})", a.nested_closed);
+            }
+        }
+        msg
+    };
+    match e {
+        KernelError::NonPositive { ctor, msg } => {
+            let msg = explain(&ctor, msg);
+            KernelError::NonPositive { ctor, msg }
+        }
+        KernelError::UniverseTooBig { ctor, msg } => {
+            let msg = explain(&ctor, msg);
+            KernelError::UniverseTooBig { ctor, msg }
+        }
+        KernelError::BadConstructor { ctor, msg } => {
+            let msg = explain(&ctor, msg);
+            KernelError::BadConstructor { ctor, msg }
+        }
+        e => e,
+    }
+}
+
+/// `env` with the types of `d` added as axioms.
+fn env_with_axioms(env: &Environment, d: &InductiveDecl) -> KResult<Environment> {
+    let mut tmp = env.clone();
+    for t in &d.types {
+        tmp.insert(ConstantInfo::Axiom(ConstantVal { name: t.name.clone(), lparams: d.lparams.clone(), ty: t.ty.clone() }))?;
+    }
+    Ok(tmp)
+}
+
+/// Lean's `check_uniform_ind_occs`: every occurrence of a type of the block
+/// in a constructor type is applied to exactly the block's universe levels
+/// and parameters (the constructor's own leading binders); indices may
+/// follow. **[soundness]** Later phases inspect constructor types only
+/// modulo `whnf`, which can erase an occurrence (`(fun _ => Unit) (I Nat)`),
+/// and the parameters `Ds` of a nested occurrence `J Ds` can disappear from
+/// the auxiliary block (when `J`'s constructors don't use them), so a
+/// non-uniform occurrence could otherwise escape every check.
+fn check_uniform_occs(d: &InductiveDecl) -> KResult<()> {
+    let np = d.nparams as usize;
+    let levels: Vec<Level> = d.lparams.iter().map(|p| Level::param(p.clone())).collect();
+    let names: Vec<&Name> = d.types.iter().map(|t| &t.name).collect();
+    for t in &d.types {
+        for c in &t.ctors {
+            let mut bad: Option<Expr> = None;
+            c.ty.for_each(&mut |e, off| {
+                if bad.is_some() {
+                    return false;
+                }
+                let Some((n, ls)) = e.get_app_fn().as_const() else { return true };
+                if !names.contains(&n) {
+                    return true;
+                }
+                let nargs = e.get_app_num_args();
+                if nargs > np {
+                    // Over-applied: the parameter application is a subterm.
+                    return true;
+                }
+                let off = off as usize;
+                let args = e.get_app_args();
+                let ok = nargs == np
+                    && off >= np
+                    && ls == levels.as_slice()
+                    && args.iter().enumerate().all(|(i, a)| matches!(a.kind(), ExprKind::BVar(j) if *j as usize == off - 1 - i));
+                if !ok {
+                    bad = Some(e.clone());
+                }
+                false
+            });
+            if let Some(e) = bad {
+                return Err(KernelError::BadConstructor {
+                    ctor: c.name.clone(),
+                    msg: format!(
+                        "invalid occurrence {e} of a type being declared: it must be applied to the \
+                         parameters and universe levels of the block"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Translate the constants generated for the auxiliary block of a nested
+/// declaration back to the original types (Lean's `restore_nested`). Only
+/// the original types, their constructors and all recursors are kept: the
+/// auxiliary recursors become `I.rec_1`, `I.rec_2`, ... (`I` the first type
+/// of the block), their rules are keyed by `J`'s constructors, and their
+/// `induct` is `J`.
+fn restore_nested(env: &Environment, d: &InductiveDecl, el: &nested::Elim, block: &Name, g: Generated) -> KResult<Generated> {
+    let r = nested::Restorer::new(el, block, block);
+    let orig: Vec<Name> = d.types.iter().map(|t| t.name.clone()).collect();
+    let nnested = u32::try_from(el.aux.len())
+        .map_err(|_| KernelError::InvalidInductive { name: block.clone(), msg: "too many nested occurrences".into() })?;
+    let internal = |what: String| KernelError::InvalidInductive {
+        name: block.clone(),
+        msg: format!("internal error: failed to restore nested occurrences: {what}"),
+    };
+    let restore = |e: &Expr| -> KResult<Expr> {
+        let e2 = r.restore(e)?;
+        if r.mentions_aux(&e2) {
+            return Err(internal(format!("auxiliary constant left in {e2}")));
+        }
+        Ok(e2)
+    };
+    let orig_ctor_ty = |n: &Name| d.types.iter().flat_map(|t| t.ctors.iter()).find(|c| &c.name == n).map(|c| c.ty.clone());
+
+    let mut consts = Vec::new();
+    let mut recs = Vec::new();
+    let mut gen_recs = g.recs.into_iter();
+    for c in g.consts {
+        match c {
+            ConstantInfo::Inductive(mut iv) => {
+                if orig.contains(&iv.cval.name) {
+                    iv.all = orig.clone();
+                    iv.nnested = nnested;
+                    consts.push(ConstantInfo::Inductive(iv));
+                }
+            }
+            ConstantInfo::Constructor(mut cv) => {
+                if orig.contains(&cv.induct) {
+                    let Some(ty) = orig_ctor_ty(&cv.cval.name) else {
+                        return Err(internal(format!("unknown constructor `{}`", cv.cval.name)));
+                    };
+                    // The stored type is the one the user wrote; it must be
+                    // what the checked auxiliary-block type translates to.
+                    let restored = restore(&cv.cval.ty)?;
+                    if restored != ty {
+                        return Err(internal(format!("constructor `{}`: {restored} vs {ty}", cv.cval.name)));
+                    }
+                    cv.cval.ty = ty;
+                    consts.push(ConstantInfo::Constructor(cv));
+                }
+            }
+            ConstantInfo::Recursor(mut rv) => {
+                let Some(mut gr) = gen_recs.next() else { return Err(internal("recursor count".into())) };
+                let aux = el.aux.iter().find(|a| a.name == rv.induct);
+                if let Some(a) = aux {
+                    let Some(new) = r.recs.get(&rv.cval.name) else {
+                        return Err(internal(format!("no name for `{}`", rv.cval.name)));
+                    };
+                    rv.cval.name = new.clone();
+                    rv.induct = a.j_name.clone();
+                    for rule in rv.rules.iter_mut() {
+                        let Some(jc) = r.ctor_name(&rule.ctor) else {
+                            return Err(internal(format!("`{}` is not an auxiliary constructor", rule.ctor)));
+                        };
+                        rule.ctor = jc.clone();
+                    }
+                }
+                rv.all = orig.clone();
+                rv.cval.ty = restore(&rv.cval.ty)?;
+                for rule in rv.rules.iter_mut() {
+                    rule.rhs = restore(&rule.rhs)?;
+                }
+                gr.ty = restore(&gr.ty)?;
+                for rule in gr.rules.iter_mut() {
+                    rule.rhs = restore(&rule.rhs)?;
+                    rule.lhs = restore(&rule.lhs)?;
+                }
+                recs.push(gr);
+                consts.push(ConstantInfo::Recursor(rv));
+            }
+            other => return Err(internal(format!("unexpected constant `{}`", other.name()))),
+        }
+    }
+
+    // The new recursor names (`I.rec_k`) must be fresh, too.
+    let mut seen: FxHashSet<Name> = FxHashSet::default();
+    for c in &consts {
+        if env.contains(c.name()) || !seen.insert(c.name().clone()) {
+            return Err(KernelError::AlreadyDeclared(c.name().clone()));
+        }
+    }
+
+    // Extra final checks (Lean's checks of `J Ds` and of the restored
+    // constructor types): every constructor type, and every nested
+    // occurrence `fun params => J Ds`.
+    let mut recheck_types = Vec::new();
+    for c in &consts {
+        if let ConstantInfo::Constructor(cv) = c {
+            recheck_types.push(cv.cval.ty.clone());
+        }
+    }
+    let recheck_terms = el.aux.iter().map(|a| a.nested_closed.clone()).collect();
+    Ok(Generated { consts, recs, lparams: d.lparams.clone(), recheck_types, recheck_terms })
 }
 
 /// All names introduced by the block (types, constructors, recursors) must
@@ -155,7 +385,16 @@ struct GenRec {
 
 struct Generated {
     consts: Vec<ConstantInfo>,
+    /// One per recursor in `consts`, in the same order.
     recs: Vec<GenRec>,
+    /// The block's universe parameters.
+    lparams: Vec<Name>,
+    /// Closed terms that must be types in the final environment (the
+    /// constructor types of a nested block).
+    recheck_types: Vec<Expr>,
+    /// Closed terms that must be well-typed in the final environment (the
+    /// nested occurrences `fun params => J Ds` of a nested block).
+    recheck_terms: Vec<Expr>,
 }
 
 struct Builder<'a> {
@@ -561,6 +800,7 @@ impl<'a> Builder<'a> {
                 is_rec,
                 is_reflexive,
                 is_prop,
+                nnested: 0,
             }));
             for (ci, c) in ti.ctors.iter().enumerate() {
                 ctors.push(ConstantInfo::Constructor(ConstructorVal {
@@ -628,7 +868,13 @@ impl<'a> Builder<'a> {
         let mut consts = inds;
         consts.extend(ctors);
         consts.extend(recs);
-        Ok(Generated { consts, recs: gen_recs })
+        Ok(Generated {
+            consts,
+            recs: gen_recs,
+            lparams: d.lparams.clone(),
+            recheck_types: Vec::new(),
+            recheck_terms: Vec::new(),
+        })
     }
 
     /// `c params fields`.
@@ -645,7 +891,10 @@ impl<'a> Builder<'a> {
 /// right-hand side has the same type as the recursor applied to the
 /// constructor (`motive_j indices (c params fields)` under the binders), and
 /// (3) the type checker's iota reduction of that application yields exactly
-/// the rule's right-hand side applied to the binders.
+/// the rule's right-hand side applied to the binders. For a nested block this
+/// runs on the *translated* constants (so it also exercises iota of
+/// `I.rec_k` on `J`'s constructors), and additionally every constructor type
+/// and every nested occurrence `fun params => J Ds` is re-checked.
 fn defense_check(env: &Environment, block: &Name, g: &Generated) -> KResult<()> {
     let internal = |what: String| KernelError::InvalidInductive {
         name: block.clone(),
@@ -654,6 +903,17 @@ fn defense_check(env: &Environment, block: &Name, g: &Generated) -> KResult<()> 
     let mut fin = env.clone();
     for c in &g.consts {
         fin.insert(c.clone()).map_err(|e| internal(format!("cannot insert: {e}")))?;
+    }
+    {
+        let mut tc = TypeChecker::new(&fin, &g.lparams);
+        for t in &g.recheck_types {
+            check_closed(block, t)?;
+            tc.ensure_type(t)?;
+        }
+        for t in &g.recheck_terms {
+            check_closed(block, t)?;
+            tc.infer(t)?;
+        }
     }
     for r in &g.recs {
         if r.ty.has_loose_bvars() || r.ty.has_fvar() {
@@ -1303,8 +1563,7 @@ mod tests {
         assert_eq!(reject(&env, decl(&[], 0, vec![ity("A", ty(), vec![]), ity("A", ty(), vec![])])), "AlreadyDeclared");
     }
 
-    #[test]
-    fn reject_nested() {
+    fn env_nat_list() -> Environment {
         let mut env = env_nat();
         let u = lp("u");
         let tu = sort(u.succ());
@@ -1329,10 +1588,119 @@ mod tests {
             )],
         ))
         .unwrap();
+        env
+    }
+
+    #[test]
+    fn nested_accepted() {
+        let mut env = env_nat_list();
         let t = c("T");
         let list0 = cl("List", vec![Level::zero()]);
-        let d = decl(&[], 0, vec![ity("T", ty(), vec![("T.mk", arr(Expr::app(list0, t.clone()), t))])]);
-        assert_eq!(reject(&env, d), "NonPositive");
+        env.add(decl(&[], 0, vec![ity("T", ty(), vec![("T.mk", arr(Expr::app(list0, t.clone()), t))])])).unwrap();
+        assert_eq!(indv(&env, "T").nnested, 1);
+        assert_eq!(rec(&env, "T.rec_1").induct, nm("List"));
+        assert_eq!(indv(&env, "List").nnested, 0);
+    }
+
+    #[test]
+    fn uniform_occurrences() {
+        let env = env_nat();
+        // An occurrence that whnf erases is still rejected (as in Lean).
+        let mut env2 = env.clone();
+        env2.add(Declaration::Definition {
+            name: nm("Ignore"),
+            lparams: vec![],
+            ty: arr(ty(), ty()),
+            value: lam("X", ty(), nat()),
+            hint: None,
+        })
+        .unwrap();
+        let p = |e: Expr| Expr::app(c("P"), e);
+        let d = decl(
+            &[],
+            1,
+            vec![ity("P", arr(ty(), ty()), vec![("P.mk", pi("α", ty(), arr(Expr::app(c("Ignore"), p(nat())), p(bv(0)))))])],
+        );
+        assert_eq!(reject(&env2, d), "BadConstructor");
+        // Unapplied occurrence.
+        let d = decl(
+            &[],
+            1,
+            vec![ity("P", arr(ty(), ty()), vec![("P.mk", pi("α", ty(), arr(Expr::app(c("Ignore"), c("P")), p(bv(0)))))])],
+        );
+        assert!(matches!(reject(&env2, d), "BadConstructor"));
+        // The uniform version is fine.
+        let d = decl(
+            &[],
+            1,
+            vec![ity("P", arr(ty(), ty()), vec![("P.mk", pi("α", ty(), arr(Expr::app(c("Ignore"), p(bv(0))), p(bv(0)))))])],
+        );
+        env2.add(d).unwrap();
+    }
+
+    #[test]
+    fn nested_self_check_catches_bad_translation() {
+        let env = env_nat_list();
+        let t = c("T");
+        let list0 = cl("List", vec![Level::zero()]);
+        let Declaration::Inductive(d) =
+            decl(&[], 0, vec![ity("T", ty(), vec![("T.mk", arr(Expr::app(list0, t.clone()), t))])])
+        else {
+            unreachable!()
+        };
+        let (block, g) = generate(&env, &d).unwrap();
+        assert!(defense_check(&env, &block, &g).is_ok());
+        let rec1 = |g: &mut Generated| -> (usize, usize) {
+            let k = g
+                .consts
+                .iter()
+                .position(|c| c.name() == &nm("T.rec_1"))
+                .expect("T.rec_1 generated");
+            let first_rec = g.consts.iter().position(|c| matches!(c, ConstantInfo::Recursor(_))).unwrap();
+            (k, k - first_rec)
+        };
+
+        // Swap the constructor names of T.rec_1's rules: iota now picks the
+        // wrong right-hand side.
+        let (block, mut g) = generate(&env, &d).unwrap();
+        let (k, _) = rec1(&mut g);
+        if let ConstantInfo::Recursor(r) = &mut g.consts[k] {
+            let a = r.rules[0].ctor.clone();
+            r.rules[0].ctor = r.rules[1].ctor.clone();
+            r.rules[1].ctor = a;
+        }
+        assert_eq!(defense_check(&env, &block, &g).unwrap_err().code(), "InvalidInductive");
+
+        // A wrong rule RHS (the IH calls through T.rec and T.rec_1 swapped)
+        // is caught.
+        let (block, mut g) = generate(&env, &d).unwrap();
+        let (k, gi) = rec1(&mut g);
+        let swap = |e: &Expr| {
+            e.replace(&mut |s, _| {
+                if s.is_const_named(&nm("T.rec_1")) {
+                    Some(cl("T.rec", vec![lp("u")]))
+                } else if s.is_const_named(&nm("T.rec")) {
+                    Some(cl("T.rec_1", vec![lp("u")]))
+                } else {
+                    None
+                }
+            })
+        };
+        if let ConstantInfo::Recursor(r) = &mut g.consts[k] {
+            r.rules[1].rhs = swap(&r.rules[1].rhs);
+            g.recs[gi].rules[1].rhs = r.rules[1].rhs.clone();
+        }
+        assert_eq!(defense_check(&env, &block, &g).unwrap_err().code(), "InvalidInductive");
+
+        // A constructor type that is not the restored one is caught by the
+        // final re-check if it is ill-typed.
+        let (block, mut g) = generate(&env, &d).unwrap();
+        for ci in g.consts.iter_mut() {
+            if let ConstantInfo::Constructor(cv) = ci {
+                cv.cval.ty = arr(Expr::app(cl("List", vec![Level::one()]), c("T")), c("T"));
+            }
+        }
+        assert!(defense_check(&env, &block, &g).is_err());
     }
 
     // ------------------------------------------------------------------

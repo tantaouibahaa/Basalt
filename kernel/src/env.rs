@@ -98,6 +98,10 @@ pub struct InductiveVal {
     pub is_reflexive: bool,
     /// Type lives in `Prop` for every universe assignment.
     pub is_prop: bool,
+    /// Number of auxiliary types the kernel introduced to eliminate nested
+    /// occurrences (`List I`) in the block; 0 for a non-nested block. The
+    /// block has one auxiliary recursor (`I.rec_1`, ...) per auxiliary type.
+    pub nnested: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -125,7 +129,10 @@ pub struct RecursorVal {
     pub cval: ConstantVal,
     /// The mutual block this recursor eliminates.
     pub all: Vec<Name>,
-    /// The inductive type whose values this recursor's major premise ranges over.
+    /// The inductive type whose values this recursor's major premise ranges
+    /// over. For the auxiliary recursors of a nested block (`I.rec_1`, ...)
+    /// this is the nested type `J` (e.g. `List`), not a type of the block:
+    /// it is what Lean calls `get_major_induct`.
     pub induct: Name,
     pub nparams: u32,
     pub nindices: u32,

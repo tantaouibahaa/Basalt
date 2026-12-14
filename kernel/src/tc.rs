@@ -608,7 +608,11 @@ impl<'a> TypeChecker<'a> {
         let (cn, _) = mh.as_const()?;
         let rule = rv.rules.iter().find(|r| &r.ctor == cn)?;
         let nfields = rule.nfields as usize;
-        if margs.len() != rv.nparams as usize + nfields {
+        // The constructor's own parameter count: for the auxiliary recursor
+        // of a nested block (`I.rec_1` on `List.cons (I ..) a l`) it is `J`'s,
+        // not the block's.
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return None };
+        if cv.nfields != rule.nfields || margs.len() != cv.nparams as usize + nfields {
             return None;
         }
         let pre = (rv.nparams + rv.nmotives + rv.nminors) as usize;
