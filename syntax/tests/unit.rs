@@ -1739,3 +1739,11 @@ fn pipe_projection_with_index() {
     let printed = printer::print_term(&t1);
     assert_eq!(printed, "(f x |>.1) + y |>.2 z");
 }
+
+#[test]
+fn fun_match_alternatives_left_of_the_layout_column_are_reported() {
+    // Found by the fuzzer: the calc step sets the column to that of `Nat`, so
+    // the `|` lines cannot belong to `fun`; this used to be silently empty.
+    let src = "def f : A → calc Nat := fun\n  | some n => n\n  | none => 0\ndef g := 1";
+    assert_eq!(diag_positions(src), vec!["2:3"]);
+}

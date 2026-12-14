@@ -1031,6 +1031,11 @@ impl<'s> Parser<'s> {
         let start = self.bump().span.start;
         if self.at("|") {
             let alts = self.parse_match_alts();
+            if alts.is_empty() {
+                // The `|` is left of the layout column.
+                let sp = self.peek().span;
+                self.error_expected(sp, "expected match alternative", &["|"]);
+            }
             return Term::new(TermKind::FunMatch { alts }, self.span_from(start));
         }
         let mut binders = Vec::new();
