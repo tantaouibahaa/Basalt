@@ -1,0 +1,773 @@
+//! The type checker: type inference, weak-head normalization and
+//! definitional equality.
+//!
+//! A `TypeChecker` is created per declaration. It owns the local context
+//! (free variables introduced when going under binders) and caches. Caches
+//! are sound to keep for the checker's whole lifetime because free variable
+//! ids are globally unique and a local's type/value never changes once
+//! created, and the universe parameters in scope are fixed.
+
+use crate::env::{ConstantInfo, Environment, RecursorVal, ReducibilityHint, names};
+use crate::error::{KResult, KernelError};
+use crate::expr::{BinderInfo, Expr, ExprKind, FVarId, Literal};
+use crate::level::Level;
+use crate::name::Name;
+use num_bigint::BigUint;
+use num_traits::{One, Zero};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+#[derive(Clone, Debug)]
+pub struct LocalDecl {
+    pub name: Name,
+    pub info: BinderInfo,
+    pub ty: Expr,
+    /// `Some` for let-bound locals (unfolded by zeta-delta in `whnf_core`).
+    pub value: Option<Expr>,
+}
+
+/// Union-find over terms that have been proven definitionally equal.
+#[derive(Default)]
+struct EquivManager {
+    ids: FxHashMap<Expr, usize>,
+    parent: Vec<usize>,
+}
+
+impl EquivManager {
+    fn id(&mut self, e: &Expr) -> usize {
+        if let Some(&i) = self.ids.get(e) {
+            return i;
+        }
+        let i = self.parent.len();
+        self.parent.push(i);
+        self.ids.insert(e.clone(), i);
+        i
+    }
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.parent[i] != i {
+            self.parent[i] = self.parent[self.parent[i]];
+            i = self.parent[i];
+        }
+        i
+    }
+    fn is_equiv(&mut self, a: &Expr, b: &Expr) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Some(&i), Some(&j)) = (self.ids.get(a), self.ids.get(b)) else { return false };
+        self.find(i) == self.find(j)
+    }
+    fn add_equiv(&mut self, a: &Expr, b: &Expr) {
+        let i = self.id(a);
+        let j = self.id(b);
+        let ri = self.find(i);
+        let rj = self.find(j);
+        if ri != rj {
+            self.parent[ri] = rj;
+        }
+    }
+}
+
+pub struct TypeChecker<'a> {
+    env: &'a Environment,
+    lparams: &'a [Name],
+    lctx: FxHashMap<FVarId, LocalDecl>,
+    infer_cache: FxHashMap<Expr, Expr>,
+    infer_only_cache: FxHashMap<Expr, Expr>,
+    whnf_core_cache: FxHashMap<Expr, Expr>,
+    whnf_cache: FxHashMap<Expr, Expr>,
+    eqv: EquivManager,
+    failure_cache: FxHashSet<(Expr, Expr)>,
+}
+
+impl<'a> TypeChecker<'a> {
+    /// `lparams`: the universe parameters in scope (those of the declaration
+    /// being checked). Any other universe parameter is rejected.
+    pub fn new(env: &'a Environment, lparams: &'a [Name]) -> TypeChecker<'a> {
+        TypeChecker {
+            env,
+            lparams,
+            lctx: FxHashMap::default(),
+            infer_cache: FxHashMap::default(),
+            infer_only_cache: FxHashMap::default(),
+            whnf_core_cache: FxHashMap::default(),
+            whnf_cache: FxHashMap::default(),
+            eqv: EquivManager::default(),
+            failure_cache: FxHashSet::default(),
+        }
+    }
+
+    pub fn env(&self) -> &'a Environment {
+        self.env
+    }
+
+    // ------------------------------------------------------------------
+    // Local context
+
+    /// Introduce a fresh local `name : ty` and return it as an `FVar`.
+    pub fn mk_local(&mut self, name: Name, info: BinderInfo, ty: Expr) -> Expr {
+        let id = FVarId::fresh();
+        self.lctx.insert(id, LocalDecl { name, info, ty, value: None });
+        Expr::fvar(id)
+    }
+
+    pub fn mk_let_local(&mut self, name: Name, ty: Expr, value: Expr) -> Expr {
+        let id = FVarId::fresh();
+        self.lctx.insert(id, LocalDecl { name, info: BinderInfo::Default, ty, value: Some(value) });
+        Expr::fvar(id)
+    }
+
+    pub fn local_decl(&self, x: &Expr) -> Option<&LocalDecl> {
+        self.lctx.get(&x.as_fvar()?)
+    }
+
+    /// `Π (xs), body` where `xs` are locals of this checker.
+    pub fn mk_pi(&self, xs: &[Expr], body: &Expr) -> Expr {
+        self.mk_binding(true, xs, body)
+    }
+
+    /// `λ (xs), body` where `xs` are locals of this checker.
+    pub fn mk_lambda(&self, xs: &[Expr], body: &Expr) -> Expr {
+        self.mk_binding(false, xs, body)
+    }
+
+    fn mk_binding(&self, pi: bool, xs: &[Expr], body: &Expr) -> Expr {
+        let ids: Vec<FVarId> = xs.iter().map(|x| x.as_fvar().expect("mk_binding: not a local")).collect();
+        let mut r = body.abstract_fvars(&ids);
+        for i in (0..xs.len()).rev() {
+            let d = self.lctx.get(&ids[i]).expect("mk_binding: unknown local");
+            let ty = d.ty.abstract_fvars(&ids[..i]);
+            r = match &d.value {
+                Some(v) => Expr::let_(d.name.clone(), ty, v.abstract_fvars(&ids[..i]), r),
+                None if pi => Expr::pi(d.name.clone(), d.info, ty, r),
+                None => Expr::lam(d.name.clone(), d.info, ty, r),
+            };
+        }
+        r
+    }
+
+    // ------------------------------------------------------------------
+    // Inference
+
+    /// Infer the type of `e`, fully checking it.
+    pub fn infer(&mut self, e: &Expr) -> KResult<Expr> {
+        self.infer_core(e, false)
+    }
+
+    /// Infer the type of `e`, assuming it is well-typed (skips checks).
+    pub fn infer_only(&mut self, e: &Expr) -> KResult<Expr> {
+        self.infer_core(e, true)
+    }
+
+    /// Check `e` is a type; return its universe level.
+    pub fn ensure_type(&mut self, e: &Expr) -> KResult<Level> {
+        let t = self.infer(e)?;
+        self.ensure_sort(&t, e)
+    }
+
+    /// `t` (the type of `e`) must reduce to a sort.
+    pub fn ensure_sort(&mut self, t: &Expr, e: &Expr) -> KResult<Level> {
+        if let Some(l) = t.as_sort() {
+            return Ok(l.clone());
+        }
+        let w = self.whnf(t);
+        match w.as_sort() {
+            Some(l) => Ok(l.clone()),
+            None => Err(KernelError::TypeExpected { expr: e.clone(), ty: t.clone() }),
+        }
+    }
+
+    /// `t` (the type of `e`) must reduce to a Pi.
+    pub fn ensure_pi(&mut self, t: &Expr, e: &Expr) -> KResult<Expr> {
+        if t.is_pi() {
+            return Ok(t.clone());
+        }
+        let w = self.whnf(t);
+        if w.is_pi() { Ok(w) } else { Err(KernelError::FunctionExpected { expr: e.clone(), ty: t.clone() }) }
+    }
+
+    /// Is `ty` a proposition, i.e. `ty : Prop`?
+    pub fn is_prop(&mut self, ty: &Expr) -> KResult<bool> {
+        let s = self.infer_only(ty)?;
+        let s = self.whnf(&s);
+        Ok(matches!(s.as_sort(), Some(l) if l.is_zero()))
+    }
+
+    /// Is `e` a proof, i.e. `e : p` with `p : Prop`?
+    pub fn is_proof(&mut self, e: &Expr) -> KResult<Option<Expr>> {
+        let t = self.infer_only(e)?;
+        Ok(if self.is_prop(&t)? { Some(t) } else { None })
+    }
+
+    fn check_level(&self, l: &Level) -> KResult<()> {
+        match l.undeclared_param(self.lparams) {
+            Some(p) => Err(KernelError::UndeclaredLevelParam(p)),
+            None => Ok(()),
+        }
+    }
+
+    fn infer_core(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        if e.has_loose_bvars() {
+            return Err(KernelError::LooseBVar(e.clone()));
+        }
+        let cache = if infer_only { &self.infer_only_cache } else { &self.infer_cache };
+        if let Some(t) = cache.get(e) {
+            return Ok(t.clone());
+        }
+        let r = match e.kind() {
+            ExprKind::BVar(_) => unreachable!("handled by loose bvar check"),
+            ExprKind::FVar(id) => match self.lctx.get(id) {
+                Some(d) => d.ty.clone(),
+                None => return Err(KernelError::UnknownFVar(e.clone())),
+            },
+            ExprKind::Sort(l) => {
+                if !infer_only {
+                    self.check_level(l)?;
+                }
+                Expr::sort(l.succ())
+            }
+            ExprKind::Const(n, ls) => self.infer_const(n, ls, infer_only)?,
+            ExprKind::App(..) => self.infer_app(e, infer_only)?,
+            ExprKind::Lam(..) => self.infer_lambda(e, infer_only)?,
+            ExprKind::Pi(..) => self.infer_pi(e, infer_only)?,
+            ExprKind::Let(n, ty, val, body) => {
+                if !infer_only {
+                    self.ensure_type(ty)?;
+                    let vt = self.infer(val)?;
+                    if !self.is_def_eq(&vt, ty)? {
+                        return Err(KernelError::LetTypeMismatch { expected: ty.clone(), got: vt });
+                    }
+                }
+                let x = self.mk_let_local(n.clone(), ty.clone(), val.clone());
+                let r = self.infer_core(&body.instantiate1(&x), infer_only)?;
+                r.abstract_fvars(&[x.as_fvar().unwrap()]).instantiate1(val)
+            }
+            ExprKind::Lit(Literal::Nat(_)) => {
+                if !self.env.extensions().nat {
+                    return Err(KernelError::InvalidLiteral("Nat literal used before `Nat` is declared".into()));
+                }
+                Expr::cnst(names::nat(), Vec::<Level>::new())
+            }
+            ExprKind::Lit(Literal::Str(_)) => {
+                return Err(KernelError::InvalidLiteral("String literals are not supported yet".into()));
+            }
+            ExprKind::Proj(s, i, x) => self.infer_proj(e, s, *i, x, infer_only)?,
+        };
+        let cache = if infer_only { &mut self.infer_only_cache } else { &mut self.infer_cache };
+        cache.insert(e.clone(), r.clone());
+        Ok(r)
+    }
+
+    fn infer_const(&mut self, n: &Name, ls: &[Level], infer_only: bool) -> KResult<Expr> {
+        let c = self.env.get(n).ok_or_else(|| KernelError::UnknownConstant(n.clone()))?;
+        let ps = c.lparams();
+        if ps.len() != ls.len() {
+            return Err(KernelError::WrongNumLevels { name: n.clone(), expected: ps.len(), got: ls.len() });
+        }
+        if !infer_only {
+            for l in ls {
+                self.check_level(l)?;
+            }
+        }
+        Ok(c.ty().instantiate_lparams(ps, ls))
+    }
+
+    fn infer_app(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        if infer_only {
+            // Walk the spine instantiating the function type lazily.
+            let (f, args) = e.get_app_fn_args();
+            let mut ft = self.infer_core(f, true)?;
+            let mut j = 0;
+            for i in 0..args.len() {
+                match ft.kind() {
+                    ExprKind::Pi(_, _, _, b) => ft = b.clone(),
+                    _ => {
+                        ft = ft.instantiate_rev(&args[j..i]);
+                        ft = self.ensure_pi(&ft, e)?;
+                        j = i;
+                        let ExprKind::Pi(_, _, _, b) = ft.kind() else { unreachable!() };
+                        ft = b.clone();
+                    }
+                }
+            }
+            Ok(ft.instantiate_rev(&args[j..]))
+        } else {
+            let ExprKind::App(f, a) = e.kind() else { unreachable!() };
+            let ft = self.infer_core(f, false)?;
+            let ft = self.ensure_pi(&ft, f)?;
+            let at = self.infer_core(a, false)?;
+            let ExprKind::Pi(_, _, dom, body) = ft.kind() else { unreachable!() };
+            if !self.is_def_eq(&at, dom)? {
+                return Err(KernelError::AppTypeMismatch { app: e.clone(), expected: dom.clone(), got: at });
+            }
+            Ok(body.instantiate1(a))
+        }
+    }
+
+    fn infer_lambda(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        let mut xs: Vec<Expr> = Vec::new();
+        let mut cur = e.clone();
+        while let ExprKind::Lam(n, bi, d, b) = cur.kind() {
+            let d = d.instantiate_rev(&xs);
+            if !infer_only {
+                self.ensure_type(&d)?;
+            }
+            xs.push(self.mk_local(n.clone(), *bi, d));
+            cur = b.clone();
+        }
+        let body = cur.instantiate_rev(&xs);
+        let r = self.infer_core(&body, infer_only)?;
+        Ok(self.mk_pi(&xs, &r))
+    }
+
+    fn infer_pi(&mut self, e: &Expr, infer_only: bool) -> KResult<Expr> {
+        let mut xs: Vec<Expr> = Vec::new();
+        let mut us: Vec<Level> = Vec::new();
+        let mut cur = e.clone();
+        while let ExprKind::Pi(n, bi, d, b) = cur.kind() {
+            let d = d.instantiate_rev(&xs);
+            let s = self.infer_core(&d, infer_only)?;
+            us.push(self.ensure_sort(&s, &d)?);
+            xs.push(self.mk_local(n.clone(), *bi, d));
+            cur = b.clone();
+        }
+        let body = cur.instantiate_rev(&xs);
+        let s = self.infer_core(&body, infer_only)?;
+        let mut r = self.ensure_sort(&s, &body)?;
+        for u in us.iter().rev() {
+            r = Level::imax(u, &r);
+        }
+        Ok(Expr::sort(r))
+    }
+
+    fn infer_proj(&mut self, e: &Expr, s: &Name, idx: u32, x: &Expr, infer_only: bool) -> KResult<Expr> {
+        let bad = || KernelError::InvalidProj(e.clone());
+        let xt = self.infer_core(x, infer_only)?;
+        let xt = self.whnf(&xt);
+        let (head, args) = xt.get_app_fn_args();
+        let (hn, ls) = head.as_const().ok_or_else(bad)?;
+        if hn != s {
+            return Err(bad());
+        }
+        let Some(ConstantInfo::Inductive(iv)) = self.env.get(s) else { return Err(bad()) };
+        if iv.ctors.len() != 1 || iv.nindices != 0 || iv.all.len() != 1 || args.len() != iv.nparams as usize {
+            return Err(bad());
+        }
+        let is_prop_struct = iv.is_prop;
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(&iv.ctors[0]) else { return Err(bad()) };
+        if idx >= cv.nfields || ls.len() != cv.cval.lparams.len() {
+            return Err(bad());
+        }
+        let mut r = cv.cval.ty.instantiate_lparams(&cv.cval.lparams, ls);
+        for a in &args {
+            r = self.whnf(&r);
+            let ExprKind::Pi(_, _, _, b) = r.kind() else { return Err(bad()) };
+            r = b.instantiate1(a);
+        }
+        for i in 0..idx {
+            r = self.whnf(&r);
+            let ExprKind::Pi(_, _, d, b) = r.kind() else { return Err(bad()) };
+            if b.has_loose_bvar(0) {
+                // Later fields depend on this one: in a Prop structure, this
+                // field must itself be a proof, or we would leak data.
+                if is_prop_struct && !self.is_prop(d)? {
+                    return Err(bad());
+                }
+                r = b.instantiate1(&Expr::proj(s.clone(), i, x.clone()));
+            } else {
+                r = b.clone();
+            }
+        }
+        r = self.whnf(&r);
+        let ExprKind::Pi(_, _, d, _) = r.kind() else { return Err(bad()) };
+        let d = d.clone();
+        if is_prop_struct && !self.is_prop(&d)? {
+            return Err(bad());
+        }
+        Ok(d)
+    }
+
+    // ------------------------------------------------------------------
+    // Reduction
+
+    /// Weak-head normalize without unfolding definitions (beta, zeta,
+    /// zeta-delta for let-locals, iota, projections).
+    pub fn whnf_core(&mut self, e: &Expr) -> Expr {
+        match e.kind() {
+            ExprKind::BVar(_) | ExprKind::Sort(_) | ExprKind::Pi(..) | ExprKind::Lam(..) | ExprKind::Lit(_) | ExprKind::Const(..) => {
+                return e.clone();
+            }
+            ExprKind::FVar(id) => {
+                return match self.lctx.get(id).and_then(|d| d.value.clone()) {
+                    Some(v) => self.whnf_core(&v),
+                    None => e.clone(),
+                };
+            }
+            _ => {}
+        }
+        if let Some(r) = self.whnf_core_cache.get(e) {
+            return r.clone();
+        }
+        let r = match e.kind() {
+            ExprKind::App(..) => {
+                let (f, args) = e.get_app_fn_args();
+                let f2 = self.whnf_core(f);
+                if f2.is_lambda() {
+                    let mut body = f2.clone();
+                    let mut m = 0;
+                    while m < args.len() {
+                        match body.kind() {
+                            ExprKind::Lam(_, _, _, b) => {
+                                body = b.clone();
+                                m += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    let r = Expr::apps(body.instantiate_rev(&args[..m]), args[m..].iter().cloned());
+                    self.whnf_core(&r)
+                } else if f2.ptr_eq(f) || f2 == *f {
+                    match self.reduce_recursor(e) {
+                        Some(r) => self.whnf_core(&r),
+                        None => e.clone(),
+                    }
+                } else {
+                    let r = Expr::apps(f2, args);
+                    self.whnf_core(&r)
+                }
+            }
+            ExprKind::Let(_, _, v, b) => {
+                let r = b.instantiate1(v);
+                self.whnf_core(&r)
+            }
+            ExprKind::Proj(_, i, x) => match self.reduce_proj(*i, x) {
+                Some(r) => self.whnf_core(&r),
+                None => e.clone(),
+            },
+            _ => unreachable!(),
+        };
+        self.whnf_core_cache.insert(e.clone(), r.clone());
+        r
+    }
+
+    fn reduce_proj(&mut self, idx: u32, x: &Expr) -> Option<Expr> {
+        let x = self.whnf(x);
+        let x = self.nat_lit_to_ctor(&x).unwrap_or(x);
+        let (h, args) = x.get_app_fn_args();
+        let (cn, _) = h.as_const()?;
+        let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return None };
+        let i = cv.nparams as usize + idx as usize;
+        args.get(i).cloned()
+    }
+
+    /// Weak-head normal form, unfolding definitions.
+    pub fn whnf(&mut self, e: &Expr) -> Expr {
+        match e.kind() {
+            ExprKind::BVar(_) | ExprKind::Sort(_) | ExprKind::Pi(..) | ExprKind::Lam(..) | ExprKind::Lit(_) => {
+                return e.clone();
+            }
+            _ => {}
+        }
+        if let Some(r) = self.whnf_cache.get(e) {
+            return r.clone();
+        }
+        let mut t = e.clone();
+        let r = loop {
+            let t1 = self.whnf_core(&t);
+            match self.unfold_definition(&t1) {
+                Some(t2) => t = t2,
+                None => break t1,
+            }
+        };
+        self.whnf_cache.insert(e.clone(), r.clone());
+        r
+    }
+
+    /// Delta-unfold the head constant of `e`, if it is an unfoldable
+    /// definition applied with the right number of universe arguments.
+    pub fn unfold_definition(&self, e: &Expr) -> Option<Expr> {
+        let (f, args) = e.get_app_fn_args();
+        let (n, ls) = f.as_const()?;
+        let c = self.env.get(n)?;
+        let v = c.unfoldable_value()?;
+        if c.lparams().len() != ls.len() {
+            return None;
+        }
+        Some(Expr::apps(v.instantiate_lparams(c.lparams(), ls), args))
+    }
+
+    fn delta_hint(&self, e: &Expr) -> Option<ReducibilityHint> {
+        let (n, _) = e.get_app_fn().as_const()?;
+        let c = self.env.get(n)?;
+        c.unfoldable_value()?;
+        // Must agree with `unfold_definition`'s preconditions.
+        if c.lparams().len() != e.get_app_fn().as_const()?.1.len() {
+            return None;
+        }
+        Some(c.hint())
+    }
+
+    /// `n : Nat` literal → `Nat.zero` / `Nat.succ (n-1)`.
+    fn nat_lit_to_ctor(&self, e: &Expr) -> Option<Expr> {
+        let ExprKind::Lit(Literal::Nat(n)) = e.kind() else { return None };
+        if !self.env.extensions().nat {
+            return None;
+        }
+        Some(if n.is_zero() {
+            Expr::cnst(names::nat_zero(), Vec::<Level>::new())
+        } else {
+            let pred: BigUint = (**n).clone() - BigUint::one();
+            Expr::app(Expr::cnst(names::nat_succ(), Vec::<Level>::new()), Expr::nat_lit(pred))
+        })
+    }
+
+    /// Iota reduction: `rec ... (ctor ...) ...`.
+    fn reduce_recursor(&mut self, e: &Expr) -> Option<Expr> {
+        let (f, args) = e.get_app_fn_args();
+        let (n, ls) = f.as_const()?;
+        let Some(ConstantInfo::Recursor(rv)) = self.env.get(n) else { return None };
+        let rv: &RecursorVal = rv;
+        let major_idx = rv.major_idx() as usize;
+        if args.len() <= major_idx || ls.len() != rv.cval.lparams.len() {
+            return None;
+        }
+        let mut major = args[major_idx].clone();
+        if rv.k {
+            major = self.to_ctor_when_k(rv, &major);
+        }
+        let mut major = self.whnf(&major);
+        if let Some(c) = self.nat_lit_to_ctor(&major) {
+            major = c;
+        }
+        let (mh, margs) = major.get_app_fn_args();
+        let (cn, _) = mh.as_const()?;
+        let rule = rv.rules.iter().find(|r| &r.ctor == cn)?;
+        let nfields = rule.nfields as usize;
+        if margs.len() != rv.nparams as usize + nfields {
+            return None;
+        }
+        let pre = (rv.nparams + rv.nmotives + rv.nminors) as usize;
+        let rhs = rule.rhs.instantiate_lparams(&rv.cval.lparams, ls);
+        let rhs = Expr::apps(rhs, args[..pre].iter().cloned());
+        let rhs = Expr::apps(rhs, margs[margs.len() - nfields..].iter().cloned());
+        Some(Expr::apps(rhs, args[major_idx + 1..].iter().cloned()))
+    }
+
+    /// For K-like recursors: replace a major premise `h : I params indices`
+    /// by the unique constructor `I.ctor params` when its type matches.
+    fn to_ctor_when_k(&mut self, rv: &RecursorVal, major: &Expr) -> Expr {
+        let Ok(t) = self.infer_only(major) else { return major.clone() };
+        let t = self.whnf(&t);
+        let (h, targs) = t.get_app_fn_args();
+        let Some((hn, ls)) = h.as_const() else { return major.clone() };
+        if hn != &rv.induct || targs.len() < rv.nparams as usize {
+            return major.clone();
+        }
+        let Some(ConstantInfo::Inductive(iv)) = self.env.get(hn) else { return major.clone() };
+        let Some(ctor) = iv.ctors.first() else { return major.clone() };
+        let c = Expr::apps(Expr::cnst(ctor.clone(), ls.to_vec()), targs[..rv.nparams as usize].iter().cloned());
+        let Ok(ct) = self.infer_only(&c) else { return major.clone() };
+        match self.is_def_eq(&t, &ct) {
+            Ok(true) => c,
+            _ => major.clone(),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Definitional equality
+
+    pub fn is_def_eq(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        let r = self.is_def_eq_core(t, s)?;
+        if r {
+            self.eqv.add_equiv(t, s);
+        }
+        Ok(r)
+    }
+
+    fn quick_is_def_eq(&mut self, t: &Expr, s: &Expr) -> KResult<Option<bool>> {
+        if self.eqv.is_equiv(t, s) {
+            return Ok(Some(true));
+        }
+        Ok(match (t.kind(), s.kind()) {
+            (ExprKind::Lam(..), ExprKind::Lam(..)) | (ExprKind::Pi(..), ExprKind::Pi(..)) => {
+                Some(self.is_def_eq_binding(t, s)?)
+            }
+            (ExprKind::Sort(l1), ExprKind::Sort(l2)) => Some(l1.is_equiv(l2)),
+            (ExprKind::Lit(a), ExprKind::Lit(b)) => Some(a == b),
+            _ => None,
+        })
+    }
+
+    fn is_def_eq_binding(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        let (n, bi, d1, b1) = t.binding().unwrap();
+        let (_, _, d2, b2) = s.binding().unwrap();
+        if !self.is_def_eq(d1, d2)? {
+            return Ok(false);
+        }
+        if !b1.has_loose_bvar(0) && !b2.has_loose_bvar(0) {
+            return self.is_def_eq(&b1.lower_loose_bvars(1, 1), &b2.lower_loose_bvars(1, 1));
+        }
+        let x = self.mk_local(n.clone(), bi, d1.clone());
+        self.is_def_eq(&b1.instantiate1(&x), &b2.instantiate1(&x))
+    }
+
+    fn is_def_eq_core(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        if let Some(r) = self.quick_is_def_eq(t, s)? {
+            return Ok(r);
+        }
+        // Proof irrelevance: any two proofs of the same proposition are equal.
+        if let Some(tt) = self.is_proof(t)? {
+            if let Some(st) = self.is_proof(s)? {
+                return self.is_def_eq(&tt, &st);
+            }
+            return Ok(false);
+        }
+        let t_n = self.whnf_core(t);
+        let s_n = self.whnf_core(s);
+        if (!t_n.ptr_eq(t) || !s_n.ptr_eq(s))
+            && let Some(r) = self.quick_is_def_eq(&t_n, &s_n)?
+        {
+            return Ok(r);
+        }
+        let (t_n, s_n) = match self.lazy_delta_reduction(t_n, s_n)? {
+            LazyDelta::Done(r) => return Ok(r),
+            LazyDelta::Stuck(a, b) => (a, b),
+        };
+        match (t_n.kind(), s_n.kind()) {
+            (ExprKind::Const(n1, l1), ExprKind::Const(n2, l2)) if n1 == n2 && levels_equiv(l1, l2) => {
+                return Ok(true);
+            }
+            (ExprKind::FVar(a), ExprKind::FVar(b)) if a == b => return Ok(true),
+            (ExprKind::Proj(s1, i1, x1), ExprKind::Proj(s2, i2, x2)) if s1 == s2 && i1 == i2 => {
+                let (x1, x2) = (x1.clone(), x2.clone());
+                if self.is_def_eq(&x1, &x2)? {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+        if self.is_def_eq_app(&t_n, &s_n)? {
+            return Ok(true);
+        }
+        if self.try_eta_expansion(&t_n, &s_n)? {
+            return Ok(true);
+        }
+        // Nat literal against constructor form: expand one step.
+        if let Some(t2) = self.nat_lit_to_ctor(&t_n)
+            && !matches!(s_n.kind(), ExprKind::Lit(_))
+        {
+            return self.is_def_eq_core(&t2, &s_n);
+        }
+        if let Some(s2) = self.nat_lit_to_ctor(&s_n)
+            && !matches!(t_n.kind(), ExprKind::Lit(_))
+        {
+            return self.is_def_eq_core(&t_n, &s2);
+        }
+        Ok(false)
+    }
+
+    fn is_def_eq_args(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        let ta = t.get_app_args();
+        let sa = s.get_app_args();
+        if ta.len() != sa.len() {
+            return Ok(false);
+        }
+        for (a, b) in ta.iter().zip(sa.iter()) {
+            if !self.is_def_eq(a, b)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Congruence: `f as =?= g bs` if `f =?= g` and `as =?= bs` pointwise.
+    fn is_def_eq_app(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        if !t.is_app() || !s.is_app() || t.get_app_num_args() != s.get_app_num_args() {
+            return Ok(false);
+        }
+        let (tf, sf) = (t.get_app_fn().clone(), s.get_app_fn().clone());
+        Ok(self.is_def_eq(&tf, &sf)? && self.is_def_eq_args(t, s)?)
+    }
+
+    /// Function eta: `(fun x => f x) =?= f`.
+    fn try_eta_expansion(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        Ok(self.try_eta_expansion_core(t, s)? || self.try_eta_expansion_core(s, t)?)
+    }
+
+    fn try_eta_expansion_core(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
+        if !t.is_lambda() || s.is_lambda() {
+            return Ok(false);
+        }
+        let st = self.infer_only(s)?;
+        let st = self.whnf(&st);
+        let ExprKind::Pi(n, bi, d, _) = st.kind() else { return Ok(false) };
+        let expanded = Expr::lam(n.clone(), *bi, d.clone(), Expr::app(s.lift_loose_bvars(0, 1), Expr::bvar(0)));
+        self.is_def_eq(t, &expanded)
+    }
+
+    fn lazy_delta_reduction(&mut self, mut t: Expr, mut s: Expr) -> KResult<LazyDelta> {
+        loop {
+            let dt = self.delta_hint(&t);
+            let ds = self.delta_hint(&s);
+            match (dt, ds) {
+                (None, None) => return Ok(LazyDelta::Stuck(t, s)),
+                (Some(_), None) => {
+                    t = self.whnf_core(&self.unfold_definition(&t).unwrap());
+                }
+                (None, Some(_)) => {
+                    s = self.whnf_core(&self.unfold_definition(&s).unwrap());
+                }
+                (Some(ht), Some(hs)) => match compare_hints(ht, hs) {
+                    std::cmp::Ordering::Less => t = self.whnf_core(&self.unfold_definition(&t).unwrap()),
+                    std::cmp::Ordering::Greater => s = self.whnf_core(&self.unfold_definition(&s).unwrap()),
+                    std::cmp::Ordering::Equal => {
+                        // Same head: try argument congruence before unfolding.
+                        if t.is_app() && s.is_app() && same_head_const(&t, &s) {
+                            let key = (t.clone(), s.clone());
+                            if !self.failure_cache.contains(&key) {
+                                if self.is_def_eq_args(&t, &s)? {
+                                    return Ok(LazyDelta::Done(true));
+                                }
+                                self.failure_cache.insert(key);
+                            }
+                        }
+                        t = self.whnf_core(&self.unfold_definition(&t).unwrap());
+                        s = self.whnf_core(&self.unfold_definition(&s).unwrap());
+                    }
+                },
+            }
+            if let Some(r) = self.quick_is_def_eq(&t, &s)? {
+                return Ok(LazyDelta::Done(r));
+            }
+        }
+    }
+}
+
+enum LazyDelta {
+    Done(bool),
+    Stuck(Expr, Expr),
+}
+
+fn levels_equiv(a: &[Level], b: &[Level]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.is_equiv(y))
+}
+
+fn same_head_const(t: &Expr, s: &Expr) -> bool {
+    match (t.get_app_fn().as_const(), s.get_app_fn().as_const()) {
+        (Some((n1, l1)), Some((n2, l2))) => n1 == n2 && levels_equiv(l1, l2),
+        _ => false,
+    }
+}
+
+/// `Less` ⇒ unfold the left side first; `Greater` ⇒ the right side.
+fn compare_hints(a: ReducibilityHint, b: ReducibilityHint) -> std::cmp::Ordering {
+    use ReducibilityHint::*;
+    use std::cmp::Ordering::*;
+    match (a, b) {
+        (Regular(x), Regular(y)) => y.cmp(&x), // higher height unfolds first
+        (Opaque, Opaque) | (Abbrev, Abbrev) => Equal,
+        (Opaque, _) => Greater,
+        (_, Opaque) => Less,
+        (Abbrev, _) => Less,
+        (_, Abbrev) => Greater,
+    }
+}

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "kernel",
+    "sexp",
+    "export",
+    "checker2",
+    "syntax",
+    "elab",
+    "tactic",
+    "lsp",
+    "agent",
+    "arm64",
+    "ptos-spec",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+prover-kernel = { path = "kernel" }
+num-bigint = "0.5"
+num-traits = "0.2"
+rustc-hash = "2"
+proptest = "1"
+
+[profile.test]
+opt-level = 1
+
+[profile.release]
+debug = 1

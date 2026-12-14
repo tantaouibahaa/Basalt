@@ -1,0 +1,435 @@
+//! Universe levels: `0`, `succ l`, `max l₁ l₂`, `imax l₁ l₂`, and parameters.
+//!
+//! Semantics: a level denotes a natural number once every parameter is
+//! assigned a natural number; `imax a b` is `0` if `b = 0` and `max a b`
+//! otherwise.
+//!
+//! `is_geq` / `is_equiv` are a **complete** decision procedure for the
+//! universally-quantified (in)equalities (see `DESIGN.md`, "Universe levels"):
+//! `imax` is eliminated by case-splitting a parameter into `0` and `succ p`,
+//! and the resulting `imax`-free levels are compared through a normal form
+//! `max(c, p₁+k₁, …, pₙ+kₙ)`.
+
+use crate::name::Name;
+use rustc_hash::FxHashMap;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub enum LevelKind {
+    Zero,
+    Succ(Level),
+    Max(Level, Level),
+    IMax(Level, Level),
+    Param(Name),
+}
+
+#[derive(Debug)]
+struct LevelNode {
+    kind: LevelKind,
+    hash: u64,
+}
+
+#[derive(Clone)]
+pub struct Level(Arc<LevelNode>);
+
+fn mix(a: u64, b: u64) -> u64 {
+    let mut z = a.rotate_left(17) ^ b.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z ^ (z >> 32)
+}
+
+impl Level {
+    fn mk(kind: LevelKind) -> Level {
+        let hash = match &kind {
+            LevelKind::Zero => 11,
+            LevelKind::Succ(l) => mix(13, l.hash_val()),
+            LevelKind::Max(a, b) => mix(mix(17, a.hash_val()), b.hash_val()),
+            LevelKind::IMax(a, b) => mix(mix(19, a.hash_val()), b.hash_val()),
+            LevelKind::Param(n) => mix(23, n.hash_val()),
+        };
+        Level(Arc::new(LevelNode { kind, hash }))
+    }
+
+    pub fn zero() -> Level {
+        Level::mk(LevelKind::Zero)
+    }
+    pub fn one() -> Level {
+        Level::zero().succ()
+    }
+    pub fn succ(&self) -> Level {
+        Level::mk(LevelKind::Succ(self.clone()))
+    }
+    pub fn param(n: Name) -> Level {
+        Level::mk(LevelKind::Param(n))
+    }
+    pub fn of_nat(n: u32) -> Level {
+        let mut l = Level::zero();
+        for _ in 0..n {
+            l = l.succ();
+        }
+        l
+    }
+    /// Raw `max` without simplification.
+    pub fn max_core(a: &Level, b: &Level) -> Level {
+        Level::mk(LevelKind::Max(a.clone(), b.clone()))
+    }
+    /// Raw `imax` without simplification.
+    pub fn imax_core(a: &Level, b: &Level) -> Level {
+        Level::mk(LevelKind::IMax(a.clone(), b.clone()))
+    }
+
+    /// `max` with cheap, semantics-preserving simplifications.
+    pub fn max(a: &Level, b: &Level) -> Level {
+        if a.is_explicit_zero() || a == b {
+            return b.clone();
+        }
+        if b.is_explicit_zero() {
+            return a.clone();
+        }
+        if let (Some(x), Some(y)) = (a.to_explicit(), b.to_explicit()) {
+            return if x >= y { a.clone() } else { b.clone() };
+        }
+        let (ba, ka) = a.offset();
+        let (bb, kb) = b.offset();
+        if ba == bb {
+            return if ka >= kb { a.clone() } else { b.clone() };
+        }
+        Level::max_core(a, b)
+    }
+
+    /// `imax` with cheap, semantics-preserving simplifications.
+    pub fn imax(a: &Level, b: &Level) -> Level {
+        if b.is_never_zero() {
+            Level::max(a, b)
+        } else if b.is_explicit_zero() || a.is_explicit_zero() || a == b {
+            b.clone()
+        } else if a.is_explicit_one() {
+            // imax 1 b = b when b = 0 is 0, otherwise max 1 b = b (b ≥ 1).
+            b.clone()
+        } else {
+            Level::imax_core(a, b)
+        }
+    }
+
+    pub fn kind(&self) -> &LevelKind {
+        &self.0.kind
+    }
+    pub fn hash_val(&self) -> u64 {
+        self.0.hash
+    }
+    pub fn is_explicit_zero(&self) -> bool {
+        matches!(self.kind(), LevelKind::Zero)
+    }
+    fn is_explicit_one(&self) -> bool {
+        matches!(self.kind(), LevelKind::Succ(l) if l.is_explicit_zero())
+    }
+    /// `Some(n)` if the level is literally `succⁿ 0`.
+    pub fn to_explicit(&self) -> Option<u64> {
+        let (b, k) = self.offset();
+        b.is_explicit_zero().then_some(k)
+    }
+    /// Strip `succ`s: `succᵏ b ↦ (b, k)`.
+    pub fn offset(&self) -> (&Level, u64) {
+        let mut l = self;
+        let mut k = 0;
+        while let LevelKind::Succ(x) = l.kind() {
+            l = x;
+            k += 1;
+        }
+        (l, k)
+    }
+
+    /// Syntactic sufficient condition for `l ≥ 1` under every assignment.
+    pub fn is_never_zero(&self) -> bool {
+        match self.kind() {
+            LevelKind::Zero | LevelKind::Param(_) => false,
+            LevelKind::Succ(_) => true,
+            LevelKind::Max(a, b) => a.is_never_zero() || b.is_never_zero(),
+            LevelKind::IMax(_, b) => b.is_never_zero(),
+        }
+    }
+
+    pub fn has_param(&self) -> bool {
+        match self.kind() {
+            LevelKind::Zero => false,
+            LevelKind::Param(_) => true,
+            LevelKind::Succ(l) => l.has_param(),
+            LevelKind::Max(a, b) | LevelKind::IMax(a, b) => a.has_param() || b.has_param(),
+        }
+    }
+
+    /// Calls `f` on every parameter occurring in the level.
+    pub fn for_each_param(&self, f: &mut impl FnMut(&Name)) {
+        match self.kind() {
+            LevelKind::Zero => {}
+            LevelKind::Param(n) => f(n),
+            LevelKind::Succ(l) => l.for_each_param(f),
+            LevelKind::Max(a, b) | LevelKind::IMax(a, b) => {
+                a.for_each_param(f);
+                b.for_each_param(f);
+            }
+        }
+    }
+
+    /// First parameter not in `allowed`, if any.
+    pub fn undeclared_param(&self, allowed: &[Name]) -> Option<Name> {
+        let mut bad = None;
+        self.for_each_param(&mut |n| {
+            if bad.is_none() && !allowed.contains(n) {
+                bad = Some(n.clone());
+            }
+        });
+        bad
+    }
+
+    /// Simultaneous substitution of parameters. Parameters not in `ps` are kept.
+    pub fn instantiate(&self, ps: &[Name], ls: &[Level]) -> Level {
+        if !self.has_param() {
+            return self.clone();
+        }
+        match self.kind() {
+            LevelKind::Zero => self.clone(),
+            LevelKind::Param(n) => match ps.iter().position(|p| p == n) {
+                Some(i) => ls[i].clone(),
+                None => self.clone(),
+            },
+            LevelKind::Succ(l) => l.instantiate(ps, ls).succ(),
+            LevelKind::Max(a, b) => Level::max(&a.instantiate(ps, ls), &b.instantiate(ps, ls)),
+            LevelKind::IMax(a, b) => Level::imax(&a.instantiate(ps, ls), &b.instantiate(ps, ls)),
+        }
+    }
+
+    /// Decides `∀ σ, ⟦self⟧σ ≥ ⟦other⟧σ`.
+    pub fn is_geq(&self, other: &Level) -> bool {
+        geq(self, other)
+    }
+
+    /// Decides `∀ σ, ⟦self⟧σ = ⟦other⟧σ`.
+    pub fn is_equiv(&self, other: &Level) -> bool {
+        self == other || (geq(self, other) && geq(other, self))
+    }
+
+    /// `∀ σ, ⟦self⟧σ = 0`.
+    pub fn is_zero(&self) -> bool {
+        geq(&Level::zero(), self)
+    }
+
+    /// `∀ σ, ⟦self⟧σ ≥ 1`.
+    pub fn is_nonzero(&self) -> bool {
+        geq(self, &Level::one())
+    }
+}
+
+/// Structural equality (not semantic equivalence; use `is_equiv` for that).
+impl PartialEq for Level {
+    fn eq(&self, other: &Level) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.0.hash != other.0.hash {
+            return false;
+        }
+        match (self.kind(), other.kind()) {
+            (LevelKind::Zero, LevelKind::Zero) => true,
+            (LevelKind::Succ(a), LevelKind::Succ(b)) => a == b,
+            (LevelKind::Max(a1, b1), LevelKind::Max(a2, b2))
+            | (LevelKind::IMax(a1, b1), LevelKind::IMax(a2, b2)) => a1 == a2 && b1 == b2,
+            (LevelKind::Param(a), LevelKind::Param(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl Eq for Level {}
+
+impl Hash for Level {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0.hash);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decision procedure.
+
+/// Substitute `p := r` everywhere, simplifying as we go.
+fn subst(l: &Level, p: &Name, r: &Level) -> Level {
+    l.instantiate(std::slice::from_ref(p), std::slice::from_ref(r))
+}
+
+/// Resolve `imax` nodes whose right side is syntactically decided.
+fn simp(l: &Level) -> Level {
+    match l.kind() {
+        LevelKind::Zero | LevelKind::Param(_) => l.clone(),
+        LevelKind::Succ(x) => simp(x).succ(),
+        LevelKind::Max(a, b) => Level::max(&simp(a), &simp(b)),
+        LevelKind::IMax(a, b) => {
+            let b = simp(b);
+            let a = simp(a);
+            if b.is_never_zero() {
+                Level::max(&a, &b)
+            } else if b.is_explicit_zero() {
+                Level::zero()
+            } else {
+                Level::imax_core(&a, &b)
+            }
+        }
+    }
+}
+
+/// A parameter whose value (zero vs. nonzero) would decide some remaining
+/// `imax`. Its occurrences are never under `succ` in the chosen position, so
+/// after substituting `p := succ p` it is never chosen again.
+fn undecided_param(l: &Level) -> Option<Name> {
+    fn zero_deciding(b: &Level) -> Option<Name> {
+        match b.kind() {
+            LevelKind::Param(p) => Some(p.clone()),
+            LevelKind::Zero | LevelKind::Succ(_) => None,
+            LevelKind::Max(x, y) => zero_deciding(x).or_else(|| zero_deciding(y)),
+            LevelKind::IMax(_, y) => zero_deciding(y),
+        }
+    }
+    match l.kind() {
+        LevelKind::Zero | LevelKind::Param(_) => None,
+        LevelKind::Succ(x) => undecided_param(x),
+        LevelKind::Max(a, b) => undecided_param(a).or_else(|| undecided_param(b)),
+        LevelKind::IMax(a, b) => zero_deciding(b).or_else(|| undecided_param(a)).or_else(|| undecided_param(b)),
+    }
+}
+
+/// Normal form of an `imax`-free level: `max(c, p₁+k₁, …)`.
+struct Normal {
+    constant: u64,
+    params: FxHashMap<Name, u64>,
+}
+
+fn normal(l: &Level) -> Normal {
+    fn go(l: &Level, k: u64, out: &mut Normal) {
+        match l.kind() {
+            LevelKind::Zero => out.constant = out.constant.max(k),
+            LevelKind::Succ(x) => go(x, k + 1, out),
+            LevelKind::Max(a, b) => {
+                go(a, k, out);
+                go(b, k, out);
+            }
+            LevelKind::Param(p) => {
+                let e = out.params.entry(p.clone()).or_insert(k);
+                *e = (*e).max(k);
+                // p + k ≥ k: the constant part is implied.
+                out.constant = out.constant.max(k);
+            }
+            LevelKind::IMax(..) => unreachable!("normal: imax must be eliminated first"),
+        }
+    }
+    let mut out = Normal { constant: 0, params: FxHashMap::default() };
+    go(l, 0, &mut out);
+    out
+}
+
+fn geq(l1: &Level, l2: &Level) -> bool {
+    let l1 = simp(l1);
+    let l2 = simp(l2);
+    if l1 == l2 || l2.is_explicit_zero() {
+        return true;
+    }
+    if let Some(p) = undecided_param(&l1).or_else(|| undecided_param(&l2)) {
+        let z = Level::zero();
+        let s = Level::param(p.clone()).succ();
+        return geq(&subst(&l1, &p, &z), &subst(&l2, &p, &z))
+            && geq(&subst(&l1, &p, &s), &subst(&l2, &p, &s));
+    }
+    let n1 = normal(&l1);
+    let n2 = normal(&l2);
+    // Constant part of l2: evaluate both at σ = 0.
+    if n1.constant < n2.constant {
+        return false;
+    }
+    // Each p+k of l2 needs a p+k' with k' ≥ k in l1 (take σ(p) → ∞).
+    n2.params.iter().all(|(p, k)| n1.params.get(p).is_some_and(|k1| k1 >= k))
+}
+
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(n) = self.to_explicit() {
+            return write!(f, "{n}");
+        }
+        match self.kind() {
+            LevelKind::Zero => write!(f, "0"),
+            LevelKind::Succ(_) => {
+                let (b, k) = self.offset();
+                write!(f, "{b}+{k}")
+            }
+            LevelKind::Max(a, b) => write!(f, "(max {a} {b})"),
+            LevelKind::IMax(a, b) => write!(f, "(imax {a} {b})"),
+            LevelKind::Param(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+impl fmt::Debug for Level {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Level {
+        Level::param(Name::from(s))
+    }
+    fn mx(a: &Level, b: &Level) -> Level {
+        Level::max_core(a, b)
+    }
+    fn imx(a: &Level, b: &Level) -> Level {
+        Level::imax_core(a, b)
+    }
+
+    #[test]
+    fn basics() {
+        let (u, v, z, one) = (p("u"), p("v"), Level::zero(), Level::one());
+        assert!(u.succ().is_geq(&u));
+        assert!(!u.is_geq(&u.succ()));
+        assert!(mx(&u, &v).is_geq(&u));
+        assert!(!u.is_geq(&v));
+        assert!(mx(&u, &v).is_equiv(&mx(&v, &u)));
+        assert!(mx(&u, &u).is_equiv(&u));
+        assert!(!one.is_geq(&u));
+        assert!(u.is_geq(&z));
+        assert!(mx(&u, &one).is_geq(&one));
+        assert!(u.succ().is_equiv(&mx(&u.succ(), &one)));
+        assert!(!u.is_zero());
+        assert!(!u.is_nonzero());
+        assert!(u.succ().is_nonzero());
+    }
+
+    #[test]
+    fn imax_cases() {
+        let (u, v, z) = (p("u"), p("v"), Level::zero());
+        assert!(imx(&u, &z).is_zero());
+        assert!(imx(&u, &v.succ()).is_equiv(&mx(&u, &v.succ())));
+        // imax u v ≤ max u v always, but not ≥.
+        assert!(mx(&u, &v).is_geq(&imx(&u, &v)));
+        assert!(!imx(&u, &v).is_geq(&mx(&u, &v)));
+        // imax u u = u
+        assert!(imx(&u, &u).is_equiv(&u));
+        // imax u (imax v w) = imax (max u v) w
+        let w = p("w");
+        assert!(imx(&u, &imx(&v, &w)).is_equiv(&imx(&mx(&u, &v), &w)));
+        // imax 0 v = v
+        assert!(imx(&z, &v).is_equiv(&v));
+        // v ≥ imax u v fails (u could be bigger, v nonzero)
+        assert!(!v.is_geq(&imx(&u, &v)));
+        // max 1 (imax u v) is not ≥ max u 1
+        assert!(!mx(&Level::one(), &imx(&u, &v)).is_geq(&mx(&u, &Level::one())));
+    }
+
+    #[test]
+    fn instantiate() {
+        let u = p("u");
+        let l = imx(&u, &p("v"));
+        let r = l.instantiate(&[Name::from("v")], &[Level::zero()]);
+        assert!(r.is_zero());
+    }
+}

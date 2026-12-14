@@ -1,0 +1,17 @@
+[package]
+name = "prover-sexp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Temporary s-expression input format for feeding declarations to the kernel."
+
+[lib]
+name = "sexp"
+
+[[bin]]
+name = "prover-check"
+path = "src/main.rs"
+
+[dependencies]
+prover-kernel.workspace = true
+num-bigint.workspace = true
