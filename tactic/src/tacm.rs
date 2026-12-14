@@ -543,6 +543,19 @@ impl<'e, 'a> TacM<'e, 'a> {
         out
     }
 
+    /// Separate the declaration being defined (the local for recursive
+    /// calls, whose type may mention section variables) from locals to
+    /// revert: as in Lean, it is cleared instead, unless `target`
+    /// mentions it.
+    pub fn split_aux(&mut self, deps: Vec<FVarId>, target: &Expr) -> EResult<(Vec<FVarId>, Vec<FVarId>)> {
+        let (aux, deps): (Vec<FVarId>, Vec<FVarId>) = deps.into_iter().partition(|x| self.is_aux(*x));
+        let t = self.instantiate(target);
+        if aux.iter().any(|a| t.has_fvar_id(*a)) {
+            return err(self.span, "cannot revert the declaration being defined");
+        }
+        Ok((deps, aux))
+    }
+
     /// Revert `xs` (and everything depending on them) from goal `g`:
     /// returns the reverted locals (in order) and the new goal
     /// `Π reverted, target`.
@@ -554,14 +567,14 @@ impl<'e, 'a> TacM<'e, 'a> {
         if all.is_empty() {
             return Ok((all, g));
         }
-        for x in &all {
-            if self.is_aux(*x) {
-                return err(self.span, "cannot revert the declaration being defined");
-            }
+        if xs.iter().any(|x| self.is_aux(*x)) {
+            return err(self.span, "cannot revert the declaration being defined");
         }
+        let (all, aux) = self.split_aux(all, &target)?;
         let fv: Vec<Expr> = all.iter().map(|x| Expr::fvar(*x)).collect();
         let new_ty = self.in_lctx(lctx.clone(), |tm| tm.el.meta.mk_pi_fvars(&fv, &target).map_err(|e| tm.el.merr(tm.span, e)))?;
-        let new_lctx = Arc::new(lctx.without(&all));
+        let removed: Vec<FVarId> = all.iter().chain(aux.iter()).copied().collect();
+        let new_lctx = Arc::new(lctx.without(&removed));
         let ng = self.mk_goal(new_lctx, new_ty, tag);
         let args: Vec<Expr> =
             all.iter().filter(|x| lctx.get(**x).is_some_and(|d| !d.is_let())).map(|x| Expr::fvar(*x)).collect();

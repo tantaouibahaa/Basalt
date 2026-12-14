@@ -108,6 +108,9 @@ def udiv {w : Nat} (x y : BitVec w) : BitVec w :=
 def umod {w : Nat} (x y : BitVec w) : BitVec w :=
   ofNatLt (x.toNat % y.toNat) (Nat.lt_of_le_of_lt (Nat.mod_le _ _) x.isLt)
 
+/-- Unsigned remainder (`umod`). -/
+abbrev urem {w : Nat} (x y : BitVec w) : BitVec w := umod x y
+
 instance instAdd {w : Nat} : Add (BitVec w) := ⟨BitVec.add⟩
 instance instSub {w : Nat} : Sub (BitVec w) := ⟨BitVec.sub⟩
 instance instNeg {w : Nat} : Neg (BitVec w) := ⟨BitVec.neg⟩

@@ -46,3 +46,15 @@ fn usage_errors() {
     let out = prover().output().expect("run");
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn imports_resolve_next_to_the_prelude() {
+    let f = scratch("imports.lean", "import BitVec\nexample : (0xff : BitVec 8) + 1 = 0 := by decide\n");
+    let out = prover().arg(root().join("stdlib/Prelude.lean")).arg(&f).output().expect("run");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let g = scratch("bad_import.lean", "import NoSuchModule\n");
+    let out = prover().arg(root().join("stdlib/Prelude.lean")).arg(&g).output().expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("unknown module `NoSuchModule`"), "{err}");
+}

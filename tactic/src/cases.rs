@@ -248,16 +248,13 @@ impl<'e, 'a> TacM<'e, 'a> {
         revert_from.extend(generalizing.iter().copied());
         let deps: Vec<FVarId> =
             self.dependents(&lctx, &revert_from).into_iter().filter(|x| !elim.contains(x)).collect();
-        for x in &deps {
-            if self.is_aux(*x) {
-                return err(self.span, "cannot revert the declaration being defined");
-            }
-        }
+        let (deps, aux) = self.split_aux(deps, &target)?;
         let has_eqs = var_idx.iter().any(|v| v.is_none());
         let dep_names: Vec<Name> = deps.iter().map(|x| lctx.get(*x).expect("dep").name.clone()).collect();
         let base_lctx = {
             let mut rm = elim.clone();
             rm.extend(deps.iter().copied());
+            rm.extend(aux.iter().copied());
             Arc::new(lctx.without(&rm))
         };
         let (value, minors) = self.in_lctx(lctx.clone(), |tm| {
@@ -492,15 +489,12 @@ impl<'e, 'a> TacM<'e, 'a> {
         let (val, var) = if rhs_var { (a, b) } else { (b, a) };
         let x = var.as_fvar().expect("variable");
         let deps: Vec<FVarId> = self.dependents(&lctx, &[x, h]).into_iter().filter(|y| *y != x && *y != h).collect();
-        for y in &deps {
-            if self.is_aux(*y) {
-                return err(self.span, "cannot revert the declaration being defined");
-            }
-        }
+        let (deps, aux) = self.split_aux(deps, &target)?;
         let dep_names: Vec<Name> = deps.iter().map(|y| lctx.get(*y).expect("dep").name.clone()).collect();
         let base = {
             let mut rm = vec![x, h];
             rm.extend(deps.iter().copied());
+            rm.extend(aux.iter().copied());
             Arc::new(lctx.without(&rm))
         };
         let tag = self.goal_tag(g);

@@ -25,6 +25,7 @@ example : rotateLeft (0x0123456789abcdef : BitVec 64) 8 = 0x23456789abcdef01 := 
 example : rotateRight (0x0123456789abcdef : BitVec 64) 64 = 0x0123456789abcdef := by decide
 example : udiv (100 : BitVec 64) 7 = 14 := by decide
 example : umod (100 : BitVec 64) 7 = 2 := by decide
+example : urem (100 : BitVec 64) 0 = 100 := by decide
 example : udiv (100 : BitVec 64) 0 = 0 := by decide
 example : sdiv (-100 : BitVec 64) 7 = -14 := by decide
 example : sdiv (100 : BitVec 64) (-7) = -14 := by decide
