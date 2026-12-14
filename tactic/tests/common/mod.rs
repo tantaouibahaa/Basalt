@@ -72,3 +72,12 @@ pub fn round_trip(fe: &Frontend, what: &str) {
     assert!(r.nonstandard_axioms.is_empty(), "{what}: {:?}", r.nonstandard_axioms);
     assert_eq!(r.declarations, fe.decls.len(), "{what}");
 }
+
+/// A tactic frontend with the Prelude loaded and `import` resolving
+/// against `stdlib/`.
+pub fn with_stdlib() -> Frontend {
+    let mut fe = with_prelude();
+    fe.search_path = vec![root().join("stdlib")];
+    fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
+    fe
+}
