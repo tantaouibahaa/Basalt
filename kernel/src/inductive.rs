@@ -866,8 +866,9 @@ mod tests {
         whnf_defeq(&env, &e, &succ(succ(zero())));
         let mut tc = TypeChecker::new(&env, &[]);
         assert!(!tc.is_def_eq(&e, &zero()).unwrap());
+        // whnf evaluates `succ (succ zero)` to the literal 2.
         let w = tc.whnf(&e);
-        assert!(w.get_app_fn().is_const_named(&nm("Nat.succ")));
+        assert!(tc.is_def_eq(&w, &succ(succ(zero()))).unwrap());
     }
 
     fn eq_decl() -> Declaration {
@@ -905,7 +906,7 @@ mod tests {
         let t = tc.infer(&e).unwrap();
         assert!(tc.is_def_eq(&t, &nat()).unwrap());
         let w = tc.whnf(&e);
-        assert_eq!(w, succ(zero()));
+        assert!(tc.is_def_eq(&w, &succ(zero())).unwrap());
     }
 
     #[test]
@@ -1141,7 +1142,8 @@ mod tests {
         let mut tc = TypeChecker::new(&env, &[]);
         let p1 = Expr::proj(nm("Prod"), 1, pair.clone());
         assert_eq!(tc.infer(&p1).unwrap(), nat());
-        assert_eq!(tc.whnf(&p1), succ(zero()));
+        let w = tc.whnf(&p1);
+        assert!(tc.is_def_eq(&w, &succ(zero())).unwrap());
         // fst via the recursor
         let motive = lam("p", app(cl("Prod", vec![z.clone(), z.clone()]), &[nat(), nat()]), nat());
         let minor = lam("a", nat(), lam("b", nat(), bv(1)));

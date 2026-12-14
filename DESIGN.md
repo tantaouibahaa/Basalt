@@ -194,8 +194,12 @@ Order, following Lean's `is_def_eq_core`:
 6. **Application congruence** (same arity, defeq heads and arguments).
 7. **Function eta:** `(fun x => f x) ≡ f`, implemented by eta-expanding
    the non-lambda side using its whnf'd Pi type.
-8. **Nat literal expansion:** a literal against a non-literal is expanded
-   one step to constructor form.
+8. *(No separate literal-expansion step.)* Literal-vs-constructor
+   comparisons go through the offset rule in lazy delta, and through iota and
+   projection, which convert literals to constructor form. An earlier
+   fallback that expanded literals at this point looped against `Nat.succ`
+   evaluation (`1 =?= Nat.zero`), so it was removed. The loop is covered by
+   `tests/nat.rs::literals_and_constructors`.
 
 Successful results are cached in a union-find `EquivManager`. Only positive
 results go there; negative results are cached only for same-head argument
@@ -229,6 +233,21 @@ others. Acceleration of a function will turn on only if its declared body is
 alpha-equal to a reference body hardcoded in the kernel, so the fast path
 can never disagree with ordinary reduction. This is stricter than Lean,
 which trusts the names.
+
+## 9a. Nat acceleration
+
+See `kernel/src/nat.rs`. `Nat.add`, `Nat.pred`, `Nat.sub`, `Nat.mul` and
+`Nat.pow` are evaluated with big integers on numerals (literals or
+`Nat.zero`), on terms without free variables. Each is enabled only when its
+definition is alpha-equal to the kernel's reference body (which recurses on
+the second argument, as in Lean) and the operations that body uses are
+already enabled. `Nat.succ` of a numeral evaluates to a literal. `Nat.pow`
+with an exponent above 2^24 falls back to ordinary reduction.
+`tests/nat.rs` cross-checks every operation against ordinary reduction of
+the same bodies declared under other names. **[soundness]**
+
+`div`, `mod`, `gcd`, `beq`, `ble` and the bitwise operations come next.
+They need Bool and well-founded-recursion reference definitions.
 
 ## 10. Inductive types
 

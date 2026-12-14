@@ -213,6 +213,15 @@ pub struct Extensions {
     pub nat: bool,
     /// The quotient constants are present (reduction of `Quot.lift`/`Quot.ind`).
     pub quot: bool,
+    /// Nat operations whose declarations matched the kernel's reference
+    /// definitions and are therefore evaluated with big integers.
+    pub nat_ops: Vec<crate::nat::NatOp>,
+}
+
+impl Extensions {
+    pub fn nat_op(&self, op: crate::nat::NatOp) -> bool {
+        self.nat_ops.contains(&op)
+    }
 }
 
 /// An environment: a map from names to checked constants. Environments are
@@ -316,7 +325,12 @@ impl Environment {
                     Some(ReducibilityHint::Abbrev) => ReducibilityHint::Abbrev,
                     _ => ReducibilityHint::Regular(self.height_of(&value) + 1),
                 };
-                self.insert(ConstantInfo::Definition { cval: ConstantVal { name, lparams, ty }, value, hint })
+                let op = self.matching_nat_op(&name, &lparams, &ty, &value);
+                self.insert(ConstantInfo::Definition { cval: ConstantVal { name, lparams, ty }, value, hint })?;
+                if let Some(op) = op {
+                    self.ext.nat_ops.push(op);
+                }
+                Ok(())
             }
             Declaration::Theorem { name, lparams, ty, value } => {
                 self.check_header(&name, &lparams, &ty)?;
@@ -387,6 +401,20 @@ impl Environment {
             true
         });
         h
+    }
+
+    /// The Nat operation this (already checked) definition implements, if it
+    /// is exactly the kernel's reference definition and its dependencies
+    /// are accelerated.
+    fn matching_nat_op(&self, name: &Name, lparams: &[Name], ty: &Expr, value: &Expr) -> Option<crate::nat::NatOp> {
+        let op = crate::nat::NatOp::from_name(name)?;
+        let ok = self.ext.nat
+            && lparams.is_empty()
+            && !self.ext.nat_op(op)
+            && op.deps().iter().all(|d| self.ext.nat_op(*d))
+            && *ty == op.ref_type()
+            && *value == op.ref_value();
+        ok.then_some(op)
     }
 
     /// Enable built-in extensions whose prerequisites are now present.

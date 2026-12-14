@@ -13,6 +13,7 @@ pub mod expr;
 pub mod inductive;
 pub mod level;
 pub mod name;
+pub mod nat;
 pub mod quot;
 pub mod tc;
 

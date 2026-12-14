@@ -473,6 +473,9 @@ impl<'a> TypeChecker<'a> {
         let mut t = e.clone();
         let r = loop {
             let t1 = self.whnf_core(&t);
+            if let Some(v) = self.reduce_nat(&t1) {
+                break v;
+            }
             match self.unfold_definition(&t1) {
                 Some(t2) => t = t2,
                 None => break t1,
@@ -504,6 +507,40 @@ impl<'a> TypeChecker<'a> {
             return None;
         }
         Some(c.hint())
+    }
+
+    /// The value of `e` as a numeral, if its whnf is a literal or `Nat.zero`.
+    fn whnf_nat_value(&mut self, e: &Expr) -> Option<BigUint> {
+        let w = self.whnf(e);
+        match w.kind() {
+            ExprKind::Lit(Literal::Nat(n)) => Some((**n).clone()),
+            _ if w.is_const_named(&names::nat_zero()) => Some(BigUint::zero()),
+            _ => None,
+        }
+    }
+
+    /// Big-integer evaluation of accelerated Nat operations (see `nat.rs`)
+    /// and of `Nat.succ` on numerals.
+    fn reduce_nat(&mut self, e: &Expr) -> Option<Expr> {
+        if !self.env.extensions().nat || e.has_fvar() {
+            return None;
+        }
+        let (f, args) = e.get_app_fn_args();
+        let (n, ls) = f.as_const()?;
+        if !ls.is_empty() {
+            return None;
+        }
+        if *n == names::nat_succ() && args.len() == 1 {
+            let a = self.whnf_nat_value(&args[0])?;
+            return Some(Expr::nat_lit(a + BigUint::one()));
+        }
+        let op = crate::nat::NatOp::from_name(n)?;
+        if !self.env.extensions().nat_op(op) || args.len() != op.arity() {
+            return None;
+        }
+        let a = self.whnf_nat_value(&args[0])?;
+        let b = if op.arity() == 2 { self.whnf_nat_value(&args[1])? } else { BigUint::zero() };
+        Some(Expr::nat_lit(op.eval(&a, &b)?))
     }
 
     /// `n : Nat` literal → `Nat.zero` / `Nat.succ (n-1)`.
@@ -710,17 +747,6 @@ impl<'a> TypeChecker<'a> {
         if self.is_def_eq_unit_like(&t_n, &s_n)? {
             return Ok(true);
         }
-        // Nat literal against constructor form: expand one step.
-        if let Some(t2) = self.nat_lit_to_ctor(&t_n)
-            && !matches!(s_n.kind(), ExprKind::Lit(_))
-        {
-            return self.is_def_eq_core(&t2, &s_n);
-        }
-        if let Some(s2) = self.nat_lit_to_ctor(&s_n)
-            && !matches!(t_n.kind(), ExprKind::Lit(_))
-        {
-            return self.is_def_eq_core(&t_n, &s2);
-        }
         Ok(false)
     }
 
@@ -836,6 +862,12 @@ impl<'a> TypeChecker<'a> {
         loop {
             if let Some(r) = self.is_def_eq_offset(&t, &s)? {
                 return Ok(LazyDelta::Done(r));
+            }
+            if let Some(v) = self.reduce_nat(&t) {
+                return Ok(LazyDelta::Done(self.is_def_eq_core(&v, &s)?));
+            }
+            if let Some(v) = self.reduce_nat(&s) {
+                return Ok(LazyDelta::Done(self.is_def_eq_core(&t, &v)?));
             }
             let dt = self.delta_hint(&t);
             let ds = self.delta_hint(&s);
