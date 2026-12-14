@@ -326,7 +326,71 @@ fn normal(l: &Level) -> Normal {
     out
 }
 
+/// Decide `∀σ. ⟦l1⟧σ ≥ ⟦l2⟧σ`.
+///
+/// Polynomial in practice, complete, and sound. It relies on three facts
+/// (see DESIGN.md §3):
+/// 1. `l1 ≥ max a b` iff `l1 ≥ a` and `l1 ≥ b`, so the right side is split
+///    into its `max` components;
+/// 2. a component `imax a b` with undecided `b` is split on one parameter
+///    of `b` (`p := 0` / `p := p+1`, substituted on both sides);
+/// 3. every level is monotone in every parameter, so against an atom `p+k`
+///    or `k` the parameters of `l1` other than `p` can be set to `0` (the
+///    worst case), leaving at most one parameter to split on.
 fn geq(l1: &Level, l2: &Level) -> bool {
+    let l1 = simp(l1);
+    let l2 = simp(l2);
+    if l1 == l2 || l2.is_explicit_zero() {
+        return true;
+    }
+    let (base, k) = l2.offset();
+    match base.kind() {
+        LevelKind::Max(a, b) => {
+            let lift = |x: &Level| (0..k).fold(x.clone(), |acc, _| acc.succ());
+            geq(&l1, &lift(a)) && geq(&l1, &lift(b))
+        }
+        LevelKind::IMax(_, b) => match zero_deciding_param(b) {
+            Some(p) => split(&l1, &l2, &p),
+            None => geq_exhaustive(&l1, &l2),
+        },
+        LevelKind::Zero | LevelKind::Param(_) => {
+            // Atom `p+k` or `k`: zero every other parameter of l1 (monotonicity).
+            let keep = match base.kind() {
+                LevelKind::Param(p) => Some(p.clone()),
+                _ => None,
+            };
+            let mut others: Vec<Name> = Vec::new();
+            l1.for_each_param(&mut |q| {
+                if Some(q) != keep.as_ref() && !others.contains(q) {
+                    others.push(q.clone());
+                }
+            });
+            let zeros = vec![Level::zero(); others.len()];
+            geq_exhaustive(&l1.instantiate(&others, &zeros), &l2)
+        }
+        LevelKind::Succ(_) => unreachable!("offset strips succ"),
+    }
+}
+
+fn split(l1: &Level, l2: &Level, p: &Name) -> bool {
+    let z = Level::zero();
+    let s = Level::param(p.clone()).succ();
+    geq(&subst(l1, p, &z), &subst(l2, p, &z)) && geq(&subst(l1, p, &s), &subst(l2, p, &s))
+}
+
+fn zero_deciding_param(b: &Level) -> Option<Name> {
+    match b.kind() {
+        LevelKind::Param(p) => Some(p.clone()),
+        LevelKind::Zero | LevelKind::Succ(_) => None,
+        LevelKind::Max(x, y) => zero_deciding_param(x).or_else(|| zero_deciding_param(y)),
+        LevelKind::IMax(_, y) => zero_deciding_param(y),
+    }
+}
+
+/// Reference procedure: split on every undecided parameter, then compare
+/// normal forms. Exponential in the number of undecided parameters, so it's
+/// only called once `geq` has reduced the problem to at most one of them.
+fn geq_exhaustive(l1: &Level, l2: &Level) -> bool {
     let l1 = simp(l1);
     let l2 = simp(l2);
     if l1 == l2 || l2.is_explicit_zero() {
@@ -335,8 +399,8 @@ fn geq(l1: &Level, l2: &Level) -> bool {
     if let Some(p) = undecided_param(&l1).or_else(|| undecided_param(&l2)) {
         let z = Level::zero();
         let s = Level::param(p.clone()).succ();
-        return geq(&subst(&l1, &p, &z), &subst(&l2, &p, &z))
-            && geq(&subst(&l1, &p, &s), &subst(&l2, &p, &s));
+        return geq_exhaustive(&subst(&l1, &p, &z), &subst(&l2, &p, &z))
+            && geq_exhaustive(&subst(&l1, &p, &s), &subst(&l2, &p, &s));
     }
     let n1 = normal(&l1);
     let n2 = normal(&l2);

@@ -44,21 +44,34 @@ on std's randomized hasher). Equality is structural, with a pointer fast path.
 
 **Decision procedure: complete, not heuristic.** **[soundness]**
 `is_geq(l₁, l₂)` decides `∀σ. ⟦l₁⟧σ ≥ ⟦l₂⟧σ` over all assignments of
-naturals to parameters:
+naturals to parameters. It uses three facts:
 
-1. Simplify. `imax a b` becomes `max a b` when `b` is syntactically never
-   zero (it has a `succ` on every path that matters), and becomes `0` when
-   `b` is literally `0`.
-2. While some `imax` remains undecided, pick a parameter `p` that decides
-   whether its right side is zero. Recurse on both `p := 0` and
-   `p := succ p` and require both cases to hold. After `p := succ p`, every
-   occurrence of `p` sits under a `succ`, so `p` is never picked again.
-   This terminates after at most 2^(#params) branches. Universe expressions
-   are tiny in practice.
-3. With no `imax` left, normalize each side to `max(c, p₁+k₁, …)`. Then
-   `l₁ ≥ l₂` holds iff `c₁ ≥ c₂` (compare at σ = 0) and every `p+k` in `l₂`
-   has a `p+k'` with `k' ≥ k` in `l₁` (send σ(p) to infinity). Both
-   conditions are necessary and sufficient, so the procedure is complete.
+1. `l₁ ≥ max a b` iff `l₁ ≥ a` and `l₁ ≥ b`. So the right side is split
+   into its `max` components, and `succ` is pushed through `max`.
+2. A component `imax a b`, where `b` is neither syntactically zero nor
+   never-zero, is handled by case analysis on one parameter `p` that decides
+   whether `b` is zero: `p := 0` and `p := p+1`, substituted on both sides.
+   After `p := p+1`, every occurrence of `p` is under a `succ`, so `p` is
+   never chosen again.
+3. **Every level is monotone in every parameter** (`imax a b` is too: it
+   goes from `0` at `b = 0` to `max a b` above). So against an atom `p+k` or
+   `k` on the right, all *other* parameters of `l₁` can be set to `0`, which
+   is the worst case. At most one parameter is left, and the exhaustive
+   procedure finishes with ≤ 2 splits. It splits every undecided `imax`
+   parameter, then compares normal forms `max(c, p₁+k₁, …)`: `c₁ ≥ c₂`
+   (evaluate at σ = 0), and each `p+k` of `l₂` needs a `p+k'` with `k' ≥ k`
+   in `l₁` (send σ(p) to infinity).
+
+Each step is an equivalence, so the procedure is sound and complete. The
+cost is polynomial in practice: case splits only happen inside
+individual right-hand `imax` components. A first version split on every
+undecided parameter up front, which is 2ⁿ. The adversarial review found it
+let a 33-parameter declaration hang the kernel. The regression tests are
+`tests/adversarial.rs::level_decision_is_not_exponential`, plus a
+brute-force evaluation oracle over 20k random level pairs.
+
+Lean's kernel uses a normalization-based check that is sound but incomplete.
+Ours accepts a superset of Lean's level equalities, and only true ones.
 
 `is_equiv` is `geq` in both directions. `is_zero(l)` is `0 ≥ l`, and
 `is_nonzero(l)` is `l ≥ 1`.
