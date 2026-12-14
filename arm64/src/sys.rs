@@ -145,7 +145,7 @@ fn new_case(rng: &mut Rng, mode: u64) -> Case {
     frame.set(F_DAIF, rng.below(16) << 6);
     frame.set(F_TPIDR, rng.val64());
     frame.set(F_ELR, rng.val64());
-    frame.set(F_SPSR, rng.next() & SPSR_MASK);
+    frame.set(F_SPSR, rng.next_u64() & SPSR_MASK);
     for (i, b) in frame.mem_mut().iter_mut().enumerate() {
         *b = (0xc0 + i) as u8;
     }
@@ -165,7 +165,7 @@ fn set(c: &mut Case, r: u8, v: u64) {
 
 fn random_mem(rng: &mut Rng, c: &mut Case) {
     for b in c.frame.mem_mut().iter_mut() {
-        *b = rng.next() as u8;
+        *b = rng.next_u64() as u8;
     }
 }
 
@@ -203,7 +203,7 @@ fn gen_sysreg(rng: &mut Rng) -> SysCase {
             let name = rng.pick(&names[..5]);
             // SPSR_EL1 is written with defined bits only: its RES0 bits may
             // or may not be stored (an IMPLEMENTATION choice).
-            let v = if name == "spsr_el1" { rng.next() & SPSR_MASK } else { rng.val64() };
+            let v = if name == "spsr_el1" { rng.next_u64() & SPSR_MASK } else { rng.val64() };
             set(&mut c, rt, v);
             c.insns.push(msr(name, rt));
         }
@@ -226,7 +226,7 @@ fn gen_exc(rng: &mut Rng) -> SysCase {
         set(&mut c, r, rng.val64());
     }
     let imm = loop {
-        let v = if rng.bool() { rng.pick(&[0u16, 1, 0x7fff, 0x8000, 0xfffe]) } else { rng.next() as u16 };
+        let v = if rng.bool() { rng.pick(&[0u16, 1, 0x7fff, 0x8000, 0xfffe]) } else { rng.next_u64() as u16 };
         if v != 0xffff {
             break v; // svc #0xffff is the landing pad's trap
         }

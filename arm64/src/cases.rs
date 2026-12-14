@@ -21,7 +21,7 @@ impl Rng {
         };
         Rng([next(), next(), next(), next()])
     }
-    pub fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         let s = &mut self.0;
         let r = s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
         let t = s[1] << 17;
@@ -35,7 +35,7 @@ impl Rng {
     }
     /// Uniform in 0..n (n > 0).
     pub fn below(&mut self, n: u64) -> u64 {
-        ((self.next() as u128 * n as u128) >> 64) as u64
+        ((self.next_u64() as u128 * n as u128) >> 64) as u64
     }
     pub fn range(&mut self, lo: i64, hi: i64) -> i64 {
         lo + self.below((hi - lo + 1) as u64) as i64
@@ -44,7 +44,7 @@ impl Rng {
         self.below(den) < num
     }
     pub fn bool(&mut self) -> bool {
-        self.next() >> 63 == 1
+        self.next_u64() >> 63 == 1
     }
     pub fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
         xs[self.below(xs.len() as u64) as usize]
@@ -86,7 +86,7 @@ impl Rng {
         ];
         match self.below(10) {
             0..=4 => self.pick(&EDGE),
-            5 | 6 => self.next(),
+            5 | 6 => self.next_u64(),
             7 => self.below(257),
             8 => (self.below(257) as i64).wrapping_neg() as u64,
             _ => {
@@ -107,14 +107,14 @@ impl Rng {
         ];
         let lo = match self.below(10) {
             0..=4 => self.pick(&EDGE) as u64,
-            5..=7 => self.next() & 0xffff_ffff,
+            5..=7 => self.next_u64() & 0xffff_ffff,
             8 => self.below(65),
             _ => (self.below(65) as u32).wrapping_neg() as u64,
         };
         let hi = match self.below(4) {
             0 => 0,
             1 => 0xffff_ffff,
-            _ => self.next() >> 32,
+            _ => self.next_u64() >> 32,
         };
         hi << 32 | lo
     }
@@ -321,7 +321,7 @@ fn gen_muldiv(rng: &mut Rng, c: &mut Case) {
         let (a, b) = match rng.below(10) {
             0 | 1 => (rng.val(sf), 0),
             2 => {
-                let min = if sf { 1u64 << 63 } else { (rng.next() & !0xffff_ffff) | 0x8000_0000 };
+                let min = if sf { 1u64 << 63 } else { (rng.next_u64() & !0xffff_ffff) | 0x8000_0000 };
                 (min, u64::MAX)
             }
             _ => (rng.val(sf), rng.val(sf)),
@@ -376,8 +376,16 @@ fn gen_bitfield(rng: &mut Rng, c: &mut Case) {
     match rng.below(10) {
         0..=5 => {
             let opc = rng.pick(&[0u8, 1, 2]);
-            let immr = rng.below(w) as u8;
-            let imms = rng.below(w) as u8;
+            let w8 = w as u8;
+            // Half the time, field values that select an alias's boundary
+            // (SXTB/SXTH/SXTW/UXTB/UXTH, LSL/LSR/ASR, BFI/BFXIL at the edges).
+            let (immr, imms) = if rng.bool() {
+                let r = rng.below(w) as u8;
+                rng.pick(&[(0, 7), (0, 15), (0, 31), (r, w8 - 1), ((r + 1) % w8, r), (0, r), (r, 0), (w8 - 1, 0)])
+            } else {
+                (rng.below(w) as u8, rng.below(w) as u8)
+            };
+            let imms = if sf { imms } else { imms & 31 };
             c.insns.push(Insn::Bitfield { sf, opc, immr, imms, rn, rd });
         }
         6 => {
@@ -397,7 +405,7 @@ fn gen_movw(rng: &mut Rng, c: &mut Case) {
     c.set(rd, rng.val(sf));
     let opc = rng.pick(&[0u8, 2, 3]);
     let hw = rng.below(if sf { 4 } else { 2 }) as u8;
-    let imm16 = if rng.bool() { rng.pick(&[0, 1, 0xffff, 0x8000, 0x7fff]) } else { rng.next() as u16 };
+    let imm16 = if rng.bool() { rng.pick(&[0, 1, 0xffff, 0x8000, 0x7fff]) } else { rng.next_u64() as u16 };
     c.insns.push(Insn::MovWide { sf, opc, hw, imm16, rd });
 }
 
@@ -405,7 +413,7 @@ fn gen_ldst(rng: &mut Rng, c: &mut Case) {
     for b in c.frame.mem_mut().iter_mut() {
         *b = match rng.below(4) {
             0 => [0, 0x7f, 0x80, 0xff][rng.below(4) as usize],
-            _ => rng.next() as u8,
+            _ => rng.next_u64() as u8,
         };
     }
     // An address inside the sandbox for an access of `size` bytes, aligned
