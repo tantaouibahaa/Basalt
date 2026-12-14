@@ -61,6 +61,16 @@ next, and syntax and elab can start in parallel.
 
 ## 5. Elaborator, first slice (`elab/`)
 
+**Done.** Meta layer plus front end (`elab::Frontend` and the `prover` CLI). It covers:
+- term elaboration with implicit arguments, instances and postponement;
+- the commands, including inductives and structures/classes;
+- `match` and equations compiled to recursors, and structural recursion on immediate fields;
+- `stdlib/Prelude.lean`, whose Nat operations match the reference bodies and are therefore accelerated;
+- `tests/lean/{accept,reject}`;
+- an export round trip accepted by both checkers.
+
+Gaps, for Phase 1.5: well-founded and mutual recursion, `where`, `if`/`Decidable`, `OfNat`/`HAdd` classes, `sorry`, and tactics.
+
 - Metavariable context (expression and level metavariables, delayed
   assignments) on kernel `Expr`, which has `MVar` cases that the kernel
   always rejects (DESIGN §4, "Metavariables"). **Done:** `elab/src/{mctx,meta,whnf,infer,defeq,level,check}.rs`.
