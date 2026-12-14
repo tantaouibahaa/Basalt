@@ -64,7 +64,7 @@ pub fn int_vector(index: usize, case: &Case, out: &Frame, with_mem: bool) -> Vec
         insns: case.insns.iter().map(|i| (i.encode(), i.text())).collect(),
         pre: int_pre_items(&case.frame, with_mem),
         post: post_items(&pre_state, &post_state),
-        unobserved: vec![],
+        unchecked: vec![],
     };
     v.canonicalize();
     v

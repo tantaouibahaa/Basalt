@@ -9,6 +9,9 @@ pub const MAGIC: &str = "ARM64-VECTORS";
 pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
 
+/// Reasons an `UNCHECKED` line may give.
+pub const REASONS: [&str; 2] = ["unobservable", "qemu-deviation"];
+
 /// System registers a vector may mention, in canonical order.
 pub const SYSREGS: [&str; 10] = [
     "TPIDR_EL1",
@@ -160,9 +163,9 @@ pub struct Vector {
     pub insns: Vec<(u32, String)>,
     pub pre: Vec<Item>,
     pub post: Vec<Item>,
-    /// Items whose post value the harness could not observe (`UNOBSERVED`
-    /// lines): evaluators must not compare them.
-    pub unobserved: Vec<String>,
+    /// Items whose post value is not recorded (`UNCHECKED` lines), as
+    /// (item name, reason): evaluators must not compare them.
+    pub unchecked: Vec<(String, String)>,
 }
 
 /// A vector file.
@@ -285,7 +288,7 @@ impl Vector {
     pub fn post_state(&self, reserved: &[String]) -> State {
         let mut s = self.pre_state(reserved);
         s.apply(&self.post);
-        for u in &self.unobserved {
+        for (u, _) in &self.unchecked {
             match u.as_str() {
                 "NZCV" => s.nzcv = None,
                 "DAIF" => s.daif = None,
@@ -401,8 +404,8 @@ impl VecFile {
             for it in &v.post {
                 let _ = writeln!(s, "POST {}", it.render());
             }
-            for u in &v.unobserved {
-                let _ = writeln!(s, "UNOBSERVED {u}");
+            for (u, why) in &v.unchecked {
+                let _ = writeln!(s, "UNCHECKED {u} {why}");
             }
         }
         let _ = writeln!(s, "END {}", self.vectors.len());
@@ -454,11 +457,11 @@ impl VecFile {
                     if toks.len() != 2 || idx != f.vectors.len() {
                         return Err(err(ln, format!("expected `VECTOR {}`", f.vectors.len())));
                     }
-                    f.vectors.push(Vector { index: idx, insns: vec![], pre: vec![], post: vec![], unobserved: vec![] });
+                    f.vectors.push(Vector { index: idx, insns: vec![], pre: vec![], post: vec![], unchecked: vec![] });
                 }
                 "INSN" => {
                     let v = f.vectors.last_mut().ok_or_else(|| err(ln, "INSN outside a vector".into()))?;
-                    if !v.pre.is_empty() || !v.post.is_empty() || !v.unobserved.is_empty() {
+                    if !v.pre.is_empty() || !v.post.is_empty() || !v.unchecked.is_empty() {
                         return Err(err(ln, "INSN after PRE/POST".into()));
                     }
                     if toks.len() < 3 || toks[1].len() != 8 {
@@ -477,7 +480,7 @@ impl VecFile {
                     }
                     let it = Item::parse(&toks[1..]).map_err(|m| err(ln, m))?;
                     let post = toks[0] == "POST";
-                    if (!post && !v.post.is_empty()) || !v.unobserved.is_empty() {
+                    if (!post && !v.post.is_empty()) || !v.unchecked.is_empty() {
                         return Err(err(ln, "PRE/POST out of order".into()));
                     }
                     let list = if post { &mut v.post } else { &mut v.pre };
@@ -490,16 +493,20 @@ impl VecFile {
                     }
                     list.push(it);
                 }
-                "UNOBSERVED" => {
-                    let v = f.vectors.last_mut().ok_or_else(|| err(ln, "UNOBSERVED outside a vector".into()))?;
-                    let name = toks[1..].join(" ");
+                "UNCHECKED" => {
+                    let v = f.vectors.last_mut().ok_or_else(|| err(ln, "UNCHECKED outside a vector".into()))?;
+                    let (why, name) = match toks.split_last() {
+                        Some((why, rest)) if rest.len() >= 2 => (why.to_string(), rest[1..].join(" ")),
+                        _ => return Err(err(ln, "expected `UNCHECKED <item> <reason>`".into())),
+                    };
                     let known = matches!(name.as_str(), "NZCV" | "DAIF" | "EL" | "SPSEL" | "PC")
                         || name.strip_prefix("SYS ").is_some_and(|r| SYSREGS.contains(&r))
-                        || Item::parse(&[&toks[1], "0000000000000000"]).is_ok_and(|i| matches!(i, Item::X(..)));
-                    if !known || v.insns.is_empty() || v.unobserved.contains(&name) {
-                        return Err(err(ln, format!("bad UNOBSERVED item `{name}`")));
+                        || Item::parse(&[toks[1], "0000000000000000"]).is_ok_and(|i| matches!(i, Item::X(..)));
+                    let dup = v.unchecked.iter().any(|(n, _)| *n == name) || v.post.iter().any(|i| i.name() == name);
+                    if !known || dup || !REASONS.contains(&why.as_str()) {
+                        return Err(err(ln, format!("bad UNCHECKED item `{name}` ({why})")));
                     }
-                    v.unobserved.push(name);
+                    v.unchecked.push((name, why));
                 }
                 "END" => {
                     let n: usize = toks.get(1).and_then(|t| t.parse().ok()).ok_or_else(|| err(ln, "bad END".into()))?;
@@ -540,7 +547,7 @@ mod tests {
                     insns: vec![(0x8b020020, "add x0, x1, x2".into())],
                     pre: vec![Item::X(1, 1), Item::X(2, u64::MAX), Item::Nzcv(6)],
                     post: vec![Item::X(0, 0)],
-                    unobserved: vec![],
+                    unchecked: vec![],
                 },
                 Vector {
                     index: 1,
@@ -554,7 +561,7 @@ mod tests {
                         Item::SpSel(1),
                         Item::Pc(0x4020_0400),
                     ],
-                    unobserved: vec!["SYS SPSR_EL1".into()],
+                    unchecked: vec![("SYS SPSR_EL1".into(), "unobservable".into()), ("NZCV".into(), "qemu-deviation".into())],
                 },
             ],
         }
@@ -586,8 +593,10 @@ mod tests {
             good.replace("MEM 0000000800000000 0102030405060708", "MEM 0000000800000000 010"),
             good.replace("POST X0 0000000000000000", "POST X0 0000000000000000\nPRE X3 0000000000000000"),
             good.clone() + "trailing\n",
-            good.replace("UNOBSERVED SYS SPSR_EL1", "UNOBSERVED SYS FOO"),
-            good.replace("UNOBSERVED SYS SPSR_EL1", "UNOBSERVED SYS SPSR_EL1\nPOST X5 0000000000000000"),
+            good.replace("UNCHECKED SYS SPSR_EL1 unobservable", "UNCHECKED SYS FOO unobservable"),
+            good.replace("UNCHECKED SYS SPSR_EL1 unobservable", "UNCHECKED SYS SPSR_EL1 because"),
+            good.replace("UNCHECKED SYS SPSR_EL1 unobservable", "UNCHECKED SYS ESR_EL1 unobservable"),
+            good.replace("UNCHECKED SYS SPSR_EL1 unobservable", "UNCHECKED SYS SPSR_EL1 unobservable\nPOST X5 0000000000000000"),
         ];
         for (i, b) in bad.iter().enumerate() {
             assert!(VecFile::parse(b).is_err(), "case {i} parsed:\n{b}");
