@@ -388,18 +388,31 @@ impl<'a> TypeChecker<'a> {
                 cur = g;
             }
             apps.reverse();
+            //
+            // The function type is instantiated lazily, as in infer-only
+            // mode: `ft` is under binders for `args[j..i]`, and only each
+            // domain is instantiated for the comparison (instantiating the
+            // whole remaining type once per argument is quadratic for big
+            // types like recursors'). Instantiation commutes with `Pi`, so
+            // this computes exactly the same domains and result type as
+            // instantiating after every argument.
             let mut ft = self.infer_core(f, false)?;
+            let mut j = 0;
             for (i, a) in args.iter().enumerate() {
-                let fun = if i == 0 { f } else { apps[i - 1] };
-                ft = self.ensure_pi(&ft, fun)?;
+                if !ft.is_pi() {
+                    let fun = if i == 0 { f } else { apps[i - 1] };
+                    ft = self.ensure_pi(&ft.instantiate_rev(&args[j..i]), fun)?;
+                    j = i;
+                }
                 let at = self.infer_core(a, false)?;
                 let ExprKind::Pi(_, _, dom, body) = ft.kind() else { unreachable!() };
-                if !self.is_def_eq(&at, dom)? {
-                    return Err(KernelError::AppTypeMismatch { app: apps[i].clone(), expected: dom.clone(), got: at });
+                let dom = dom.instantiate_rev(&args[j..i]);
+                if !self.is_def_eq(&at, &dom)? {
+                    return Err(KernelError::AppTypeMismatch { app: apps[i].clone(), expected: dom, got: at });
                 }
-                ft = body.instantiate1(a);
+                ft = body.clone();
             }
-            Ok(ft)
+            Ok(ft.instantiate_rev(&args[j..]))
         }
     }
 

@@ -40,6 +40,7 @@ use crate::level::Level;
 use crate::name::{Name, NamePart};
 use crate::tc::TypeChecker;
 use rustc_hash::FxHashSet;
+use std::sync::Arc;
 
 /// Name of the recursor of the inductive type `n`.
 pub fn rec_name(n: &Name) -> Name {
@@ -49,7 +50,11 @@ pub fn rec_name(n: &Name) -> Name {
 /// Check a (mutual) inductive declaration and produce the constants to add:
 /// the inductive types, their constructors and their recursors (in that
 /// order).
-pub fn check_inductive(env: &Environment, d: &InductiveDecl) -> KResult<Vec<ConstantInfo>> {
+///
+/// `env` is shared: the temporary environments (the block's types as
+/// axioms, the generated constants for the self-check) are layers on top of
+/// it, not copies, so the cost doesn't grow with the environment.
+pub fn check_inductive(env: &Arc<Environment>, d: &InductiveDecl) -> KResult<Vec<ConstantInfo>> {
     let (block, g) = generate(env, d)?;
     defense_check(env, &block, &g)?;
     Ok(g.consts)
@@ -57,7 +62,7 @@ pub fn check_inductive(env: &Environment, d: &InductiveDecl) -> KResult<Vec<Cons
 
 /// Steps 1-7: check the block and generate its constants (not yet
 /// self-checked).
-fn generate(env: &Environment, d: &InductiveDecl) -> KResult<(Name, Generated)> {
+fn generate(env: &Arc<Environment>, d: &InductiveDecl) -> KResult<(Name, Generated)> {
     let Some(first) = d.types.first() else {
         return Err(KernelError::InvalidInductive { name: Name::anon(), msg: "empty inductive block".into() });
     };
@@ -150,8 +155,8 @@ fn explain_aux_error(e: KernelError, el: &nested::Elim) -> KernelError {
 }
 
 /// `env` with the types of `d` added as axioms.
-fn env_with_axioms(env: &Environment, d: &InductiveDecl) -> KResult<Environment> {
-    let mut tmp = env.clone();
+fn env_with_axioms(env: &Arc<Environment>, d: &InductiveDecl) -> KResult<Environment> {
+    let mut tmp = Environment::extend(env.clone());
     for t in &d.types {
         tmp.insert(ConstantInfo::Axiom(ConstantVal { name: t.name.clone(), lparams: d.lparams.clone(), ty: t.ty.clone() }))?;
     }
@@ -898,14 +903,14 @@ impl<'a> Builder<'a> {
 /// runs on the *translated* constants (so it also exercises iota of
 /// `I.rec_k` on `J`'s constructors), and additionally every constructor type
 /// and every nested occurrence `fun params => J Ds` is re-checked.
-fn defense_check(env: &Environment, block: &Name, g: &Generated) -> KResult<()> {
+fn defense_check(env: &Arc<Environment>, block: &Name, g: &Generated) -> KResult<()> {
     let internal = |what: String| KernelError::InvalidInductive {
         name: block.clone(),
         msg: format!("internal error: generated recursor failed self-check: {what}"),
     };
     // A resource limit is not an internal error: report it as such.
     let internal_err = |what: &str, e: KernelError| if e.is_resource() { e } else { internal(format!("{what}: {e}")) };
-    let mut fin = env.clone();
+    let mut fin = Environment::extend(env.clone());
     for c in &g.consts {
         fin.insert(c.clone()).map_err(|e| internal(format!("cannot insert: {e}")))?;
     }
@@ -1646,7 +1651,7 @@ mod tests {
 
     #[test]
     fn nested_self_check_catches_bad_translation() {
-        let env = env_nat_list();
+        let env = Arc::new(env_nat_list());
         let t = c("T");
         let list0 = cl("List", vec![Level::zero()]);
         let Declaration::Inductive(d) =
@@ -1714,7 +1719,7 @@ mod tests {
 
     #[test]
     fn self_check_catches_bad_rules() {
-        let env = env_nat();
+        let env = Arc::new(env_nat());
         let Declaration::Inductive(d) =
             decl(&[], 0, vec![ity("N2", ty(), vec![("N2.z", c("N2")), ("N2.s", arr(c("N2"), c("N2")))])])
         else {

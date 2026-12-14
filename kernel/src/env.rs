@@ -379,7 +379,12 @@ impl Environment {
                 self.insert(ConstantInfo::Opaque { cval: ConstantVal { name, lparams, ty }, value })
             }
             Declaration::Inductive(d) => {
-                let consts = crate::inductive::check_inductive(self, &d)?;
+                // Checked against a frozen, shared copy of `self` (moved, not
+                // cloned) that the inductive checker layers on.
+                let base = Arc::new(std::mem::take(self));
+                let r = crate::inductive::check_inductive(&base, &d);
+                *self = Arc::try_unwrap(base).unwrap_or_else(|a| (*a).clone());
+                let consts = r?;
                 for c in consts {
                     self.insert(c)?;
                 }

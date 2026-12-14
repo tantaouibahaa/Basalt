@@ -172,6 +172,18 @@ fn mutual_blocks(blocks: usize, width: usize, nctors: usize) -> Vec<Declaration>
     ds
 }
 
+/// Many small inductives added to an already big environment (the cost of
+/// each should not grow with the environment).
+fn small_inductives(k: usize) -> Vec<Declaration> {
+    (0..k)
+        .map(|i| {
+            let t = format!("E{i}");
+            let ctors = (0..4).map(|j| Constructor { name: n(&format!("{t}.c{j}")), ty: c(&t) }).collect();
+            ind(vec![], 0, vec![InductiveType { name: n(&t), ty: Expr::sort(Level::one()), ctors }])
+        })
+        .collect()
+}
+
 fn run(label: &str, env: &mut Environment, ds: Vec<Declaration>) {
     let k = ds.len();
     let t = Instant::now();
@@ -196,6 +208,7 @@ fn large_environment_timings() {
             run("2000 definitions + rfl", &mut env, definitions(2000));
             run("arithmetic", &mut env, arithmetic());
             run("mutual blocks", &mut env, mutual_blocks(60, 8, 6));
+            run("small inductives", &mut env, small_inductives(2000));
             eprintln!("{:<28} {:>5} consts {:>9.1} ms", "total", env.len(), total.elapsed().as_secs_f64() * 1e3);
         })
         .unwrap()

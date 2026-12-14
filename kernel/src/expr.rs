@@ -266,6 +266,13 @@ impl Expr {
         Arc::as_ptr(&self.0) as usize
     }
 
+    /// Is this node referenced more than once (so a traversal may meet it
+    /// again)?
+    #[inline]
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     pub fn is_sort(&self) -> bool {
         matches!(self.kind(), ExprKind::Sort(_))
     }
@@ -599,8 +606,11 @@ fn replace_rec(
     f: &mut impl FnMut(&Expr, u32) -> Option<Expr>,
     cache: &mut FxHashMap<(usize, u32), Expr>,
 ) -> Expr {
+    // Only shared nodes can be reached twice (Lean caches the same way):
+    // an unshared node's only parent is visited at most once per offset.
     let key = (e.ptr_id(), d);
-    if let Some(r) = cache.get(&key) {
+    let shared = e.is_shared();
+    if shared && let Some(r) = cache.get(&key) {
         return r.clone();
     }
     let r = if let Some(r) = f(e, d) {
@@ -640,7 +650,9 @@ fn replace_rec(
             _ => e.clone(),
         }
     };
-    cache.insert(key, r.clone());
+    if shared {
+        cache.insert(key, r.clone());
+    }
     r
 }
 
@@ -661,12 +673,14 @@ fn replace_iter(
                     results.push(r);
                     continue;
                 }
-                if let Some(r) = cache.get(&(e.ptr_id(), d)) {
+                if e.is_shared() && let Some(r) = cache.get(&(e.ptr_id(), d)) {
                     results.push(r.clone());
                     continue;
                 }
                 if let Some(r) = f(e, d) {
-                    cache.insert((e.ptr_id(), d), r.clone());
+                    if e.is_shared() {
+                        cache.insert((e.ptr_id(), d), r.clone());
+                    }
                     results.push(r);
                     continue;
                 }
@@ -691,10 +705,7 @@ fn replace_iter(
                         work.push(ReplaceFrame::Build(e, d));
                         work.push(ReplaceFrame::Visit(x, d));
                     }
-                    _ => {
-                        cache.insert((e.ptr_id(), d), e.clone());
-                        results.push(e.clone());
-                    }
+                    _ => results.push(e.clone()),
                 }
             }
             ReplaceFrame::Build(e, d) => {
@@ -731,7 +742,9 @@ fn replace_iter(
                     }
                     _ => unreachable!("replace: leaf scheduled for rebuilding"),
                 };
-                cache.insert((e.ptr_id(), d), r.clone());
+                if e.is_shared() {
+                    cache.insert((e.ptr_id(), d), r.clone());
+                }
                 results.push(r);
             }
         }

@@ -21,6 +21,7 @@ next, and syntax and elab can start in parallel.
 | GMP Nat acceleration | **Done** (DESIGN §9a): `Nat.add/pred/sub/mul/pow/beq/ble/mod/div/gcd/log2/land/lor/xor/shiftLeft/shiftRight` on literals, each enabled only if its body is alpha-equal to a structural (fuel-based where Lean uses well-founded recursion) reference body, its dependencies are enabled and `Bool` has the standard shape. `Nat.pow`/`shiftLeft` have an exponent bound. Cross-checked exhaustively against unary reduction. | yes |
 | String literals | **Done** (DESIGN §9b): `String.mk [Char.mk c (Eq.refl true), …]` expansion over `Char.mk : (val : Nat) → Nat.isValidChar val → Char` (a simplification of Lean's UInt32-based `Char`), enabled only after exact shape checks of `List`, `Char`, `String`, `Eq` and the reference `Nat.isValidChar`/`Nat.ble`. Export replay still reports `UNSUPPORTED` for `ET` (Lean's shapes differ). | yes |
 | Work stack | **Done** (DESIGN §7a): iterative structural operations and drops, a deterministic recursion-depth budget with `DeepRecursion`, level-depth limit; replay maps it to `RESOURCE`. | no |
+| Kernel performance pass | **Done** (DESIGN §5): `#[ignore]` timing test `kernel/tests/perf.rs`; lazy domain instantiation in check-mode application inference, shared-only memoization in `replace`, layered (not copied) temporary environments for inductives. Mutual blocks 19.4 s → 6.4 s. | no |
 | Hash-consing | Benchmark first (stdlib plus a synthetic large-numeral workload), then decide on an interner. | no |
 
 ## 2. Export format (`export/`)

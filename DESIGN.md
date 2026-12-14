@@ -102,8 +102,9 @@ Tested in `kernel/tests/basic.rs::universe_errors`.
   **[soundness]**
 - **Cached metadata per node:** structural hash, loose-bvar range,
   `has_fvar`, `has_lparam`, depth (§7a). Substitutions skip subterms that can't be
-  affected, and every `replace` traversal memoizes on (node, depth), so
-  shared DAGs are processed once.
+  affected, and every `replace` traversal memoizes on (node, depth) for
+  nodes that are shared (`Arc` count > 1, as in Lean), so shared DAGs are
+  processed once without hashing every node. **[perf]**
 - **Hash-consing.** Not global yet. Nodes are `Arc`-shared, equality has a
   pointer fast path followed by a hash mismatch fast path, and caches hash in
   O(1). Full hash-consing (an interner, so structural equality becomes
@@ -134,7 +135,23 @@ level comparison it is an opaque atom. Covered by
   Quot (Phase 1), Inductive, Constructor, Recursor.
 - **Layered.** `Environment::extend(Arc<Environment>)` stacks a mutable
   layer on a frozen base, so a big checked library can be shared by many
-  parallel proof attempts without copying.
+  parallel proof attempts without copying. Checking an inductive moves the
+  environment into an `Arc` and builds its temporary environments (types as
+  axioms; generated constants for the self-check) as layers on it, so the
+  cost of adding an inductive doesn't grow with the environment. **[perf]**
+
+**Performance.** `kernel/tests/perf.rs` (`#[ignore]`; run with
+`cargo test -p prover-kernel --release --test perf -- --ignored --nocapture`)
+times a synthetic environment: 2000 definitions with `rfl` theorems, Nat
+arithmetic, 60 mutual blocks of 8 types × 6 constructors (8 recursive
+fields each) plus 30-field structures, then 2000 small enumerations. The
+mutual blocks dominate: the self-check (§10) type-checks every recursor
+rule, and each rule applies the big recursors. Check-mode application
+inference instantiates only each argument's domain, not the remaining
+function type after every argument (identical results, since instantiation
+commutes with `Pi`), which removed a quadratic term. Measured (release,
+M-series laptop): mutual blocks 19.4 s → 6.4 s; 2000 small inductives
+425 ms → 67 ms (the environment copies); the corpus is unchanged or faster.
 - **Per-declaration checks** **[soundness]:** the name is fresh; universe
   params are distinct; type and value are closed (no loose bvars, no fvars);
   every universe param used is declared (checked in `Sort` and `Const` during
