@@ -532,7 +532,7 @@ impl<'a> TypeChecker<'a> {
         }
         let mut major = args[major_idx].clone();
         if rv.k {
-            major = self.to_ctor_when_k(rv, &major);
+            major = self.k_major_to_ctor(rv, &major);
         }
         let mut major = self.whnf(&major);
         if let Some(c) = self.nat_lit_to_ctor(&major) {
@@ -554,7 +554,7 @@ impl<'a> TypeChecker<'a> {
 
     /// For K-like recursors: replace a major premise `h : I params indices`
     /// by the unique constructor `I.ctor params` when its type matches.
-    fn to_ctor_when_k(&mut self, rv: &RecursorVal, major: &Expr) -> Expr {
+    fn k_major_to_ctor(&mut self, rv: &RecursorVal, major: &Expr) -> Expr {
         let Ok(t) = self.infer_only(major) else { return major.clone() };
         let t = self.whnf(&t);
         let (h, targs) = t.get_app_fn_args();
@@ -704,8 +704,42 @@ impl<'a> TypeChecker<'a> {
         self.is_def_eq(t, &expanded)
     }
 
+    /// `Some(pred)` if `e` is `Nat.succ pred` or a positive Nat literal.
+    fn nat_pred(&self, e: &Expr) -> Option<Expr> {
+        if !self.env.extensions().nat {
+            return None;
+        }
+        match e.kind() {
+            ExprKind::Lit(Literal::Nat(n)) if !n.is_zero() => Some(Expr::nat_lit((**n).clone() - BigUint::one())),
+            ExprKind::App(f, a) if f.is_const_named(&names::nat_succ()) => Some(a.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_nat_zero(&self, e: &Expr) -> bool {
+        self.env.extensions().nat
+            && match e.kind() {
+                ExprKind::Lit(Literal::Nat(n)) => n.is_zero(),
+                _ => e.is_const_named(&names::nat_zero()),
+            }
+    }
+
+    /// `succ a =?= succ b` ⇐ `a =?= b`, treating literals as numerals.
+    fn is_def_eq_offset(&mut self, t: &Expr, s: &Expr) -> KResult<Option<bool>> {
+        if self.is_nat_zero(t) && self.is_nat_zero(s) {
+            return Ok(Some(true));
+        }
+        match (self.nat_pred(t), self.nat_pred(s)) {
+            (Some(a), Some(b)) => Ok(Some(self.is_def_eq_core(&a, &b)?)),
+            _ => Ok(None),
+        }
+    }
+
     fn lazy_delta_reduction(&mut self, mut t: Expr, mut s: Expr) -> KResult<LazyDelta> {
         loop {
+            if let Some(r) = self.is_def_eq_offset(&t, &s)? {
+                return Ok(LazyDelta::Done(r));
+            }
             let dt = self.delta_hint(&t);
             let ds = self.delta_hint(&s);
             match (dt, ds) {
