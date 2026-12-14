@@ -40,7 +40,9 @@ impl<'a> Elab<'a> {
 
     /// `Ok(true)`: solved; `Ok(false)`: postponed; `Err`: no instance.
     fn try_synth(&mut self, m: MVarId, span: Span, allow_mvars: bool) -> EResult<bool> {
-        if self.meta.mctx.is_assigned(m) {
+        // An instance metavariable abstracted over locals (`?m := ?n xs`,
+        // see `elim_mvar_deps`) must still be synthesized.
+        if self.meta.mctx.is_assigned(m) && !has_expr_mvar(&self.instantiate(&Expr::mvar(m))) {
             return Ok(true);
         }
         let Some(decl) = self.meta.mctx.decl(m).cloned() else {
@@ -51,35 +53,69 @@ impl<'a> Elab<'a> {
         // Out-params are replaced by fresh metavariables: the instance found
         // determines them.
         let (search, outs) = self.abstract_out_params(&goal);
-        if has_expr_mvar(&search) && !allow_mvars {
+        if self.inputs_have_mvars(&goal) && !allow_mvars {
             self.meta.lctx = saved;
             return Ok(false);
         }
         let mut steps = 0;
         let r = self.synth_instance(&search, 0, &mut steps);
-        self.meta.lctx = saved;
         let r = match r {
             Some(v) if outs => {
                 let found = self.instantiate(&search);
-                if self.is_def_eq(&goal, &found, span)? { Some(v) } else { None }
+                match self.is_def_eq(&goal, &found, span) {
+                    Ok(true) => Some(v),
+                    Ok(false) => None,
+                    Err(e) => {
+                        self.meta.lctx = saved;
+                        return Err(e);
+                    }
+                }
             }
             r => r,
         };
-        match r {
+        let r = match r {
             Some(v) => {
-                if self.is_def_eq(&Expr::mvar(m), &v, span)? {
-                    Ok(true)
-                } else {
-                    Err(ElabError::new(span, format!("synthesized instance does not match\n  {}", self.pp(&v))))
+                let ok = self.is_def_eq(&Expr::mvar(m), &v, span);
+                self.meta.lctx = saved;
+                match ok {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {
+                        if let Some(o) = self.origins.iter_mut().find(|o| o.0 == m) {
+                            o.2 = Origin::Error;
+                        }
+                        return Err(ElabError::new(
+                            span,
+                            format!("synthesized instance does not match\n  {}", self.pp(&v)),
+                        ));
+                    }
+                    Err(e) => return Err(e),
                 }
             }
-            None if has_expr_mvar(&goal) && !allow_mvars => Ok(false),
+            None => {
+                self.meta.lctx = saved;
+                None::<Expr>
+            }
+        };
+        match r {
+            Some(_) => unreachable!(),
+            None if self.inputs_have_mvars(&goal) && !allow_mvars => Ok(false),
             None => {
                 if let Some(o) = self.origins.iter_mut().find(|o| o.0 == m) {
                     o.2 = Origin::Error;
                 }
                 Err(ElabError::new(span, format!("failed to synthesize instance\n  {}", self.pp(&goal))))
             }
+        }
+    }
+
+    /// Whether the arguments of `goal` other than out-params have
+    /// metavariables.
+    fn inputs_have_mvars(&self, goal: &Expr) -> bool {
+        let (f, args) = goal.get_app_fn_args();
+        let outs = f.as_const().and_then(|(c, _)| self.st.out_params.get(c));
+        match outs {
+            Some(pos) => args.iter().enumerate().any(|(i, a)| !pos.contains(&i) && has_expr_mvar(a)),
+            None => has_expr_mvar(goal),
         }
     }
 
@@ -114,7 +150,7 @@ impl<'a> Elab<'a> {
         for prio in prios {
             for i in 0..self.inst_problems.len() {
                 let p = self.inst_problems[i].clone();
-                if self.meta.mctx.is_assigned(p.mvar) {
+                if self.meta.mctx.is_assigned(p.mvar) && !has_expr_mvar(&self.instantiate(&Expr::mvar(p.mvar))) {
                     continue;
                 }
                 let Some(decl) = self.meta.mctx.decl(p.mvar).cloned() else { continue };

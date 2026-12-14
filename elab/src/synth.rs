@@ -76,7 +76,7 @@ impl<'a> Elab<'a> {
 
     /// Resume postponed terms: those whose expected type is known, or
     /// (with `force`) the first one regardless.
-    fn resume_postponed(&mut self, force: bool) -> EResult<bool> {
+    pub(crate) fn resume_postponed(&mut self, force: bool) -> EResult<bool> {
         let ps = std::mem::take(&mut self.postponed);
         let mut keep = Vec::new();
         let mut progress = false;
@@ -85,7 +85,9 @@ impl<'a> Elab<'a> {
                 keep.push(p);
                 continue;
             }
-            if self.meta.mctx.is_assigned(p.mvar) {
+            // (A postponed term abstracted over locals, `?m := ?n xs`, is
+            // still elaborated, and unified with that value.)
+            if self.meta.mctx.is_assigned(p.mvar) && !has_expr_mvar(&self.instantiate(&Expr::mvar(p.mvar))) {
                 progress = true;
                 continue;
             }
@@ -105,8 +107,19 @@ impl<'a> Elab<'a> {
             self.may_postpone = saved_mp;
             self.ctx = saved_ctx;
             self.meta.lctx = saved_lctx;
+            let r = match r {
+                Ok(v) if self.meta.mctx.is_assigned(p.mvar) => {
+                    let saved_lctx = std::mem::replace(&mut self.meta.lctx, p.lctx.clone());
+                    let ok = self.meta.is_def_eq(&Expr::mvar(p.mvar), &v).unwrap_or(false);
+                    self.meta.lctx = saved_lctx;
+                    if ok { Ok(None) } else { Err(ElabError::new(p.term.span, "could not assign postponed term")) }
+                }
+                Ok(v) => Ok(Some(v)),
+                Err(e) => Err(e),
+            };
             match r {
-                Ok(v) => self.meta.mctx.assign(p.mvar, v),
+                Ok(None) => {}
+                Ok(Some(v)) => self.meta.mctx.assign(p.mvar, v),
                 Err(e) => {
                     self.report(e);
                     if let Some(o) = self.origins.iter_mut().find(|o| o.0 == p.mvar) {

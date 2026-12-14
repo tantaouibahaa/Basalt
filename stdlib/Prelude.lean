@@ -5,7 +5,9 @@ The basic library, in surface syntax. Every declaration here is
 elaborated by `elab` and checked by the kernel.
 
 Design notes:
-* Numerals are `Nat` literals (no `OfNat` yet).
+* Numerals at `Nat` are kernel Nat literals; at another type `α` they are
+  `@OfNat.ofNat α n _`. Operators go through Lean's classes (`HAdd`, ...,
+  `LE`, `LT`); `instOfNatNat n : OfNat Nat n := ⟨n⟩`.
 * The arithmetic operations `Nat.add`, `Nat.pred`, `Nat.sub`, `Nat.mul`
   and `Nat.pow` recurse on their *second* argument and elaborate exactly
   to the kernel's reference bodies (DESIGN.md §9a), so the kernel
@@ -343,6 +345,150 @@ inductive Nat where
   | zero : Nat
   | succ (n : Nat) : Nat
 
+/-! ## Arithmetic and order classes
+
+As in Lean 4: `a + b` is `HAdd.hAdd a b` (heterogeneous, with the result
+type an `outParam`), solved for a homogeneous operation by the default
+instance `instHAdd` from `Add`; likewise for the other operators. -/
+
+/-- Marks a class argument as an output of instance resolution. -/
+@[reducible] def outParam (α : Sort u) : Sort u := α
+
+class OfNat (α : Type u) (n : Nat) where
+  ofNat : α
+
+class HAdd (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hAdd : α → β → γ
+
+class HSub (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hSub : α → β → γ
+
+class HMul (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hMul : α → β → γ
+
+class HDiv (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hDiv : α → β → γ
+
+class HMod (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hMod : α → β → γ
+
+class HPow (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hPow : α → β → γ
+
+class HAppend (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hAppend : α → β → γ
+
+class HAnd (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hAnd : α → β → γ
+
+class HOr (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hOr : α → β → γ
+
+class HXor (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hXor : α → β → γ
+
+class HShiftLeft (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hShiftLeft : α → β → γ
+
+class HShiftRight (α : Type u) (β : Type v) (γ : outParam (Type w)) where
+  hShiftRight : α → β → γ
+
+class Add (α : Type u) where
+  add : α → α → α
+
+class Sub (α : Type u) where
+  sub : α → α → α
+
+class Mul (α : Type u) where
+  mul : α → α → α
+
+class Div (α : Type u) where
+  div : α → α → α
+
+class Mod (α : Type u) where
+  mod : α → α → α
+
+class Pow (α : Type u) (β : Type v) where
+  pow : α → β → α
+
+class Append (α : Type u) where
+  append : α → α → α
+
+class AndOp (α : Type u) where
+  and : α → α → α
+
+class OrOp (α : Type u) where
+  or : α → α → α
+
+class Xor (α : Type u) where
+  xor : α → α → α
+
+class ShiftLeft (α : Type u) where
+  shiftLeft : α → α → α
+
+class ShiftRight (α : Type u) where
+  shiftRight : α → α → α
+
+class Complement (α : Type u) where
+  complement : α → α
+
+class Neg (α : Type u) where
+  neg : α → α
+
+class LE (α : Type u) where
+  le : α → α → Prop
+
+class LT (α : Type u) where
+  lt : α → α → Prop
+
+class BEq (α : Type u) where
+  beq : α → α → Bool
+
+class Inhabited (α : Sort u) where
+  default : α
+
+@[default_instance]
+instance instHAdd {α : Type u} [Add α] : HAdd α α α := ⟨fun a b => Add.add a b⟩
+
+@[default_instance]
+instance instHSub {α : Type u} [Sub α] : HSub α α α := ⟨fun a b => Sub.sub a b⟩
+
+@[default_instance]
+instance instHMul {α : Type u} [Mul α] : HMul α α α := ⟨fun a b => Mul.mul a b⟩
+
+@[default_instance]
+instance instHDiv {α : Type u} [Div α] : HDiv α α α := ⟨fun a b => Div.div a b⟩
+
+@[default_instance]
+instance instHMod {α : Type u} [Mod α] : HMod α α α := ⟨fun a b => Mod.mod a b⟩
+
+@[default_instance]
+instance instHPow {α : Type u} {β : Type v} [Pow α β] : HPow α β α := ⟨fun a b => Pow.pow a b⟩
+
+instance instHAppend {α : Type u} [Append α] : HAppend α α α := ⟨fun a b => Append.append a b⟩
+
+instance instHAnd {α : Type u} [AndOp α] : HAnd α α α := ⟨fun a b => AndOp.and a b⟩
+
+instance instHOr {α : Type u} [OrOp α] : HOr α α α := ⟨fun a b => OrOp.or a b⟩
+
+instance instHXor {α : Type u} [Xor α] : HXor α α α := ⟨fun a b => Xor.xor a b⟩
+
+instance instHShiftLeft {α : Type u} [ShiftLeft α] : HShiftLeft α α α := ⟨fun a b => ShiftLeft.shiftLeft a b⟩
+
+instance instHShiftRight {α : Type u} [ShiftRight α] : HShiftRight α α α := ⟨fun a b => ShiftRight.shiftRight a b⟩
+
+/-- `a != b`. -/
+def bne {α : Type u} [BEq α] (a b : α) : Bool := not (BEq.beq a b)
+
+/-- Decidable equality on a type. -/
+abbrev DecidableEq (α : Sort u) : Sort (max 1 u) := (a b : α) → Decidable (a = b)
+
+instance instInhabitedBool : Inhabited Bool := ⟨false⟩
+
+instance instInhabitedProp : Inhabited Prop := ⟨True⟩
+
+instance instBEqBool : BEq Bool := ⟨fun a b => Decidable.decide (a = b)⟩
+
 namespace Nat
 
 protected def add : Nat → Nat → Nat
@@ -384,6 +530,86 @@ def ble (n m : Nat) : Bool :=
     (fun (_ : Nat) (ih : Nat → Bool) (m : Nat) =>
       Nat.rec (motive := fun _ => Bool) false (fun (m' : Nat) (_ : Bool) => ih m') m) n m
 
+/-! ### Division, modulus and bitwise operations
+
+Written exactly as the kernel's reference bodies (DESIGN.md §9a): bounded
+`Nat.rec` loops, with `if c then a else b` spelled
+`Bool.rec (motive := fun _ => Nat) b a c`. -/
+
+protected def mod (n m : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat) n
+    (fun (_ : Nat) (r : Nat) => Bool.rec (motive := fun _ => Nat) r (Nat.sub r m) (Nat.ble m r)) n
+
+protected def div (n m : Nat) : Nat :=
+  Bool.rec (motive := fun _ => Nat)
+    (Nat.rec (motive := fun _ => Nat) Nat.zero
+      (fun (_ : Nat) (q : Nat) =>
+        Bool.rec (motive := fun _ => Nat) q (Nat.succ q) (Nat.ble (Nat.mul (Nat.succ q) m) n)) n)
+    Nat.zero (Nat.beq m Nat.zero)
+
+def gcd (n m : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat → Nat) (fun (_ : Nat) (y : Nat) => y)
+    (fun (_ : Nat) (g : Nat → Nat → Nat) (x : Nat) (y : Nat) =>
+      Bool.rec (motive := fun _ => Nat) (g (Nat.mod y x) x) y (Nat.beq x Nat.zero)) n n m
+
+def log2 (n : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat) (fun (_ : Nat) => Nat.zero)
+    (fun (_ : Nat) (l : Nat → Nat) (x : Nat) =>
+      Bool.rec (motive := fun _ => Nat) Nat.zero (Nat.succ (l (Nat.div x (Nat.succ (Nat.succ Nat.zero)))))
+        (Nat.ble (Nat.succ (Nat.succ Nat.zero)) x)) n n
+
+def land (n m : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat → Nat) (fun (_ : Nat) (_ : Nat) => Nat.zero)
+    (fun (_ : Nat) (r : Nat → Nat → Nat) (x : Nat) (y : Nat) =>
+      Nat.add (Nat.mul (Nat.succ (Nat.succ Nat.zero))
+          (r (Nat.div x (Nat.succ (Nat.succ Nat.zero))) (Nat.div y (Nat.succ (Nat.succ Nat.zero)))))
+        (Nat.mul (Nat.mod x (Nat.succ (Nat.succ Nat.zero))) (Nat.mod y (Nat.succ (Nat.succ Nat.zero)))))
+    (Nat.add n m) n m
+
+def lor (n m : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat → Nat) (fun (_ : Nat) (_ : Nat) => Nat.zero)
+    (fun (_ : Nat) (r : Nat → Nat → Nat) (x : Nat) (y : Nat) =>
+      Nat.add (Nat.mul (Nat.succ (Nat.succ Nat.zero))
+          (r (Nat.div x (Nat.succ (Nat.succ Nat.zero))) (Nat.div y (Nat.succ (Nat.succ Nat.zero)))))
+        (Nat.sub (Nat.add (Nat.mod x (Nat.succ (Nat.succ Nat.zero))) (Nat.mod y (Nat.succ (Nat.succ Nat.zero))))
+          (Nat.mul (Nat.mod x (Nat.succ (Nat.succ Nat.zero))) (Nat.mod y (Nat.succ (Nat.succ Nat.zero))))))
+    (Nat.add n m) n m
+
+def xor (n m : Nat) : Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat → Nat) (fun (_ : Nat) (_ : Nat) => Nat.zero)
+    (fun (_ : Nat) (r : Nat → Nat → Nat) (x : Nat) (y : Nat) =>
+      Nat.add (Nat.mul (Nat.succ (Nat.succ Nat.zero))
+          (r (Nat.div x (Nat.succ (Nat.succ Nat.zero))) (Nat.div y (Nat.succ (Nat.succ Nat.zero)))))
+        (Nat.mod (Nat.add (Nat.mod x (Nat.succ (Nat.succ Nat.zero))) (Nat.mod y (Nat.succ (Nat.succ Nat.zero))))
+          (Nat.succ (Nat.succ Nat.zero))))
+    (Nat.add n m) n m
+
+def shiftLeft (n m : Nat) : Nat := Nat.mul n (Nat.pow (Nat.succ (Nat.succ Nat.zero)) m)
+
+def shiftRight (n m : Nat) : Nat := Nat.div n (Nat.pow (Nat.succ (Nat.succ Nat.zero)) m)
+
+/-! ### Instances -/
+
+instance instOfNatNat (n : Nat) : OfNat Nat n := ⟨n⟩
+
+instance instAddNat : Add Nat := ⟨Nat.add⟩
+instance instSubNat : Sub Nat := ⟨Nat.sub⟩
+instance instMulNat : Mul Nat := ⟨Nat.mul⟩
+instance instDivNat : Div Nat := ⟨Nat.div⟩
+instance instModNat : Mod Nat := ⟨Nat.mod⟩
+instance instPowNat : Pow Nat Nat := ⟨Nat.pow⟩
+instance instLENat : LE Nat := ⟨Nat.le⟩
+instance instLTNat : LT Nat := ⟨Nat.lt⟩
+instance instBEqNat : BEq Nat := ⟨Nat.beq⟩
+instance instAndOpNat : AndOp Nat := ⟨Nat.land⟩
+instance instOrOpNat : OrOp Nat := ⟨Nat.lor⟩
+instance instXorNat : Xor Nat := ⟨Nat.xor⟩
+instance instShiftLeftNat : ShiftLeft Nat := ⟨Nat.shiftLeft⟩
+instance instShiftRightNat : ShiftRight Nat := ⟨Nat.shiftRight⟩
+instance instInhabitedNat : Inhabited Nat := ⟨Nat.zero⟩
+
+attribute [default_instance] instOfNatNat
+
 /-! ### Computation on literals (kernel GMP acceleration) -/
 
 example : 2 + 3 = 5 := rfl
@@ -391,6 +617,16 @@ example : 100000 * 100000 = 10000000000 := rfl
 example : 2 ^ 64 = 18446744073709551616 := rfl
 example : 10 - 20 = 0 := rfl
 example : pred 0 = 0 := rfl
+example : 17 / 5 = 3 := rfl
+example : 17 % 5 = 2 := rfl
+example : gcd 12 18 = 6 := rfl
+example : (12 &&& 10) = 8 := rfl
+example : (12 ||| 3) = 15 := rfl
+example : (12 ^^^ 10) = 6 := rfl
+example : 1 <<< 10 = 1024 := rfl
+example : 1024 >>> 3 = 128 := rfl
+example : log2 1024 = 10 := rfl
+example : @OfNat.ofNat Nat 5 (instOfNatNat 5) = 5 := rfl
 
 /-! ### Basic lemmas -/
 
@@ -673,6 +909,8 @@ def reverseAux {α : Type u} : List α → List α → List α
   | cons x xs, acc => reverseAux xs (cons x acc)
 
 def reverse {α : Type u} (xs : List α) : List α := reverseAux xs nil
+
+instance instAppendList {α : Type u} : Append (List α) := ⟨append⟩
 
 def head? {α : Type u} : List α → Option α
   | nil => .none

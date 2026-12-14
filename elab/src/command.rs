@@ -913,6 +913,13 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         if !el.check_unsolved(&ty, d.ty.as_ref().map_or(span, |t| t.span)) {
             return Ok(());
         }
+    } else if d.ty.is_some() {
+        // A given type is elaborated completely (numerals defaulted,
+        // instances solved) before the body, as Lean's header elaboration.
+        el.synthesize(true, span)?;
+        if !el.errors.is_empty() {
+            return Ok(());
+        }
     }
     el.auto_bound_levels = false;
     if is_thm {

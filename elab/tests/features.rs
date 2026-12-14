@@ -96,7 +96,7 @@ fn let_have_show() {
 fn numerals() {
     accepts("example : (0x10 : Nat) = 16 := rfl");
     accepts("def n := 5\nexample : n = 5 := rfl");
-    rejects("def b : Bool := 1", "numerals are only supported at type Nat");
+    rejects("def b : Bool := 1", "failed to synthesize instance\n  OfNat Bool 1");
 }
 
 #[test]

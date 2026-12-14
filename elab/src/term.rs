@@ -34,7 +34,7 @@ use syntax::{Arg, BinderKind, MixPart, ShowFrom, SortKind, Span, TacticSeq, Term
 
 /// A tree of binary operators (see `elab_op_tree`).
 enum OpTree {
-    Leaf(Expr, Span),
+    Leaf(Expr),
     Node(String, Box<OpTree>, Box<OpTree>, Span),
 }
 
@@ -903,7 +903,7 @@ impl<'a> Elab<'a> {
                     Some(Expansion::RightAct(c)) => {
                         let l = self.op_tree(lhs, leaves)?;
                         let r = self.op_leaf(rhs)?;
-                        return Ok(OpTree::Node(c, Box::new(l), Box::new(OpTree::Leaf(r, rhs.span)), t.span));
+                        return Ok(OpTree::Node(c, Box::new(l), Box::new(OpTree::Leaf(r)), t.span));
                     }
                     _ => {}
                 }
@@ -913,7 +913,7 @@ impl<'a> Elab<'a> {
         }
         let e = self.op_leaf(t)?;
         leaves.push(e.clone());
-        Ok(OpTree::Leaf(e, t.span))
+        Ok(OpTree::Leaf(e))
     }
 
     /// A leaf: elaborated against a fresh type, so numerals wait for the
@@ -928,7 +928,7 @@ impl<'a> Elab<'a> {
         let mut max: Option<Expr> = None;
         if let Some(e) = expected {
             let e = self.instantiate(e);
-            if !e.get_app_fn().is_mvar() {
+            if !e.get_app_fn().as_mvar().is_some() {
                 max = Some(e);
             }
         }
@@ -936,7 +936,7 @@ impl<'a> Elab<'a> {
         for l in leaves {
             let ty = self.infer(l, span)?;
             let ty = self.instantiate(&ty);
-            if ty.get_app_fn().is_mvar() {
+            if ty.get_app_fn().as_mvar().is_some() {
                 unknown.push(ty);
                 continue;
             }
@@ -953,12 +953,18 @@ impl<'a> Elab<'a> {
                 }
             }
         }
-        if let Some(m) = max {
+        if let Some(m) = max
+            && !unknown.is_empty()
+        {
             for u in unknown {
                 let cp = self.meta.mctx.save();
                 if !self.meta.is_def_eq(&u, &m).unwrap_or(false) {
                     self.meta.mctx.restore(cp);
                 }
+            }
+            // The numerals waiting for their type can now be elaborated.
+            if self.may_postpone {
+                self.resume_postponed(false)?;
             }
         }
         Ok(())
@@ -966,7 +972,7 @@ impl<'a> Elab<'a> {
 
     fn op_build(&mut self, t: &OpTree) -> EResult<Expr> {
         match t {
-            OpTree::Leaf(e, _) => Ok(e.clone()),
+            OpTree::Leaf(e) => Ok(e.clone()),
             OpTree::Node(c, l, r, span) => {
                 let l = self.op_build(l)?;
                 let r = self.op_build(r)?;

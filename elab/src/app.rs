@@ -366,6 +366,11 @@ impl<'a> Elab<'a> {
         let span = f.span();
         let ty = self.infer(e, span)?;
         let mut cur = self.instantiate(&ty);
+        if cur.get_app_fn().as_mvar().is_some() {
+            // The type may be an instance's out-param (`(xs ++ ys).length`).
+            self.synthesize(false, span)?;
+            cur = self.instantiate(&ty);
+        }
         for _ in 0..64 {
             let w = self.meta.whnf_core(&cur);
             let head = w.get_app_fn().clone();

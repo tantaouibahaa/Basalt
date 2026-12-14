@@ -26,7 +26,11 @@ impl<'a> Printer<'a> {
         let mut entries: Vec<(&NotationKey, &Expansion)> = st.notations.iter().collect();
         entries.sort_by_key(|(k, _)| format!("{k:?}"));
         for (k, v) in entries {
-            if let Expansion::Const(c) = v {
+            let c = match v {
+                Expansion::Const(c) | Expansion::BinOp(c) | Expansion::BinRel(c) | Expansion::RightAct(c) => Some(c),
+                _ => None,
+            };
+            if let Some(c) = c {
                 let c = Name::from_dotted(c);
                 match k {
                     NotationKey::Binop(op) => {
@@ -128,6 +132,14 @@ impl<'a> Printer<'a> {
                     .map(|(_, a)| a.clone())
                     .collect();
                 if let Some((n, _)) = f.as_const() {
+                    // `@OfNat.ofNat α n _` is the numeral `n`.
+                    if args.len() == 3
+                        && n.to_string() == "OfNat.ofNat"
+                        && let ExprKind::Lit(Literal::Nat(k)) = args[1].kind()
+                    {
+                        out.push_str(&k.to_string());
+                        return;
+                    }
                     if explicit.len() == 2
                         && infos.len() >= args.len()
                         && let Some(op) = self.binops.get(n).cloned()
@@ -257,6 +269,10 @@ fn op_prec(op: &str) -> (u32, bool) {
         "∘" => (90, false),
         "^" => (75, true),
         "*" | "/" | "%" => (70, false),
+        "<<<" | ">>>" => (75, false),
+        "&&&" => (60, false),
+        "^^^" => (58, false),
+        "|||" => (55, false),
         "::" => (67, true),
         "+" | "-" => (65, false),
         "++" => (65, false),
