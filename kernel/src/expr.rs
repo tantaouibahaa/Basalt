@@ -99,7 +99,7 @@ impl Expr {
     fn mk(kind: ExprKind) -> Expr {
         use ExprKind::*;
         let (hash, range, has_fvar, has_lparam) = match &kind {
-            BVar(i) => (mix(3, *i as u64), i.checked_add(1).expect("de Bruijn index overflow"), false, false),
+            BVar(i) => (mix(3, *i as u64), i.saturating_add(1), false, false),
             FVar(id) => (mix(5, id.0), 0, true, false),
             Sort(l) => (mix(7, l.hash_val()), 0, false, l.has_param()),
             Const(n, ls) => (
@@ -369,7 +369,7 @@ impl Expr {
                 return Some(e.clone());
             }
             if let ExprKind::BVar(i) = e.kind() {
-                return Some(Expr::bvar(i + d));
+                return Some(Expr::bvar(i.saturating_add(d)));
             }
             None
         })

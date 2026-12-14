@@ -541,7 +541,7 @@ impl Reader {
                 let is_rec = l.flag()?;
                 let is_reflexive = l.flag()?;
                 let is_prop = l.flag()?;
-                ConstantInfo::Inductive(InductiveVal { cval, nparams, nindices, all, ctors, is_rec, is_reflexive, is_prop })
+                ConstantInfo::Inductive(InductiveVal { cval, nparams, nindices, all, ctors, is_rec, is_reflexive, is_prop, nnested: 0 })
             }
             "XCTOR" => {
                 let induct = self.nid_named(l, "inductive type name")?;
