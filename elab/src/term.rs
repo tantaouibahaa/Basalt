@@ -881,6 +881,15 @@ impl<'a> Elab<'a> {
         expected: Option<&Expr>,
     ) -> EResult<Expr> {
         let span = t.span;
+        if key == NotationKey::Binop("▸".into()) && operands.len() == 2 {
+            if self.may_postpone
+                && let Some(e) = expected
+                && self.is_stuck_type(e)
+            {
+                return Ok(self.postpone(t, e));
+            }
+            return self.elab_subst(t, operands[0], operands[1], expected);
+        }
         let Some(exp) = self.st.notations.get(&key).cloned() else {
             let op = match &key {
                 NotationKey::Binop(o) | NotationKey::Prefix(o) | NotationKey::Postfix(o) => o.clone(),
@@ -888,9 +897,6 @@ impl<'a> Elab<'a> {
             };
             return Err(ElabError::new(span, format!("unknown notation `{op}`")));
         };
-        if key == NotationKey::Binop("▸".into()) {
-            return Err(ElabError::new(span, "`▸` is not supported yet"));
-        }
         match exp {
             Expansion::Const(ref c) | Expansion::ConstFlip(ref c) => {
                 let flip = matches!(exp, Expansion::ConstFlip(_));

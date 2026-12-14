@@ -49,6 +49,7 @@ pub mod meta;
 pub mod pp;
 pub mod state;
 pub mod structural;
+pub mod subst;
 pub mod synth;
 pub mod tactic_hook;
 pub mod term;

@@ -171,3 +171,53 @@ fn nat_le_instances_are_direct() {
     accepts("example : ¬ (2 ^ 64 ≤ 2 ^ 63) := by decide");
     accepts("example (k : Nat) (h : k = 3) : 2 ^ k ≤ 8 := by subst h; decide");
 }
+
+// ---------------------------------------------------------------- ▸
+
+#[test]
+fn subst_notation() {
+    accepts("theorem t (a b : Nat) (p : Nat → Prop) (h : a = b) (ha : p a) : p b := h ▸ ha");
+    // The expected type is rewritten with `h.symm` when only `a` occurs.
+    accepts("theorem t (a b : Nat) (p : Nat → Prop) (h : a = b) (hb : p b) : p a := h ▸ hb");
+    accepts("theorem t (a b : Nat) (h : a = b) : b = a := h ▸ rfl");
+    accepts("theorem t (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := h2 ▸ h1");
+    accepts("theorem t (p q : Prop) (h : p ↔ q) (hp : p) : q := h ▸ hp");
+    // Without an expected type: the term's type is rewritten.
+    accepts("theorem t (a b : Nat) (p : Nat → Prop) (h : a = b) (ha : p a) : p b := by\n  have hb := h ▸ ha\n  exact hb");
+    // Data.
+    accepts(
+        "structure V (n : Nat) where\n  x : Nat\n\
+         def cast' (a b : Nat) (h : a = b) (v : V a) : V b := h ▸ v",
+    );
+    rejects("theorem t (a b : Nat) (h : a = b) (q : 1 = 1) : 2 = 2 := h ▸ q", "neither");
+    rejects("theorem t (a b : Nat) (p : Prop) (h : a = b) (q : p) : p := by\n  have r := h ▸ q\n  exact r", "neither");
+    rejects("theorem t (p : Prop) (q : p) (h : p) : p := h ▸ q", "equality is expected");
+}
+
+// ---------------------------------------------------------------- split on match
+
+#[test]
+fn split_on_match() {
+    accepts(
+        "def isZero : Nat → Bool\n  | 0 => true\n  | _ + 1 => false\n\
+         theorem t (n : Nat) : isZero n = true ∨ isZero n = false := by\n  unfold isZero\n  split\n  \
+         · exact Or.inl rfl\n  · exact Or.inr rfl",
+    );
+    // Nested patterns: one goal per alternative.
+    accepts(
+        "def pred2 (n : Nat) : Nat :=\n  match n with\n  | 0 => 0\n  | 1 => 0\n  | k + 2 => k\n\
+         theorem t (n : Nat) : pred2 n ≤ n := by\n  unfold pred2\n  split\n  \
+         · exact Nat.le_refl 0\n  · exact Nat.zero_le 1\n  · omega",
+    );
+    // A non-variable discriminant: the equation is a hypothesis.
+    accepts(
+        "theorem t (f : Nat → Nat) (x : Nat) (h : f x = 0) : (match f x with | 0 => 1 | _ + 1 => 2) = 1 := by\n  \
+         split\n  · rfl\n  · omega",
+    );
+    accepts(
+        "def hd : List Nat → Nat\n  | [] => 0\n  | a :: _ => a\n\
+         theorem t (l : List Nat) (h : ∀ (a : Nat) (t : List Nat), l = a :: t → a = 0) : hd l = 0 := by\n  unfold hd\n  split\n  \
+         · rfl\n  · exact h _ _ rfl",
+    );
+    rejects("theorem t (n : Nat) : n = n := by\n  split", "split failed");
+}

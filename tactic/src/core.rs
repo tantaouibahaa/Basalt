@@ -8,7 +8,8 @@ use crate::raw::{self, RPat};
 use crate::tacm::{TacM, c0, err, is_inaccessible};
 use elab::{EResult, ElabError, LocalContext, MVarKind};
 use kernel::expr::MVarId;
-use kernel::{BinderInfo, Expr, ExprKind, Level, Name};
+use kernel::env::ConstantInfo;
+use kernel::{BinderInfo, Expr, ExprKind, FVarId, Level, Name};
 use std::sync::Arc;
 use syntax::{
     FunBinder, LetDecl, LetLhs, MatchAlt, Span, Tactic, TacticKind, TacticSeq, Term, TermKind, TokenTree,
@@ -1395,6 +1396,15 @@ impl<'e, 'a> TacM<'e, 'a> {
         let g = self.main_goal()?;
         let target = self.goal_type(g)?;
         let target = self.instantiate(&target);
+        // `match e with …` on a non-variable `e` is `(fun x => rec … x) e`.
+        let beta = crate::cases::beta_all(&target);
+        let (g, target) = if beta != target {
+            let ng = self.change_target(g, beta.clone())?;
+            self.replace_main(vec![ng]);
+            (ng, beta)
+        } else {
+            (g, target)
+        };
         let mut found: Option<Expr> = None;
         target.for_each(&mut |s, _| {
             if found.is_some() {
@@ -1410,8 +1420,23 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
             true
         });
+        // A `match` (compiled to a recursor application) before any `if`.
+        let first_match = self.find_match(&target, None);
+        let ite_first = match (&found, &first_match) {
+            (Some(i), Some(m)) => position_of(&target, i) <= position_of(&target, m),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if !ite_first {
+            if first_match.is_some() {
+                let gs = self.split_match(g, None, 0)?;
+                self.replace_main(gs);
+                return Ok(());
+            }
+            return err(self.span, "split failed: no `if … then … else` or `match` in the goal");
+        }
         let Some(ite) = found else {
-            return err(self.span, "split failed: no `if … then … else` in the goal (splitting `match` is not supported)");
+            return err(self.span, "split failed: no `if … then … else` or `match` in the goal");
         };
         let (f, args) = ite.get_app_fn_args();
         let is_dite = f.is_const_named(&Name::from("dite"));
@@ -1459,6 +1484,130 @@ impl<'e, 'a> TacM<'e, 'a> {
         let (_, neg) = self.intro1(neg, Some(hname))?;
         self.replace_main(vec![pos, neg]);
         Ok(())
+    }
+
+    /// The first (outermost, leftmost) `match` of `e`: a recursor
+    /// application (one motive, applied up to its major premise) whose major
+    /// premise is not a constructor. With `among`, only those whose major
+    /// premise is one of the given locals.
+    fn find_match(&mut self, e: &Expr, among: Option<&[FVarId]>) -> Option<Expr> {
+        let env = self.env();
+        let mut found: Option<Expr> = None;
+        e.for_each(&mut |s, _| {
+            if found.is_some() {
+                return false;
+            }
+            if s.has_loose_bvars() || !s.is_app() {
+                return true;
+            }
+            let (f, args) = s.get_app_fn_args();
+            if let Some((n, _)) = f.as_const()
+                && let Some(ConstantInfo::Recursor(rv)) = env.get(n)
+                && rv.nmotives == 1
+                && args.len() > rv.major_idx() as usize
+            {
+                let major = &args[rv.major_idx() as usize];
+                let ok = match among {
+                    Some(xs) => major.as_fvar().is_some_and(|x| xs.contains(&x)),
+                    None => true,
+                };
+                let is_ctor = major.get_app_fn().as_const().is_some_and(|(c, _)| {
+                    matches!(env.get(c), Some(ConstantInfo::Constructor(_)))
+                }) || matches!(major.kind(), ExprKind::Lit(_));
+                if ok && !is_ctor {
+                    found = Some(s.clone());
+                    return false;
+                }
+            }
+            true
+        });
+        found
+    }
+
+    /// `split` on a `match`: case on its discriminant (generalized with an
+    /// equation `h✝ : discr = pattern` if it is not a local), reduce the
+    /// `match` in each case, and split again on the `match`es on the new
+    /// fields, so that there is one goal per alternative.
+    fn split_match(&mut self, g: MVarId, among: Option<&[FVarId]>, depth: usize) -> EResult<Vec<MVarId>> {
+        let target = self.goal_type(g)?;
+        let target = self.instantiate(&target);
+        let lctx = self.goal_lctx(g)?;
+        let found = self.in_lctx(lctx.clone(), |tm| Ok(tm.find_match(&target, among)))?;
+        let Some(m) = found else { return Ok(vec![g]) };
+        if depth > 32 {
+            return Ok(vec![g]);
+        }
+        let (f, args) = m.get_app_fn_args();
+        let Some((rn, _)) = f.as_const() else { return Ok(vec![g]) };
+        let Some(ConstantInfo::Recursor(rv)) = self.env().get(rn) else { return Ok(vec![g]) };
+        let major = args[rv.major_idx() as usize].clone();
+        let local = major.as_fvar().filter(|x| lctx.get(*x).is_some_and(|d| !d.is_let()));
+        let (x, g1) = match local {
+            Some(x) => (x, g),
+            None => {
+                // `∀ x, discr = x → target[discr := x]`, applied to `discr` and `rfl`.
+                let ng = self.in_lctx(lctx.clone(), |tm| {
+                    let ety = tm.infer(&major)?;
+                    let lvl = tm.get_level(&ety)?;
+                    let abst = tm.kabstract(&target, &major)?;
+                    let eq = Expr::apps(
+                        Expr::cnst(Name::from("Eq"), vec![lvl.clone()]),
+                        [ety.clone(), major.lift_loose_bvars(0, 1), Expr::bvar(0)],
+                    );
+                    let new_ty = Expr::pi(
+                        Name::from("x✝"),
+                        BinderInfo::Default,
+                        ety.clone(),
+                        Expr::pi(Name::from("h✝"), BinderInfo::Default, eq, abst.lift_loose_bvars(0, 1)),
+                    );
+                    let ng = tm.mk_goal(lctx.clone(), new_ty, tm.goal_tag(g));
+                    let refl = Expr::apps(Expr::cnst(Name::from_dotted("Eq.refl"), vec![lvl]), [ety, major.clone()]);
+                    tm.assign(g, Expr::apps(Expr::mvar(ng), [major.clone(), refl]));
+                    Ok(ng)
+                })?;
+                let (x, ng) = self.intro1(ng, Some(Name::from("x✝")))?;
+                let (_, ng) = self.intro1(ng, Some(Name::from("h✝")))?;
+                (x, ng)
+            }
+        };
+        let cases = self.eliminate(g1, x, false, &[], &|_| Vec::new())?;
+        let mut out = Vec::new();
+        for c in cases {
+            let Some(cg) = c.goal else { continue };
+            let t = self.goal_type(cg)?;
+            let t = self.instantiate(&t);
+            let clctx = self.goal_lctx(cg)?;
+            let reduced = self.in_lctx(clctx, |tm| Ok(tm.reduce_matches(&t)))?;
+            let cg = if reduced != t { self.change_target(cg, reduced)? } else { cg };
+            out.extend(self.split_match(cg, Some(&c.fields), depth + 1)?);
+        }
+        Ok(out)
+    }
+
+    /// Reduce the recursor applications on constructors in `e`.
+    fn reduce_matches(&mut self, e: &Expr) -> Expr {
+        let env = self.env();
+        let mut cur = e.clone();
+        for _ in 0..64 {
+            let next = cur.replace(&mut |s, _| {
+                if s.has_loose_bvars() || !s.is_app() {
+                    return None;
+                }
+                let (f, args) = s.get_app_fn_args();
+                let (n, _) = f.as_const()?;
+                let Some(ConstantInfo::Recursor(rv)) = env.get(n) else { return None };
+                if args.len() <= rv.major_idx() as usize {
+                    return None;
+                }
+                let r = self.el.meta.whnf_core(s);
+                (r != *s).then_some(r)
+            });
+            if next == cur {
+                break;
+            }
+            cur = next;
+        }
+        cur
     }
 
     fn generalize_tac(&mut self, args: &[TokenTree]) -> EResult<()> {
@@ -1556,4 +1705,23 @@ fn replace_rel_sides(e: &Expr, a: &Expr, c: &Expr) -> Option<Expr> {
     v[n - 2] = a.clone();
     v[n - 1] = c.clone();
     Some(Expr::apps(f.clone(), v))
+}
+
+/// The position of the first occurrence of `sub` in a pre-order traversal
+/// of `e` (`usize::MAX` if absent).
+fn position_of(e: &Expr, sub: &Expr) -> usize {
+    let mut k = 0;
+    let mut found = usize::MAX;
+    e.for_each(&mut |s, _| {
+        if found != usize::MAX {
+            return false;
+        }
+        if s == sub {
+            found = k;
+            return false;
+        }
+        k += 1;
+        true
+    });
+    found
 }
