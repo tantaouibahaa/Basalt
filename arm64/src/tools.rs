@@ -61,3 +61,16 @@ pub fn llvm_mc_encode(llvm_mc: &std::path::Path, src: &str) -> Result<Vec<u32>, 
     }
     Ok(encs)
 }
+
+/// The C compiler used to assemble and link the native runner (Mach-O):
+/// `$ARM64_CLANG`, else Xcode's `/usr/bin/clang`, else any `clang`.
+pub fn find_clang() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("ARM64_CLANG") {
+        return Some(PathBuf::from(p));
+    }
+    let xcode = PathBuf::from("/usr/bin/clang");
+    if xcode.is_file() {
+        return Some(xcode);
+    }
+    find("clang")
+}
