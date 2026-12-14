@@ -1,0 +1,195 @@
+//! Small term utilities shared by the Meta modules.
+
+use kernel::expr::MVarId;
+use kernel::level::{LMVarId, LevelKind};
+use kernel::{Expr, ExprKind, FVarId, Level};
+
+/// Head beta: `(fun xs => b) as` with as many arguments consumed as there
+/// are leading lambdas, repeated while the result is again a lambda applied
+/// to remaining arguments.
+pub fn beta(f: &Expr, args: &[Expr]) -> Expr {
+    let mut f = f.clone();
+    let mut args = args;
+    loop {
+        let mut body = &f;
+        let mut m = 0;
+        while m < args.len() {
+            match body.kind() {
+                ExprKind::Lam(_, _, _, b) => {
+                    body = b;
+                    m += 1;
+                }
+                _ => break,
+            }
+        }
+        if m == 0 {
+            return Expr::apps(f, args.iter().cloned());
+        }
+        let r = body.instantiate_rev(&args[..m]);
+        args = &args[m..];
+        if args.is_empty() || !r.is_lambda() {
+            return Expr::apps(r, args.iter().cloned());
+        }
+        f = r;
+    }
+}
+
+/// `head_beta(e)`: beta-reduce `e` if it is a lambda applied to arguments.
+pub fn head_beta(e: &Expr) -> Expr {
+    if !e.is_app() || !e.get_app_fn().is_lambda() {
+        return e.clone();
+    }
+    let (f, args) = e.get_app_fn_args();
+    beta(f, &args)
+}
+
+/// Instantiate a telescope of `fun` and `let` binders with `args`: each
+/// `fun` consumes one argument, each `let` is replaced by its value. Stops
+/// when the arguments run out (remaining `let`s are kept) or the body is
+/// neither; leftover arguments are applied.
+pub fn instantiate_lambda_lets(e: &Expr, args: &[Expr]) -> Expr {
+    let mut subst: Vec<Expr> = Vec::new();
+    let mut body = e;
+    let mut k = 0;
+    loop {
+        match body.kind() {
+            ExprKind::Lam(_, _, _, b) if k < args.len() => {
+                subst.push(args[k].clone());
+                k += 1;
+                body = b;
+            }
+            ExprKind::Let(_, _, v, b) if k < args.len() => {
+                subst.push(v.instantiate_rev(&subst));
+                body = b;
+            }
+            _ => break,
+        }
+    }
+    let r = body.instantiate_rev(&subst);
+    beta(&r, &args[k..])
+}
+
+/// Does `e` contain an expression metavariable (not just level ones)?
+pub fn has_expr_mvar(e: &Expr) -> bool {
+    if !e.has_mvar() {
+        return false;
+    }
+    let mut found = false;
+    e.for_each(&mut |s, _| {
+        if found || !s.has_mvar() {
+            return false;
+        }
+        if s.as_mvar().is_some() {
+            found = true;
+        }
+        true
+    });
+    found
+}
+
+/// Expression metavariables occurring in `e`, in first-occurrence order.
+pub fn collect_mvars(e: &Expr) -> Vec<MVarId> {
+    let mut out = Vec::new();
+    if !e.has_mvar() {
+        return out;
+    }
+    e.for_each(&mut |s, _| {
+        if !s.has_mvar() {
+            return false;
+        }
+        if let Some(m) = s.as_mvar()
+            && !out.contains(&m)
+        {
+            out.push(m);
+        }
+        true
+    });
+    out
+}
+
+/// Level metavariables occurring in `l`.
+pub fn collect_level_mvars_in(l: &Level, out: &mut Vec<LMVarId>) {
+    match l.kind() {
+        LevelKind::MVar(m) => {
+            if !out.contains(m) {
+                out.push(*m);
+            }
+        }
+        LevelKind::Succ(a) => collect_level_mvars_in(a, out),
+        LevelKind::Max(a, b) | LevelKind::IMax(a, b) => {
+            collect_level_mvars_in(a, out);
+            collect_level_mvars_in(b, out);
+        }
+        LevelKind::Zero | LevelKind::Param(_) => {}
+    }
+}
+
+/// Level metavariables occurring anywhere in `e`.
+pub fn collect_level_mvars(e: &Expr) -> Vec<LMVarId> {
+    let mut out = Vec::new();
+    if !e.has_mvar() {
+        return out;
+    }
+    e.for_each(&mut |s, _| {
+        if !s.has_mvar() {
+            return false;
+        }
+        match s.kind() {
+            ExprKind::Sort(l) => collect_level_mvars_in(l, &mut out),
+            ExprKind::Const(_, ls) => ls.iter().for_each(|l| collect_level_mvars_in(l, &mut out)),
+            _ => {}
+        }
+        true
+    });
+    out
+}
+
+/// Free variables occurring in `e`, in first-occurrence order.
+pub fn collect_fvars(e: &Expr) -> Vec<FVarId> {
+    let mut out = Vec::new();
+    if !e.has_fvar() {
+        return out;
+    }
+    e.for_each(&mut |s, _| {
+        if !s.has_fvar() {
+            return false;
+        }
+        if let Some(x) = s.as_fvar()
+            && !out.contains(&x)
+        {
+            out.push(x);
+        }
+        true
+    });
+    out
+}
+
+/// Does any of `xs` occur in `e`?
+pub fn has_any_fvar(e: &Expr, xs: &[FVarId]) -> bool {
+    if xs.is_empty() || !e.has_fvar() {
+        return false;
+    }
+    let mut found = false;
+    e.for_each(&mut |s, _| {
+        if found || !s.has_fvar() {
+            return false;
+        }
+        if let Some(x) = s.as_fvar()
+            && xs.contains(&x)
+        {
+            found = true;
+        }
+        true
+    });
+    found
+}
+
+/// Does level metavariable `u` occur in `l`?
+pub fn level_occurs(u: LMVarId, l: &Level) -> bool {
+    match l.kind() {
+        LevelKind::MVar(m) => *m == u,
+        LevelKind::Succ(a) => level_occurs(u, a),
+        LevelKind::Max(a, b) | LevelKind::IMax(a, b) => level_occurs(u, a) || level_occurs(u, b),
+        LevelKind::Zero | LevelKind::Param(_) => false,
+    }
+}

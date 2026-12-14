@@ -262,6 +262,13 @@ version = "0.0.1"
 [[package]]
 name = "prover-elab"
 version = "0.0.1"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "prover-kernel",
+ "prover-sexp",
+ "rustc-hash",
+]
 
 [[package]]
 name = "prover-export"
