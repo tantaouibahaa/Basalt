@@ -389,6 +389,12 @@ structure Prod (α : Type u) (β : Type v) where
   fst : α
   snd : β
 
+/-- Pairs of arbitrary sorts (used to compile mutual recursion). -/
+structure PProd (α : Sort u) (β : Sort v) where
+  mk ::
+  fst : α
+  snd : β
+
 def Prod.swap {α : Type u} {β : Type v} (p : α × β) : β × α := (p.2, p.1)
 
 theorem Prod.swap_swap {α : Type u} {β : Type v} (p : α × β) : p.swap.swap = p :=

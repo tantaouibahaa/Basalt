@@ -183,6 +183,9 @@ pub struct State {
     /// Unfolding equations of definitions that do not unfold usefully by
     /// delta (well-founded recursion): `f` ↦ `f.eq_def`.
     pub eqn_lemmas: FxHashMap<Name, Name>,
+    /// Auxiliary functions of mutual blocks: `g ↦ [f₁, …, fₖ]`, where
+    /// `fᵢ x := (g x).i` (projections are folded back by `simp`).
+    pub mutual_folds: FxHashMap<Name, Vec<Name>>,
 }
 
 impl Default for State {
@@ -207,6 +210,7 @@ impl State {
             default_instances: Vec::new(),
             aliases: FxHashMap::default(),
             eqn_lemmas: FxHashMap::default(),
+            mutual_folds: FxHashMap::default(),
         }
     }
 

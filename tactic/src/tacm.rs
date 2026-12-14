@@ -680,6 +680,25 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// its levels, and its arguments (params then fields). Nat literals are
     /// turned into `Nat.zero` / `Nat.succ`.
     pub fn ctor_app(&mut self, e: &Expr) -> Option<(kernel::env::ConstructorVal, Vec<Level>, Vec<Expr>)> {
+        // `a + k` (a literal `k > 0`) is `Nat.succ (a + (k - 1))`, keeping the
+        // field readable (whnf would unfold the addition).
+        let p = crate::canon::nat_prim(e).unwrap_or_else(|| e.clone());
+        if let (h, pa) = p.get_app_fn_args()
+            && h.is_const_named(&Name::from("Nat.add"))
+            && pa.len() == 2
+            && let Some(k) = crate::linnorm::nat_lit_value(&pa[1])
+            && k > num_traits::Zero::zero()
+            && let Some(cv) = self.ctor_val(&Name::from("Nat.succ"))
+        {
+            let k1 = k - 1u32;
+            let field = if num_traits::Zero::is_zero(&k1) {
+                pa[0].clone()
+            } else {
+                elab::util::mk_nat_hadd(self.env(), pa[0].clone(), Expr::nat_lit(k1.clone()))
+                    .unwrap_or_else(|| Expr::apps(c0("Nat.add"), [pa[0].clone(), Expr::nat_lit(k1.clone())]))
+            };
+            return Some((cv, Vec::new(), vec![field]));
+        }
         let w = self.whnf(e);
         let w = match w.kind() {
             ExprKind::Lit(kernel::Literal::Nat(n)) => {

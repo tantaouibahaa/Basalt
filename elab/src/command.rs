@@ -55,6 +55,8 @@ pub(crate) struct DeclOut {
     pub simp: Vec<Name>,
     /// Unfolding equations: (definition, `f.eq_def`).
     pub eqns: Vec<(Name, Name)>,
+    /// Mutual blocks: (auxiliary function, functions).
+    pub mutual_folds: Vec<(Name, Vec<Name>)>,
 }
 
 impl Frontend {
@@ -361,6 +363,9 @@ impl Frontend {
         for (f, l) in out.eqns {
             self.st.eqn_lemmas.insert(f, l);
         }
+        for (g, fs) in out.mutual_folds {
+            self.st.mutual_folds.insert(g, fs);
+        }
         if let Some((n, prio)) = out.instance {
             match self.instance_class(&n) {
                 Some(cls) => self.st.instances.push(InstanceInfo { name: n, class: cls, priority: prio }),
@@ -385,8 +390,15 @@ impl Frontend {
             self.error(span, "`partial` and `unsafe` declarations are not supported");
             return;
         }
-        if !d.where_decls.is_empty() {
-            self.error(span, "auxiliary `where` declarations are not supported yet");
+        // `where` declarations and a leading `let rec` are lifted to
+        // auxiliary definitions `f.g`, declared first; `g` refers to them
+        // in the body (Lean also lets them use the definition's binders,
+        // which is not supported here).
+        if let Some((d2, aliases)) = self.lift_aux_decls(d) {
+            self.decl(&d2);
+            for a in aliases {
+                self.st.aliases.remove(&a);
+            }
             return;
         }
         let name = self.decl_name(d);
@@ -461,14 +473,107 @@ impl Frontend {
         }
     }
 
+    /// Declare the `where` / leading `let rec` auxiliary definitions of `d`;
+    /// returns `d` without them (`None` if there are none).
+    fn lift_aux_decls(&mut self, d: &Decl) -> Option<(Decl, Vec<Name>)> {
+        let mut aux: Vec<syntax::WhereDecl> = d.where_decls.clone();
+        let mut d2 = d.clone();
+        d2.where_decls.clear();
+        if let DeclValue::Term(t) = &d.value
+            && let syntax::TermKind::LetRec { decls, body } = &t.kind
+        {
+            for ld in decls {
+                let (syntax::LetLhs::Name(n), Some(v)) = (&ld.lhs, &ld.val) else {
+                    self.error(ld.span, "`let rec`: expected `name binders* : type := value`");
+                    return Some((d2, Vec::new()));
+                };
+                aux.push(syntax::WhereDecl {
+                    name: n.clone(),
+                    binders: ld.binders.clone(),
+                    ty: ld.ty.as_deref().cloned(),
+                    value: DeclValue::Term((**v).clone()),
+                    span: ld.span,
+                });
+            }
+            d2.value = DeclValue::Term((**body).clone());
+        }
+        if aux.is_empty() {
+            return None;
+        }
+        let Some(fname) = &d.name else {
+            self.error(d.span, "auxiliary declarations need a named definition");
+            return Some((d2, Vec::new()));
+        };
+        let full = self.decl_name(d)?;
+        let ns = self.st.namespace().clone();
+        let mut added = Vec::new();
+        for w in &aux {
+            let alias = if ns.is_anon() { kname(&w.name) } else { ns.append(&kname(&w.name)) };
+            let target = full.append(&kname(&w.name));
+            self.st.aliases.insert(alias.clone(), target);
+            added.push(alias);
+        }
+        for w in &aux {
+            let mut parts = fname.parts.clone();
+            parts.extend(w.name.parts.iter().cloned());
+            let wd = Decl {
+                doc: None,
+                attrs: Vec::new(),
+                mods: d.mods,
+                kind: DeclKind::Def,
+                name: Some(syntax::Name { parts, span: w.name.span }),
+                univ_params: d.univ_params.clone(),
+                binders: w.binders.clone(),
+                ty: w.ty.clone(),
+                value: w.value.clone(),
+                termination_by: None,
+                decreasing_by: None,
+                where_decls: Vec::new(),
+                deriving: Vec::new(),
+                span: w.span,
+            };
+            self.decl(&wd);
+        }
+        // The aliases stay for the main body.
+        Some((d2, added))
+    }
+
     fn mutual(&mut self, cmds: &[Command], span: Span) {
+        let defs: Vec<&Decl> = cmds
+            .iter()
+            .filter_map(|c| match &c.kind {
+                CommandKind::Decl(d) if matches!(d.kind, DeclKind::Def | DeclKind::Abbrev) => Some(&**d),
+                _ => None,
+            })
+            .collect();
+        if !defs.is_empty() {
+            if defs.len() != cmds.len() {
+                self.error(span, "a `mutual` block must contain only definitions or only inductive types");
+                return;
+            }
+            let mut named = Vec::new();
+            for d in &defs {
+                let Some(n) = self.decl_name(d) else {
+                    self.error(d.span, "mutual definitions need names");
+                    return;
+                };
+                if self.env.contains(&n) {
+                    self.error(d.name.as_ref().map_or(d.span, |n| n.span), format!("`{n}` has already been declared"));
+                    return;
+                }
+                named.push((*d, n));
+            }
+            let out = crate::mutual::elab_mutual_defs(&self.env, &self.st, self.tactics.as_deref(), &named, span);
+            self.commit(out, span);
+            return;
+        }
         let mut inds: Vec<(&Decl, &Vec<syntax::Ctor>)> = Vec::new();
         for c in cmds {
             match &c.kind {
                 CommandKind::Decl(d) => match &d.kind {
                     DeclKind::Inductive { ctors, is_class: false } => inds.push((d, ctors)),
                     _ => {
-                        self.error(c.span, "only `inductive` declarations are supported in `mutual` blocks (mutual recursion is not supported yet)");
+                        self.error(c.span, "a `mutual` block must contain only definitions or only inductive types");
                         return;
                     }
                 },

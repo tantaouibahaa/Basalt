@@ -812,6 +812,9 @@ impl<'e, 'a> TacM<'e, 'a> {
     pub fn unfold_app(&mut self, e: &Expr, smart_only: bool) -> Option<Expr> {
         let (f, args) = e.get_app_fn_args();
         let (n, ls) = f.as_const()?;
+        if let Some(r) = self.unfold_mutual(n, ls, &args) {
+            return r;
+        }
         let info = self.env().get(n)?;
         let ConstantInfo::Definition { value, .. } = info else { return None };
         let v = value.instantiate_lparams(info.lparams(), ls);
@@ -933,6 +936,57 @@ impl<'e, 'a> TacM<'e, 'a> {
         let r = beta(&minor, &all);
         let r = Expr::apps(r, args[lam_n..].iter().cloned());
         Some(self.el.meta.whnf_core(&r))
+    }
+
+    /// `fᵢ a rest` for a function of a mutual block (`fᵢ x := (g x).i`):
+    /// unfold `g a` on a constructor, project, and fold the projections of
+    /// `g` back into calls of the block's functions. `None` if `fᵢ` is not
+    /// such a function.
+    fn unfold_mutual(&mut self, n: &Name, ls: &[Level], args: &[Expr]) -> Option<Option<Expr>> {
+        let (g, fs) = self.el.st.mutual_folds.iter().find(|(_, fs)| fs.contains(n)).map(|(g, fs)| (g.clone(), fs.clone()))?;
+        let i = fs.iter().position(|f| f == n)?;
+        if args.is_empty() {
+            return Some(None);
+        }
+        let gc = Expr::cnst(g.clone(), ls.to_vec());
+        let Some(u) = self.unfold_app(&Expr::app(gc.clone(), args[0].clone()), true) else {
+            return Some(None);
+        };
+        let k = fs.len();
+        let proj = |j: usize, e: Expr| -> Expr {
+            let mut e = e;
+            for _ in 0..j.min(k - 1) {
+                e = Expr::proj(Name::from("PProd"), 1, e);
+            }
+            if j < k - 1 { Expr::proj(Name::from("PProd"), 0, e) } else { e }
+        };
+        let r = reduce_pprod_proj(&proj(i, u));
+        let folded = r.replace(&mut |s, _| {
+            let mut path = Vec::new();
+            let mut cur = s;
+            while let ExprKind::Proj(sn, idx, x) = cur.kind() {
+                if *sn != Name::from("PProd") {
+                    return None;
+                }
+                path.push(*idx);
+                cur = x;
+            }
+            let (h, a) = cur.get_app_fn_args();
+            if !h.is_const_named(&g) || a.len() != 1 {
+                return None;
+            }
+            path.reverse();
+            let ones = path.iter().take_while(|x| **x == 1).count();
+            let j = if ones == path.len() && ones == k - 1 {
+                k - 1
+            } else if ones + 1 == path.len() && path[ones] == 0 && ones < k - 1 {
+                ones
+            } else {
+                return None;
+            };
+            Some(Expr::app(Expr::cnst(fs[j].clone(), ls.to_vec()), a[0].clone()))
+        });
+        Some(Some(Expr::apps(folded, args[1..].iter().cloned())))
     }
 
     /// Lemmas from simp arguments, `[*]`, and the `@[simp]` set.
@@ -1270,6 +1324,22 @@ impl<'e, 'a> TacM<'e, 'a> {
         }
         self.replace_main(vec![cur]);
         Ok(())
+    }
+}
+
+/// Reduce projections of `PProd.mk` (only those).
+fn reduce_pprod_proj(e: &Expr) -> Expr {
+    match e.kind() {
+        ExprKind::Proj(s, i, x) => {
+            let x2 = reduce_pprod_proj(x);
+            let (h, a) = x2.get_app_fn_args();
+            if h.is_const_named(&Name::from_dotted("PProd.mk")) && a.len() == 4 {
+                a[2 + *i as usize].clone()
+            } else {
+                Expr::proj(s.clone(), *i, x2)
+            }
+        }
+        _ => e.clone(),
     }
 }
 

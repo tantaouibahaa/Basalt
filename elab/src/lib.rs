@@ -42,6 +42,7 @@ pub mod instance;
 pub mod lctx;
 pub mod level;
 pub mod matcher;
+pub mod mutual;
 pub mod mctx;
 pub mod meta;
 pub mod pp;
