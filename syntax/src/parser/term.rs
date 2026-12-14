@@ -224,7 +224,12 @@ impl<'s> Parser<'s> {
                     None => true,
                 }
             }
-            TokenKind::Keyword => matches!(text, "fun" | "Type" | "Sort" | "Prop" | "sorry"),
+            TokenKind::Keyword => match text {
+                "fun" | "Type" | "Sort" | "Prop" | "sorry" => true,
+                // `Id.run do …` (Lean's `do` is a leading parser at `arg`).
+                "do" => !self.forbid_do,
+                _ => false,
+            },
             TokenKind::Symbol => {
                 if self.ops().trailing.contains_key(text) || self.ops().inner_atoms.contains(text) {
                     return false;

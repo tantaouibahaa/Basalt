@@ -64,3 +64,11 @@ def nestedBlocks (xs ys : List Nat) (o : Option Nat) : IO Unit := do
     IO.println (x + y)
   let e : List Nat := ∅
   return
+
+def pureLoop (xs : List Nat) : Nat := Id.run do
+  let mut s := 0
+  for x in xs.map (· * 2) do
+    s := s + x
+  unless s > 0 do
+    s := 1
+  return s

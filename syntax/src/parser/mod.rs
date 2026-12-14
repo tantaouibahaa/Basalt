@@ -285,6 +285,9 @@ pub(crate) struct Parser<'s> {
     pub(crate) stop_words: &'static [&'static str],
     /// Number of enclosing brackets whose contents are being parsed.
     pub(crate) bracket_depth: u32,
+    /// `do` may not start an application argument (Lean's
+    /// `withForbidden "do"`, as in `for x in xs do` / `unless c do`).
+    pub(crate) forbid_do: bool,
 }
 
 const OPENERS: &[&str] = &["(", "[", "{", "⟨", "⦃", "‹", "@["];
@@ -309,6 +312,7 @@ impl<'s> Parser<'s> {
             depth: 0,
             stop_words: &[],
             bracket_depth: 0,
+            forbid_do: false,
         }
     }
 
@@ -469,15 +473,18 @@ impl<'s> Parser<'s> {
     /// bracket nesting depth is tracked for tactic-block recovery.
     pub(crate) fn with_pos_col<R>(&mut self, col: i64, f: impl FnOnce(&mut Self) -> R) -> R {
         let saved = self.pos_col;
+        let saved_forbid = self.forbid_do;
         self.pos_col = col;
         if col < 0 {
             self.bracket_depth += 1;
+            self.forbid_do = false;
         }
         let r = f(self);
         if col < 0 {
             self.bracket_depth -= 1;
         }
         self.pos_col = saved;
+        self.forbid_do = saved_forbid;
         r
     }
 

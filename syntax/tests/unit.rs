@@ -1703,3 +1703,28 @@ fn do_nested_blocks_on_the_next_line() {
     assert_eq!(t("∅"), "(mix ∅)");
     assert_eq!(t("s = ∅"), "(= s (mix ∅))");
 }
+
+#[test]
+fn do_as_an_argument() {
+    assert_eq!(
+        t("Id.run do\n  let x ← f\n  pure x"),
+        "(Id.run (do [let x ← f; (pure x)]))"
+    );
+    assert_eq!(t("f a do g"), "(f a (do [g]))");
+    // ... but not in `for … in coll do` / `unless c do` (Lean's `withForbidden "do"`).
+    assert_eq!(
+        t("do\n  for x in f xs do\n    g x\n  unless p x do\n    h"),
+        "(do [for x in (f xs) [(g x)]; unless (p x) [h]])"
+    );
+    // Brackets lift the restriction.
+    assert_eq!(
+        t("do\n  for x in (Id.run do pure xs) do\n    g x"),
+        "(do [for x in (paren (Id.run (do [(pure xs)]))) [(g x)]])"
+    );
+    let (t1, d) = parse_term("Id.run do\n  let x ← f\n  pure x");
+    assert!(d.is_empty());
+    let printed = printer::print_term(&t1);
+    let (t2, d2) = parse_term(&printed);
+    assert!(d2.is_empty(), "{printed}");
+    assert_eq!(sx(&t1), sx(&t2));
+}

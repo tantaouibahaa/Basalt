@@ -39,6 +39,7 @@ impl<'s> Parser<'s> {
             };
         }
         let col = first.col as i64;
+        let saved_forbid = std::mem::replace(&mut self.forbid_do, false);
         let elems = self.with_pos_col(col, |p| {
             let mut v = Vec::new();
             loop {
@@ -89,6 +90,7 @@ impl<'s> Parser<'s> {
             }
             v
         });
+        self.forbid_do = saved_forbid;
         let span = self.span_from(first.span.start);
         DoSeq { elems, span }
     }
@@ -221,7 +223,7 @@ impl<'s> Parser<'s> {
             }
             (TokenKind::Ident, "unless") => {
                 self.bump();
-                let cond = self.parse_term();
+                let cond = self.parse_term_forbidding_do();
                 self.expect("do");
                 let body = self.parse_do_seq();
                 DoElemKind::Unless { cond, body }
@@ -230,7 +232,7 @@ impl<'s> Parser<'s> {
                 self.bump();
                 let pat = self.parse_term();
                 self.expect("in");
-                let coll = self.parse_term();
+                let coll = self.parse_term_forbidding_do();
                 self.expect("do");
                 let body = self.parse_do_seq();
                 DoElemKind::For { pat, coll, body }
@@ -248,6 +250,13 @@ impl<'s> Parser<'s> {
             }
             _ => DoElemKind::Expr(self.parse_term()),
         }
+    }
+
+    fn parse_term_forbidding_do(&mut self) -> Term {
+        let saved = std::mem::replace(&mut self.forbid_do, true);
+        let t = self.parse_term();
+        self.forbid_do = saved;
+        t
     }
 
     /// `if …` element. Its `else` may sit at the element's own column, and
