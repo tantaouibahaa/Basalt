@@ -40,7 +40,7 @@ impl FieldLV {
     }
 }
 
-pub(crate) enum Resolved {
+pub enum Resolved {
     Const(Name),
     Local(Expr),
 }
@@ -65,7 +65,7 @@ impl<'a> Elab<'a> {
     // ------------------------------------------------------------------
     // Name resolution
 
-    pub(crate) fn lookup_const(&self, n: &Name) -> Option<Resolved> {
+    pub fn lookup_const(&self, n: &Name) -> Option<Resolved> {
         if let Some((_, e)) = self.pending_consts.iter().rev().find(|(m, _)| m == n) {
             return Some(Resolved::Local(e.clone()));
         }
@@ -76,7 +76,7 @@ impl<'a> Elab<'a> {
     }
 
     /// Resolve a global name through namespaces and `open`s.
-    pub(crate) fn resolve_global(&self, n: &Name) -> Option<Resolved> {
+    pub fn resolve_global(&self, n: &Name) -> Option<Resolved> {
         let parts = name_parts(n);
         if parts.is_empty() {
             return None;
@@ -108,7 +108,7 @@ impl<'a> Elab<'a> {
 
     /// `c.{ls}` with the given universe levels, or fresh level
     /// metavariables.
-    pub(crate) fn mk_const(&mut self, n: &Name, univs: Option<&Vec<syntax::Level>>, span: Span) -> EResult<Expr> {
+    pub fn mk_const(&mut self, n: &Name, univs: Option<&Vec<syntax::Level>>, span: Span) -> EResult<Expr> {
         let Some(info) = self.env().get(n) else {
             return Err(ElabError::new(span, format!("unknown constant `{n}`")));
         };
@@ -634,7 +634,7 @@ impl<'a> Elab<'a> {
 
     /// Lean's `mkAppM`: apply constant `c` to explicit `args`, with
     /// implicit arguments found by unification.
-    pub(crate) fn mk_app_m(&mut self, c: &str, args: Vec<Expr>, span: Span) -> EResult<Expr> {
+    pub fn mk_app_m(&mut self, c: &str, args: Vec<Expr>, span: Span) -> EResult<Expr> {
         let n = Name::from_dotted(c);
         if !self.env().contains(&n) {
             return Err(ElabError::new(span, format!("`{c}` is needed here but is not declared")));

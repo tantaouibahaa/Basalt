@@ -11,8 +11,11 @@ Design notes:
   to the kernel's reference bodies (DESIGN.md §9a), so the kernel
   accelerates them on literals with GMP. Their base cases are written
   with `Nat.zero` (a literal `0` would not be the reference body).
-* Proofs are term-mode (`by` is not implemented yet): induction is
+* Proofs are term-mode (the Prelude is also loaded by the elaborator's
+  own tests, which run without the tactic framework): induction is
   structural recursion on the proof's own function.
+* Axioms: only Lean's `propext` and `Quot.sound` (declaring `Quot.sound`
+  initializes the kernel's built-in quotients). `funext` is a theorem.
 -/
 
 universe u v w
@@ -114,6 +117,72 @@ theorem not_false : ¬False := fun h => h
 
 theorem Ne.symm {α : Sort u} {a b : α} (h : a ≠ b) : b ≠ a := fun h' => h (Eq.symm h')
 
+/-! ## Axioms, extensionality and propositional equalities -/
+
+axiom propext {a b : Prop} : (a ↔ b) → a = b
+
+axiom Quot.sound {α : Sort u} {r : α → α → Prop} {a b : α} : r a b → Quot.mk r a = Quot.mk r b
+
+theorem funext {α : Sort u} {β : α → Sort v} {f g : (x : α) → β x} (h : ∀ x, f x = g x) : f = g :=
+  congrArg
+    (fun (q : Quot (fun (f g : (x : α) → β x) => ∀ x, f x = g x)) (x : α) =>
+      Quot.lift (fun (f : (x : α) → β x) => f x) (fun (a b : (x : α) → β x) (h : ∀ x, a x = b x) => h x) q)
+    (Quot.sound (r := fun (f g : (x : α) → β x) => ∀ x, f x = g x) h)
+
+theorem eq_true {p : Prop} (h : p) : p = True := propext ⟨fun _ => True.intro, fun _ => h⟩
+
+theorem eq_false {p : Prop} (h : ¬p) : p = False := propext ⟨h, fun f => False.elim f⟩
+
+theorem of_eq_true {p : Prop} (h : p = True) : p := Eq.mpr h True.intro
+
+theorem of_eq_false {p : Prop} (h : p = False) : ¬p := fun hp => Eq.mp h hp
+
+theorem eq_self {α : Sort u} (a : α) : (a = a) = True := eq_true rfl
+
+theorem implies_congr {p₁ p₂ : Sort u} {q₁ q₂ : Sort v} (h₁ : p₁ = p₂) (h₂ : q₁ = q₂) :
+    (p₁ → q₁) = (p₂ → q₂) :=
+  Eq.subst (motive := fun x => (p₁ → q₁) = (x → q₂)) h₁
+    (Eq.subst (motive := fun y => (p₁ → q₁) = (p₁ → y)) h₂ rfl)
+
+theorem forall_congr {α : Sort u} {p q : α → Prop} (h : ∀ a, p a = q a) : (∀ a, p a) = (∀ a, q a) :=
+  propext ⟨fun hp a => Eq.mp (h a) (hp a), fun hq a => Eq.mpr (h a) (hq a)⟩
+
+@[simp] theorem not_true_eq_false : (¬True) = False := eq_false (fun h => h True.intro)
+
+@[simp] theorem not_false_eq_true : (¬False) = True := eq_true not_false
+
+@[simp] theorem and_true (p : Prop) : (p ∧ True) = p := propext ⟨fun h => h.1, fun h => ⟨h, True.intro⟩⟩
+
+@[simp] theorem true_and (p : Prop) : (True ∧ p) = p := propext ⟨fun h => h.2, fun h => ⟨True.intro, h⟩⟩
+
+@[simp] theorem and_false (p : Prop) : (p ∧ False) = False := propext ⟨fun h => h.2, fun h => False.elim h⟩
+
+@[simp] theorem false_and (p : Prop) : (False ∧ p) = False := propext ⟨fun h => h.1, fun h => False.elim h⟩
+
+@[simp] theorem and_self (p : Prop) : (p ∧ p) = p := propext ⟨fun h => h.1, fun h => ⟨h, h⟩⟩
+
+@[simp] theorem or_true (p : Prop) : (p ∨ True) = True := propext ⟨fun _ => True.intro, fun h => Or.inr h⟩
+
+@[simp] theorem true_or (p : Prop) : (True ∨ p) = True := propext ⟨fun _ => True.intro, fun h => Or.inl h⟩
+
+@[simp] theorem or_false (p : Prop) : (p ∨ False) = p :=
+  propext ⟨fun h => Or.elim h (fun x => x) (fun f => False.elim f), fun h => Or.inl h⟩
+
+@[simp] theorem false_or (p : Prop) : (False ∨ p) = p :=
+  propext ⟨fun h => Or.elim h (fun f => False.elim f) (fun x => x), fun h => Or.inr h⟩
+
+@[simp] theorem or_self (p : Prop) : (p ∨ p) = p := propext ⟨fun h => Or.elim h (fun x => x) (fun x => x), fun h => Or.inl h⟩
+
+@[simp] theorem true_implies (p : Prop) : (True → p) = p := propext ⟨fun h => h True.intro, fun h _ => h⟩
+
+@[simp] theorem false_implies (p : Prop) : (False → p) = True := eq_true (fun f => False.elim f)
+
+@[simp] theorem implies_true (α : Sort u) : (α → True) = True := eq_true (fun _ => True.intro)
+
+@[simp] theorem iff_self (p : Prop) : (p ↔ p) = True := eq_true (Iff.refl p)
+
+@[simp] theorem ne_eq {α : Sort u} (a b : α) : (a ≠ b) = ¬(a = b) := rfl
+
 /-! ## Basic types -/
 
 inductive PUnit : Sort u where
@@ -155,6 +224,87 @@ theorem Bool.and_comm (a b : Bool) : (a && b) = (b && a) :=
 
 theorem Bool.true_ne_false : true ≠ false :=
   fun h => Eq.subst (motive := fun b => Bool.rec (motive := fun _ => Prop) False True b) h True.intro
+
+theorem Bool.false_ne_true : false ≠ true := fun h => Bool.true_ne_false (Eq.symm h)
+
+/-! ## Decidable propositions -/
+
+class inductive Decidable (p : Prop) : Type where
+  | isFalse (h : ¬p) : Decidable p
+  | isTrue (h : p) : Decidable p
+
+/-- The Boolean value of a decidable proposition. -/
+def Decidable.decide (p : Prop) [h : Decidable p] : Bool :=
+  Decidable.rec (motive := fun _ => Bool) (fun _ => false) (fun _ => true) h
+
+theorem of_decide_eq_true {p : Prop} [inst : Decidable p] (h : Decidable.decide p = true) : p :=
+  Decidable.rec (motive := fun d => @Decidable.decide p d = true → p)
+    (fun _ e => False.elim (Bool.false_ne_true e)) (fun hp _ => hp) inst h
+
+theorem of_decide_eq_false {p : Prop} [inst : Decidable p] (h : Decidable.decide p = false) : ¬p :=
+  Decidable.rec (motive := fun d => @Decidable.decide p d = false → ¬p)
+    (fun hn _ => hn) (fun _ e => False.elim (Bool.true_ne_false e)) inst h
+
+theorem decide_eq_true {p : Prop} [inst : Decidable p] (h : p) : Decidable.decide p = true :=
+  Decidable.rec (motive := fun d => @Decidable.decide p d = true)
+    (fun hn => absurd h hn) (fun _ => rfl) inst
+
+theorem decide_eq_false {p : Prop} [inst : Decidable p] (h : ¬p) : Decidable.decide p = false :=
+  Decidable.rec (motive := fun d => @Decidable.decide p d = false)
+    (fun _ => rfl) (fun hp => absurd hp h) inst
+
+/-- A decision procedure from a Boolean test. -/
+def Decidable.byBool {p : Prop} (b : Bool) (ht : b = true → p) (hf : b = false → ¬p) : Decidable p :=
+  Bool.rec (motive := fun c => b = c → Decidable p)
+    (fun e => Decidable.isFalse (hf e)) (fun e => Decidable.isTrue (ht e)) b rfl
+
+def Decidable.byCases {p : Prop} {q : Sort u} [dec : Decidable p] (h1 : p → q) (h2 : ¬p → q) : q :=
+  Decidable.rec (motive := fun _ => q) h2 h1 dec
+
+theorem Decidable.by_contra {p : Prop} [dec : Decidable p] (h : ¬p → False) : p :=
+  Decidable.byCases (fun hp => hp) (fun hn => False.elim (h hn))
+
+theorem Decidable.em (p : Prop) [dec : Decidable p] : p ∨ ¬p :=
+  Decidable.byCases (fun hp => Or.inl hp) (fun hn => Or.inr hn)
+
+instance instDecidableTrue : Decidable True := Decidable.isTrue True.intro
+
+instance instDecidableFalse : Decidable False := Decidable.isFalse not_false
+
+instance instDecidableNot {p : Prop} [dp : Decidable p] : Decidable (¬p) :=
+  Decidable.byCases (fun hp => Decidable.isFalse (fun hn => hn hp)) (fun hn => Decidable.isTrue hn)
+
+instance instDecidableAnd {p q : Prop} [dp : Decidable p] [dq : Decidable q] : Decidable (p ∧ q) :=
+  Decidable.byCases
+    (fun hp => Decidable.byCases (fun hq => Decidable.isTrue ⟨hp, hq⟩) (fun hq => Decidable.isFalse (fun h => hq h.2)))
+    (fun hp => Decidable.isFalse (fun h => hp h.1))
+
+instance instDecidableOr {p q : Prop} [dp : Decidable p] [dq : Decidable q] : Decidable (p ∨ q) :=
+  Decidable.byCases (fun hp => Decidable.isTrue (Or.inl hp))
+    (fun hp => Decidable.byCases (fun hq => Decidable.isTrue (Or.inr hq))
+      (fun hq => Decidable.isFalse (fun h => Or.elim h hp hq)))
+
+instance instDecidableImp {p q : Prop} [dp : Decidable p] [dq : Decidable q] : Decidable (p → q) :=
+  Decidable.byCases (fun hq => Decidable.isTrue (fun _ => hq))
+    (fun hq => Decidable.byCases (fun hp => Decidable.isFalse (fun h => hq (h hp)))
+      (fun hp => Decidable.isTrue (fun h => absurd h hp)))
+
+instance instDecidableIff {p q : Prop} [dp : Decidable p] [dq : Decidable q] : Decidable (p ↔ q) :=
+  Decidable.byCases
+    (fun hp => Decidable.byCases (fun hq => Decidable.isTrue ⟨fun _ => hq, fun _ => hp⟩)
+      (fun hq => Decidable.isFalse (fun h => hq (h.mp hp))))
+    (fun hp => Decidable.byCases (fun hq => Decidable.isFalse (fun h => hp (h.mpr hq)))
+      (fun hq => Decidable.isTrue ⟨fun h => absurd h hp, fun h => absurd h hq⟩))
+
+instance instDecidableNe {α : Sort u} {a b : α} [d : Decidable (a = b)] : Decidable (a ≠ b) :=
+  instDecidableNot
+
+instance Bool.decEq (a b : Bool) : Decidable (a = b) :=
+  match a, b with
+  | false, false => Decidable.isTrue rfl
+  | false, true => Decidable.isFalse Bool.false_ne_true
+  | true, false => Decidable.isFalse Bool.true_ne_false
+  | true, true => Decidable.isTrue rfl
 
 structure Prod (α : Type u) (β : Type v) where
   mk ::
@@ -227,6 +377,13 @@ def beq : Nat → Nat → Bool
   | .succ _, .zero => false
   | .succ n, .succ m => beq n m
 
+/-- `n ≤ m` as a Boolean (the kernel's reference body, so it is evaluated
+with GMP on literals). -/
+def ble (n m : Nat) : Bool :=
+  Nat.rec (motive := fun _ => Nat → Bool) (fun _ => true)
+    (fun (_ : Nat) (ih : Nat → Bool) (m : Nat) =>
+      Nat.rec (motive := fun _ => Bool) false (fun (m' : Nat) (_ : Bool) => ih m') m) n m
+
 /-! ### Computation on literals (kernel GMP acceleration) -/
 
 example : 2 + 3 = 5 := rfl
@@ -281,6 +438,160 @@ theorem le_trans {n m k : Nat} (h₁ : n ≤ m) : m ≤ k → n ≤ k
 theorem zero_le : (n : Nat) → 0 ≤ n
   | .zero => le.refl
   | .succ n => le.step (zero_le n)
+
+/-! ### Order -/
+
+theorem succ_le_succ {n m : Nat} : n ≤ m → succ n ≤ succ m
+  | .refl => le.refl
+  | .step h => le.step (succ_le_succ h)
+
+theorem pred_le : (n : Nat) → pred n ≤ n
+  | .zero => le.refl
+  | .succ n => le_succ n
+
+theorem pred_le_pred {n m : Nat} : n ≤ m → pred n ≤ pred m
+  | .refl => le.refl
+  | .step h => le_trans (pred_le n) h
+
+theorem le_of_succ_le_succ {n m : Nat} (h : succ n ≤ succ m) : n ≤ m := pred_le_pred h
+
+theorem eq_zero_of_le_zero_aux {n m : Nat} (h : n ≤ m) : m = 0 → n = 0 :=
+  match h with
+  | .refl => fun e => e
+  | .step _ => fun e => absurd e (succ_ne_zero _)
+
+theorem not_succ_le_zero (n : Nat) (h : succ n ≤ 0) : False :=
+  succ_ne_zero n (eq_zero_of_le_zero_aux h rfl)
+
+theorem le_of_eq {n m : Nat} (h : n = m) : n ≤ m := Eq.subst (motive := fun k => n ≤ k) h le.refl
+
+theorem eq_or_lt_of_le {n m : Nat} : n ≤ m → n = m ∨ n < m
+  | .refl => .inl rfl
+  | .step h => .inr (succ_le_succ h)
+
+theorem lt_or_ge (n : Nat) : (m : Nat) → n < m ∨ m ≤ n
+  | .zero => .inr (zero_le n)
+  | .succ m =>
+    Or.elim (lt_or_ge n m) (fun h => .inl (le.step h))
+      (fun h => Or.elim (eq_or_lt_of_le h)
+        (fun e => .inl (Eq.subst (motive := fun k => succ n ≤ succ k) (Eq.symm e) le.refl))
+        (fun h' => .inr h'))
+
+theorem lt_of_not_le {a b : Nat} (h : ¬a ≤ b) : b < a :=
+  Or.elim (lt_or_ge b a) (fun h' => h') (fun h' => absurd h' h)
+
+theorem le_of_not_lt {a b : Nat} (h : ¬a < b) : b ≤ a :=
+  Or.elim (lt_or_ge a b) (fun h' => absurd h' h) (fun h' => h')
+
+theorem lt_or_gt_of_ne {a b : Nat} (h : a ≠ b) : a < b ∨ b < a :=
+  Or.elim (lt_or_ge a b) Or.inl
+    (fun h' => Or.elim (eq_or_lt_of_le h') (fun e => absurd (Eq.symm e) h) Or.inr)
+
+theorem not_succ_le_self : (n : Nat) → ¬succ n ≤ n
+  | .zero => not_succ_le_zero 0
+  | .succ n => fun h => not_succ_le_self n (le_of_succ_le_succ h)
+
+theorem lt_irrefl (n : Nat) : ¬n < n := not_succ_le_self n
+
+theorem le_add_right (n : Nat) : (k : Nat) → n ≤ n + k
+  | .zero => le.refl
+  | .succ k => le.step (le_add_right n k)
+
+theorem add_le_add_right {n m : Nat} (h : n ≤ m) : (k : Nat) → n + k ≤ m + k
+  | .zero => h
+  | .succ k => succ_le_succ (add_le_add_right h k)
+
+theorem add_le_add_left {n m : Nat} (k : Nat) : n ≤ m → k + n ≤ k + m
+  | .refl => le.refl
+  | .step h => le.step (add_le_add_left k h)
+
+theorem add_le_add {a b c d : Nat} (h₁ : a ≤ b) (h₂ : c ≤ d) : a + c ≤ b + d :=
+  le_trans (add_le_add_right h₁ c) (add_le_add_left b h₂)
+
+theorem le_of_add_le_add_right {a b : Nat} : (k : Nat) → a + k ≤ b + k → a ≤ b
+  | .zero, h => h
+  | .succ k, h => le_of_add_le_add_right k (le_of_succ_le_succ h)
+
+theorem mul_le_mul_left {n m : Nat} (k : Nat) : n ≤ m → k * n ≤ k * m
+  | .refl => le.refl
+  | .step h => le_trans (mul_le_mul_left k h) (le_add_right _ k)
+
+/-! ### Arithmetic -/
+
+theorem add_right_comm (a b c : Nat) : a + b + c = a + c + b :=
+  Eq.trans (add_assoc a b c) (Eq.trans (congrArg (fun x => a + x) (add_comm b c)) (Eq.symm (add_assoc a c b)))
+
+theorem add_left_comm (n m k : Nat) : n + (m + k) = m + (n + k) :=
+  Eq.trans (Eq.symm (add_assoc n m k)) (Eq.trans (congrArg (fun x => x + k) (add_comm n m)) (add_assoc m n k))
+
+theorem add_add_add_comm (a b c d : Nat) : (a + b) + (c + d) = (a + c) + (b + d) :=
+  Eq.trans (add_assoc a b (c + d))
+    (Eq.trans (congrArg (fun x => a + x) (add_left_comm b c d)) (Eq.symm (add_assoc a c (b + d))))
+
+theorem le_of_add_le_add_left {a b c : Nat} (h : a + b ≤ a + c) : b ≤ c :=
+  le_of_add_le_add_right a (Eq.mp (congr (congrArg le (add_comm a b)) (add_comm a c)) h)
+
+theorem succ_mul (n : Nat) : (m : Nat) → succ n * m = n * m + m
+  | .zero => rfl
+  | .succ m =>
+    Eq.trans (congrArg (fun x => x + succ n) (succ_mul n m)) (congrArg succ (add_right_comm (n * m) m n))
+
+theorem mul_comm : (n m : Nat) → n * m = m * n
+  | n, .zero => Eq.symm (zero_mul n)
+  | n, .succ m => Eq.trans (congrArg (fun x => x + n) (mul_comm n m)) (Eq.symm (succ_mul m n))
+
+theorem one_mul (n : Nat) : 1 * n = n :=
+  Eq.trans (succ_mul 0 n) (Eq.trans (congrArg (fun x => x + n) (zero_mul n)) (zero_add n))
+
+theorem mul_one (n : Nat) : n * 1 = n := zero_add n
+
+theorem left_distrib (n m : Nat) : (k : Nat) → n * (m + k) = n * m + n * k
+  | .zero => rfl
+  | .succ k => Eq.trans (congrArg (fun x => x + n) (left_distrib n m k)) (add_assoc (n * m) (n * k) n)
+
+theorem right_distrib (n m k : Nat) : (n + m) * k = n * k + m * k :=
+  Eq.trans (mul_comm (n + m) k)
+    (Eq.trans (left_distrib k n m) (congr (congrArg Nat.add (mul_comm k n)) (mul_comm k m)))
+
+theorem mul_assoc (n m : Nat) : (k : Nat) → n * m * k = n * (m * k)
+  | .zero => rfl
+  | .succ k => Eq.trans (congrArg (fun x => x + n * m) (mul_assoc n m k)) (Eq.symm (left_distrib n (m * k) m))
+
+theorem succ.injEq (n m : Nat) : (succ n = succ m) = (n = m) := propext ⟨succ.inj, congrArg succ⟩
+
+/-! ### Boolean comparisons and decidability -/
+
+theorem eq_of_beq_eq_true : (n m : Nat) → beq n m = true → n = m
+  | .zero, .zero, _ => rfl
+  | .zero, .succ _, h => False.elim (Bool.false_ne_true h)
+  | .succ _, .zero, h => False.elim (Bool.false_ne_true h)
+  | .succ n, .succ m, h => congrArg succ (eq_of_beq_eq_true n m h)
+
+theorem ne_of_beq_eq_false : (n m : Nat) → beq n m = false → n ≠ m
+  | .zero, .zero, h => False.elim (Bool.true_ne_false h)
+  | .zero, .succ _, _ => fun e => succ_ne_zero _ (Eq.symm e)
+  | .succ _, .zero, _ => fun e => succ_ne_zero _ e
+  | .succ n, .succ m, h => fun e => ne_of_beq_eq_false n m h (succ.inj e)
+
+theorem le_of_ble_eq_true : (n m : Nat) → ble n m = true → n ≤ m
+  | .zero, m, _ => zero_le m
+  | .succ _, .zero, h => False.elim (Bool.false_ne_true h)
+  | .succ n, .succ m, h => succ_le_succ (le_of_ble_eq_true n m h)
+
+theorem not_le_of_ble_eq_false : (n m : Nat) → ble n m = false → ¬n ≤ m
+  | .zero, _, h => False.elim (Bool.true_ne_false h)
+  | .succ n, .zero, _ => not_succ_le_zero n
+  | .succ n, .succ m, h => fun hle => not_le_of_ble_eq_false n m h (le_of_succ_le_succ hle)
+
+instance decEq (n m : Nat) : Decidable (n = m) :=
+  Decidable.byBool (beq n m) (eq_of_beq_eq_true n m) (ne_of_beq_eq_false n m)
+
+instance decLe (n m : Nat) : Decidable (n ≤ m) :=
+  Decidable.byBool (ble n m) (le_of_ble_eq_true n m) (not_le_of_ble_eq_false n m)
+
+instance decLt (n m : Nat) : Decidable (n < m) := decLe (succ n) m
+
+attribute [simp] add_zero zero_add mul_zero zero_mul mul_one one_mul succ_ne_zero succ.injEq zero_le le_refl lt_irrefl
 
 end Nat
 
@@ -339,6 +650,17 @@ theorem map_append {α : Type u} {β : Type v} (f : α → β) :
 theorem length_map {α : Type u} {β : Type v} (f : α → β) : (xs : List α) → (map f xs).length = xs.length
   | nil => rfl
   | cons _ xs => congrArg Nat.succ (length_map f xs)
+
+theorem length_nil {α : Type u} : (nil : List α).length = 0 := rfl
+
+theorem length_cons {α : Type u} (x : α) (xs : List α) : (x :: xs).length = xs.length + 1 := rfl
+
+theorem map_nil {α : Type u} {β : Type v} (f : α → β) : map f nil = nil := rfl
+
+theorem map_cons {α : Type u} {β : Type v} (f : α → β) (x : α) (xs : List α) : map f (x :: xs) = f x :: map f xs := rfl
+
+attribute [simp] nil_append cons_append append_nil append_assoc length_append map_append length_map
+  length_nil length_cons map_nil map_cons
 
 example : [1, 2] ++ [3] = [1, 2, 3] := rfl
 example : length [1, 2, 3] = 3 := rfl

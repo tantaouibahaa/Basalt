@@ -1,4 +1,5 @@
-//! `prover FILE.lean... [--export OUT]`: elaborate Lean-like source files.
+//! `prover FILE.lean... [--export OUT]`: elaborate Lean-like source files
+//! (with the tactic framework running `by` blocks).
 //!
 //! The files are processed in order in one environment (a later file sees
 //! the declarations of the earlier ones; `import` is ignored). Errors are
@@ -45,7 +46,7 @@ fn main() -> ExitCode {
 }
 
 fn run(files: Vec<String>, export: Option<String>) -> u8 {
-    let mut fe = elab::Frontend::new();
+    let mut fe = tactic::frontend();
     let mut ok = true;
     for f in &files {
         let src = match std::fs::read_to_string(f) {

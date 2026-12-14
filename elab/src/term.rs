@@ -107,6 +107,18 @@ pub(crate) struct NamedArg<'t> {
 
 const MAX_DEPTH: usize = 1500;
 
+/// A saved elaboration state; see [`Elab::snapshot`].
+#[derive(Clone)]
+pub struct ElabSnapshot {
+    mctx: crate::mctx::Checkpoint,
+    postponed: Vec<Postponed>,
+    inst_problems: Vec<InstProblem>,
+    tactic_problems: Vec<TacticProblem>,
+    origins: Vec<(MVarId, Span, Origin)>,
+    errors: usize,
+    lctx: Arc<LocalContext>,
+}
+
 pub struct Elab<'a> {
     pub meta: Meta<'a>,
     pub st: &'a State,
@@ -243,6 +255,41 @@ impl<'a> Elab<'a> {
             self.origins.truncate(lens.3);
             self.errors.truncate(lens.4);
         }
+    }
+
+    /// Save the elaboration state (metavariable context, pending problems,
+    /// errors) so that a failed attempt (e.g. a tactic alternative) can be
+    /// rolled back with [`Elab::restore_snapshot`].
+    pub fn snapshot(&self) -> ElabSnapshot {
+        ElabSnapshot {
+            mctx: self.meta.mctx.save(),
+            postponed: self.postponed.clone(),
+            inst_problems: self.inst_problems.clone(),
+            tactic_problems: self.tactic_problems.clone(),
+            origins: self.origins.clone(),
+            errors: self.errors.len(),
+            lctx: self.meta.lctx_arc(),
+        }
+    }
+
+    pub fn restore_snapshot(&mut self, s: &ElabSnapshot) {
+        self.meta.mctx.restore(s.mctx);
+        self.postponed = s.postponed.clone();
+        self.inst_problems = s.inst_problems.clone();
+        self.tactic_problems = s.tactic_problems.clone();
+        self.origins = s.origins.clone();
+        self.errors.truncate(s.errors);
+        self.meta.lctx = s.lctx.clone();
+    }
+
+    /// Replace the current local context (tactics switch to a goal's).
+    pub fn set_lctx(&mut self, lctx: Arc<LocalContext>) {
+        self.meta.lctx = lctx;
+    }
+
+    /// Number of pending (postponed, instance, tactic) problems.
+    pub fn num_pending(&self) -> usize {
+        self.postponed.len() + self.inst_problems.len() + self.tactic_problems.len()
     }
 
     // ------------------------------------------------------------------

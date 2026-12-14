@@ -7,18 +7,14 @@ license.workspace = true
 [lib]
 name = "elab"
 
-[[bin]]
-name = "prover"
-path = "src/main.rs"
-
 [dependencies]
 prover-kernel.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 rustc-hash.workspace = true
 prover-syntax = { path = "../syntax" }
-prover-export = { path = "../export" }
 
 [dev-dependencies]
+prover-export = { path = "../export" }
 prover-sexp = { path = "../sexp" }
 prover-checker2 = { path = "../checker2" }

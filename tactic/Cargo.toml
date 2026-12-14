@@ -4,4 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "tactic"
+
+[[bin]]
+name = "prover"
+path = "src/main.rs"
+
 [dependencies]
+prover-kernel.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+rustc-hash.workspace = true
+prover-syntax = { path = "../syntax" }
+prover-elab = { path = "../elab" }
+prover-export = { path = "../export" }
+
+[dev-dependencies]
+prover-checker2 = { path = "../checker2" }

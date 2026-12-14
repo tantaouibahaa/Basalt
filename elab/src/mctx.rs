@@ -196,6 +196,12 @@ impl MetaCtx {
     // ------------------------------------------------------------------
     // Declarations
 
+    /// The id the next metavariable will get: every metavariable created
+    /// later has an id at least this large.
+    pub fn peek_next_id() -> u64 {
+        NEXT_MVAR.load(Ordering::Relaxed)
+    }
+
     pub fn mk_expr_mvar(&mut self, lctx: Arc<LocalContext>, ty: Expr, kind: MVarKind, user_name: Option<Name>) -> MVarId {
         let m = MVarId(NEXT_MVAR.fetch_add(1, Ordering::Relaxed));
         self.decls.insert(m, MVarDecl { user_name, lctx, ty, kind, depth: self.depth });

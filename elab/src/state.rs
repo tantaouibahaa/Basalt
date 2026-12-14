@@ -138,6 +138,8 @@ pub struct State {
     pub structures: FxHashMap<Name, StructInfo>,
     pub reducibility: Reducibility,
     pub protected: FxHashSet<Name>,
+    /// Lemmas tagged `@[simp]` (or `attribute [simp]`), in order.
+    pub simp_lemmas: Vec<Name>,
     /// Counter for generated names (`u_1`, instance names, ...).
     pub fresh: u64,
 }
@@ -158,6 +160,7 @@ impl State {
             structures: FxHashMap::default(),
             reducibility: Reducibility::default(),
             protected: FxHashSet::default(),
+            simp_lemmas: Vec::new(),
             fresh: 0,
         }
     }

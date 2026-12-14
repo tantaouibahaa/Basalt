@@ -51,11 +51,20 @@ pub(crate) struct DeclOut {
     pub infos: Vec<(Span, String)>,
     pub instance: Option<(Name, u32)>,
     pub reducible: Vec<Name>,
+    /// Declarations tagged `@[simp]`.
+    pub simp: Vec<Name>,
 }
 
 impl Frontend {
     pub fn new() -> Frontend {
         Frontend { env: Environment::new(), st: State::new(), decls: Vec::new(), messages: Vec::new(), tactics: None }
+    }
+
+    /// A frontend whose `by` blocks are run by `runner`.
+    pub fn with_tactics(runner: Box<dyn TacticRunner>) -> Frontend {
+        let mut fe = Frontend::new();
+        fe.tactics = Some(runner);
+        fe
     }
 
     pub fn has_errors(&self) -> bool {
@@ -238,7 +247,12 @@ impl Frontend {
             },
             "reducible" | "inline" => self.st.reducibility.set_status(n.clone(), crate::ReducibilityStatus::Reducible),
             "irreducible" => self.st.reducibility.set_status(n.clone(), crate::ReducibilityStatus::Irreducible),
-            "simp" | "class" | "match_pattern" | "refl" | "symm" | "trans" | "ext" | "specialize" | "macro_inline" => {}
+            "simp" => {
+                if !self.st.simp_lemmas.contains(n) {
+                    self.st.simp_lemmas.push(n.clone());
+                }
+            }
+            "class" | "match_pattern" | "refl" | "symm" | "trans" | "ext" | "specialize" | "macro_inline" => {}
             other => self.error(span, format!("unknown attribute `{other}`")),
         }
     }
@@ -290,6 +304,11 @@ impl Frontend {
         for n in out.reducible {
             self.st.reducibility.set_status(n, crate::ReducibilityStatus::Reducible);
         }
+        for n in out.simp {
+            if !self.st.simp_lemmas.contains(&n) {
+                self.st.simp_lemmas.push(n);
+            }
+        }
         if let Some((n, prio)) = out.instance {
             match self.instance_class(&n) {
                 Some(cls) => self.st.instances.push(InstanceInfo { name: n, class: cls, priority: prio }),
@@ -329,6 +348,21 @@ impl Frontend {
             self.error(d.name.as_ref().map_or(span, |n| n.span), format!("`{n}` has already been declared"));
             return;
         }
+        // Lean's prelude runs `init_quot` right before declaring the
+        // `Quot.sound` axiom; a declaration of that name initializes the
+        // built-in quotient constants first (the kernel checks `Eq`'s shape).
+        if let Some(n) = &name
+            && *n == Name::from_dotted("Quot.sound")
+            && !self.env.extensions().quot
+        {
+            match self.env.add(Declaration::QuotInit) {
+                Ok(()) => self.decls.push(Declaration::QuotInit),
+                Err(e) => {
+                    self.error(span, format!("(kernel) cannot initialize quotients: {e}"));
+                    return;
+                }
+            }
+        }
         if let Some(n) = &name
             && d.mods.protected
         {
@@ -356,6 +390,7 @@ impl Frontend {
                     match an.as_str() {
                         "reducible" => out.reducible.push(n),
                         "instance" => out.instance = Some((n, 1000)),
+                        "simp" => out.simp.push(n),
                         _ => {}
                     }
                 }

@@ -328,6 +328,16 @@ version = "0.0.1"
 [[package]]
 name = "prover-tactic"
 version = "0.0.1"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "prover-checker2",
+ "prover-elab",
+ "prover-export",
+ "prover-kernel",
+ "prover-syntax",
+ "rustc-hash",
+]
 
 [[package]]
 name = "quick-error"

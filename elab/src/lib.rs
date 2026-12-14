@@ -58,4 +58,4 @@ pub use command::Frontend;
 pub use diag::{EResult, ElabError, Message, Severity};
 pub use state::State;
 pub use tactic_hook::TacticRunner;
-pub use term::Elab;
+pub use term::{Elab, ElabSnapshot, Origin};
