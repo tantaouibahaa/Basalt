@@ -33,6 +33,9 @@ theorem add_sub_cancel_left (n m : Nat) : n + m - n = m := by omega
 theorem sub_add_cancel' {n m : Nat} (h : m ≤ n) : m + (n - m) = n := by omega
 theorem sub_lt_self {a b : Nat} (h₁ : 0 < a) (h₂ : a ≤ b) : b - a < b := by omega
 theorem sub_le (a b : Nat) : a - b ≤ a := by omega
+theorem le_succ_of_le {a b : Nat} (h : a ≤ b) : a ≤ b + 1 := by omega
+theorem le_of_lt_succ {a b : Nat} (h : a < b + 1) : a ≤ b := by omega
+theorem succ_pos (n : Nat) : 0 < n + 1 := by omega
 theorem lt_add_one_iff {a b : Nat} : a < b + 1 ↔ a ≤ b := ⟨fun h => by omega, fun h => by omega⟩
 
 /-! ## Multiplication -/
