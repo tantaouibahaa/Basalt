@@ -323,9 +323,12 @@ the types of Lean 4's `quot.cpp`. As in current Lean, `Quot.{u}` lives in
 
 ## 12. Project decisions (not kernel-internal)
 
-- `Nat.add` in the stdlib recurses on the **first** argument, so
-  `0 + n = n` holds by computation and `n + 0 = n` needs induction, as the
-  Phase 0 spec requires. This is the mirror image of Lean's convention and
-  will be revisited when the elaborator lands.
+- `Nat.add` in `stdlib/prelude.sexp` recurses on the **first** argument,
+  so `0 + n = n` holds by computation and `n + 0 = n` needs induction, as
+  the Phase 0 spec requires. This is the mirror image of Lean's convention,
+  so the prelude's `Nat.add` is *not* big-integer accelerated (§9a: its body
+  differs from the reference). When the stdlib is ported to surface syntax
+  (Phase 1 elab), `Nat.add` switches to the reference definition, and the
+  Phase 0 first-argument `add` stays in `tests/corpus/accept/nat_add.sexp`.
 - The temporary input format is s-expressions (`sexp/`). It isn't trusted:
   it only builds `Declaration` values.
