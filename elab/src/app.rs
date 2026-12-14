@@ -47,8 +47,8 @@ pub(crate) enum Resolved {
 
 enum FieldRes {
     Value(Expr),
-    /// A function and the position of its `self` argument.
-    Fn(Expr, usize),
+    /// A function, the position of its `self` argument and that argument.
+    Fn(Expr, usize, Expr),
 }
 
 fn fields_of(parts: &[String], span: Span) -> Vec<FieldLV> {
@@ -139,7 +139,9 @@ impl<'a> Elab<'a> {
         span: Span,
     ) -> EResult<(Expr, Vec<FieldLV>)> {
         let parts = &name.parts;
-        let Some(first) = parts.first() else { return Err(ElabError::new(span, "empty identifier")) };
+        let Some(first) = parts.first() else {
+            return Err(ElabError::new(span, "empty identifier"));
+        };
         if first != "_root_" {
             if let Some((_, e)) = self.ctx.aliases.iter().rev().find(|(n, _)| n == first) {
                 return Ok((e.clone(), fields_of(&parts[1..], span)));
@@ -222,11 +224,11 @@ impl<'a> Elab<'a> {
             }
             TermKind::Proj { term, field } => {
                 let base = self.elab_term(term, None)?;
-                let fld = match field {
-                    ProjField::Index(i) => FieldLV::Index(*i, f.span),
-                    ProjField::Name(n) => FieldLV::Name(n.parts.join("."), n.span),
+                let flds = match field {
+                    ProjField::Index(i) => vec![FieldLV::Index(*i, f.span)],
+                    ProjField::Name(n) => n.parts.iter().map(|p| FieldLV::Name(p.clone(), n.span)).collect(),
                 };
-                self.elab_field_chain(base, &[fld], args, named, expected, span)
+                self.elab_field_chain(base, &flds, args, named, expected, span)
             }
             _ => {
                 let fe = self.elab_term(f, None)?;
@@ -322,7 +324,7 @@ impl<'a> Elab<'a> {
                         v
                     }
                 }
-                FieldRes::Fn(fe, pos) => self.elab_app_args(fe, a, na, exp, false, Some((pos, e)), span)?,
+                FieldRes::Fn(fe, pos, this) => self.elab_app_args(fe, a, na, exp, false, Some((pos, this)), span)?,
             };
         }
         Ok(e)
@@ -346,7 +348,9 @@ impl<'a> Elab<'a> {
                 FieldLV::Index(i, _) => {
                     let env = self.env();
                     let ind = match env.get(&c) {
-                        Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 && iv.nindices == 0 => Some(iv.clone()),
+                        Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 && iv.nindices == 0 => {
+                            Some(iv.clone())
+                        }
                         _ => None,
                     };
                     if let Some(iv) = ind {
@@ -364,7 +368,7 @@ impl<'a> Elab<'a> {
                             let pf = c.append(&si.fields[*i as usize - 1]);
                             if self.env().contains(&pf) {
                                 let fe = self.mk_const(&pf, None, span)?;
-                                return Ok(FieldRes::Fn(fe, si.nparams));
+                                return Ok(FieldRes::Fn(fe, si.nparams, e.clone()));
                             }
                         }
                         return Ok(FieldRes::Value(Expr::proj(c, i - 1, e.clone())));
@@ -378,13 +382,23 @@ impl<'a> Elab<'a> {
                             Resolved::Local(x) => x,
                         };
                         let fty = self.infer(&fe, span)?;
-                        let Some(pos) = self_position(&fty, &c) else {
+                        // A structure's own projection takes `self` right
+                        // after the parameters (instance-implicit for classes).
+                        let proj_pos = self
+                            .st
+                            .structures
+                            .get(&c)
+                            .filter(|si| si.fields.iter().any(|x| x.to_string() == *s))
+                            .map(|si| si.nparams);
+                        let Some(pos) = proj_pos.or_else(|| self_position(&fty, &c)) else {
                             return Err(ElabError::new(
                                 span,
-                                format!("invalid field notation, `{cand}` does not have an explicit argument of type ({c} ...)"),
+                                format!(
+                                    "invalid field notation, `{cand}` does not have an explicit argument of type ({c} ...)"
+                                ),
                             ));
                         };
-                        return Ok(FieldRes::Fn(fe, pos));
+                        return Ok(FieldRes::Fn(fe, pos, e.clone()));
                     }
                     // A field of a parent structure: go through `toB`.
                     if let Some(si) = self.st.structures.get(&c).cloned() {
@@ -408,8 +422,12 @@ impl<'a> Elab<'a> {
                 Some(u) => cur = u,
                 None => {
                     let what = match f {
-                        FieldLV::Name(s, _) => format!("invalid field `{s}`, the environment does not contain `{c}.{s}`"),
-                        FieldLV::Index(i, _) => format!("invalid projection `.{i}` on a value of type `{c} ...`"),
+                        FieldLV::Name(s, _) => {
+                            format!("invalid field `{s}`, the environment does not contain `{c}.{s}`")
+                        }
+                        FieldLV::Index(i, _) => {
+                            format!("invalid projection `.{i}` on a value of type `{c} ...`")
+                        }
                     };
                     return Err(ElabError::new(span, format!("{what}\n  {}\nhas type\n  {}", self.pp(e), self.pp(&w))));
                 }
@@ -465,6 +483,11 @@ impl<'a> Elab<'a> {
     ) -> EResult<Expr> {
         let mut f = f;
         let mut fty = self.infer(&f, span)?;
+        if let Some((n, _)) = f.as_const()
+            && let Some(kernel::env::ConstantInfo::Recursor(rv)) = self.env().get(n)
+        {
+            fty = recursor_binder_infos(&fty, rv);
+        }
         let mut pos: VecDeque<AppArg> = args.into();
         let mut idx = 0usize;
         let mut eta: Vec<Expr> = Vec::new();
@@ -528,7 +551,9 @@ impl<'a> Elab<'a> {
                             break;
                         }
                     }
-                    BinderInfo::StrictImplicit if pos.is_empty() && named.is_empty() && self_arg.is_none() => break,
+                    BinderInfo::StrictImplicit if pos.is_empty() && named.is_empty() && self_arg.is_none() => {
+                        break;
+                    }
                     BinderInfo::Implicit | BinderInfo::StrictImplicit => {
                         self.new_mvar(d.clone(), MVarKind::Natural, Origin::ImplicitArg, span)
                     }
@@ -566,7 +591,9 @@ impl<'a> Elab<'a> {
         let mut k = npos;
         let mut nn = named.len();
         while k > 0 || nn > 0 {
-            let ExprKind::Pi(n, bi, _, b) = t.kind() else { return };
+            let ExprKind::Pi(n, bi, _, b) = t.kind() else {
+                return;
+            };
             let s = n.to_string();
             if named.iter().any(|a| a.name == s) {
                 nn -= 1;
@@ -616,6 +643,21 @@ impl<'a> Elab<'a> {
         expected: Option<&Expr>,
     ) -> EResult<Expr> {
         let span = t.span;
+        // Without an expected type, `{ s with … }` has the type of `s`.
+        let from_base;
+        let expected = match (expected, base) {
+            (Some(e), _) if !self.is_stuck_type(e) => Some(e),
+            (_, Some(b)) => {
+                let be = self.elab_term(b, None)?;
+                let bt = self.infer(&be, span)?;
+                from_base = self.instantiate(&bt);
+                if let Some(e) = expected {
+                    self.is_def_eq(e, &from_base, span)?;
+                }
+                Some(&from_base)
+            }
+            (e, None) => e,
+        };
         let Some(exp) = expected else {
             return Err(ElabError::new(span, "invalid structure instance, expected type must be known"));
         };
@@ -628,7 +670,10 @@ impl<'a> Elab<'a> {
         let w = self.whnf(exp);
         let env = self.env();
         let Some((sname, _)) = w.get_app_fn().as_const() else {
-            return Err(ElabError::new(span, format!("invalid structure instance, {} is not a structure", self.pp(exp))));
+            return Err(ElabError::new(
+                span,
+                format!("invalid structure instance, {} is not a structure", self.pp(exp)),
+            ));
         };
         let sname = sname.clone();
         let (ctor, nparams) = match env.get(&sname) {
@@ -711,7 +756,10 @@ impl<'a> Elab<'a> {
                 Some(b) => built.push((
                     fname.clone(),
                     Term::new(
-                        TermKind::Proj { term: Box::new(b.clone()), field: ProjField::Name(syntax::Name::new(fname, b.span)) },
+                        TermKind::Proj {
+                            term: Box::new(b.clone()),
+                            field: ProjField::Name(syntax::Name::new(fname, b.span)),
+                        },
                         b.span,
                     ),
                 )),
@@ -740,10 +788,20 @@ fn self_position(fty: &Expr, c: &Name) -> Option<usize> {
     None
 }
 
-/// Kernel name of a syntax identifier term, if it is one.
-pub(crate) fn ident_name(t: &Term) -> Option<Name> {
-    match &t.kind {
-        TermKind::Ident { name, .. } => Some(kname(name)),
-        _ => None,
+/// Lean's binder infos for a recursor: parameters, motives and indices
+/// implicit; minor premises and the major premise explicit. (The kernel
+/// makes the indices explicit.)
+fn recursor_binder_infos(ty: &Expr, rv: &kernel::env::RecursorVal) -> Expr {
+    let pre = (rv.nparams + rv.nmotives + rv.nminors) as usize;
+    let idx_end = pre + rv.nindices as usize;
+    fn go(e: &Expr, k: usize, pre: usize, idx_end: usize) -> Expr {
+        match e.kind() {
+            ExprKind::Pi(n, bi, d, b) => {
+                let bi = if k >= pre && k < idx_end { BinderInfo::Implicit } else { *bi };
+                Expr::pi(n.clone(), bi, d.clone(), go(b, k + 1, pre, idx_end))
+            }
+            _ => e.clone(),
+        }
     }
+    go(ty, 0, pre, idx_end)
 }

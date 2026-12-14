@@ -41,14 +41,23 @@ struct RecCtx {
     args: Vec<Expr>,
     fixed: usize,
     i: usize,
-    /// (recursive field, its induction hypothesis)
-    ihs: Vec<(FVarId, Expr)>,
+    /// Positions of the matched argument's indices.
+    idx_pos: Vec<usize>,
+    /// (recursive field, its induction hypothesis, the field's indices)
+    ihs: Vec<(FVarId, Expr, Vec<Expr>)>,
 }
 
 impl<'a> Elab<'a> {
     /// `body` (over the locals `args`) with the recursive calls to the
     /// local `f` eliminated.
-    pub(crate) fn structural(&mut self, f: &Expr, args: &[Expr], body: &Expr, result_ty: &Expr, span: Span) -> EResult<Expr> {
+    pub(crate) fn structural(
+        &mut self,
+        f: &Expr,
+        args: &[Expr],
+        body: &Expr,
+        result_ty: &Expr,
+        span: Span,
+    ) -> EResult<Expr> {
         let fid = f.as_fvar().expect("recursive function is a local");
         let body = self.instantiate(body);
         let mut calls = Vec::new();
@@ -96,15 +105,16 @@ impl<'a> Elab<'a> {
         let xty = self.infer(&x, span)?;
         let xty = self.whnf(&xty);
         let (head, targs) = xty.get_app_fn_args();
-        let Some((ind, lvls)) = head.as_const() else { return Ok(Err("not an inductive type".into())) };
+        let Some((ind, lvls)) = head.as_const() else {
+            return Ok(Err("not an inductive type".into()));
+        };
         let (ind, lvls) = (ind.clone(), lvls.to_vec());
         let env = self.env();
-        let Some(ConstantInfo::Inductive(iv)) = env.get(&ind) else { return Ok(Err("not an inductive type".into())) };
+        let Some(ConstantInfo::Inductive(iv)) = env.get(&ind) else {
+            return Ok(Err("not an inductive type".into()));
+        };
         if iv.all.len() > 1 || iv.nnested > 0 {
             return Ok(Err("mutual and nested inductive types are not supported".into()));
-        }
-        if iv.nindices > 0 {
-            return Ok(Err("indexed families are not supported".into()));
         }
         let np = iv.nparams as usize;
         let params = targs[..np].to_vec();
@@ -112,12 +122,27 @@ impl<'a> Elab<'a> {
         if params.iter().any(|p| has_any_fvar(p, &nonfixed)) {
             return Ok(Err("its type's parameters depend on varying arguments".into()));
         }
-        let others: Vec<Expr> = args[fixed..].iter().enumerate().filter(|(k, _)| k + fixed != i).map(|(_, a)| a.clone()).collect();
+        // The indices must be distinct varying arguments.
+        let mut idx_pos = Vec::new();
+        for ix in &targs[np..] {
+            match (fixed..i).find(|p| args[*p] == *ix) {
+                Some(p) if !idx_pos.contains(&p) => idx_pos.push(p),
+                _ => {
+                    return Ok(Err("its type's indices are not distinct varying arguments of the function".into()));
+                }
+            }
+        }
+        let mut gen_: Vec<Expr> = idx_pos.iter().map(|p| args[*p].clone()).collect();
+        gen_.push(x.clone());
+        let others: Vec<Expr> =
+            (fixed..args.len()).filter(|k| *k != i && !idx_pos.contains(k)).map(|k| args[k].clone()).collect();
         let result_ty = self.instantiate(result_ty);
         let motive_body = self.meta.mk_pi_fvars(&others, &result_ty).map_err(|e| self.merr(span, e))?;
-        let motive = self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &motive_body).map_err(|e| self.merr(span, e))?;
+        let motive = self.meta.mk_lambda_fvars(&gen_, &motive_body).map_err(|e| self.merr(span, e))?;
         let rec_name = ind.str("rec");
-        let Some(ConstantInfo::Recursor(rv)) = env.get(&rec_name) else { return Ok(Err("no recursor".into())) };
+        let Some(ConstantInfo::Recursor(rv)) = env.get(&rec_name) else {
+            return Ok(Err("no recursor".into()));
+        };
         let large = rv.cval.lparams.len() > iv.cval.lparams.len();
         let mut rec_lvls: Vec<Level> = Vec::new();
         if large {
@@ -129,21 +154,40 @@ impl<'a> Elab<'a> {
         rec_lvls.extend(lvls);
         let mut rty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, &rec_lvls);
         for a in params.iter().chain(std::iter::once(&motive)) {
-            let ExprKind::Pi(_, _, _, b) = rty.kind() else { return Ok(Err("unexpected recursor type".into())) };
+            let ExprKind::Pi(_, _, _, b) = rty.kind() else {
+                return Ok(Err("unexpected recursor type".into()));
+            };
             rty = b.instantiate1(a);
         }
         let mut minor_tys = Vec::new();
         for _ in 0..rv.nminors {
-            let ExprKind::Pi(_, _, d, b) = rty.kind() else { return Ok(Err("unexpected recursor type".into())) };
+            let ExprKind::Pi(_, _, d, b) = rty.kind() else {
+                return Ok(Err("unexpected recursor type".into()));
+            };
             minor_tys.push(d.clone());
             rty = b.clone();
         }
         let ctors = iv.ctors.clone();
         let mut minors = Vec::new();
         for (j, c) in ctors.iter().enumerate() {
-            let Some(ConstantInfo::Constructor(cv)) = env.get(c) else { continue };
+            let Some(ConstantInfo::Constructor(cv)) = env.get(c) else {
+                continue;
+            };
             let len = self.meta.num_locals();
-            let r = self.structural_minor(&minor_tys[j], cv.nfields as usize, &ind, fid, args, fixed, i, &others, body, span);
+            let r = self.structural_minor(
+                &minor_tys[j],
+                cv.nfields as usize,
+                &ind,
+                np,
+                fid,
+                args,
+                fixed,
+                i,
+                &idx_pos,
+                &others,
+                body,
+                span,
+            );
             self.meta.pop_locals_to(len);
             match r? {
                 Ok(m) => minors.push(m),
@@ -153,7 +197,7 @@ impl<'a> Elab<'a> {
         let mut rargs = params;
         rargs.push(motive);
         rargs.extend(minors);
-        rargs.push(x);
+        rargs.extend(gen_);
         rargs.extend(others);
         Ok(Ok(Expr::apps(Expr::cnst(rec_name, rec_lvls), rargs)))
     }
@@ -164,10 +208,12 @@ impl<'a> Elab<'a> {
         minor_ty: &Expr,
         nf: usize,
         ind: &Name,
+        np: usize,
         fid: FVarId,
         args: &[Expr],
         fixed: usize,
         i: usize,
+        idx_pos: &[usize],
         others: &[Expr],
         body: &Expr,
         span: Span,
@@ -187,7 +233,10 @@ impl<'a> Elab<'a> {
             t = b.instantiate1(&y);
             ys.push(y);
         }
-        let ctor_app = t.get_app_args().last().cloned().unwrap_or_else(Expr::prop);
+        let concl_args = t.get_app_args();
+        let ctor_app = concl_args.last().cloned().unwrap_or_else(Expr::prop);
+        let idx_vals: Vec<Expr> =
+            concl_args[concl_args.len().saturating_sub(idx_pos.len() + 1)..concl_args.len().saturating_sub(1)].to_vec();
         let mut concl = head_beta(&t);
         let mut others_new = Vec::new();
         for _ in others {
@@ -213,14 +262,17 @@ impl<'a> Elab<'a> {
             let recursive = ft.get_app_fn().is_const_named(ind);
             if recursive {
                 if let (true, Some(ih)) = (direct, ihs_locals.get(k)) {
-                    ihs.push((fl.as_fvar().expect("local"), ih.clone()));
+                    let fidx: Vec<Expr> = ft.get_app_args().iter().skip(np).cloned().collect();
+                    ihs.push((fl.as_fvar().expect("local"), ih.clone(), fidx));
                 }
                 k += 1;
             }
         }
-        let mut from: Vec<FVarId> = vec![args[i].as_fvar().expect("local")];
+        let mut from: Vec<FVarId> = idx_pos.iter().map(|p| args[*p].as_fvar().expect("local")).collect();
+        from.push(args[i].as_fvar().expect("local"));
         from.extend(others.iter().filter_map(|o| o.as_fvar()));
-        let mut to = vec![ctor_app.clone()];
+        let mut to = idx_vals.clone();
+        to.push(ctor_app.clone());
         to.extend(others_new.iter().cloned());
         let b1 = body.abstract_fvars(&from).instantiate_rev(&to);
         let b2 = self.iota_on(&b1, &ctor_app);
@@ -230,10 +282,20 @@ impl<'a> Elab<'a> {
                 new_args[p] = n.clone();
             }
         }
-        let ctx = RecCtx { f: fid, args: new_args, fixed, i, ihs };
+        for (p, v) in idx_pos.iter().zip(&idx_vals) {
+            new_args[*p] = v.clone();
+        }
+        new_args[i] = ctor_app.clone();
+        let ctx = RecCtx { f: fid, args: new_args, fixed, i, idx_pos: idx_pos.to_vec(), ihs };
         let b3 = match replace_calls(&b2, &ctx) {
             Ok(b) => b,
-            Err(why) => return Ok(Err(why)),
+            Err(why) => {
+                let why = match bad_call_arg(&b2, &ctx) {
+                    Some(a) => why.replace(ARG_MARK, &self.pp(&a)),
+                    None => why.replace(&format!("`{ARG_MARK}` "), ""),
+                };
+                return Ok(Err(why));
+            }
         };
         let mut all = ys.clone();
         all.extend(others_new);
@@ -246,8 +308,12 @@ impl<'a> Elab<'a> {
     fn iota_on(&mut self, e: &Expr, major: &Expr) -> Expr {
         let env = self.env();
         let (mhead, margs) = major.get_app_fn_args();
-        let Some((cname, _)) = mhead.as_const() else { return e.clone() };
-        let Some(ConstantInfo::Constructor(cv)) = env.get(cname) else { return e.clone() };
+        let Some((cname, _)) = mhead.as_const() else {
+            return e.clone();
+        };
+        let Some(ConstantInfo::Constructor(cv)) = env.get(cname) else {
+            return e.clone();
+        };
         let cname = cname.clone();
         let fields: Vec<Expr> = margs[cv.nparams as usize..].to_vec();
         let mut f = |s: &Expr, _: u32| -> Option<Expr> {
@@ -256,7 +322,9 @@ impl<'a> Elab<'a> {
             }
             let (h, args) = s.get_app_fn_args();
             let (rn, ls) = h.as_const()?;
-            let Some(ConstantInfo::Recursor(rv)) = env.get(rn) else { return None };
+            let Some(ConstantInfo::Recursor(rv)) = env.get(rn) else {
+                return None;
+            };
             let mi = rv.major_idx() as usize;
             if args.len() <= mi || &args[mi] != major {
                 return None;
@@ -324,12 +392,38 @@ fn collect_calls(e: &Expr, f: FVarId, n: usize, out: &mut Vec<Vec<Expr>>) -> Res
     }
 }
 
+const ARG_MARK: &str = "\u{0}arg\u{0}";
+
+/// The structural argument of the first recursive call that has no
+/// induction hypothesis (for error messages).
+fn bad_call_arg(e: &Expr, cx: &RecCtx) -> Option<Expr> {
+    let mut found = None;
+    e.for_each(&mut |s, _| {
+        if found.is_some() {
+            return false;
+        }
+        if s.is_app() {
+            let (h, args) = s.get_app_fn_args();
+            if h.as_fvar() == Some(cx.f) && args.len() > cx.i {
+                let a = &args[cx.i];
+                if !a.as_fvar().is_some_and(|id| cx.ihs.iter().any(|(y, _, _)| *y == id)) && !a.has_loose_bvars() {
+                    found = Some(a.clone());
+                }
+            }
+        }
+        true
+    });
+    found
+}
+
 fn replace_calls(e: &Expr, cx: &RecCtx) -> Result<Expr, String> {
     if !e.has_fvar() {
         return Ok(e.clone());
     }
     Ok(match e.kind() {
-        ExprKind::FVar(x) if *x == cx.f => return Err("the recursive function is used without arguments".into()),
+        ExprKind::FVar(x) if *x == cx.f => {
+            return Err("the recursive function is used without arguments".into());
+        }
         ExprKind::App(..) => {
             let (h, args) = e.get_app_fn_args();
             let mut new_args = Vec::new();
@@ -347,12 +441,23 @@ fn replace_calls(e: &Expr, cx: &RecCtx) -> Result<Expr, String> {
                     }
                 }
                 let a = &new_args[cx.i];
-                let ih = a.as_fvar().and_then(|id| cx.ihs.iter().find(|(y, _)| *y == id)).map(|(_, ih)| ih.clone());
-                let Some(ih) = ih else {
-                    return Err("a recursive call is not on a structurally smaller argument (a constructor field of the matched argument)".into());
+                let ih = a.as_fvar().and_then(|id| cx.ihs.iter().find(|(y, _, _)| *y == id));
+                let Some((_, ih, fidx)) = ih else {
+                    return Err(format!(
+                        "the recursive call has argument `{}` here, which is not an immediate constructor field of the matched argument (course-of-values recursion through nested patterns is not supported yet)",
+                        ARG_MARK
+                    ));
                 };
-                let mut rest: Vec<Expr> =
-                    (cx.fixed..n).filter(|j| *j != cx.i).map(|j| new_args[j].clone()).collect();
+                for (p, v) in cx.idx_pos.iter().zip(fidx) {
+                    if new_args[*p] != *v {
+                        return Err("a recursive call does not pass the indices of the smaller argument's type".into());
+                    }
+                }
+                let ih = ih.clone();
+                let mut rest: Vec<Expr> = (cx.fixed..n)
+                    .filter(|j| *j != cx.i && !cx.idx_pos.contains(j))
+                    .map(|j| new_args[j].clone())
+                    .collect();
                 rest.extend(new_args[n..].iter().cloned());
                 Expr::apps(ih, rest)
             } else {

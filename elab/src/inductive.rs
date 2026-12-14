@@ -61,7 +61,10 @@ fn result_level(el: &mut Elab, ty: &Expr, span: Span) -> Result<Level, ElabError
     el.meta.pop_locals_to(len);
     match t.as_sort() {
         Some(l) => Ok(l.clone()),
-        None => Err(ElabError::new(span, format!("invalid inductive type: the type must end in a sort, got\n  {}", el.pp(&t)))),
+        None => Err(ElabError::new(
+            span,
+            format!("invalid inductive type: the type must end in a sort, got\n  {}", el.pp(&t)),
+        )),
     }
 }
 
@@ -70,7 +73,12 @@ fn default_type(el: &mut Elab) -> Expr {
     Expr::sort(el.meta.mk_fresh_level_mvar().succ())
 }
 
-fn elab_inductives_core(el: &mut Elab, decls: &[(&Decl, &Vec<Ctor>)], names: &[Name], span: Span) -> Result<Option<Declaration>, ElabError> {
+fn elab_inductives_core(
+    el: &mut Elab,
+    decls: &[(&Decl, &Vec<Ctor>)],
+    names: &[Name],
+    span: Span,
+) -> Result<Option<Declaration>, ElabError> {
     let (d0, _) = decls[0];
     let explicit: Vec<Name> = d0.univ_params.iter().map(kname).collect();
     el.level_names = explicit.clone();
@@ -139,7 +147,10 @@ fn elab_inductives_core(el: &mut Elab, decls: &[(&Decl, &Vec<Ctor>)], names: &[N
             if !ok {
                 return Err(ElabError::new(
                     *cspan,
-                    format!("unexpected resulting type for constructor `{cn}`: expected `{} …` applied to the parameters, got\n  {shown}", names[k]),
+                    format!(
+                        "unexpected resulting type for constructor `{cn}`: expected `{} …` applied to the parameters, got\n  {shown}",
+                        names[k]
+                    ),
                 ));
             }
         }
@@ -291,7 +302,11 @@ fn uniform_occurrences(e: &Expr, names: &[Name], pos: usize, depth: usize) -> bo
             {
                 return false;
             }
-            uniform_occurrences(h, names, pos, depth) && args.iter().all(|a| uniform_occurrences(a, names, pos, depth))
+            let head_ok = match h.as_const() {
+                Some((n, _)) if names.contains(n) => args.len() > pos,
+                _ => uniform_occurrences(h, names, pos, depth),
+            };
+            head_ok && args.iter().all(|a| uniform_occurrences(a, names, pos, depth))
         }
         ExprKind::Const(n, _) => !names.contains(n),
         ExprKind::Pi(_, _, d, b) | ExprKind::Lam(_, _, d, b) => {
@@ -324,11 +339,18 @@ fn apply_used(e: &Expr, _ids: &[kernel::FVarId], consts: &[Expr], nused: usize) 
                 Expr::apps(e.clone(), args)
             }
             ExprKind::App(f, a) => Expr::app(go(f, consts, nused, depth), go(a, consts, nused, depth)),
-            ExprKind::Lam(n, bi, t, b) => Expr::lam(n.clone(), *bi, go(t, consts, nused, depth), go(b, consts, nused, depth + 1)),
-            ExprKind::Pi(n, bi, t, b) => Expr::pi(n.clone(), *bi, go(t, consts, nused, depth), go(b, consts, nused, depth + 1)),
-            ExprKind::Let(n, t, v, b) => {
-                Expr::let_(n.clone(), go(t, consts, nused, depth), go(v, consts, nused, depth), go(b, consts, nused, depth + 1))
+            ExprKind::Lam(n, bi, t, b) => {
+                Expr::lam(n.clone(), *bi, go(t, consts, nused, depth), go(b, consts, nused, depth + 1))
             }
+            ExprKind::Pi(n, bi, t, b) => {
+                Expr::pi(n.clone(), *bi, go(t, consts, nused, depth), go(b, consts, nused, depth + 1))
+            }
+            ExprKind::Let(n, t, v, b) => Expr::let_(
+                n.clone(),
+                go(t, consts, nused, depth),
+                go(v, consts, nused, depth),
+                go(b, consts, nused, depth + 1),
+            ),
             ExprKind::Proj(s, i, x) => Expr::proj(s.clone(), *i, go(x, consts, nused, depth)),
             _ => e.clone(),
         }
@@ -409,7 +431,9 @@ fn max_components(l: &Level, out: &mut Vec<Level>) {
 fn infer_universe(el: &mut Elab, r: &Level, fields: &[Level]) {
     let r = el.meta.instantiate_level_mvars(r);
     let (base, k) = r.offset();
-    let LevelKind::MVar(u) = base.kind() else { return };
+    let LevelKind::MVar(u) = base.kind() else {
+        return;
+    };
     let u = *u;
     if el.meta.mctx.is_level_assigned(u) {
         return;
@@ -483,7 +507,12 @@ pub(crate) fn elab_structure(
     (out, info)
 }
 
-fn elab_structure_core(el: &mut Elab, d: &Decl, name: &Name, span: Span) -> Result<Option<(Declaration, StructInfo, bool)>, ElabError> {
+fn elab_structure_core(
+    el: &mut Elab,
+    d: &Decl,
+    name: &Name,
+    span: Span,
+) -> Result<Option<(Declaration, StructInfo, bool)>, ElabError> {
     let DeclKind::Structure { is_class, extends, ctor, fields } = &d.kind else { unreachable!() };
     let explicit: Vec<Name> = d.univ_params.iter().map(kname).collect();
     el.level_names = explicit.clone();
@@ -566,21 +595,36 @@ fn elab_structure_core(el: &mut Elab, d: &Decl, name: &Name, span: Span) -> Resu
     let lvls: Vec<Level> = lparams.iter().map(|n| Level::param(n.clone())).collect();
     let sconst = Expr::cnst(name.clone(), lvls);
     let sid = s_local.as_fvar().expect("local");
-    let c = gen_[1].replace(&mut |s, _| if s.as_fvar() == Some(sid) { Some(sconst.clone()) } else { None });
+    let c = gen_[1].replace(&mut |s, _| {
+        if s.as_fvar() == Some(sid) { Some(sconst.clone()) } else { None }
+    });
     let ctor_name = name.append(&ctor.as_ref().map(kname).unwrap_or_else(|| Name::from("mk")));
     let decl = Declaration::Inductive(InductiveDecl {
         lparams,
         nparams: params.len() as u32,
-        types: vec![InductiveType { name: name.clone(), ty: gen_[0].clone(), ctors: vec![Constructor { name: ctor_name.clone(), ty: c }] }],
+        types: vec![InductiveType {
+            name: name.clone(),
+            ty: gen_[0].clone(),
+            ctors: vec![Constructor { name: ctor_name.clone(), ty: c }],
+        }],
     });
     let info = StructInfo { ctor: ctor_name, nparams: params.len(), fields: field_names, parents };
     Ok(Some((decl, info, *is_class)))
 }
 
 /// The projection functions of a structure already in `env`.
-pub(crate) fn projections(env: &Environment, s: &Name, info: &StructInfo, is_class: bool) -> Result<Vec<Declaration>, String> {
-    let Some(ConstantInfo::Inductive(iv)) = env.get(s) else { return Err(format!("`{s}` not found")) };
-    let Some(ConstantInfo::Constructor(cv)) = env.get(&info.ctor) else { return Err(format!("`{}` not found", info.ctor)) };
+pub(crate) fn projections(
+    env: &Environment,
+    s: &Name,
+    info: &StructInfo,
+    is_class: bool,
+) -> Result<Vec<Declaration>, String> {
+    let Some(ConstantInfo::Inductive(iv)) = env.get(s) else {
+        return Err(format!("`{s}` not found"));
+    };
+    let Some(ConstantInfo::Constructor(cv)) = env.get(&info.ctor) else {
+        return Err(format!("`{}` not found", info.ctor));
+    };
     let lparams = iv.cval.lparams.clone();
     let lvls: Vec<Level> = lparams.iter().map(|n| Level::param(n.clone())).collect();
     let np = iv.nparams as usize;
@@ -590,7 +634,9 @@ pub(crate) fn projections(env: &Environment, s: &Name, info: &StructInfo, is_cla
     let mut params = Vec::new();
     let mut t = ctor_ty;
     for _ in 0..np {
-        let ExprKind::Pi(n, bi, d, b) = t.kind() else { return Err("bad constructor type".into()) };
+        let ExprKind::Pi(n, bi, d, b) = t.kind() else {
+            return Err("bad constructor type".into());
+        };
         let bi = if *bi == BinderInfo::InstImplicit { *bi } else { BinderInfo::Implicit };
         let x = m.push_local(n.clone(), bi, d.clone());
         t = b.instantiate1(&x);
@@ -601,7 +647,9 @@ pub(crate) fn projections(env: &Environment, s: &Name, info: &StructInfo, is_cla
     let this = m.push_local(Name::from("self"), self_bi, self_ty);
     let mut projs: Vec<Expr> = Vec::new();
     for (i, f) in info.fields.iter().enumerate() {
-        let ExprKind::Pi(_, _, d, b) = t.kind() else { return Err("bad constructor type".into()) };
+        let ExprKind::Pi(_, _, d, b) = t.kind() else {
+            return Err("bad constructor type".into());
+        };
         let fty = d.clone();
         let pname = s.append(f);
         let mut xs = params.clone();
@@ -615,7 +663,8 @@ pub(crate) fn projections(env: &Environment, s: &Name, info: &StructInfo, is_cla
             value: val,
             hint: Some(ReducibilityHint::Abbrev),
         });
-        let papp = Expr::apps(Expr::cnst(pname, lvls.clone()), params.iter().cloned().chain(std::iter::once(this.clone())));
+        let papp =
+            Expr::apps(Expr::cnst(pname, lvls.clone()), params.iter().cloned().chain(std::iter::once(this.clone())));
         t = b.instantiate1(&papp);
         projs.push(papp);
     }

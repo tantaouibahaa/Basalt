@@ -183,7 +183,9 @@ impl<'a> Elab<'a> {
             MetaError::FunctionExpected { expr, ty } => {
                 format!("function expected: {} : {}", self.pp(expr), self.pp(ty))
             }
-            MetaError::TypeExpected { expr, ty } => format!("type expected: {} : {}", self.pp(expr), self.pp(ty)),
+            MetaError::TypeExpected { expr, ty } => {
+                format!("type expected: {} : {}", self.pp(expr), self.pp(ty))
+            }
             _ => e.to_string(),
         };
         ElabError::new(span, msg)
@@ -277,7 +279,9 @@ impl<'a> Elab<'a> {
     /// Elaborate `t` and make sure it has the expected type (inserting
     /// implicit lambdas first, as Lean does).
     pub fn elab_term_ensuring(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
-        let Some(exp) = expected else { return self.elab_term(t, None) };
+        let Some(exp) = expected else {
+            return self.elab_term(t, None);
+        };
         if !blocks_implicit_lambda(t) {
             let w = self.instantiate(exp);
             let w = self.meta.whnf_r(&w);
@@ -308,9 +312,9 @@ impl<'a> Elab<'a> {
                 _ => break,
             }
         }
-        let r = self.elab_term_ensuring(t, Some(&cur)).and_then(|body| {
-            self.meta.mk_lambda_fvars(&xs, &body).map_err(|e| self.merr(t.span, e))
-        });
+        let r = self
+            .elab_term_ensuring(t, Some(&cur))
+            .and_then(|body| self.meta.mk_lambda_fvars(&xs, &body).map_err(|e| self.merr(t.span, e)));
         self.meta.pop_locals_to(len);
         r
     }
@@ -400,7 +404,9 @@ impl<'a> Elab<'a> {
                 self.elab_notation(t, NotationKey::Binop(op.clone()), vec![lhs, rhs], expected)
             }
             TermKind::Prefix { op, arg } => self.elab_notation(t, NotationKey::Prefix(op.clone()), vec![arg], expected),
-            TermKind::Postfix { op, arg } => self.elab_notation(t, NotationKey::Postfix(op.clone()), vec![arg], expected),
+            TermKind::Postfix { op, arg } => {
+                self.elab_notation(t, NotationKey::Postfix(op.clone()), vec![arg], expected)
+            }
             TermKind::Mixfix { parts } => {
                 let atoms: Vec<String> = parts
                     .iter()
@@ -441,7 +447,9 @@ impl<'a> Elab<'a> {
                     ShowFrom::None => Err(ElabError::new(span, "`show T` needs `from e` or `by tac` in a term")),
                 }
             }
-            TermKind::If { .. } => Err(ElabError::new(span, "`if … then … else` is not supported yet (no `Decidable`)")),
+            TermKind::If { .. } => {
+                Err(ElabError::new(span, "`if … then … else` is not supported yet (no `Decidable`)"))
+            }
             TermKind::Match { discrs, alts } => self.elab_match(t, discrs, alts, expected),
             TermKind::AnonCtor(args) => self.elab_anon_ctor(t, args, expected),
             TermKind::Tuple(args) => self.elab_tuple(args, span, expected),
@@ -559,8 +567,15 @@ impl<'a> Elab<'a> {
                 for x in ls {
                     v.push(self.elab_level(x)?);
                 }
-                let Some(last) = v.pop() else { return Err(ElabError::new(l.span, "empty max")) };
-                v.into_iter().rev().fold(last, |acc, x| if is_max { Level::max(&x, &acc) } else { Level::imax(&x, &acc) })
+                let Some(last) = v.pop() else {
+                    return Err(ElabError::new(l.span, "empty max"));
+                };
+                v.into_iter().rev().fold(
+                    last,
+                    |acc, x| {
+                        if is_max { Level::max(&x, &acc) } else { Level::imax(&x, &acc) }
+                    },
+                )
             }
             L::Hole => self.meta.mk_fresh_level_mvar(),
             L::Paren(x) => self.elab_level(x)?,
@@ -618,7 +633,13 @@ impl<'a> Elab<'a> {
     // ------------------------------------------------------------------
     // Notation
 
-    fn elab_notation(&mut self, t: &Term, key: NotationKey, operands: Vec<&Term>, expected: Option<&Expr>) -> EResult<Expr> {
+    fn elab_notation(
+        &mut self,
+        t: &Term,
+        key: NotationKey,
+        operands: Vec<&Term>,
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
         let span = t.span;
         let Some(exp) = self.st.notations.get(&key).cloned() else {
             let op = match &key {
@@ -662,8 +683,11 @@ impl<'a> Elab<'a> {
                 r
             }
             Expansion::ApplyLeft | Expansion::ApplyRight => {
-                let (f, a) =
-                    if matches!(exp, Expansion::ApplyLeft) { (operands[0], operands[1]) } else { (operands[1], operands[0]) };
+                let (f, a) = if matches!(exp, Expansion::ApplyLeft) {
+                    (operands[0], operands[1])
+                } else {
+                    (operands[1], operands[0])
+                };
                 self.elab_app(t, f, vec![AppArg::Stx(a)], Vec::new(), expected)
             }
         }
@@ -704,9 +728,9 @@ impl<'a> Elab<'a> {
             self.ctx.cdots.push((*s, x.clone()));
             xs.push(x);
         }
-        let r = self.elab_term_ensuring(inner, exp.as_ref()).and_then(|b| {
-            self.meta.mk_lambda_fvars(&xs, &b).map_err(|e| self.merr(inner.span, e))
-        });
+        let r = self
+            .elab_term_ensuring(inner, exp.as_ref())
+            .and_then(|b| self.meta.mk_lambda_fvars(&xs, &b).map_err(|e| self.merr(inner.span, e)));
         self.ctx.cdots.truncate(saved);
         self.meta.pop_locals_to(len);
         r
@@ -757,7 +781,9 @@ impl<'a> Elab<'a> {
         if args.len() < nexplicit {
             return Err(ElabError::new(
                 span,
-                format!("invalid constructor ⟨...⟩, insufficient number of arguments: `{ctor}` has {nexplicit} explicit fields"),
+                format!(
+                    "invalid constructor ⟨...⟩, insufficient number of arguments: `{ctor}` has {nexplicit} explicit fields"
+                ),
             ));
         }
         let pos: Vec<AppArg> = args.iter().map(AppArg::Stx).collect();
@@ -786,7 +812,10 @@ impl<'a> Elab<'a> {
         let mut acc = root_ident("List.nil", span);
         for x in xs.iter().rev() {
             acc = Term::new(
-                TermKind::App { func: Box::new(root_ident("List.cons", x.span)), args: vec![Arg::Pos(x.clone()), Arg::Pos(acc)] },
+                TermKind::App {
+                    func: Box::new(root_ident("List.cons", x.span)),
+                    args: vec![Arg::Pos(x.clone()), Arg::Pos(acc)],
+                },
                 span,
             );
         }
@@ -801,7 +830,8 @@ impl<'a> Elab<'a> {
         let x = self.meta.push_local(kname(var), BinderInfo::Default, dom.clone());
         let len = self.meta.num_locals() - 1;
         let p = self.elab_term_ensuring(pred, Some(&Expr::prop()));
-        let lam = p.and_then(|p| self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &p).map_err(|e| self.merr(span, e)));
+        let lam =
+            p.and_then(|p| self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &p).map_err(|e| self.merr(span, e)));
         self.meta.pop_locals_to(len);
         let lam = lam?;
         self.mk_app_m("Subtype", vec![lam], span)
@@ -817,12 +847,18 @@ impl<'a> Elab<'a> {
             if let Some((_, prev_ty)) = &acc {
                 let (prev_rhs, lhs) = match (eq_sides(&self.instantiate(prev_ty)), eq_sides(&self.instantiate(&ty))) {
                     (Some((_, _, r)), Some((_, l, _))) => (r, l),
-                    _ => return Err(ElabError::new(step.span, "calc: only chains of `=` are supported")),
+                    _ => {
+                        return Err(ElabError::new(step.span, "calc: only chains of `=` are supported"));
+                    }
                 };
                 if !self.is_def_eq(&prev_rhs, &lhs, step.span)? {
                     return Err(ElabError::new(
                         step.span,
-                        format!("calc: step starts with {} but the previous step ends with {}", self.pp(&lhs), self.pp(&prev_rhs)),
+                        format!(
+                            "calc: step starts with {} but the previous step ends with {}",
+                            self.pp(&lhs),
+                            self.pp(&prev_rhs)
+                        ),
                     ));
                 }
             }
@@ -836,7 +872,9 @@ impl<'a> Elab<'a> {
                 }
             });
         }
-        let Some((p, ty)) = acc else { return Err(ElabError::new(c.span, "empty calc")) };
+        let Some((p, ty)) = acc else {
+            return Err(ElabError::new(c.span, "empty calc"));
+        };
         if let Some(exp) = expected {
             let _ = self.is_def_eq(&ty, exp, c.span)?;
         }

@@ -43,7 +43,9 @@ impl<'a> Elab<'a> {
         if self.meta.mctx.is_assigned(m) {
             return Ok(true);
         }
-        let Some(decl) = self.meta.mctx.decl(m).cloned() else { return Ok(true) };
+        let Some(decl) = self.meta.mctx.decl(m).cloned() else {
+            return Ok(true);
+        };
         let goal = self.instantiate(&decl.ty);
         if has_expr_mvar(&goal) && !allow_mvars {
             return Ok(false);
@@ -130,7 +132,9 @@ impl<'a> Elab<'a> {
         let mut subgoals = Vec::new();
         loop {
             let t = self.instantiate(&ty);
-            let ExprKind::Pi(_, bi, d, b) = t.kind() else { break };
+            let ExprKind::Pi(_, bi, d, b) = t.kind() else {
+                break;
+            };
             let kind = if *bi == BinderInfo::InstImplicit { MVarKind::Synthetic } else { MVarKind::Natural };
             let m = self.meta.mk_fresh_expr_mvar(d.clone(), kind);
             if *bi == BinderInfo::InstImplicit {

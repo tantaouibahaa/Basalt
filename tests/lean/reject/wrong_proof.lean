@@ -1,0 +1,2 @@
+-- expect-error: type mismatch
+theorem bad : 2 + 2 = 5 := rfl

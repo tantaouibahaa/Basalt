@@ -359,6 +359,10 @@ impl<'a> Meta<'a> {
                 let (f, args) = e.get_app_fn_args();
                 match f.kind() {
                     ExprKind::MVar(m) => Some(self.delayed_root(*m)),
+                    ExprKind::Proj(..) => {
+                        let f = f.clone();
+                        self.get_stuck_mvar(&f)
+                    }
                     ExprKind::Const(n, _) => {
                         let env = self.env;
                         let pos = match env.get(n) {

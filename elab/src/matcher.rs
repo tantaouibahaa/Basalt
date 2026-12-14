@@ -46,7 +46,10 @@ enum Pat {
     Var(String),
     /// Not yet interpreted: needs the type of its column.
     Stx(Term),
-    Ctor { ctor: Name, args: Vec<Pat> },
+    Ctor {
+        ctor: Name,
+        args: Vec<Pat>,
+    },
     Nat(BigUint, Span),
     NatAdd(Box<Pat>, BigUint, Span),
 }
@@ -61,7 +64,13 @@ struct Row<'t> {
 
 impl<'a> Elab<'a> {
     /// `match d₁, …, dₙ with alts`.
-    pub(crate) fn elab_match(&mut self, t: &Term, discrs: &[Discr], alts: &[MatchAlt], expected: Option<&Expr>) -> EResult<Expr> {
+    pub(crate) fn elab_match(
+        &mut self,
+        t: &Term,
+        discrs: &[Discr],
+        alts: &[MatchAlt],
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
         let goal = match expected {
             Some(e) => {
                 if self.may_postpone && self.is_stuck_type(e) {
@@ -182,7 +191,9 @@ impl<'a> Elab<'a> {
             TermKind::Ascription { term, .. } => self.classify(term),
             TermKind::Ident { name, .. } if name.parts.len() == 1 && !name.is_hole() => {
                 let is_ctor = match self.resolve_global(&kname(name)) {
-                    Some(Resolved::Const(c)) => matches!(self.env().get(&c), Some(ConstantInfo::Constructor(_))),
+                    Some(Resolved::Const(c)) => {
+                        matches!(self.env().get(&c), Some(ConstantInfo::Constructor(_)))
+                    }
                     _ => false,
                 };
                 if is_ctor { Pat::Stx(p.clone()) } else { Pat::Var(name.parts[0].clone()) }
@@ -197,18 +208,25 @@ impl<'a> Elab<'a> {
         let c = match &f.kind {
             TermKind::Ident { name, .. } => match self.resolve_global(&kname(name)) {
                 Some(Resolved::Const(c)) => c,
-                _ => return Err(ElabError::new(span, format!("unknown constructor `{}` in pattern", name.dotted()))),
+                _ => {
+                    return Err(ElabError::new(span, format!("unknown constructor `{}` in pattern", name.dotted())));
+                }
             },
             TermKind::DotIdent(n) => ind.append(&kname(n)),
             TermKind::Explicit(inner) => return self.pattern_ctor(inner, ind),
             TermKind::Paren(inner) => return self.pattern_ctor(inner, ind),
-            _ => return Err(ElabError::new(span, "invalid pattern: expected a constructor application")),
+            _ => {
+                return Err(ElabError::new(span, "invalid pattern: expected a constructor application"));
+            }
         };
         match self.env().get(&c) {
             Some(ConstantInfo::Constructor(cv)) if &cv.induct == ind => Ok(c),
             Some(ConstantInfo::Constructor(cv)) => Err(ElabError::new(
                 span,
-                format!("type mismatch in pattern: `{c}` is a constructor of `{}`, expected a constructor of `{ind}`", cv.induct),
+                format!(
+                    "type mismatch in pattern: `{c}` is a constructor of `{}`, expected a constructor of `{ind}`",
+                    cv.induct
+                ),
             )),
             _ => Err(ElabError::new(span, format!("invalid pattern: `{c}` is not a constructor"))),
         }
@@ -245,7 +263,10 @@ impl<'a> Elab<'a> {
             ));
         }
         let mut it = args.into_iter();
-        Ok(field_infos.iter().map(|b| if *b == BinderInfo::Default { it.next().unwrap_or(Pat::Wild) } else { Pat::Wild }).collect())
+        Ok(field_infos
+            .iter()
+            .map(|b| if *b == BinderInfo::Default { it.next().unwrap_or(Pat::Wild) } else { Pat::Wild })
+            .collect())
     }
 
     /// Interpret the first-column pattern against the column's type
@@ -295,7 +316,10 @@ impl<'a> Elab<'a> {
             TermKind::Num(s) => {
                 let n = parse_num(s).ok_or_else(|| ElabError::new(span, "invalid numeral"))?;
                 if n > BigUint::from(MAX_NAT_PATTERN) {
-                    return Err(ElabError::new(span, format!("numeral patterns above {MAX_NAT_PATTERN} are not supported")));
+                    return Err(ElabError::new(
+                        span,
+                        format!("numeral patterns above {MAX_NAT_PATTERN} are not supported"),
+                    ));
                 }
                 Ok(Pat::Nat(n, span))
             }
@@ -312,7 +336,9 @@ impl<'a> Elab<'a> {
             TermKind::Binop { op, lhs, rhs } => {
                 let c = match self.st.notations.get(&NotationKey::Binop(op.clone())) {
                     Some(Expansion::Const(c)) => Name::from_dotted(c),
-                    _ => return Err(ElabError::new(span, format!("invalid pattern: operator `{op}`"))),
+                    _ => {
+                        return Err(ElabError::new(span, format!("invalid pattern: operator `{op}`")));
+                    }
                 };
                 self.check_ctor_of(&c, ind, span)?;
                 let args = vec![self.classify(lhs), self.classify(rhs)];
@@ -460,7 +486,10 @@ impl<'a> Elab<'a> {
         path: &mut Vec<String>,
     ) -> EResult<Expr> {
         let Some(xid) = x.as_fvar() else {
-            return Err(ElabError::new(span, "cannot pattern-match on an inaccessible term (dependent pattern matching)"));
+            return Err(ElabError::new(
+                span,
+                "cannot pattern-match on an inaccessible term (dependent pattern matching)",
+            ));
         };
         let env = self.env();
         let (head, targs) = xty.get_app_fn_args();
@@ -475,7 +504,10 @@ impl<'a> Elab<'a> {
             ));
         };
         if iv.all.len() > 1 || iv.nnested > 0 {
-            return Err(ElabError::new(span, format!("pattern matching on mutual or nested inductive `{ind}` is not supported yet")));
+            return Err(ElabError::new(
+                span,
+                format!("pattern matching on mutual or nested inductive `{ind}` is not supported yet"),
+            ));
         }
         let np = iv.nparams as usize;
         let params = targs[..np].to_vec();
@@ -552,7 +584,9 @@ impl<'a> Elab<'a> {
         let ctors = iv.ctors.clone();
         let mut minors = Vec::new();
         for (j, c) in ctors.iter().enumerate() {
-            let Some(ConstantInfo::Constructor(cv)) = env.get(c) else { continue };
+            let Some(ConstantInfo::Constructor(cv)) = env.get(c) else {
+                continue;
+            };
             let sub_rows: Vec<Row> = rows
                 .iter()
                 .filter(|r| match &r.pats[0] {
@@ -595,7 +629,9 @@ impl<'a> Elab<'a> {
     /// Locals after the first of `ids` that depend (transitively) on them.
     pub(crate) fn collect_deps(&mut self, ids: &[FVarId]) -> Vec<Expr> {
         let decls = self.meta.lctx().decls().to_vec();
-        let Some(start) = ids.iter().filter_map(|x| self.meta.lctx().position(*x)).min() else { return Vec::new() };
+        let Some(start) = ids.iter().filter_map(|x| self.meta.lctx().position(*x)).min() else {
+            return Vec::new();
+        };
         let mut set: Vec<FVarId> = ids.to_vec();
         let mut deps = Vec::new();
         for d in &decls[start..] {
@@ -660,7 +696,7 @@ impl<'a> Elab<'a> {
                 let ExprKind::Pi(n, bi, d, b) = t.kind() else { unreachable!() };
                 let d = beta_motive(d);
                 let name = match names.get(k).cloned().flatten() {
-                    Some(s) => Name::from(format!("{s}").as_str()),
+                    Some(s) => Name::from(s.to_string().as_str()),
                     None => Name::from(format!("{n}✝").as_str()),
                 };
                 let y = self.meta.push_local(name, *bi, d);

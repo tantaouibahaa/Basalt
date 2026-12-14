@@ -194,7 +194,7 @@ impl State {
         let mut v: Vec<&InstanceInfo> = self.instances.iter().filter(|i| &i.class == class).collect();
         // Later instances and higher priorities first.
         v.reverse();
-        v.sort_by(|a, b| b.priority.cmp(&a.priority));
+        v.sort_by_key(|i| std::cmp::Reverse(i.priority));
         v
     }
 }

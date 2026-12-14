@@ -15,14 +15,17 @@
 //! `0`.
 
 use crate::diag::{ElabError, Message};
-use crate::state::{InstanceInfo, Expansion, NotationKey, State, kname, last_part, name_parts};
+use crate::state::{Expansion, InstanceInfo, NotationKey, State, kname, last_part, name_parts};
 use crate::tactic_hook::TacticRunner;
 use crate::term::Elab;
 use crate::util::{collect_fvars, collect_level_mvars};
 use kernel::env::{ConstantInfo, ReducibilityHint};
 use kernel::{BinderInfo, Declaration, Environment, Expr, ExprKind, FVarId, Level, Name};
 use rustc_hash::FxHashSet;
-use syntax::{Command, CommandKind, Decl, DeclKind, DeclValue, Module, NotationDecl, NotationItem, NotationKind, Span, Term, TermKind};
+use syntax::{
+    Command, CommandKind, Decl, DeclKind, DeclValue, Module, NotationDecl, NotationItem, NotationKind, Span, Term,
+    TermKind,
+};
 
 pub struct Frontend {
     pub env: Environment,
@@ -316,30 +319,26 @@ impl Frontend {
         match &d.kind {
             DeclKind::Inductive { ctors, is_class } => {
                 let out = crate::inductive::elab_inductives(&self.env, &self.st, &[(d, ctors)], span);
-                if self.commit(out, span) && *is_class {
-                    if let Some(n) = name {
-                        self.st.classes.insert(n);
-                    }
+                if self.commit(out, span)
+                    && *is_class
+                    && let Some(n) = name
+                {
+                    self.st.classes.insert(n);
                 }
             }
             DeclKind::Structure { .. } => self.structure(d, span),
             _ => {
-                let mut name = name;
-                if name.is_none() && matches!(d.kind, DeclKind::Instance { .. }) {
-                    name = None; // named after its type, below
-                }
-                let out = elab_def(&self.env, &self.st, self.tactics.as_deref(), d, name);
-                let mut out = out;
+                // (An anonymous instance is named after its type.)
+                let mut out = elab_def(&self.env, &self.st, self.tactics.as_deref(), d, name);
                 for a in &d.attrs {
                     let an = a.name.dotted();
-                    if an == "reducible" {
-                        if let Some(n) = out.decls.first().map(|x| x.name()) {
-                            out.reducible.push(n);
-                        }
-                    } else if an == "instance" {
-                        if let Some(n) = out.decls.first().map(|x| x.name()) {
-                            out.instance = Some((n, 1000));
-                        }
+                    let Some(n) = out.decls.first().map(|x| x.name()) else {
+                        continue;
+                    };
+                    match an.as_str() {
+                        "reducible" => out.reducible.push(n),
+                        "instance" => out.instance = Some((n, 1000)),
+                        _ => {}
                     }
                 }
                 self.commit(out, span);
@@ -385,7 +384,9 @@ impl Frontend {
         if !self.commit(out, span) {
             return;
         }
-        let Some((sname, info, is_class)) = info else { return };
+        let Some((sname, info, is_class)) = info else {
+            return;
+        };
         // Projections, built directly from the constructor type.
         let projs = crate::inductive::projections(&self.env, &sname, &info, is_class);
         match projs {
@@ -413,7 +414,11 @@ impl Frontend {
             self.st.classes.insert(sname.clone());
             for (f, parent) in &info.parents {
                 if self.st.is_class(parent) {
-                    self.st.instances.push(InstanceInfo { name: sname.append(f), class: parent.clone(), priority: 100 });
+                    self.st.instances.push(InstanceInfo {
+                        name: sname.append(f),
+                        class: parent.clone(),
+                        priority: 100,
+                    });
                 }
             }
         }
@@ -612,7 +617,9 @@ fn reduce(el: &mut Elab, e: &Expr, fuel: &mut usize) -> Expr {
 /// The namespaces a declaration's body sees: its name's prefixes
 /// (Lean opens the namespace of `def A.B.f` inside it).
 pub(crate) fn decl_namespaces(st: &State, name: Option<&Name>) -> Vec<Name> {
-    let Some(n) = name else { return st.namespaces() };
+    let Some(n) = name else {
+        return st.namespaces();
+    };
     let mut out = Vec::new();
     let mut p = n.prefix();
     loop {
@@ -653,7 +660,9 @@ pub(crate) fn used_variables(el: &mut Elab, vars: &[Expr], es: &[&Expr]) -> Vec<
             if used.contains(&id) {
                 continue;
             }
-            let Some(d) = el.meta.lctx().get(id).cloned() else { continue };
+            let Some(d) = el.meta.lctx().get(id).cloned() else {
+                continue;
+            };
             if d.bi != BinderInfo::InstImplicit {
                 continue;
             }
@@ -673,7 +682,12 @@ pub(crate) fn used_variables(el: &mut Elab, vars: &[Expr], es: &[&Expr]) -> Vec<
 
 /// Turn the universe metavariables left in `ty` into parameters, set those
 /// left only in the values to `0`, and compute the parameter list.
-pub(crate) fn generalize_levels(el: &mut Elab, tys: &[Expr], vals: &[Expr], explicit: &[Name]) -> (Vec<Name>, Vec<Expr>, Vec<Expr>) {
+pub(crate) fn generalize_levels(
+    el: &mut Elab,
+    tys: &[Expr],
+    vals: &[Expr],
+    explicit: &[Name],
+) -> (Vec<Name>, Vec<Expr>, Vec<Expr>) {
     let mut names = el.level_names.clone();
     let mut k = 1;
     for ty in tys {
@@ -756,7 +770,13 @@ fn instance_name(ty: &Expr) -> Name {
 
 /// Elaborate a `def` / `theorem` / `abbrev` / `opaque` / `axiom` /
 /// `example` / `instance`.
-pub(crate) fn elab_def(env: &Environment, st: &State, tactics: Option<&dyn TacticRunner>, d: &Decl, name: Option<Name>) -> DeclOut {
+pub(crate) fn elab_def(
+    env: &Environment,
+    st: &State,
+    tactics: Option<&dyn TacticRunner>,
+    d: &Decl,
+    name: Option<Name>,
+) -> DeclOut {
     let mut out = DeclOut::default();
     let mut el = Elab::new(env, st);
     el.tactics = tactics;
@@ -780,10 +800,15 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
     let vars = el.elab_binders(&st_vars(el.st))?;
     let xs = el.elab_binders(&d.binders)?;
     let is_thm = matches!(d.kind, DeclKind::Theorem | DeclKind::Lemma);
-    let needs_type = matches!(d.kind, DeclKind::Theorem | DeclKind::Lemma | DeclKind::Axiom | DeclKind::Instance { .. } | DeclKind::Opaque);
+    let needs_type = matches!(
+        d.kind,
+        DeclKind::Theorem | DeclKind::Lemma | DeclKind::Axiom | DeclKind::Instance { .. } | DeclKind::Opaque
+    );
     let ty = match &d.ty {
         Some(t) => el.elab_type(t)?,
-        None if needs_type => return Err(ElabError::new(span, format!("`{}` needs a type", d.kind.keyword()))),
+        None if needs_type => {
+            return Err(ElabError::new(span, format!("`{}` needs a type", d.kind.keyword())));
+        }
         None => el.fresh_type(),
     };
     if needs_type || matches!(d.value, DeclValue::Equations(_)) {
@@ -796,6 +821,15 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         }
     }
     el.auto_bound_levels = false;
+    if is_thm {
+        let t = el.instantiate(&ty);
+        if !el.meta.is_prop(&t).unwrap_or(true) {
+            return Err(ElabError::new(
+                d.ty.as_ref().map_or(span, |t| t.span),
+                format!("type of theorem is not a proposition\n  {}", el.pp(&t)),
+            ));
+        }
+    }
     let name = match name {
         Some(n) => Some(n),
         None if matches!(d.kind, DeclKind::Instance { .. }) => {
@@ -887,7 +921,13 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         DeclKind::Opaque => Declaration::Opaque { name: name.clone(), lparams, ty, value: val },
         DeclKind::Abbrev => {
             out.reducible.push(name.clone());
-            Declaration::Definition { name: name.clone(), lparams, ty, value: val, hint: Some(ReducibilityHint::Abbrev) }
+            Declaration::Definition {
+                name: name.clone(),
+                lparams,
+                ty,
+                value: val,
+                hint: Some(ReducibilityHint::Abbrev),
+            }
         }
         DeclKind::Instance { priority } => {
             let prio = priority
@@ -903,7 +943,6 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         }
         _ => Declaration::Definition { name: name.clone(), lparams, ty, value: val, hint: None },
     };
-    let _ = is_thm;
     out.decls.push(decl);
     Ok(())
 }
@@ -914,7 +953,14 @@ fn st_vars(st: &State) -> Vec<syntax::Binder> {
 
 /// Structural recursion: open the binders of `ty` that the value
 /// abstracts (equations), then eliminate `f`.
-fn finish_recursive(el: &mut Elab, f: &Expr, xs: &[Expr], ty: &Expr, value: &Expr, span: Span) -> Result<Expr, ElabError> {
+fn finish_recursive(
+    el: &mut Elab,
+    f: &Expr,
+    xs: &[Expr],
+    ty: &Expr,
+    value: &Expr,
+    span: Span,
+) -> Result<Expr, ElabError> {
     let len = el.meta.num_locals();
     let r = (|| {
         let mut ys = Vec::new();
@@ -922,7 +968,9 @@ fn finish_recursive(el: &mut Elab, f: &Expr, xs: &[Expr], ty: &Expr, value: &Exp
         let mut v = value.clone();
         loop {
             let w = el.whnf(&t);
-            let ExprKind::Pi(n, bi, d, b) = w.kind() else { break };
+            let ExprKind::Pi(n, bi, d, b) = w.kind() else {
+                break;
+            };
             let y = el.meta.push_local(n.clone(), *bi, d.clone());
             t = b.instantiate1(&y);
             v = crate::util::beta(&v, std::slice::from_ref(&y));

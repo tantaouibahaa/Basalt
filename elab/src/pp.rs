@@ -5,7 +5,6 @@
 
 use crate::lctx::LocalContext;
 use crate::state::{Expansion, NotationKey, State};
-use kernel::env::ConstantInfo;
 use kernel::{BinderInfo, Environment, Expr, ExprKind, Level, Literal, Name};
 use rustc_hash::FxHashMap;
 
@@ -129,8 +128,11 @@ impl<'a> Printer<'a> {
                     .map(|(_, a)| a.clone())
                     .collect();
                 if let Some((n, _)) = f.as_const() {
-                    if explicit.len() == 2 && infos.len() >= args.len() {
-                        if let Some(op) = self.binops.get(n).cloned() {
+                    if explicit.len() == 2
+                        && infos.len() >= args.len()
+                        && let Some(op) = self.binops.get(n).cloned()
+                    {
+                        {
                             let (q, right) = op_prec(&op);
                             let p = q < prec;
                             paren(out, p, true);
@@ -141,8 +143,11 @@ impl<'a> Printer<'a> {
                             return;
                         }
                     }
-                    if explicit.len() == 1 && infos.len() >= args.len() {
-                        if let Some(op) = self.prefix.get(n).cloned() {
+                    if explicit.len() == 1
+                        && infos.len() >= args.len()
+                        && let Some(op) = self.prefix.get(n).cloned()
+                    {
+                        {
                             let q = if op == "¬" { 40 } else { 1024 };
                             paren(out, q < prec, true);
                             out.push_str(&op);

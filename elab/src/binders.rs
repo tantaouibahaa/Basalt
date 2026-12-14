@@ -97,7 +97,13 @@ impl<'a> Elab<'a> {
         }
     }
 
-    pub(crate) fn elab_fun(&mut self, t: &Term, binders: &[FunBinder], body: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+    pub(crate) fn elab_fun(
+        &mut self,
+        t: &Term,
+        binders: &[FunBinder],
+        body: &Term,
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
         let untyped = binders.iter().any(|b| match b {
             FunBinder::Binder(b) => b.ty.is_none(),
             FunBinder::Pattern(_) => true,
@@ -115,7 +121,13 @@ impl<'a> Elab<'a> {
         r
     }
 
-    fn elab_fun_core(&mut self, t: &Term, binders: &[FunBinder], body: &Term, expected: Option<&Expr>) -> EResult<Expr> {
+    fn elab_fun_core(
+        &mut self,
+        t: &Term,
+        binders: &[FunBinder],
+        body: &Term,
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
         let mut xs: Vec<Expr> = Vec::new();
         let mut exp = expected.map(|e| self.instantiate(e));
         for (i, fb) in binders.iter().enumerate() {
@@ -167,7 +179,10 @@ impl<'a> Elab<'a> {
                     let rhs = if rest_binders.is_empty() {
                         body.clone()
                     } else {
-                        Term::new(TermKind::Fun { binders: rest_binders.to_vec(), body: Box::new(body.clone()) }, t.span)
+                        Term::new(
+                            TermKind::Fun { binders: rest_binders.to_vec(), body: Box::new(body.clone()) },
+                            t.span,
+                        )
                     };
                     let alt = MatchAlt { pats: vec![vec![p.clone()]], rhs, span: p.span };
                     let b = self.match_core(vec![y.clone()], std::slice::from_ref(&alt), goal, t.span)?;
@@ -180,7 +195,13 @@ impl<'a> Elab<'a> {
         self.meta.mk_lambda_fvars(&xs, &b).map_err(|e| self.merr(t.span, e))
     }
 
-    pub(crate) fn elab_let(&mut self, decl: &LetDecl, body: &Term, expected: Option<&Expr>, is_have: bool) -> EResult<Expr> {
+    pub(crate) fn elab_let(
+        &mut self,
+        decl: &LetDecl,
+        body: &Term,
+        expected: Option<&Expr>,
+        is_have: bool,
+    ) -> EResult<Expr> {
         let Some(val) = &decl.val else {
             return Err(ElabError::new(decl.span, "missing value in `let`/`have`"));
         };
@@ -218,9 +239,9 @@ impl<'a> Elab<'a> {
         } else {
             self.meta.push_let(name, ty, v.clone())
         };
-        let r = self.elab_term_ensuring(body, expected).and_then(|b| {
-            self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &b).map_err(|e| self.merr(body.span, e))
-        });
+        let r = self
+            .elab_term_ensuring(body, expected)
+            .and_then(|b| self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &b).map_err(|e| self.merr(body.span, e)));
         self.meta.pop_locals_to(len);
         let r = r?;
         Ok(if is_have { Expr::app(r, v) } else { r })

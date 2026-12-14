@@ -52,6 +52,10 @@ impl<'a> Elab<'a> {
                 }
             }
             if let Err(e) = self.meta.synthesize_postponed(true) {
+                if !self.errors.is_empty() {
+                    // Most likely a consequence of an error already reported.
+                    return Err(ElabError::new(span, ""));
+                }
                 return Err(self.merr(span, e));
             }
             if self.run_tactics() {
@@ -138,7 +142,10 @@ impl<'a> Elab<'a> {
                 }
                 None => {
                     let goal = self.meta.mvar_type(p.mvar).map(|t| self.pp(&t)).unwrap_or_default();
-                    self.report(ElabError::new(p.span, format!("tactics are not implemented yet; cannot solve goal\n  ⊢ {goal}")));
+                    self.report(ElabError::new(
+                        p.span,
+                        format!("tactics are not implemented yet; cannot solve goal\n  ⊢ {goal}"),
+                    ));
                 }
             }
             if !self.meta.mctx.is_assigned(p.mvar)
@@ -164,13 +171,17 @@ impl<'a> Elab<'a> {
         let origins = self.origins.clone();
         for (m, sp, kind) in origins {
             let v = self.instantiate(&Expr::mvar(m));
-            let Some(root) = v.get_app_fn().as_mvar() else { continue };
+            let Some(root) = v.get_app_fn().as_mvar() else {
+                continue;
+            };
             if !ms.contains(&root) || !seen.insert(root) {
                 continue;
             }
             let ty = self.meta.mvar_type(m).map(|t| self.pp(&t)).unwrap_or_default();
             let msg = match kind {
-                Origin::Hole => format!("don't know how to synthesize placeholder\n  expected type: {ty}"),
+                Origin::Hole => {
+                    format!("don't know how to synthesize placeholder\n  expected type: {ty}")
+                }
                 Origin::SyntheticHole => {
                     let name = self.meta.mctx.decl(m).and_then(|d| d.user_name.clone());
                     match name {
@@ -178,9 +189,13 @@ impl<'a> Elab<'a> {
                         None => format!("unsolved goal ?_\n  ⊢ {ty}"),
                     }
                 }
-                Origin::ImplicitArg => format!("don't know how to synthesize implicit argument of type\n  {ty}"),
+                Origin::ImplicitArg => {
+                    format!("don't know how to synthesize implicit argument of type\n  {ty}")
+                }
                 Origin::Instance => format!("failed to synthesize instance\n  {ty}"),
-                Origin::Postponed => format!("could not elaborate term: its expected type is unknown\n  {ty}"),
+                Origin::Postponed => {
+                    format!("could not elaborate term: its expected type is unknown\n  {ty}")
+                }
                 Origin::Tactic | Origin::Error => {
                     silent = true;
                     continue;
