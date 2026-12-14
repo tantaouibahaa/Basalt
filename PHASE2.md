@@ -165,8 +165,8 @@ There are two routes, and both are used:
 | Milestone | Deliverable | Done when |
 |---|---|---|
 | 2.0 (**done**) | tactics, well-founded recursion, BitVec/UInt64 library | the stdlib proves `BitVec` ring laws, all checked by both checkers |
-| 2.1 | ARM64 state, instruction subset, exceptions | model matches QEMU on 10^5 random instruction executions per opcode |
-| 2.2 | translation model, TLB as stale cache | the pt-os page-table layout is proved to give the documented permissions |
+| 2.1 (**done**) | ARM64 state, instruction subset, exceptions | model matches QEMU on 10^5 random instruction executions per opcode |
+| 2.2 (**model done**; pt-os layout in progress) | translation model, TLB as stale cache | the pt-os page-table layout is proved to give the documented permissions |
 | 2.3 | isolation theorem on the modelled page tables | target 1 proved; ASSUMPTIONS.md lists every gap |
 | 2.4 | decompiler plus `__pt_switch` | target 3 proved on the actual bytes of `kernel8.img` |
 | 2.5 | vectors and the syscall entry/exit path | target 4 |
