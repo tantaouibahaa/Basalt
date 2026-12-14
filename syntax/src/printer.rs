@@ -500,7 +500,10 @@ impl Printer {
                 self.term(term);
                 self.cont();
                 self.w(" |>.");
-                self.name(field);
+                match field.parts.as_slice() {
+                    [i] if !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()) => self.w(i),
+                    _ => self.name(field),
+                }
                 for a in args {
                     self.cont();
                     self.w(" ");

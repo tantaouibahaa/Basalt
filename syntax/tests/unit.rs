@@ -1728,3 +1728,14 @@ fn do_as_an_argument() {
     assert!(d2.is_empty(), "{printed}");
     assert_eq!(sx(&t1), sx(&t2));
 }
+
+#[test]
+fn pipe_projection_with_index() {
+    assert_eq!(t("f x |>.1"), "(|>. (f x) 1 )");
+    // As in Lean, what follows the field is an argument (here `.succ`).
+    assert_eq!(t("p |>.2.succ"), "(|>. p 2 .succ)");
+    let (t1, d) = parse_term("(f x |>.1) + y |>.2 z");
+    assert!(d.is_empty(), "{d:?}");
+    let printed = printer::print_term(&t1);
+    assert_eq!(printed, "(f x |>.1) + y |>.2 z");
+}

@@ -38,3 +38,5 @@ def orElse (a b c : Option Nat) : Option Nat := a <|> b <|> c
 def bits (a b : Nat) : Nat := a <<< 2 ||| b >>> 1 &&& ~~~a ^^^ b
 
 def memUnion (a : Nat) (s t : Set Nat) : Prop := a ∈ s ∪ t ∧ a ∉ t ∩ s
+
+def pipeIdx (f : Nat → Nat × Nat) (x : Nat) : Nat := f x |>.1

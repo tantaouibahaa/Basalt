@@ -235,7 +235,7 @@ pub enum TermKind {
         term: Box<Term>,
         ty: Box<Term>,
     },
-    /// `e |>.f args`
+    /// `e |>.f args` (a numeric field `e |>.1` is the single-part name `1`)
     PipeProj {
         term: Box<Term>,
         field: Name,

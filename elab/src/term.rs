@@ -455,7 +455,11 @@ impl<'a> Elab<'a> {
             TermKind::PipeProj { term, field, args } => {
                 let base = self.elab_term(term, None)?;
                 let (pos, named) = split_args(args);
-                let fields = vec![crate::app::FieldLV::Name(field.parts.join("."), field.span)];
+                let fname = field.parts.join(".");
+                let fields = match fname.parse::<u32>() {
+                    Ok(i) => vec![crate::app::FieldLV::Index(i, field.span)],
+                    Err(_) => vec![crate::app::FieldLV::Name(fname, field.span)],
+                };
                 self.elab_field_chain(base, &fields, pos, named, expected, span)
             }
             TermKind::Num(s) => self.elab_num(t, s, expected),

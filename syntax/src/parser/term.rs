@@ -79,9 +79,22 @@ impl<'s> Parser<'s> {
                     break;
                 }
                 self.bump();
-                let field = match self.expect_ident("field name after '|>.'") {
-                    Some(f) => f,
-                    None => Name::new("_", Span::point(self.peek().span.start)),
+                let n = self.peek();
+                let field = if n.kind == TokenKind::Number
+                    && !n.eof
+                    && self.text(n).bytes().all(|b| b.is_ascii_digit())
+                {
+                    // `e |>.1`: a numeric field, kept as the name `1`.
+                    self.bump();
+                    Name {
+                        parts: vec![self.text(n).to_string()],
+                        span: n.span,
+                    }
+                } else {
+                    match self.expect_ident("field name after '|>.'") {
+                        Some(f) => f,
+                        None => Name::new("_", Span::point(self.peek().span.start)),
+                    }
                 };
                 let mut args = Vec::new();
                 loop {
