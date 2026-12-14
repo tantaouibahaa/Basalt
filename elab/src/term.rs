@@ -537,7 +537,20 @@ impl<'a> Elab<'a> {
             TermKind::If { .. } => {
                 Err(ElabError::new(span, "`if … then … else` is not supported yet (no `Decidable`)"))
             }
-            TermKind::Match { discrs, alts } => self.elab_match(t, discrs, alts, expected),
+            TermKind::Match { motive: Some(_), .. } => {
+                Err(ElabError::new(span, "`match (motive := …)` is not supported yet"))
+            }
+            TermKind::Match { motive: None, discrs, alts } => self.elab_match(t, discrs, alts, expected),
+            TermKind::IfLet { .. } => Err(ElabError::new(span, "`if let` is not supported yet")),
+            TermKind::LetRec { .. } => Err(ElabError::new(span, "`let rec` is not supported yet")),
+            TermKind::Do(_) | TermKind::NestedAction(_) => {
+                Err(ElabError::new(span, "`do` notation is not supported yet"))
+            }
+            TermKind::BoundedQuant { .. } => {
+                Err(ElabError::new(span, "binder predicates (`∀ x ∈ s, p`) are not supported yet"))
+            }
+            TermKind::SetBuilder { .. } => Err(ElabError::new(span, "set-builder notation is not supported yet")),
+            TermKind::Sigma { .. } => Err(ElabError::new(span, "`Σ` types are not supported yet")),
             TermKind::AnonCtor(args) => self.elab_anon_ctor(t, args, expected),
             TermKind::Tuple(args) => self.elab_tuple(args, span, expected),
             TermKind::Unit => {

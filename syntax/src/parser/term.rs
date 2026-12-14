@@ -8,7 +8,7 @@ use crate::span::Span;
 /// Keywords that start a term.
 const TERM_KEYWORDS: &[&str] = &[
     "fun", "let", "have", "show", "if", "match", "by", "calc", "Type", "Sort", "Prop", "sorry",
-    "forall",
+    "forall", "do",
 ];
 
 impl<'s> Parser<'s> {
@@ -257,7 +257,8 @@ impl<'s> Parser<'s> {
         match t.kind {
             TokenKind::Keyword => TERM_KEYWORDS.contains(&text),
             TokenKind::Symbol | TokenKind::Ident => {
-                matches!(text, "∀" | "∃" | "Π" | "⦃") || self.ops().leading.contains_key(text)
+                matches!(text, "∀" | "∃" | "Π" | "Σ" | "Σ'" | "⦃")
+                    || self.ops().leading.contains_key(text)
             }
             _ => false,
         }
@@ -541,6 +542,24 @@ impl<'s> Parser<'s> {
                     LEAD_PREC,
                 )
             }
+            "if" if self.nth_is(1, "let") => {
+                self.bump();
+                self.bump();
+                let pat = self.parse_term();
+                self.expect(":=");
+                let val = self.parse_term();
+                self.expect("then");
+                let then_branch = self.parse_term();
+                self.expect("else");
+                let else_branch = self.parse_term();
+                let kind = TermKind::IfLet {
+                    pat: Box::new(pat),
+                    val: Box::new(val),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Box::new(else_branch),
+                };
+                (Term::new(kind, self.span_from(start)), LEAD_PREC)
+            }
             "if" => {
                 self.bump();
                 let mut hyp = None;
@@ -565,6 +584,7 @@ impl<'s> Parser<'s> {
             }
             "match" => {
                 self.bump();
+                let motive = self.parse_match_motive().map(Box::new);
                 let discrs = self.parse_discrs();
                 self.expect("with");
                 let alts = self.parse_match_alts();
@@ -573,7 +593,18 @@ impl<'s> Parser<'s> {
                     self.error_expected(sp, "expected match alternative", &["|"]);
                 }
                 let span = self.span_from(start);
-                (Term::new(TermKind::Match { discrs, alts }, span), LEAD_PREC)
+                let kind = TermKind::Match {
+                    motive,
+                    discrs,
+                    alts,
+                };
+                (Term::new(kind, span), LEAD_PREC)
+            }
+            "do" => {
+                self.bump();
+                let seq = self.parse_do_seq();
+                let span = self.span_from(start);
+                (Term::new(TermKind::Do(seq), span), LEAD_PREC)
             }
             "by" => {
                 self.bump();
@@ -623,6 +654,19 @@ impl<'s> Parser<'s> {
             }
             _ => (self.expected_term(), MAX_PREC),
         }
+    }
+
+    /// `(motive := T)` after `match`.
+    pub(crate) fn parse_match_motive(&mut self) -> Option<Term> {
+        if !(self.at("(") && self.nth_is(1, "motive") && self.nth_is(2, ":=")) {
+            return None;
+        }
+        let open = self.bump();
+        self.bump();
+        self.bump();
+        let t = self.with_pos_col(-1, |p| p.parse_term());
+        self.expect_closer(")", open.span);
+        Some(t)
     }
 
     pub(crate) fn parse_discrs(&mut self) -> Vec<Discr> {
@@ -870,8 +914,71 @@ impl<'s> Parser<'s> {
         binders
     }
 
+    /// After `∀`/`∃`: is this `x y op t, …` with a binder-predicate `op`?
+    fn at_binder_pred(&mut self) -> bool {
+        let mut i = 0;
+        loop {
+            let t = self.nth(i);
+            if (t.kind == TokenKind::Ident && !t.eof && !self.text(t).contains('.'))
+                || self.tok_is(t, "_")
+            {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let op = self.nth(i);
+        i > 0 && op.kind == TokenKind::Symbol && BINDER_PRED_OPS.contains(&self.text(op))
+    }
+
+    /// `x y op t, body` (after the quantifier).
+    fn parse_bounded_quant(&mut self, quant: Quantifier, start: u32) -> Term {
+        let mut names = Vec::new();
+        while let Some(n) = self.binder_name() {
+            names.push(n);
+        }
+        let op = self.bump();
+        let op = self.text(op).to_string();
+        let bound = self.parse_term();
+        self.expect(",");
+        let body = self.parse_term();
+        Term::new(
+            TermKind::BoundedQuant {
+                quant,
+                names,
+                pred: BinderPred {
+                    op,
+                    bound: Box::new(bound),
+                },
+                body: Box::new(body),
+            },
+            self.span_from(start),
+        )
+    }
+
+    /// `Σ x, B` / `Σ' (x : A), B`
+    fn parse_sigma(&mut self) -> Term {
+        let kw = self.bump();
+        let psigma = self.text(kw) == "Σ'";
+        let binders = self.parse_quant_binders();
+        self.expect(",");
+        let body = self.parse_term();
+        Term::new(
+            TermKind::Sigma {
+                binders,
+                body: Box::new(body),
+                psigma,
+                infix: false,
+            },
+            self.span_from(kw.span.start),
+        )
+    }
+
     fn parse_forall(&mut self, style: PiStyle) -> Term {
         let start = self.bump().span.start;
+        if style == PiStyle::Forall && self.at_binder_pred() {
+            return self.parse_bounded_quant(Quantifier::Forall, start);
+        }
         let binders = self.parse_quant_binders();
         self.expect(",");
         let body = self.parse_term();
@@ -887,6 +994,9 @@ impl<'s> Parser<'s> {
 
     fn parse_exists(&mut self) -> Term {
         let start = self.bump().span.start;
+        if self.at_binder_pred() {
+            return self.parse_bounded_quant(Quantifier::Exists, start);
+        }
         let binders = self.parse_quant_binders();
         self.expect(",");
         let body = self.parse_term();
@@ -1014,8 +1124,16 @@ impl<'s> Parser<'s> {
         } else {
             None
         };
+        let bar = self.peek();
         let val = if !self.peek_stopped() && self.eat(":=") {
             Some(Box::new(self.parse_term()))
+        } else if matches!(lhs, LetLhs::Name(_)) && self.alt_bar_ok(bar) {
+            // `let f : T | p => e ...` is `let f : T := fun | p => e ...`.
+            let alts = self.parse_match_alts();
+            Some(Box::new(Term::new(
+                TermKind::FunMatch { alts },
+                self.span_from(bar.span.start),
+            )))
         } else if require_val {
             let t = self.peek();
             self.error_expected(t.span, "expected ':='", &[":="]);
@@ -1032,8 +1150,42 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// `rec` after `let`, as in `let rec f := …`.
+    pub(crate) fn at_let_rec(&mut self) -> bool {
+        self.at("rec") && {
+            let n = self.nth(1);
+            !n.eof && n.kind == TokenKind::Ident
+        }
+    }
+
+    /// Declarations after `let rec`, separated by `,`.
+    pub(crate) fn parse_let_rec_decls(&mut self, col: i64) -> Vec<LetDecl> {
+        self.bump();
+        let mut decls = Vec::new();
+        loop {
+            decls.push(self.with_pos_col(col, |p| p.parse_let_decl(false, true)));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        decls
+    }
+
     fn parse_let_term(&mut self) -> Term {
         let kw = self.bump();
+        if self.text(kw) == "let" && self.at_let_rec() {
+            let decls = self.parse_let_rec_decls(kw.col as i64);
+            self.eat(";");
+            let body = self.parse_term();
+            let span = self.span_from(kw.span.start);
+            return Term::new(
+                TermKind::LetRec {
+                    decls,
+                    body: Box::new(body),
+                },
+                span,
+            );
+        }
         let is_have = self.text(kw) == "have";
         let decl = self.with_pos_col(kw.col as i64, |p| p.parse_let_decl(is_have, true));
         self.eat(";");
@@ -1139,6 +1291,7 @@ impl<'s> Parser<'s> {
             "∀" => (self.parse_forall(PiStyle::Forall), LEAD_PREC),
             "Π" => (self.parse_forall(PiStyle::Pi), LEAD_PREC),
             "∃" => (self.parse_exists(), LEAD_PREC),
+            "Σ" | "Σ'" => (self.parse_sigma(), LEAD_PREC),
             _ => (self.expected_term(), MAX_PREC),
         }
     }
@@ -1158,6 +1311,31 @@ impl<'s> Parser<'s> {
             }
         });
         items
+    }
+
+    /// After a bracketed binder in term position: `× B` / `×' B`.
+    fn finish_sigma(&mut self, b: Binder) -> (Term, u32) {
+        let start = b.span.start;
+        let op = self.bump();
+        let psigma = self.text(op) == "×'";
+        let body = self.parse_term_prec(35);
+        (
+            Term::new(
+                TermKind::Sigma {
+                    binders: vec![b],
+                    body: Box::new(body),
+                    psigma,
+                    infix: true,
+                },
+                self.span_from(start),
+            ),
+            35,
+        )
+    }
+
+    fn at_sigma_infix(&mut self) -> bool {
+        let t = self.peek();
+        !self.is_stopped(t) && (self.tok_is(t, "×") || self.tok_is(t, "×'"))
     }
 
     /// After a bracketed binder in term position: `→ B`.
@@ -1191,6 +1369,16 @@ impl<'s> Parser<'s> {
         let start = open.span.start;
         if self.eat(")") {
             return (Term::new(TermKind::Unit, self.span_from(start)), MAX_PREC);
+        }
+        if self.at("←") || self.at("<-") {
+            self.bump();
+            let inner = self.with_pos_col(-1, |p| p.parse_term());
+            self.expect_closer(")", open.span);
+            let term = Term::new(
+                TermKind::NestedAction(Box::new(inner)),
+                self.span_from(start),
+            );
+            return (term, MAX_PREC);
         }
         let mut binder_names: Option<Vec<Name>> = None;
         if self.looks_like_binder(false) {
@@ -1262,6 +1450,21 @@ impl<'s> Parser<'s> {
         self.expect_closer(")", open.span);
         let span = self.span_from(start);
         if let Some(ty) = ty {
+            if min <= 35
+                && default.is_none()
+                && self.at_sigma_infix()
+                && let Some(names) = binder_like_names(&inner)
+            {
+                let b = Binder {
+                    kind: BinderKind::Explicit,
+                    names,
+                    ty: Some(ty),
+                    default: None,
+                    bracketed: true,
+                    span,
+                };
+                return self.finish_sigma(b);
+            }
             if min <= 25
                 && self.at_arrow()
                 && let Some(names) = binder_like_names(&inner)
@@ -1335,9 +1538,20 @@ impl<'s> Parser<'s> {
                 names.push(n);
             }
             if names.len() == 1 && self.at(":") {
-                // Could be a subtype `{x : A // p}`.
+                // Could be a subtype `{x : A // p}` or a set `{x : A | p}`.
                 self.bump();
                 let ty = self.with_pos_col(-1, |p| p.parse_term());
+                if self.eat("|") {
+                    let pred = self.with_pos_col(-1, |p| p.parse_term());
+                    self.expect_closer("}", open.span);
+                    let kind = TermKind::SetBuilder {
+                        var: names.pop().unwrap(),
+                        ty: Some(Box::new(ty)),
+                        pred_bound: None,
+                        pred: Box::new(pred),
+                    };
+                    return (Term::new(kind, self.span_from(start)), MAX_PREC);
+                }
                 if self.eat("//") {
                     let pred = self.with_pos_col(-1, |p| p.parse_term());
                     self.expect_closer("}", open.span);
@@ -1367,6 +1581,48 @@ impl<'s> Parser<'s> {
                 pred: Box::new(pred),
             };
             return (Term::new(kind, self.span_from(start)), MAX_PREC);
+        }
+        if self.at_ident() && self.nth_is(1, "|") {
+            let v = self.bump();
+            let var = self.name_of(v);
+            self.bump();
+            let pred = self.with_pos_col(-1, |p| p.parse_term());
+            self.expect_closer("}", open.span);
+            let kind = TermKind::SetBuilder {
+                var,
+                ty: None,
+                pred_bound: None,
+                pred: Box::new(pred),
+            };
+            return (Term::new(kind, self.span_from(start)), MAX_PREC);
+        }
+        if self.at_ident()
+            && let op = self.nth(1)
+            && op.kind == TokenKind::Symbol
+            && BINDER_PRED_OPS.contains(&self.text(op))
+        {
+            // `{x ∈ s | p}`; otherwise (no `|`) fall through.
+            let cp = self.checkpoint();
+            let v = self.bump();
+            let var = self.name_of(v);
+            let op = self.bump();
+            let op = self.text(op).to_string();
+            let bound = self.with_pos_col(-1, |p| p.parse_term());
+            if self.eat("|") {
+                let pred = self.with_pos_col(-1, |p| p.parse_term());
+                self.expect_closer("}", open.span);
+                let kind = TermKind::SetBuilder {
+                    var,
+                    ty: None,
+                    pred_bound: Some(BinderPred {
+                        op,
+                        bound: Box::new(bound),
+                    }),
+                    pred: Box::new(pred),
+                };
+                return (Term::new(kind, self.span_from(start)), MAX_PREC);
+            }
+            self.restore(cp);
         }
         let mut base = None;
         let is_field_start = |p: &mut Self| p.at("}") || (p.at_ident() && p.nth_is(1, ":="));

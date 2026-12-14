@@ -262,6 +262,7 @@ impl<'s> Parser<'s> {
                 }
                 "match" => {
                     self.bump();
+                    let motive = self.parse_match_motive();
                     let discrs = self.parse_discrs();
                     self.expect("with");
                     let mut alts = Vec::new();
@@ -279,7 +280,11 @@ impl<'s> Parser<'s> {
                             span: self.span_from(b.span.start),
                         });
                     }
-                    Some(TacticKind::Match { discrs, alts })
+                    Some(TacticKind::Match {
+                        motive,
+                        discrs,
+                        alts,
+                    })
                 }
                 "sorry" => {
                     self.bump();

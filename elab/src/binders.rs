@@ -212,6 +212,7 @@ impl<'a> Elab<'a> {
                 // `let ⟨a, b⟩ := v; body` is `match v with | ⟨a, b⟩ => body`.
                 let m = Term::new(
                     TermKind::Match {
+                        motive: None,
                         discrs: vec![Discr { hyp: None, term: (**val).clone() }],
                         alts: vec![MatchAlt { pats: vec![vec![(**p).clone()]], rhs: body.clone(), span: decl.span }],
                     },

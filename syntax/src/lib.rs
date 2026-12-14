@@ -9,10 +9,15 @@
 //!
 //! * Commands: `def`, `theorem`, `lemma`, `axiom`, `abbrev`, `opaque`,
 //!   `example`, `instance`, `inductive`, `class inductive`, `structure`,
-//!   `class`, `namespace`/`section`/`end`, `variable`, `universe`, `open`,
+//!   `class`, `namespace`/`section`/`end`, `variable`, `universe`, `open`
+//!   (also `open X (a b)`, `hiding`, `renaming`, `scoped`), `export X (a b)`,
 //!   `import`, `set_option`, `attribute`, `#check`/`#eval`/`#reduce`/`#print`,
-//!   `mutual … end`, and `notation`/`infix`/`infixl`/`infixr`/`prefix`/`postfix`
-//!   (which extend the operator table while parsing). Doc comments, `@[…]`
+//!   `mutual … end`, command-level `cmd in cmd`, and
+//!   `notation`/`infix`/`infixl`/`infixr`/`prefix`/`postfix` (which extend the
+//!   operator table while parsing). `macro`, `macro_rules`, `syntax`, `elab`,
+//!   `elab_rules` and `declare_syntax_cat` are kept as opaque token runs
+//!   ([`ast::OpaqueCommand`]); string atoms of `syntax`/`macro`/`elab` are
+//!   added to the lexer's symbol table. Doc comments, `@[…]`
 //!   attributes and `private`/`protected`/`noncomputable`/`partial`/`unsafe`/
 //!   `local`/`scoped` modifiers are recorded on declarations.
 //! * Signatures: `(x y : A)`, `{x : A}`, `⦃x : A⦄`, `[inst : C α]`, `[C α]`,
@@ -20,7 +25,11 @@
 //!   `:= e`, `| pat => e` equations, `where` fields, trailing `where`
 //!   declarations, `termination_by`, `decreasing_by`, `deriving`.
 //! * Terms: see [`ast::TermKind`]; operators follow the precedence table in
-//!   [`parser`].
+//!   [`parser`] (Lean's). Includes `if h : c`, `if let`, `let rec`,
+//!   `match (motive := …)`, `do` blocks ([`ast::DoSeq`]) with `(← e)`,
+//!   binder predicates `∀ x ∈ s, p`, set-builder `{x | p}`/`{x : A | p}`/
+//!   `{x ∈ s | p}`, `Σ`/`Σ'`/`(x : A) × B`, projections after any closed
+//!   term (`[1, 2].length`, `(f x).1`), and numerals with `_` separators.
 //! * Tactics: `by` blocks (layout or `;`), with structured nodes for core
 //!   tactics and raw token trees for the rest; see [`ast::TacticKind`].
 

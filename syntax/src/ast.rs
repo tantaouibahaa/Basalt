@@ -177,9 +177,50 @@ pub enum TermKind {
         then_branch: Box<Term>,
         else_branch: Box<Term>,
     },
+    /// `match (motive := T)? discrs with alts`
     Match {
+        motive: Option<Box<Term>>,
         discrs: Vec<Discr>,
         alts: Vec<MatchAlt>,
+    },
+    /// `if let pat := val then a else b`
+    IfLet {
+        pat: Box<Term>,
+        val: Box<Term>,
+        then_branch: Box<Term>,
+        else_branch: Box<Term>,
+    },
+    /// `let rec f := v, g := w; body`
+    LetRec {
+        decls: Vec<LetDecl>,
+        body: Box<Term>,
+    },
+    /// `do` block.
+    Do(DoSeq),
+    /// `(← e)` inside a `do` block.
+    NestedAction(Box<Term>),
+    /// `∀ x ∈ s, p`, `∃ x < n, p` (Lean's binder predicates).
+    BoundedQuant {
+        quant: Quantifier,
+        names: Vec<Name>,
+        pred: BinderPred,
+        body: Box<Term>,
+    },
+    /// `{x | p}`, `{x : A | p}`, `{x ∈ s | p}`
+    SetBuilder {
+        var: Name,
+        ty: Option<Box<Term>>,
+        pred_bound: Option<BinderPred>,
+        pred: Box<Term>,
+    },
+    /// `Σ x, B`, `Σ' x, B`, `(x : A) × B`, `(x : A) ×' B`
+    Sigma {
+        binders: Vec<Binder>,
+        body: Box<Term>,
+        /// `Σ'` / `×'` (`PSigma`).
+        psigma: bool,
+        /// Written `(x : A) × B` rather than `Σ x, B`.
+        infix: bool,
     },
     /// `⟨a, b⟩`
     AnonCtor(Vec<Term>),
@@ -226,6 +267,88 @@ pub enum TermKind {
     Error,
     /// A required term was absent (a diagnostic was emitted).
     Missing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Quantifier {
+    Forall,
+    Exists,
+}
+
+/// `∈ s`, `< n`, ... after a bound variable.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BinderPred {
+    pub op: String,
+    pub bound: Box<Term>,
+}
+
+/// Operators allowed in binder predicates (`∀ x op t, p`).
+pub const BINDER_PRED_OPS: &[&str] = &[
+    ">", "≥", ">=", "<", "≤", "<=", "≠", "∈", "∉", "⊆", "⊂", "⊇", "⊃", "∣",
+];
+
+/// The elements of a `do` block, one per line (or separated by `;`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DoSeq {
+    pub elems: Vec<DoElem>,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DoElem {
+    pub kind: DoElemKind,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DoElemKind {
+    /// `let (mut)? x := e`
+    Let { mutable: bool, decl: LetDecl },
+    /// `let (mut)? pat (: T)? ← e`
+    LetArrow {
+        mutable: bool,
+        pat: Term,
+        ty: Option<Term>,
+        val: Term,
+    },
+    /// `let rec f := v, ...`
+    LetRec(Vec<LetDecl>),
+    /// `have h : p := e`
+    Have(LetDecl),
+    /// `x := e` / `x ← e`
+    Reassign { name: Name, arrow: bool, val: Term },
+    /// A term evaluated for its effect (or the block's result).
+    Expr(Term),
+    /// `return e?`
+    Return(Option<Term>),
+    /// `if (h :)? c then … (else …)?`; with `let_pat`, `if let pat := c then …`.
+    /// An `else if` chain is an `else` branch holding a single `If`.
+    If {
+        hyp: Option<Name>,
+        let_pat: Option<Term>,
+        cond: Term,
+        then_branch: DoSeq,
+        else_branch: Option<DoSeq>,
+    },
+    /// `unless c do …`
+    Unless { cond: Term, body: DoSeq },
+    /// `for x in xs do …`
+    For { pat: Term, coll: Term, body: DoSeq },
+    /// `match discrs with | p => …`
+    Match {
+        discrs: Vec<Discr>,
+        alts: Vec<DoAlt>,
+    },
+    Break,
+    Continue,
+}
+
+/// `| pats => do-elements` in a `do`-level `match`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DoAlt {
+    pub pats: Vec<Vec<Term>>,
+    pub body: DoSeq,
+    pub span: Span,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -404,6 +527,7 @@ pub enum TacticKind {
     },
     Calc(Calc),
     Match {
+        motive: Option<Term>,
         discrs: Vec<Discr>,
         alts: Vec<TacticAlt>,
     },

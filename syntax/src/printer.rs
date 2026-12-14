@@ -64,7 +64,9 @@ struct Printer {
 /// Does printing `t` involve layout-sensitive constructs?
 fn has_layout(t: &Term) -> bool {
     let s = format!("{t:?}");
-    ["By(", "Match {", "Calc(", "FunMatch", "Let {", "Have {"]
+    [
+        "By(", "Match {", "Calc(", "FunMatch", "Let {", "Have {", "LetRec {", "Do(",
+    ]
         .iter()
         .any(|k| s.contains(k))
 }
@@ -392,11 +394,98 @@ impl Printer {
                 self.w(" else ");
                 self.term(else_branch);
             }
-            TermKind::Match { discrs, alts } => {
+            TermKind::Match {
+                motive,
+                discrs,
+                alts,
+            } => {
                 self.w("match ");
+                self.motive(motive.as_deref());
                 self.discrs(discrs);
                 self.w(" with");
                 self.match_alts(alts);
+            }
+            TermKind::IfLet {
+                pat,
+                val,
+                then_branch,
+                else_branch,
+            } => {
+                self.w("if let ");
+                self.term(pat);
+                self.w(" := ");
+                self.term(val);
+                self.w(" then ");
+                self.term(then_branch);
+                self.w(" else ");
+                self.term(else_branch);
+            }
+            TermKind::LetRec { decls, body } => {
+                let c = self.col();
+                self.w("let rec ");
+                self.with_base(c, |p| {
+                    for (i, d) in decls.iter().enumerate() {
+                        if i > 0 {
+                            p.w(", ");
+                        }
+                        p.let_decl(d);
+                    }
+                });
+                self.nl(c);
+                self.term(body);
+            }
+            TermKind::Do(seq) => {
+                self.w("do ");
+                self.do_seq(seq);
+            }
+            TermKind::NestedAction(e) => self.bracketed("(← ", ")", |p| p.term(e)),
+            TermKind::BoundedQuant {
+                quant,
+                names,
+                pred,
+                body,
+            } => {
+                self.w(match quant {
+                    Quantifier::Forall => "∀ ",
+                    Quantifier::Exists => "∃ ",
+                });
+                self.names(names);
+                self.binder_pred(pred);
+                self.w(", ");
+                self.term(body);
+            }
+            TermKind::SetBuilder {
+                var,
+                ty,
+                pred_bound,
+                pred,
+            } => self.bracketed("{ ", " }", |p| {
+                p.name(var);
+                if let Some(ty) = ty {
+                    p.w(" : ");
+                    p.term(ty);
+                }
+                if let Some(b) = pred_bound {
+                    p.binder_pred(b);
+                }
+                p.w(" | ");
+                p.term(pred);
+            }),
+            TermKind::Sigma {
+                binders,
+                body,
+                psigma,
+                infix,
+            } => {
+                if *infix {
+                    self.binders(binders);
+                    self.w(if *psigma { " ×' " } else { " × " });
+                } else {
+                    self.w(if *psigma { "Σ' " } else { "Σ " });
+                    self.binders(binders);
+                    self.w(", ");
+                }
+                self.term(body);
             }
             TermKind::AnonCtor(ts) => self.bracketed("⟨", "⟩", |p| p.terms_sep(ts, ", ")),
             TermKind::Tuple(ts) => self.bracketed("(", ")", |p| p.terms_sep(ts, ", ")),
@@ -445,6 +534,155 @@ impl Printer {
             TermKind::Calc(c) => self.calc(c),
             TermKind::Error => self.w("<error>"),
             TermKind::Missing => self.w("<missing>"),
+        }
+    }
+
+    fn motive(&mut self, motive: Option<&Term>) {
+        if let Some(m) = motive {
+            self.bracketed("(motive := ", ")", |p| p.term(m));
+            self.w(" ");
+        }
+    }
+
+    fn binder_pred(&mut self, b: &BinderPred) {
+        self.w(&format!(" {} ", b.op));
+        self.term(&b.bound);
+    }
+
+    // ------------------------------------------------------------ do blocks
+
+    /// Prints a `do` sequence whose first element starts at the current
+    /// column; later elements go on new lines at that column.
+    fn do_seq(&mut self, seq: &DoSeq) {
+        let c = self.col();
+        self.with_base(c, |p| {
+            for (i, e) in seq.elems.iter().enumerate() {
+                if i > 0 {
+                    p.nl(c);
+                }
+                p.do_elem(e);
+            }
+        });
+        self.dangling = !seq.elems.is_empty();
+    }
+
+    fn do_elem(&mut self, e: &DoElem) {
+        match &e.kind {
+            DoElemKind::Let { mutable, decl } => {
+                self.w(if *mutable { "let mut " } else { "let " });
+                self.let_decl(decl);
+            }
+            DoElemKind::LetArrow {
+                mutable,
+                pat,
+                ty,
+                val,
+            } => {
+                self.w(if *mutable { "let mut " } else { "let " });
+                self.term(pat);
+                if let Some(ty) = ty {
+                    self.w(" : ");
+                    self.term(ty);
+                }
+                self.w(" ← ");
+                self.term(val);
+            }
+            DoElemKind::LetRec(decls) => {
+                self.w("let rec ");
+                for (i, d) in decls.iter().enumerate() {
+                    if i > 0 {
+                        self.w(", ");
+                    }
+                    self.let_decl(d);
+                }
+            }
+            DoElemKind::Have(d) => {
+                self.w("have ");
+                self.let_decl(d);
+            }
+            DoElemKind::Reassign { name, arrow, val } => {
+                self.name(name);
+                self.w(if *arrow { " ← " } else { " := " });
+                self.term(val);
+            }
+            DoElemKind::Expr(t) => self.term(t),
+            DoElemKind::Return(t) => {
+                self.w("return");
+                if let Some(t) = t {
+                    self.w(" ");
+                    self.term(t);
+                }
+            }
+            DoElemKind::If { .. } => {
+                let c = self.col();
+                self.do_if(&e.kind, c);
+            }
+            DoElemKind::Unless { cond, body } => {
+                self.w("unless ");
+                self.term(cond);
+                self.w(" do ");
+                self.do_seq(body);
+            }
+            DoElemKind::For { pat, coll, body } => {
+                self.w("for ");
+                self.term(pat);
+                self.w(" in ");
+                self.term(coll);
+                self.w(" do ");
+                self.do_seq(body);
+            }
+            DoElemKind::Match { discrs, alts } => {
+                self.w("match ");
+                self.discrs(discrs);
+                self.w(" with");
+                let c = self.block_col();
+                for a in alts {
+                    self.nl(c);
+                    self.alt_pats(&a.pats);
+                    self.w(" => ");
+                    self.do_seq(&a.body);
+                }
+            }
+            DoElemKind::Break => self.w("break"),
+            DoElemKind::Continue => self.w("continue"),
+        }
+    }
+
+    /// An `if` element whose `else` (and the `else`s of an `else if` chain)
+    /// go at column `c`.
+    fn do_if(&mut self, k: &DoElemKind, c: i64) {
+        let DoElemKind::If {
+            hyp,
+            let_pat,
+            cond,
+            then_branch,
+            else_branch,
+        } = k
+        else {
+            return;
+        };
+        self.w("if ");
+        if let Some(p) = let_pat {
+            self.w("let ");
+            self.term(p);
+            self.w(" := ");
+        } else if let Some(h) = hyp {
+            self.name(h);
+            self.w(" : ");
+        }
+        self.term(cond);
+        self.w(" then ");
+        self.do_seq(then_branch);
+        if let Some(els) = else_branch {
+            self.nl(c);
+            self.w("else ");
+            match els.elems.as_slice() {
+                [DoElem {
+                    kind: inner @ DoElemKind::If { .. },
+                    ..
+                }] => self.do_if(inner, c),
+                _ => self.do_seq(els),
+            }
         }
     }
 
@@ -807,8 +1045,13 @@ impl Printer {
                 }
             }
             TacticKind::Calc(c) => self.calc(c),
-            TacticKind::Match { discrs, alts } => {
+            TacticKind::Match {
+                motive,
+                discrs,
+                alts,
+            } => {
                 self.w("match ");
+                self.motive(motive.as_ref());
                 self.discrs(discrs);
                 self.w(" with");
                 let c = self.block_col();

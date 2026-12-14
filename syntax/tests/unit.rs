@@ -151,9 +151,81 @@ fn sx(t: &Term) -> String {
                 sx(else_branch)
             )
         }
-        TermKind::Match { discrs, alts: a } => {
+        TermKind::Match {
+            motive,
+            discrs,
+            alts: a,
+        } => {
             let ds: Vec<String> = discrs.iter().map(|d| sx(&d.term)).collect();
-            format!("(match {} {})", ds.join(","), alts(a))
+            let m = motive
+                .as_ref()
+                .map(|m| format!("(motive {}) ", sx(m)))
+                .unwrap_or_default();
+            format!("(match {m}{} {})", ds.join(","), alts(a))
+        }
+        TermKind::IfLet {
+            pat,
+            val,
+            then_branch,
+            else_branch,
+        } => format!(
+            "(if-let {} {} {} {})",
+            sx(pat),
+            sx(val),
+            sx(then_branch),
+            sx(else_branch)
+        ),
+        TermKind::LetRec { decls, body } => {
+            let ds: Vec<String> = decls.iter().map(let_decl).collect();
+            format!("(let-rec [{}] {})", ds.join(", "), sx(body))
+        }
+        TermKind::Do(seq) => format!("(do {})", do_seq(seq)),
+        TermKind::NestedAction(e) => format!("(← {})", sx(e)),
+        TermKind::BoundedQuant {
+            quant,
+            names,
+            pred,
+            body,
+        } => {
+            let q = match quant {
+                Quantifier::Forall => "∀",
+                Quantifier::Exists => "∃",
+            };
+            let ns: Vec<String> = names.iter().map(Name::dotted).collect();
+            format!(
+                "({q} [{}] {} {} {})",
+                ns.join(" "),
+                pred.op,
+                sx(&pred.bound),
+                sx(body)
+            )
+        }
+        TermKind::SetBuilder {
+            var,
+            ty,
+            pred_bound,
+            pred,
+        } => {
+            let ty = ty
+                .as_ref()
+                .map(|t| format!(":{}", sx(t)))
+                .unwrap_or_default();
+            let b = pred_bound
+                .as_ref()
+                .map(|b| format!(" {} {}", b.op, sx(&b.bound)))
+                .unwrap_or_default();
+            format!("(setOf {}{ty}{b} {})", var.dotted(), sx(pred))
+        }
+        TermKind::Sigma {
+            binders,
+            body,
+            psigma,
+            infix,
+        } => {
+            let bs: Vec<String> = binders.iter().map(binder).collect();
+            let k = if *psigma { "Σ'" } else { "Σ" };
+            let i = if *infix { "×" } else { "" };
+            format!("({k}{i} [{}] {})", bs.join(" "), sx(body))
         }
         TermKind::AnonCtor(ts) => format!("⟨{}⟩", j(ts)),
         TermKind::Tuple(ts) => format!("(tuple {})", j(ts)),
@@ -201,6 +273,118 @@ fn sx(t: &Term) -> String {
         TermKind::Calc(c) => format!("(calc {})", c.steps.len()),
         TermKind::Error => "ERROR".into(),
         TermKind::Missing => "MISSING".into(),
+    }
+}
+
+fn let_decl(d: &LetDecl) -> String {
+    let lhs = match &d.lhs {
+        LetLhs::Name(n) => n.dotted(),
+        LetLhs::Pattern(p) => sx(p),
+        LetLhs::Anonymous => "this".into(),
+    };
+    let bs: Vec<String> = d.binders.iter().map(binder).collect();
+    let bs = if bs.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", bs.join(" "))
+    };
+    let ty = d
+        .ty
+        .as_ref()
+        .map(|t| format!(" :{}", sx(t)))
+        .unwrap_or_default();
+    let val = d
+        .val
+        .as_ref()
+        .map(|v| format!(" := {}", sx(v)))
+        .unwrap_or_default();
+    format!("{lhs}{bs}{ty}{val}")
+}
+
+/// Renders a `do` sequence as `[elem; elem; ...]`.
+fn do_seq(s: &DoSeq) -> String {
+    let es: Vec<String> = s.elems.iter().map(|e| do_elem(&e.kind)).collect();
+    format!("[{}]", es.join("; "))
+}
+
+fn do_elem(k: &DoElemKind) -> String {
+    match k {
+        DoElemKind::Let { mutable, decl } => {
+            format!("let{} {}", if *mutable { " mut" } else { "" }, let_decl(decl))
+        }
+        DoElemKind::LetArrow {
+            mutable,
+            pat,
+            ty,
+            val,
+        } => {
+            let ty = ty
+                .as_ref()
+                .map(|t| format!(" :{}", sx(t)))
+                .unwrap_or_default();
+            format!(
+                "let{} {}{ty} ← {}",
+                if *mutable { " mut" } else { "" },
+                sx(pat),
+                sx(val)
+            )
+        }
+        DoElemKind::LetRec(ds) => {
+            let ds: Vec<String> = ds.iter().map(let_decl).collect();
+            format!("let rec {}", ds.join(", "))
+        }
+        DoElemKind::Have(d) => format!("have {}", let_decl(d)),
+        DoElemKind::Reassign { name, arrow, val } => format!(
+            "{} {} {}",
+            name.dotted(),
+            if *arrow { "←" } else { ":=" },
+            sx(val)
+        ),
+        DoElemKind::Expr(t) => sx(t),
+        DoElemKind::Return(None) => "return".into(),
+        DoElemKind::Return(Some(t)) => format!("return {}", sx(t)),
+        DoElemKind::If {
+            hyp,
+            let_pat,
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let h = hyp
+                .as_ref()
+                .map(|h| format!("{}: ", h.dotted()))
+                .unwrap_or_default();
+            let l = let_pat
+                .as_ref()
+                .map(|p| format!("let {} := ", sx(p)))
+                .unwrap_or_default();
+            let e = else_branch
+                .as_ref()
+                .map(|e| format!(" else {}", do_seq(e)))
+                .unwrap_or_default();
+            format!("if {h}{l}{} then {}{e}", sx(cond), do_seq(then_branch))
+        }
+        DoElemKind::Unless { cond, body } => format!("unless {} {}", sx(cond), do_seq(body)),
+        DoElemKind::For { pat, coll, body } => {
+            format!("for {} in {} {}", sx(pat), sx(coll), do_seq(body))
+        }
+        DoElemKind::Match { discrs, alts } => {
+            let ds: Vec<String> = discrs.iter().map(|d| sx(&d.term)).collect();
+            let a: Vec<String> = alts
+                .iter()
+                .map(|a| {
+                    let pats: Vec<String> = a
+                        .pats
+                        .iter()
+                        .map(|g| g.iter().map(sx).collect::<Vec<_>>().join(","))
+                        .collect();
+                    format!("| {} => {}", pats.join(" | "), do_seq(&a.body))
+                })
+                .collect();
+            format!("match {} {}", ds.join(","), a.join(" "))
+        }
+        DoElemKind::Break => "break".into(),
+        DoElemKind::Continue => "continue".into(),
     }
 }
 
@@ -1295,4 +1479,177 @@ fn macro_and_syntax_commands_are_opaque() {
     let (m, d) = parse_file("macro_rules | `(foo => bar\ndef ok := 1");
     assert_eq!(d.len(), 1);
     assert_eq!(m.decl_names(), vec!["ok"]);
+}
+
+// ------------------------------------------------------------------ if / if let / let rec / match motive
+
+#[test]
+fn if_forms() {
+    assert_eq!(t("if c then a else b"), "(if c a b)");
+    assert_eq!(t("if h : c then a else b"), "(if h: c a b)");
+    assert_eq!(
+        t("if let some x := o then x else 0"),
+        "(if-let (some x) o x 0)"
+    );
+    assert_eq!(
+        t("if let ⟨a, b⟩ := p then a + b else 0"),
+        "(if-let ⟨a b⟩ p (+ a b) 0)"
+    );
+    let (_, d) = parse_term("if let x then a else b");
+    assert_eq!(d[0].expected, vec![":="]);
+}
+
+#[test]
+fn let_rec_and_let_equations() {
+    assert_eq!(
+        t("let rec f := 1, g x := f; g 0"),
+        "(let-rec [f := 1, g x := f] (g 0))"
+    );
+    assert_eq!(
+        t("let rec go : Nat → Nat\n  | 0 => 0\n  | n + 1 => go n\ngo 3"),
+        "(let-rec [go :(→ Nat Nat) := (fun-match [0 => 0] [(+ n 1) => (go n)])] (go 3))"
+    );
+    // `let f : T | p => e` is `let f : T := fun | p => e`.
+    assert_eq!(
+        t("let f : Nat → Nat\n  | _ => 1\nf"),
+        "(let f :(→ Nat Nat) (fun-match [_ => 1]) f)"
+    );
+    // A local named `rec` is still allowed.
+    assert_eq!(t("let rec := 1; rec"), "(let rec 1 rec)");
+}
+
+#[test]
+fn match_motive() {
+    assert_eq!(
+        t("match (motive := Nat → Prop) n with | 0 => a | _ => b"),
+        "(match (motive (→ Nat Prop)) n [0 => a] [_ => b])"
+    );
+    let tacs = tactics("theorem t : p := by\n  match (motive := Nat → Prop) n with\n  | _ => trivial");
+    assert!(matches!(&tacs[0].kind, TacticKind::Match { motive: Some(_), .. }));
+}
+
+// ------------------------------------------------------------------ binder predicates, set-builder, Σ
+
+#[test]
+fn binder_predicates() {
+    assert_eq!(t("∀ x ∈ s, p x"), "(∀ [x] ∈ s (p x))");
+    assert_eq!(t("∃ x < n, p x"), "(∃ [x] < n (p x))");
+    assert_eq!(t("∀ x y ≥ 1, x * y ≥ 1"), "(∀ [x y] ≥ 1 (≥ (* x y) 1))");
+    assert_eq!(t("∀ x > 0, ∃ y ∣ x, y ≠ x"), "(∀ [x] > 0 (∃ [y] ∣ x (≠ y x)))");
+    assert_eq!(t("∀ s ⊆ t, s = s"), "(∀ [s] ⊆ t (= s s))");
+    assert_eq!(t("∀ x ∉ s ∪ t, q"), "(∀ [x] ∉ (∪ s t) q)");
+    // Ordinary binders are unchanged.
+    assert_eq!(t("∀ x : Nat, x = x"), "(ΠForall [x:Nat] (= x x))");
+    assert_eq!(t("∃ x, x ∈ s"), "(∃ [x] (∈ x s))");
+}
+
+#[test]
+fn set_builder() {
+    assert_eq!(t("{x | p x}"), "(setOf x (p x))");
+    assert_eq!(t("{ x : Nat | x > 0 }"), "(setOf x:Nat (> x 0))");
+    assert_eq!(t("{x ∈ s | p x}"), "(setOf x ∈ s (p x))");
+    assert_eq!(t("{x | p x ∨ q x}.Nonempty"), "(proj (setOf x (∨ (p x) (q x))) Nonempty)");
+    // Subtypes and structure instances still parse as before.
+    assert_eq!(t("{ x // x > 0 }"), "(subtype x (> x 0))");
+    assert_eq!(t("{ x : Nat // x > 0 }"), "(subtype x:Nat (> x 0))");
+    assert_eq!(t("{ s with x := 1 }"), "{s with x:=1}");
+    assert_eq!(t("{x : A} → B"), "(ΠArrow [{x:A] B)");
+}
+
+#[test]
+fn sigma_types() {
+    assert_eq!(t("Σ x, B x"), "(Σ [x] (B x))");
+    assert_eq!(t("Σ' (x : A) (y : B), C"), "(Σ' [(x:A (y:B] C)");
+    assert_eq!(t("Σ x : A, B x"), "(Σ [x:A] (B x))");
+    assert_eq!(t("(x : A) × B x"), "(Σ× [(x:A] (B x))");
+    assert_eq!(t("(x : A) ×' B x"), "(Σ'× [(x:A] (B x))");
+    assert_eq!(t("(x : A) × (y : B) × C"), "(Σ× [(x:A] (Σ× [(y:B] C))");
+    // A plain product of an ascription in argument position is unchanged.
+    assert_eq!(t("A × B"), "(× A B)");
+    assert_eq!(t("f (x : A) × B"), "(× (f (: x A)) B)");
+}
+
+// ------------------------------------------------------------------ do notation
+
+fn do_body(src: &str) -> String {
+    sx(&body(src))
+}
+
+#[test]
+fn do_blocks() {
+    assert_eq!(
+        do_body("def f : IO Unit := do\n  let x ← getLine\n  let y := x.length\n  IO.println y\n  return ()"),
+        "(do [let x ← getLine; let y := x.length; (IO.println y); return ()])"
+    );
+    assert_eq!(
+        t("do let a ← f; let b ← g a; return a + b"),
+        "(do [let a ← f; let b ← (g a); return (+ a b)])"
+    );
+    assert_eq!(
+        t("do\n  let mut acc := 0\n  acc := acc + 1\n  acc ← f acc\n  pure acc"),
+        "(do [let mut acc := 0; acc := (+ acc 1); acc ← (f acc); (pure acc)])"
+    );
+    assert_eq!(
+        t("do\n  let (a, b) ← p\n  let c : Nat ← q\n  return"),
+        "(do [let (tuple a b) ← p; let c :Nat ← q; return])"
+    );
+    // Nested `(← e)`.
+    assert_eq!(t("do f (← g x)"), "(do [(f (← (g x)))])");
+}
+
+#[test]
+fn do_control_flow() {
+    let src = "do\n  if c then\n    return 1\n  else if d then\n    pure 2\n  else\n    pure 3\n  if h : x > 0 then return x\n  for i in xs do\n    if i > 2 then break\n    continue\n  unless b do\n    pure ()\n  match x with\n  | 0 => return 0\n  | _ => pure 1";
+    assert_eq!(
+        t(src),
+        "(do [if c then [return 1] else [if d then [(pure 2)] else [(pure 3)]]; if h: (> x 0) then [return x]; for i in xs [if (> i 2) then [break]; continue]; unless b [(pure ())]; match x | 0 => [return 0] | _ => [(pure 1)]])"
+    );
+    // `if let` and `let rec` inside `do`.
+    assert_eq!(
+        t("do\n  if let some x := o then\n    return x\n  let rec go := 1\n  pure go"),
+        "(do [if let (some x) := o then [return x]; let rec go := 1; (pure go)])"
+    );
+    // A nested `if` without `else` does not steal the outer `else`.
+    assert_eq!(
+        t("do\n  if a then\n    if b then\n      x\n  else\n    y"),
+        "(do [if a then [if b then [x]] else [y]])"
+    );
+}
+
+#[test]
+fn do_block_layout_and_errors() {
+    // The block ends at a line left of its column.
+    let m = file("def f := do\n  a\n  b\ndef g := 1");
+    assert_eq!(m.decl_names(), vec!["f", "g"]);
+    // A deeper line continues the previous element (as an argument).
+    assert_eq!(t("do\n  f\n    x\n  g"), "(do [(f x); g])");
+    // Errors: missing value, empty block.
+    assert_eq!(diag_positions("def f := do\n  let x\n  pure x"), vec!["3:3"]);
+    assert_eq!(diag_positions("def f := do\ndef g := 1"), vec!["2:1"]);
+    // Recovery inside a block.
+    let (m, d) = parse_file("def f := do\n  let x ← )\n  pure x\ndef g := 1");
+    assert!(!d.is_empty());
+    assert_eq!(m.decl_names(), vec!["f", "g"]);
+}
+
+#[test]
+fn printer_round_trips_new_terms() {
+    for src in [
+        "do\n  let x ← f\n  if x then\n    return 1\n  else if y then\n    pure 2\n  else\n    pure 3",
+        "do\n  for i in xs do\n    acc := acc + i\n  match x with\n  | 0 => return 0\n  | _ => pure (← g)",
+        "if let some x := o then x else 0",
+        "let rec f := 1, g := by simp\nf",
+        "∀ x ∈ s, ∃ y < x, {z | z = y} = {z : Nat | z ∈ s}",
+        "Σ' x, (y : A) × B y",
+        "match (motive := Nat → Prop) n with | 0 => a | _ => b",
+        "fun x => do let y ← x; return y",
+        "f (do pure 1) (← g)",
+    ] {
+        let (t1, d1) = parse_term(src);
+        assert!(d1.is_empty(), "{src}: {d1:?}");
+        let printed = printer::print_term(&t1);
+        let (t2, d2) = parse_term(&printed);
+        assert!(d2.is_empty(), "{printed}: {d2:?}");
+        assert_eq!(sx(&t1), sx(&t2), "{src}\n=>\n{printed}");
+    }
 }

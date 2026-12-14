@@ -62,6 +62,7 @@
 //! keyword that starts a line (normally at column 0).
 
 mod command;
+mod do_notation;
 mod tactic;
 mod term;
 
