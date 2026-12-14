@@ -227,7 +227,7 @@ fn mutual_bodies(
         );
     }
     let gbody = if has_any_fvar(&body, &[gid]) {
-        el.structural(&g, std::slice::from_ref(&x), &body, &p_ty, span).map_err(|e| {
+        el.structural(&g, std::slice::from_ref(&x), &body, &p_ty, span, None).map_err(|e| {
             ElabError::new(e.span, format!("mutual recursion: {}", e.msg.replace("fail to show termination: ", "")))
         })?
     } else {

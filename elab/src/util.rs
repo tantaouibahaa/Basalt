@@ -242,3 +242,12 @@ pub fn mk_nat_hadd(env: &kernel::Environment, a: Expr, b: Expr) -> Option<Expr> 
     let inst = Expr::apps(Expr::cnst(n("instHAdd"), vec![z.clone()]), [nat.clone(), Expr::cnst(n("instAddNat"), Vec::new())]);
     Some(Expr::apps(Expr::cnst(n("HAdd.hAdd"), vec![z.clone(), z.clone(), z]), [nat.clone(), nat.clone(), nat, inst, a, b]))
 }
+
+/// Head-beta the codomain of a telescope of `Π`s (and the type itself if it
+/// is not a `Π`): `Π ys, (fun x => b) a` becomes `Π ys, b[x := a]`.
+pub fn head_beta_pis(d: &Expr) -> Expr {
+    match d.kind() {
+        ExprKind::Pi(n, bi, a, b) => Expr::pi(n.clone(), *bi, a.clone(), head_beta_pis(b)),
+        _ => head_beta(d),
+    }
+}

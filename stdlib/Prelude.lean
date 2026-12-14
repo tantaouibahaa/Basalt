@@ -390,7 +390,7 @@ structure Prod (α : Type u) (β : Type v) where
   snd : β
 
 /-- Pairs of arbitrary sorts (used to compile mutual recursion). -/
-structure PProd (α : Sort u) (β : Sort v) where
+structure PProd (α : Sort u) (β : Sort v) : Sort (max (max 1 u) v) where
   mk ::
   fst : α
   snd : β

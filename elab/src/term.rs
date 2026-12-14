@@ -159,6 +159,9 @@ pub struct Elab<'a> {
     /// May elaboration postpone terms that need their expected type?
     pub(crate) may_postpone: bool,
     pub errors: Vec<ElabError>,
+    /// Set when structural recursion was compiled through `brecOn` (the
+    /// definition then gets an unfolding equation `f.eq_def`).
+    pub(crate) brecon_used: bool,
     depth: usize,
 }
 
@@ -183,6 +186,7 @@ impl<'a> Elab<'a> {
             origins: Vec::new(),
             may_postpone: true,
             errors: Vec::new(),
+            brecon_used: false,
             depth: 0,
         }
     }

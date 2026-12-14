@@ -64,6 +64,9 @@ pub(crate) struct DeclOut {
     pub eqns: Vec<(Name, Name)>,
     /// Mutual blocks: (auxiliary function, functions).
     pub mutual_folds: Vec<(Name, Vec<Name>)>,
+    /// Unfolding equations to prove once the definition is declared:
+    /// (definition, equation name, universe parameters, statement).
+    pub eq_jobs: Vec<(Name, Name, Vec<Name>, Expr)>,
 }
 
 impl Frontend {
@@ -385,17 +388,19 @@ impl Frontend {
         let mut t = c.ty().clone();
         let mut m = crate::meta::Meta::new(&self.env);
         m.reducibility = self.st.reducibility.clone();
+        // Open the binders (as locals, so that reducible abbreviations in
+        // the conclusion can be unfolded even when they mention them:
+        // `instance {n} : DecidableEq (Fin n)`).
         loop {
-            if let ExprKind::Pi(_, _, _, b) = t.kind() {
-                t = b.clone();
+            if let ExprKind::Pi(n, bi, d, b) = t.kind() {
+                let x = m.push_local(n.clone(), *bi, d.clone());
+                t = b.instantiate1(&x);
                 continue;
             }
-            if !t.has_loose_bvars() {
-                let w = m.whnf_r(&t);
-                if w != t {
-                    t = w;
-                    continue;
-                }
+            let w = m.whnf_r(&t);
+            if w != t {
+                t = w;
+                continue;
             }
             break;
         }
@@ -522,6 +527,7 @@ impl Frontend {
                         self.st.classes.insert(n.clone());
                         self.register_out_params(&n);
                     }
+                    self.add_below_brecon(&n, span);
                     self.derive(d, &n);
                 }
             }
@@ -549,9 +555,11 @@ impl Frontend {
                     }
                 }
                 let first = out.decls.first().map(|x| x.name());
+                let jobs = std::mem::take(&mut out.eq_jobs);
                 if self.commit(out, span)
                     && let Some(n) = first
                 {
+                    self.prove_eq_jobs(jobs, span);
                     for a in &d.attrs {
                         if a.name.dotted() == "default_instance" {
                             let prio = attr_prio(&a.args).unwrap_or(1000);
@@ -563,6 +571,37 @@ impl Frontend {
                     }
                 }
             }
+        }
+    }
+
+    /// Prove and add the unfolding equations of definitions compiled
+    /// through `brecOn` (silently skipped if the proof fails: `simp [f]`
+    /// then unfolds `f` by evaluation).
+    fn prove_eq_jobs(&mut self, jobs: Vec<(Name, Name, Vec<Name>, Expr)>, span: Span) {
+        for (f, eqn, lparams, stmt) in jobs {
+            if self.env.contains(&eqn) {
+                continue;
+            }
+            let Some(p) = crate::structural::prove_unfold_eq(&self.env, &self.st, &lparams, &stmt) else { continue };
+            let decl = Declaration::Theorem { name: eqn.clone(), lparams, ty: stmt, value: p };
+            let out = DeclOut { decls: vec![decl], eqns: vec![(f, eqn)], ..DeclOut::default() };
+            self.commit(out, span);
+        }
+    }
+
+    /// `T.below` and `T.brecOn` for a recursive inductive type (see
+    /// `brecon.rs`), when `PProd` and `PUnit` are declared.
+    fn add_below_brecon(&mut self, ind: &Name, span: Span) {
+        let Some(below) = crate::brecon::below_decl(&self.env, ind) else { return };
+        let n = below.name();
+        let out = DeclOut { decls: vec![below], reducible: vec![n], ..DeclOut::default() };
+        if !self.commit(out, span) {
+            return;
+        }
+        if let Some(brec) = crate::brecon::brecon_decl(&self.env, ind) {
+            let n = brec.name();
+            let out = DeclOut { decls: vec![brec], reducible: vec![n], ..DeclOut::default() };
+            self.commit(out, span);
         }
     }
 
@@ -1299,35 +1338,67 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         return Ok(());
     }
     let value = el.instantiate(&value);
+    let pre_value = value.clone();
+    el.brecon_used = false;
     let mut eq_def: Option<(Expr, Expr)> = None;
     let value = if crate::util::has_any_fvar(&value, &[f.as_fvar().expect("local")]) {
         let fspan = d.name.as_ref().map_or(span, |n| n.span);
-        let force_wf = d.termination_by.is_some() || d.decreasing_by.is_some();
-        let structural = if force_wf { None } else { Some(finish_recursive(el, &f, &xs, &ty, &value, fspan)) };
-        match structural {
-            Some(Ok(v)) => v,
-            Some(Err(e)) if el.tactics.is_none() => {
-                return Err(ElabError::new(e.span, format!("{}\n(well-founded recursion needs the tactic framework)", e.msg)));
+        let hint = d.termination_by.as_ref().and_then(structural_hint);
+        if let Some(h) = &hint {
+            if d.decreasing_by.is_some() {
+                return Err(ElabError::new(span, "`decreasing_by` cannot be used with `termination_by structural`"));
             }
-            structural => match el.wf_recursion(d, &f, &xs, &ty, fspan) {
-                Ok(out) => {
-                    eq_def = Some(out.eq_def);
-                    out.value
+            finish_recursive(el, &f, &xs, &ty, &value, fspan, Some(h)).map_err(|e| {
+                ElabError::new(e.span, format!("{}\n(structural recursion was requested by `termination_by structural`)", e.msg))
+            })?
+        } else {
+            let force_wf = d.termination_by.is_some() || d.decreasing_by.is_some();
+            let structural = if force_wf { None } else { Some(finish_recursive(el, &f, &xs, &ty, &value, fspan, None)) };
+            match structural {
+                Some(Ok(v)) => v,
+                Some(Err(e)) if el.tactics.is_none() => {
+                    return Err(ElabError::new(e.span, format!("{}\n(well-founded recursion needs the tactic framework)", e.msg)));
                 }
-                Err(we) => {
-                    let msg = match structural {
-                        Some(Err(e)) => format!("{}\n{}", e.msg, we.msg),
-                        _ => format!("fail to show termination: {}", we.msg),
-                    };
-                    return Err(ElabError::new(we.span, msg));
-                }
-            },
+                structural => match el.wf_recursion(d, &f, &xs, &ty, fspan) {
+                    Ok(wout) => {
+                        if let Some(Err(e)) = &structural {
+                            // Never fall back silently: the definition will not
+                            // reduce by evaluation.
+                            let fname = name.as_ref().map_or_else(|| "this definition".to_string(), |n| format!("`{n}`"));
+                            out.infos.push((
+                                fspan,
+                                format!(
+                                    "{fname} is compiled by well-founded recursion, so it does not reduce by evaluation (`decide`, `rfl`); use `termination_by` to make this explicit, or `termination_by structural x` to require structural recursion\n{}",
+                                    e.msg
+                                ),
+                            ));
+                        }
+                        eq_def = Some(wout.eq_def);
+                        wout.value
+                    }
+                    Err(we) => {
+                        let msg = match structural {
+                            Some(Err(e)) => format!("{}\n{}", e.msg, we.msg),
+                            _ => format!("fail to show termination: {}", we.msg),
+                        };
+                        return Err(ElabError::new(we.span, msg));
+                    }
+                },
+            }
         }
     } else {
         if d.termination_by.is_some() || d.decreasing_by.is_some() {
             return Err(ElabError::new(span, "unused `termination_by` / `decreasing_by`: the function is not recursive"));
         }
         value
+    };
+    // The unfolding equation of a definition by course-of-values structural
+    // recursion: `∀ xs ys, f xs ys = …` (`f` the local), proved once `f` is
+    // declared (see `Frontend::prove_eq_jobs`).
+    let brec_stmt = if el.brecon_used && name.is_some() {
+        unfold_stmt(el, &f, &xs, &pre_value).and_then(|t| el.meta.mk_pi_fvars(&xs, &t).ok())
+    } else {
+        None
     };
     // The unfolding equation of a well-founded definition: `∀ xs ys, f xs ys = …`
     // with `f` the local, abstracted like the definition.
@@ -1359,6 +1430,13 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         gen_tys.push(t);
         gen_vals.push(p);
     }
+    if let Some(t) = &brec_stmt {
+        let fid = f.as_fvar().expect("local");
+        let fc = Expr::apps(Expr::cnst(fconst_name.clone(), Vec::new()), used.iter().cloned());
+        let t = t.replace(&mut |s, _| (s.as_fvar() == Some(fid)).then(|| fc.clone()));
+        let t = el.meta.mk_pi_fvars(&used, &t).map_err(|e| el.merr(span, e))?;
+        gen_tys.push(t);
+    }
     let (lparams, tys, vals) = generalize_levels(el, &gen_tys, &gen_vals, &explicit);
     let (ty, val) = (tys[0].clone(), vals[0].clone());
     let eq_def = if eq_def.is_some() {
@@ -1384,6 +1462,16 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         return Ok(());
     };
     let eq_lparams = lparams.clone();
+    if brec_stmt.is_some() && tys.len() == 2 {
+        let lvls: Vec<Level> = lparams.iter().map(|n| Level::param(n.clone())).collect();
+        let stmt = tys[1].replace(&mut |s, _| match s.kind() {
+            ExprKind::Const(c, _) if *c == fconst_name => Some(Expr::cnst(c.clone(), lvls.clone())),
+            _ => None,
+        });
+        if !crate::util::has_expr_mvar(&stmt) && !stmt.has_mvar() {
+            out.eq_jobs.push((name.clone(), name.append(&Name::from("eq_def")), lparams.clone(), stmt));
+        }
+    }
     let decl = match &d.kind {
         DeclKind::Theorem | DeclKind::Lemma => Declaration::Theorem { name: name.clone(), lparams, ty, value: val },
         DeclKind::Opaque => Declaration::Opaque { name: name.clone(), lparams, ty, value: val },
@@ -1441,13 +1529,22 @@ fn finish_recursive(
     ty: &Expr,
     value: &Expr,
     span: Span,
+    hint: Option<&StructuralHint>,
 ) -> Result<Expr, ElabError> {
     let len = el.meta.num_locals();
     let r = (|| {
         let mut ys = Vec::new();
         let mut t = el.instantiate(ty);
         let mut v = value.clone();
+        // Open the result type's binders, but not past the arity of the
+        // recursive calls (`| n+1 => g n` with `g : Nat → Nat → Nat`
+        // recurses at arity 1, with motive `fun _ => Nat → Nat`).
+        let fid = f.as_fvar().expect("local");
+        let max_open = crate::structural::min_call_arity(value, fid).map(|k| k.saturating_sub(xs.len()));
         loop {
+            if max_open.is_some_and(|k| ys.len() >= k) {
+                break;
+            }
             let w = el.whnf(&t);
             let ExprKind::Pi(n, bi, d, b) = w.kind() else {
                 break;
@@ -1459,11 +1556,101 @@ fn finish_recursive(
         }
         let mut args = xs.to_vec();
         args.extend(ys.iter().cloned());
-        let body = el.structural(f, &args, &v, &t, span)?;
+        let only = match hint {
+            None => None,
+            Some(h) => Some(h.position(el, &args, span)?),
+        };
+        let body = el.structural(f, &args, &v, &t, span, only)?;
         el.meta.mk_lambda_fvars(&ys, &body).map_err(|e| el.merr(span, e))
     })();
     el.meta.pop_locals_to(len);
     r
+}
+
+/// `Π ys, f xs ys = body ys` for the pre-definition `value` (over `xs`,
+/// with the recursive function the local `f`), opening its leading `fun`s.
+fn unfold_stmt(el: &mut Elab, f: &Expr, xs: &[Expr], value: &Expr) -> Option<Expr> {
+    let len = el.meta.num_locals();
+    let r = (|| {
+        let mut ys = Vec::new();
+        let mut v = value.clone();
+        while let ExprKind::Lam(n, bi, d, b) = v.kind() {
+            let y = el.meta.push_local(n.clone(), *bi, d.clone());
+            v = b.instantiate1(&y);
+            ys.push(y);
+        }
+        let lhs = Expr::apps(f.clone(), xs.iter().chain(&ys).cloned());
+        let ty = el.meta.infer_type(&lhs).ok()?;
+        let ty = el.instantiate(&ty);
+        let lvl = el.meta.get_level(&ty).ok()?;
+        let lvl = el.meta.instantiate_level_mvars(&lvl);
+        let eq = Expr::apps(Expr::cnst(Name::from("Eq"), vec![lvl]), [ty, lhs, v]);
+        el.meta.mk_pi_fvars(&ys, &eq).ok()
+    })();
+    el.meta.pop_locals_to(len);
+    r
+}
+
+/// `termination_by structural x` (or `termination_by structural y z => y`,
+/// naming trailing pattern-bound arguments): require structural recursion,
+/// optionally on the argument `x`.
+pub(crate) struct StructuralHint {
+    binders: Vec<String>,
+    arg: Option<(String, Span)>,
+}
+
+fn structural_hint(t: &Term) -> Option<StructuralHint> {
+    let ident = |t: &Term| match &t.kind {
+        TermKind::Ident { name, .. } if name.parts.len() == 1 => Some((name.parts[0].clone(), t.span)),
+        _ => None,
+    };
+    match &t.kind {
+        TermKind::Ident { .. } if ident(t).is_some_and(|(n, _)| n == "structural") => {
+            Some(StructuralHint { binders: Vec::new(), arg: None })
+        }
+        TermKind::App { func, args } if ident(func).is_some_and(|(n, _)| n == "structural") && args.len() == 1 => {
+            let syntax::Arg::Pos(a) = &args[0] else { return None };
+            Some(StructuralHint { binders: Vec::new(), arg: Some(ident(a)?) })
+        }
+        TermKind::Fun { binders, body } => {
+            let mut names = Vec::new();
+            for b in binders {
+                match b {
+                    syntax::FunBinder::Binder(b) if b.ty.is_none() => names.extend(b.names.iter().map(|n| n.dotted())),
+                    _ => return None,
+                }
+            }
+            if names.first().map(String::as_str) != Some("structural") {
+                return None;
+            }
+            names.remove(0);
+            Some(StructuralHint { binders: names, arg: Some(ident(body)?) })
+        }
+        _ => None,
+    }
+}
+
+impl StructuralHint {
+    /// The position of the requested argument among `args` (`usize::MAX`
+    /// for any argument).
+    fn position(&self, el: &mut Elab, args: &[Expr], span: Span) -> Result<usize, ElabError> {
+        let Some((x, xspan)) = &self.arg else {
+            return Ok(usize::MAX);
+        };
+        if self.binders.len() > args.len() {
+            return Err(ElabError::new(span, "`termination_by structural`: too many binders"));
+        }
+        let start = args.len() - self.binders.len();
+        if let Some(k) = self.binders.iter().rposition(|b| b == x) {
+            return Ok(start + k);
+        }
+        let found = args[..start].iter().rposition(|a| {
+            a.as_fvar().and_then(|id| el.meta.lctx().get(id)).is_some_and(|d| d.name.to_string() == *x)
+        });
+        found.ok_or_else(|| {
+            ElabError::new(*xspan, format!("`termination_by structural`: `{x}` is not an argument of the function"))
+        })
+    }
 }
 
 #[allow(dead_code)]

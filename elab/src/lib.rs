@@ -30,6 +30,7 @@
 
 pub mod app;
 pub mod binders;
+pub mod brecon;
 pub mod check;
 pub mod command;
 pub mod defeq;

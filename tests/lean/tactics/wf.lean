@@ -38,8 +38,8 @@ theorem bsearch_le (p : Nat → Bool) (lo hi : Nat) (h : hi ≤ lo) : bsearch p 
   · omega
   · rfl
 
--- Fibonacci with an `n + 2` pattern (not structural here: the automatic
--- measure is the argument).
+-- Fibonacci with an `n + 2` pattern: course-of-values structural recursion
+-- (through `Nat.brecOn`), with the unfolding equation `fib.eq_def`.
 def fib : Nat → Nat
   | 0 => 0
   | 1 => 1
@@ -47,7 +47,9 @@ def fib : Nat → Nat
 
 theorem fib_add_two (n : Nat) : fib (n + 2) = fib n + fib (n + 1) := by simp [fib]
 theorem fib_add_two' (n : Nat) : fib (n + 2) = fib n + fib (n + 1) := by rw [fib]
+theorem fib_add_two'' (n : Nat) : fib (n + 2) = fib n + fib (n + 1) := rfl
 theorem fib_five : fib 5 = 5 := by simp [fib]
+theorem fib_twenty : fib 20 = 6765 := by decide
 
 -- A loop counting down by halving, automatic measure.
 def log2' (n : Nat) : Nat := if n < 2 then 0 else log2' (n / 2) + 1
