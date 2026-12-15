@@ -1,3 +1,34 @@
+/-!
+# pt-os's scheduler core, as `basalt-rust` translates it
+
+`PtOs.Generated.Schedule` is `schedule_impl` (`sched/mod.rs:589-655`) and
+what it calls, translated from six pinned files: `Arc<Tcb>` reference
+counts (`St.Tcb_strong`), run queues as lists, the kernel heap
+(`St.heap`), and `switch_context` as a parameter `sw`. This file proves
+that its runs are steps the isolation theorem accepts:
+
+* `Kept σ st₀ st`: from `st₀` to `st` the logged instructions are
+  `InsOk` and the Rust memory changed only outside the protected frames
+  (`Accepted`), the frame and ASID allocators are unchanged, and every
+  thread's saved TTBR0 is 0 or a live address space's (`TcbOk`). One
+  lemma per translated function says it keeps `Kept`; loops by
+  invariants (`forN_ok`, `forNRev_ok`, `positionM_ok`, `loopThen_ok`).
+* `SwitchOk σ sw`: the contract assumed of `switch_context` (as the
+  calling thread sees it, until it is switched back in), `Kept` from a
+  state with `TcbOk`. `pt_switch_accepted`: the 43 steps of `__pt_switch`
+  keep TTBR0 and every protected byte, if the bytes they write are not
+  protected (`ASSUMPTIONS.md`, the kernel heap).
+* `schedule_impl_kept`: every run of `schedule_impl(b)` that returns is
+  `Kept`. Hence `schedule_impl_ttbr0` (every TTBR0 written is the
+  kernel's or a live address space's: a destroyed address space is never
+  switched to) and `schedule_impl_tcb` (`TcbTtbrOk` is kept).
+* `reap_frees`: `reap(t)` frees only `t`'s stack and `t`'s `Tcb`.
+* `schedOf_true`, `schedOf_false`: on `PtOs.Generated.Sched`'s state,
+  `schedule_impl(true)` and `schedule_impl(false)` are `SchedOk`;
+  `irq_exit_steps_sched`: `El1Rust.irq_exit_steps` with that hypothesis
+  discharged.
+-/
+
 import PtOs.Generated.Schedule
 import PtOs.El1Rust
 import PtOs.Switch
