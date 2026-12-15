@@ -1,0 +1,84 @@
+//! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
+//! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
+//! `Metatheory.lean`) elaborates and
+//! round trips through both kernels with standard axioms only.
+//!
+//! It is kept apart from `selfcheck.rs`, whose frontends import the
+//! reference checker (`Selfcheck.NestedSound`) for the corpus: the
+//! metatheory depends only on the judgment (`Typing.lean`) and on replay
+//! (`Nested.lean`), not on the checker.
+
+use elab::Frontend;
+use std::path::PathBuf;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn errors(src: &str, msgs: &[elab::Message]) -> Vec<String> {
+    let idx = syntax::LineIndex::new(src);
+    msgs.iter()
+        .filter(|m| m.is_error())
+        .map(|m| m.render(&idx))
+        .collect()
+}
+
+fn frontend() -> Frontend {
+    let mut fe = tactic::frontend();
+    let prelude = std::fs::read_to_string(root().join("stdlib/Prelude.lean")).expect("Prelude");
+    let errs = errors(&prelude, &fe.process_source(&prelude));
+    assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
+    fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
+    fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
+    let src = "import Selfcheck.Metatheory\n";
+    let errs = errors(src, &fe.process_source(src));
+    assert!(errs.is_empty(), "Selfcheck.Metatheory:\n{}", errs.join("\n"));
+    fe
+}
+
+#[test]
+fn metatheory_round_trip() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let fe = frontend();
+            for n in [
+                "Selfcheck.Expr.liftN_liftN_comm",
+                "Selfcheck.Expr.instN_instN",
+                "Selfcheck.HasType.weaken",
+                "Selfcheck.IsDefEq.weaken",
+                "Selfcheck.HasType.extend",
+                "Selfcheck.IsDefEq.extend",
+                "Selfcheck.HasType.subst",
+                "Selfcheck.IsDefEq.subst",
+                "Selfcheck.HasType.subst1",
+                "Selfcheck.HasType.instL",
+                "Selfcheck.IsDefEq.instL",
+                "Selfcheck.HasType.ctxConv",
+                "Selfcheck.HasType.gen",
+                "Selfcheck.HasType.zeta_sr",
+                "Selfcheck.HasType.beta_sr",
+                "Selfcheck.Replays.extends",
+                "Selfcheck.Replays.hasType",
+            ] {
+                assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
+            }
+            let text = export::write(&fe.decls, Some(&fe.env));
+            let v = export::replay(&text);
+            assert!(v.is_accept(), "export::replay: {v:?}");
+            let r = checker2::check_export_report(&text);
+            assert!(
+                matches!(r.verdict, checker2::Verdict::Accept),
+                "checker2: {:?}",
+                r.verdict
+            );
+            assert!(r.nonstandard_axioms.is_empty(), "{:?}", r.nonstandard_axioms);
+            assert_eq!(r.declarations, fe.decls.len());
+        })
+        .expect("spawn")
+        .join()
+        .expect("test thread panicked");
+}
