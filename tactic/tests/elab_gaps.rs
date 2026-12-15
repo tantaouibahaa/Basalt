@@ -1,7 +1,9 @@
 //! Regression tests for elaborator gaps: course-of-values structural
 //! recursion (`brecOn`), function-typed results, the well-founded fallback
 //! notice and `termination_by structural`, instance heads behind reducible
-//! abbreviations, decidability instances on `Nat` comparisons.
+//! abbreviations, decidability instances on `Nat` comparisons,
+//! structure-instance patterns, `⊕` / `Sum`, and `contradiction` without
+//! `decide`.
 
 mod common;
 
@@ -220,4 +222,156 @@ fn split_on_match() {
          · rfl\n  · exact h _ _ rfl",
     );
     rejects("theorem t (n : Nat) : n = n := by\n  split", "split failed");
+}
+
+// ---------------------------------------------------------------- structure-instance patterns
+
+const POINT: &str = "structure P where\n  x : Nat\n  y : Nat\n";
+
+#[test]
+fn struct_inst_patterns_in_match_equations_and_fun() {
+    // `match`, with every field given.
+    accepts(&format!(
+        "{POINT}def f (p : P) : Nat := match p with\n  | {{ x := a, y := b }} => a + b\n\
+         example : f ⟨1, 2⟩ = 3 := rfl"
+    ));
+    // Equations, with a partial field list: missing fields are `_`.
+    accepts(&format!(
+        "{POINT}def g : P → Nat\n  | {{ x := a }} => a\nexample : g ⟨1, 2⟩ = 1 := rfl\n\
+         def g' : P → Nat\n  | {{ }} => 7\nexample : g' ⟨1, 2⟩ = 7 := rfl"
+    ));
+    // `fun` patterns, typed by an ascription or by the expected type.
+    accepts(&format!(
+        "{POINT}def h := fun ({{ y := b }} : P) => b\nexample : h ⟨1, 2⟩ = 2 := rfl\n\
+         def h' : P → Nat := fun {{ y := b, x := a }} => b - a\nexample : h' ⟨1, 5⟩ = 4 := rfl"
+    ));
+    // In a tactic-mode `match`.
+    accepts(&format!(
+        "{POINT}theorem t (p : P) : p.x + p.y = p.y + p.x := by\n  match p with\n  \
+         | {{ x := a, y := b }} => exact Nat.add_comm a b"
+    ));
+}
+
+#[test]
+fn struct_inst_patterns_nested_and_inherited() {
+    // Nested structure and constructor patterns, with fall-through rows.
+    accepts(&format!(
+        "{POINT}structure Q where\n  p : P\n  z : Bool\n\
+         def k : Q → Nat\n  | {{ p := {{ x := 0 }}, z := true }} => 100\n  \
+         | {{ p := {{ x := n + 1, y := m }}, z := false }} => n + m\n  | {{ z := _ }} => 7\n\
+         example : k ⟨⟨0, 5⟩, true⟩ = 100 := rfl\nexample : k ⟨⟨3, 5⟩, false⟩ = 7 := rfl\n\
+         example : k ⟨⟨4, 5⟩, false⟩ = 8 := rfl\nexample : k ⟨⟨0, 5⟩, false⟩ = 7 := rfl\n\
+         example : k ⟨⟨1, 5⟩, true⟩ = 7 := rfl"
+    ));
+    // Parameterized structures, and fields of an `extends` parent.
+    accepts(
+        "structure Pair (α : Type) where\n  fst : α\n  snd : α\n\
+         def Pair.swap {α : Type} : Pair α → Pair α\n  | { fst := a, snd := b } => ⟨b, a⟩\n\
+         example : (Pair.swap ⟨1, 2⟩).fst = 2 := rfl",
+    );
+    accepts(&format!(
+        "{POINT}structure R extends P where\n  w : Nat\n\
+         def r : R → Nat\n  | {{ x := a, w := c }} => a + c\n\
+         example : r {{ x := 1, y := 2, w := 3 }} = 4 := rfl"
+    ));
+}
+
+#[test]
+fn struct_inst_pattern_errors() {
+    rejects(
+        &format!("{POINT}def f : P → Nat\n  | {{ q := a }} => a"),
+        "`q` is not a field of structure `P`",
+    );
+    rejects(
+        &format!("{POINT}def f : P → Nat\n  | {{ x := a, x := b }} => a"),
+        "field `x` has already been specified",
+    );
+    rejects(
+        "def f (n : Nat) : Nat := match n with\n  | { x := a } => a",
+        "is not a structure",
+    );
+    rejects(
+        &format!("{POINT}def f (q p : P) : Nat := match p with\n  | {{ q with x := a }} => a"),
+        "not allowed in patterns",
+    );
+    rejects(
+        &format!("{POINT}def f : P → Nat\n  | {{ x := 0 }} => 0"),
+        "missing cases",
+    );
+}
+
+// ---------------------------------------------------------------- `⊕` and `Sum`
+
+#[test]
+fn sum_notation_and_prelude() {
+    accepts(
+        "example : (Nat ⊕ Bool) = Sum Nat Bool := rfl\n\
+         example : (Nat ⊕ Bool ⊕ Nat) = Sum Nat (Sum Bool Nat) := rfl\n\
+         example : (Nat × Nat ⊕ Nat) = Sum (Nat × Nat) Nat := rfl\n\
+         example : (Nat ⊕ Nat → Nat) = (Sum Nat Nat → Nat) := rfl\n\
+         example : (True ⊕' (1 = 1)) = PSum True (1 = 1) := rfl",
+    );
+    accepts(
+        "def s : Nat ⊕ Bool := .inl 3\n\
+         example : Sum.elim (fun n => n + 1) (fun b => cond b 1 0) s = 4 := rfl\n\
+         example (f : Nat → Nat) (g : Bool → Nat) (b : Bool) : Sum.elim f g (.inr b) = g b := by simp\n\
+         def toNat : Nat ⊕ Bool → Nat\n  | .inl n => n\n  | .inr b => cond b 1 0\n\
+         example : toNat (.inr true) = 1 := rfl\n\
+         example (p : PSum False (1 = 1)) : 1 = 1 := match p with\n  | .inl h => h.elim\n  | .inr h => h",
+    );
+    // Decidable equality, and the injectivity / disjointness lemmas.
+    accepts(
+        "example : (Sum.inl 3 : Nat ⊕ Bool) = .inl 3 := by decide\n\
+         example : (Sum.inl 3 : Nat ⊕ Bool) ≠ .inr true := by decide\n\
+         example : (Sum.inr false : Nat ⊕ Bool) ≠ .inr true := by decide\n\
+         example (a : Nat) (b : Bool) : (Sum.inl a : Nat ⊕ Bool) ≠ .inr b := by simp\n\
+         example (a b : Nat) (h : (Sum.inl a : Nat ⊕ Bool) = .inl b) : a = b := Sum.inl.inj h\n\
+         example (a : Nat) (b : Bool) (h : (Sum.inr b : Nat ⊕ Bool) = .inl a) : False := by contradiction",
+    );
+    // Pretty-printed with the notation.
+    let out = infos("#check (Sum.inl 1 : Nat ⊕ Bool ⊕ Nat)");
+    assert!(
+        out.iter().any(|m| m.contains(": Nat ⊕ Bool ⊕ Nat")),
+        "{out:?}"
+    );
+}
+
+// ---------------------------------------------------------------- `contradiction` does not `decide`
+
+#[test]
+fn contradiction_does_not_decide() {
+    // Lean's default `contradiction` does not evaluate decidable hypotheses.
+    rejects(
+        "theorem t (q : Prop) (h : ¬(2 < 3)) : q := by contradiction",
+        "contradiction failed",
+    );
+    rejects(
+        "theorem t (q : Prop) (h : 10 ≤ 3 ∧ True) : q := by contradiction",
+        "contradiction failed",
+    );
+    // An explicit `decide` or `simp` does it.
+    accepts("theorem t (q : Prop) (h : ¬(2 < 3)) : q := absurd (by decide) h");
+    accepts("theorem t (q : Prop) (h : ¬(2 < 3)) : q := by simp at h");
+    accepts("theorem t (q : Prop) (h : 10 ≤ 3 ∧ True) : q := by\n  exact absurd h.1 (by decide)");
+}
+
+#[test]
+fn contradiction_on_empty_indexed_families() {
+    // As Lean's `elimEmptyInductive`: case splits that close every branch.
+    accepts("theorem t (q : Prop) (h : 5 < 3) : q := by contradiction");
+    accepts("theorem t (q : Prop) (h : 7 ≤ 2) : q := by contradiction");
+    accepts(
+        "inductive Ev : Nat → Prop where\n  | zero : Ev 0\n  | add2 : Ev n → Ev (n + 2)\n\
+         theorem t (q : Prop) (h : Ev 3) : q := by contradiction",
+    );
+    accepts("inductive Void : Type\ntheorem t (q : Prop) (v : Void) : q := by contradiction");
+    rejects(
+        "inductive Ev : Nat → Prop where\n  | zero : Ev 0\n  | add2 : Ev n → Ev (n + 2)\n\
+         theorem t (h : Ev 4) : False := by contradiction",
+        "contradiction failed",
+    );
+    rejects(
+        "theorem t (n : Nat) (h : n < 3) : False := by contradiction",
+        "contradiction failed",
+    );
 }
