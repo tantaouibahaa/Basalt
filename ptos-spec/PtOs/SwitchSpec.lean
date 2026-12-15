@@ -242,9 +242,10 @@ theorem sw_fetch (h : SwitchPre x0) (s : State) (k : Nat) (hk : k < 43) (w : Bit
     (h3 : s.sys.TTBR0_EL1 = x0.core.sys.TTBR0_EL1) (h4 : s.sys.MAIR_EL1 = x0.core.sys.MAIR_EL1)
     (h5 : s.PSTATE.EL = x0.core.PSTATE.EL) (hag : Agree s.mem x0.core.mem (swW x0))
     (hw : readLE x0.core.mem (BitVec.ofNat 64 (codeLo + 4 * k)) 4 = w.toNat) : fetch (translate s) s = .ok w := by
-  have t64 := two64
-  have hcl : codeLo = 0x40081c38 := rfl
-  have hch : codeHi = 0x40081ce4 := rfl
+  -- `codeLo` stays an atom: `omega` on large numerals is slow for `checker2`
+  have hch : codeHi = codeLo + 172 := rfl
+  have hal : codeLo % 4 = 0 := by decide
+  have hbig : codeLo + 176 ≤ 2 ^ 64 := by decide
   have hlt : codeLo + 4 * k < 2 ^ 64 := by omega
   have ht : (BitVec.ofNat 64 (codeLo + 4 * k)).toNat = codeLo + 4 * k := toNat_ofNat_lt hlt
   apply fetch_of x0.core s (swW x0) _ w hpc h1 h2 h3 h4 h5 hag

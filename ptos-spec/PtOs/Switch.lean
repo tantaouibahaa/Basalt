@@ -149,7 +149,8 @@ theorem swM14_prev (h : SwitchPre x0) : readLE (swM14 x0) (BitVec.ofNat 64 (swP 
   have hF : swF x0 + 192 ≤ 2 ^ 64 := sw_Flt (x0 := x0) h
   unfold swM14
   rw [readLE_writeLE_same _ _ _ 8 (by decide), toNat_ofNat_lt (A := swF x0) (by omega)]
-  exact Nat.mod_eq_of_lt (by rw [two64] at hF ⊢; omega)
+  show swF x0 % 2 ^ 64 = swF x0
+  exact Nat.mod_eq_of_lt (by omega)
 
 theorem sw43_post (h : SwitchPre x0) (fr : SwitchFrame) (hN : FrameAt x0.core.mem (swN x0) fr) :
      SwitchPost x0 fr (sw43 x0) := by
@@ -191,15 +192,22 @@ theorem daif_round_trip (d a i f : Bool) :
     nbit (fld (BitVec.ofNat 64 ((8 * b2n d + 4 * b2n a + 2 * b2n i + b2n f) * 2 ^ 6)) 6 4) 0 = f := by
   cases d <;> cases a <;> cases i <;> cases f <;> decide
 
+/-- Stated for any `P` so that `omega` never sees a large numeral. -/
+theorem halves_lt (P a b : Nat) (ha : a < P) (hb : b < P) : a + P * b < P * P := by
+  have h : P * (b + 1) ≤ P * P := Nat.mul_le_mul_left P hb
+  rw [Nat.mul_succ] at h
+  omega
+
 /-- The FP control word: the low 32 bits of FPCR and FPSR come back. -/
 theorem fpCtl_halves (a b : Nat) (ha : a < 2 ^ 32) (hb : b < 2 ^ 32) :
     (BitVec.ofNat 64 (a + 2 ^ 32 * b)).toNat % 2 ^ 32 = a ∧ (BitVec.ofNat 64 (a + 2 ^ 32 * b)).toNat / 2 ^ 32 = b := by
-  have e : (BitVec.ofNat 64 (a + 2 ^ 32 * b)).toNat = a + 2 ^ 32 * b :=
-    toNat_ofNat_lt (by rw [two64]; have : (2 : Nat) ^ 32 = 4294967296 := rfl; rw [this] at ha hb ⊢; omega)
-  rw [e]
-  have : (2 : Nat) ^ 32 = 4294967296 := rfl
-  rw [this] at ha hb ⊢
-  omega
+  have e : (BitVec.ofNat 64 (a + 2 ^ 32 * b)).toNat = a + 2 ^ 32 * b := by
+    apply toNat_ofNat_lt
+    rw [show (2 : Nat) ^ 64 = 2 ^ 32 * 2 ^ 32 by decide]
+    exact halves_lt _ _ _ ha hb
+  rw [e, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt ha, Nat.add_mul_div_left _ _ (Nat.two_pow_pos 32),
+    Nat.div_eq_of_lt ha, Nat.zero_add]
+  exact ⟨rfl, rfl⟩
 
 /-- **Round trip (AAPCS64).** A thread switches out in `x0`; later some
 thread switches in (`y0`) to the stack pointer the first switch stored
@@ -230,12 +238,8 @@ theorem pt_switch_round_trip (x0 y0 : XState) (hx : SwitchPre x0) (hy : SwitchPr
   have hb : x0.core.sys.FPSR.toNat % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
   obtain ⟨hlo, hhi⟩ := fpCtl_halves _ _ ha hb
   obtain ⟨dd, da, di, df⟩ := daif_round_trip x0.core.PSTATE.D x0.core.PSTATE.A x0.core.PSTATE.I x0.core.PSTATE.F
-  have hlt : ∀ n, n % 2 ^ 32 < 2 ^ 64 := fun n => by
-    have := Nat.mod_lt n (show 2 ^ 32 > 0 by decide)
-    rw [two64]
-    have e : (2 : Nat) ^ 32 = 4294967296 := rfl
-    rw [e] at this ⊢
-    omega
+  have hlt : ∀ n, n % 2 ^ 32 < 2 ^ 64 := fun n =>
+    Nat.lt_of_lt_of_le (Nat.mod_lt n (Nat.two_pow_pos 32)) (by decide)
   refine ⟨y, hrun, p.pc, hsp, p.ret, p.x19, p.x20, p.x21, p.x22, p.x23, p.x24, p.x25, p.x26, p.x27, p.x28, p.x29,
     p.x30, p.d8, p.d9, p.d10, p.d11, p.d12, p.d13, p.d14, p.d15, p.spEl0, p.tpidrEl0, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [p.dbit]; exact dd

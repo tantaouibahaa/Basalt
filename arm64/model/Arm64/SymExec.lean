@@ -31,28 +31,30 @@ theorem ofNat_add_ofNat (A B : Nat) : BitVec.ofNat 64 A + BitVec.ofNat 64 B = Bi
 
 theorem two64_pos : 0 < 2 ^ 64 := Nat.two_pow_pos 64
 
+/-- `P - c + x = (x - c) + 1 * P` for `c ≤ x < P`, stated for any `P` so that
+`omega` never sees `2 ^ 64` as a numeral (`checker2` is slow on large ones). -/
+theorem sub_add_wrap (P x c : Nat) (hx : x < P) (h : c ≤ x) : P - c + x = (x - c) + 1 * P := by omega
+
 /-- `x - c` for `c ≤ x`, without wrap-around. -/
 theorem sub_ofNat_of_le (x : BitVec 64) (c : Nat) (h : c ≤ x.toNat) :
     x - BitVec.ofNat 64 c = BitVec.ofNat 64 (x.toNat - c) := by
   apply BitVec.eq_of_toNat_eq
   have hx := x.isLt
-  have hc : c % 2 ^ 64 = c := Nat.mod_eq_of_lt (by omega)
-  rw [BitVec.toNat_sub, BitVec.toNat_ofNat, BitVec.toNat_ofNat, hc]
-  have e : 2 ^ 64 - c + x.toNat = (x.toNat - c) + 1 * 2 ^ 64 := by omega
-  rw [e, Nat.add_mul_mod_self_right]
+  have hc : c % 2 ^ 64 = c := Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt h hx)
+  rw [BitVec.toNat_sub, BitVec.toNat_ofNat, BitVec.toNat_ofNat, hc, sub_add_wrap _ _ _ hx h,
+    Nat.add_mul_mod_self_right]
 
 /-- The distance from `a` to `x` modulo `2 ^ 64`. -/
 theorem toNat_sub_of_le (x a : BitVec 64) (h : a.toNat ≤ x.toNat) : (x - a).toNat = x.toNat - a.toNat := by
   have hx := x.isLt
-  rw [BitVec.toNat_sub]
-  have e : 2 ^ 64 - a.toNat + x.toNat = (x.toNat - a.toNat) + 1 * 2 ^ 64 := by omega
-  rw [e, Nat.add_mul_mod_self_right]
-  exact Nat.mod_eq_of_lt (by omega)
+  rw [BitVec.toNat_sub, sub_add_wrap _ _ _ hx h, Nat.add_mul_mod_self_right]
+  exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hx)
+
+theorem sub_add_lt (P x a : Nat) (ha : a < P) (h : x < a) : P - a + x < P := by omega
 
 theorem toNat_sub_of_lt (x a : BitVec 64) (h : x.toNat < a.toNat) : (x - a).toNat = 2 ^ 64 - a.toNat + x.toNat := by
-  have ha := a.isLt
   rw [BitVec.toNat_sub]
-  exact Nat.mod_eq_of_lt (by omega)
+  exact Nat.mod_eq_of_lt (sub_add_lt _ _ _ a.isLt h)
 
 /-- `(a + k) - a = k`. -/
 theorem add_ofNat_sub (a : BitVec 64) (k : Nat) (hk : k < 2 ^ 64) : (a + BitVec.ofNat 64 k - a).toNat = k := by
@@ -72,6 +74,9 @@ theorem writeLE_at (m : BitVec 64 → BitVec 8) (a : BitVec 64) (v n k : Nat) (h
   rw [writeLE_apply, add_ofNat_sub a k h64]
   exact if_pos hk
 
+theorem wrap_out (P x A n : Nat) (hx : x < P) (hA : A + n ≤ P) (hlt : P - A + x < n) (h1 : x < A) : False := by
+  omega
+
 /-- A byte outside a write (the write does not wrap around). -/
 theorem writeLE_out (m : BitVec 64 → BitVec 8) (A v n : Nat) (x : BitVec 64) (hA : A + n ≤ 2 ^ 64)
     (h : x.toNat < A ∨ A + n ≤ x.toNat) : writeLE m (BitVec.ofNat 64 A) v n x = m x := by
@@ -85,9 +90,10 @@ theorem writeLE_out (m : BitVec 64 → BitVec 8) (A v n : Nat) (x : BitVec 64) (
     · have h1 : (BitVec.ofNat 64 A).toNat ≤ x.toNat := by rw [ha]; exact hle
       rw [toNat_sub_of_le x _ h1, ha] at hlt
       omega
-    · have h1 : x.toNat < (BitVec.ofNat 64 A).toNat := by rw [ha]; omega
+    · have h1' : x.toNat < A := by omega
+      have h1 : x.toNat < (BitVec.ofNat 64 A).toNat := by rw [ha]; exact h1'
       rw [toNat_sub_of_lt x _ h1, ha] at hlt
-      omega
+      exact wrap_out _ _ _ _ hx hA hlt h1'
   rw [writeLE_apply]
   exact if_neg hn
 
@@ -253,38 +259,32 @@ theorem prefix_slot {m : BitVec 64 → BitVec 8} {F : Nat} {vals : Nat → BitVe
   unfold frameByte
   rw [div8 i j hj, mod8 i j hj, hw]
 
-theorem shift_lo (a b j : Nat) (ha : a < 2 ^ 32) (hj : j < 4) :
+/-- `(a + 2 ^ s * X) / 2 ^ s % 2 ^ 8 = a / 2 ^ s % 2 ^ 8` when `X` is a multiple of `2 ^ 8`
+(no `omega` on large numerals: those are slow for `checker2`). -/
+theorem div_add_mul_mod (a s Y : Nat) : (a + 2 ^ s * (2 ^ 8 * Y)) / 2 ^ s % 2 ^ 8 = a / 2 ^ s % 2 ^ 8 := by
+  rw [Nat.add_mul_div_left _ _ (Nat.two_pow_pos s), Nat.add_mul_mod_self_left]
+
+theorem shift_lo (a b j : Nat) (_ha : a < 2 ^ 32) (hj : j < 4) :
     BitVec.ofNat 8 (a >>> (8 * j)) = BitVec.ofNat 8 (((a + 2 ^ 32 * b) % 2 ^ 64) >>> (8 * j)) := by
   apply BitVec.eq_of_toNat_eq
-  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.shiftRight_eq, Nat.shiftRight_eq]
-  have ha' : a < 4294967296 := ha
-  have hj' : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 := by omega
-  rcases hj' with h | h | h | h <;> rw [h]
-  · show a / 1 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 1 % 256
-    omega
-  · show a / 256 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 256 % 256
-    omega
-  · show a / 65536 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 65536 % 256
-    omega
-  · show a / 16777216 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 16777216 % 256
-    omega
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.shiftRight_eq, Nat.shiftRight_eq,
+    Nat.mod_two_pow_shiftRight_mod _ (show 8 * j + 8 ≤ 64 by omega)]
+  have e : 2 ^ 32 * b = 2 ^ (8 * j) * (2 ^ 8 * (2 ^ (24 - 8 * j) * b)) := by
+    rw [← Nat.mul_assoc, ← Nat.mul_assoc, ← Nat.pow_add, ← Nat.pow_add]
+    have : 8 * j + 8 + (24 - 8 * j) = 32 := by omega
+    rw [this]
+  rw [e, div_add_mul_mod]
 
 theorem shift_hi (a b j : Nat) (ha : a < 2 ^ 32) (hb : b < 2 ^ 32) (hj : j < 4) :
     BitVec.ofNat 8 (b >>> (8 * j)) = BitVec.ofNat 8 (((a + 2 ^ 32 * b) % 2 ^ 64) >>> (8 * (4 + j))) := by
   apply BitVec.eq_of_toNat_eq
-  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.shiftRight_eq, Nat.shiftRight_eq]
-  have ha' : a < 4294967296 := ha
-  have hb' : b < 4294967296 := hb
-  have hj' : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 := by omega
-  rcases hj' with h | h | h | h <;> rw [h]
-  · show b / 1 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 4294967296 % 256
-    omega
-  · show b / 256 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 1099511627776 % 256
-    omega
-  · show b / 65536 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 281474976710656 % 256
-    omega
-  · show b / 16777216 % 256 = (a + 4294967296 * b) % 18446744073709551616 / 72057594037927936 % 256
-    omega
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.shiftRight_eq, Nat.shiftRight_eq,
+    Nat.mod_two_pow_shiftRight_mod _ (show 8 * (4 + j) + 8 ≤ 64 by omega)]
+  have e : 2 ^ (8 * (4 + j)) = 2 ^ 32 * 2 ^ (8 * j) := by
+    rw [← Nat.pow_add]
+    have : 32 + 8 * j = 8 * (4 + j) := by omega
+    rw [this]
+  rw [e, ← Nat.div_div_eq_div_mul, Nat.add_mul_div_left _ _ (Nat.two_pow_pos 32), Nat.div_eq_of_lt ha, Nat.zero_add]
 
 /-- Writing slot `i` as two 4-byte halves `a` (low) and `b` (high). -/
 theorem prefix_slot_halves {m : BitVec 64 → BitVec 8} {F : Nat} {vals : Nat → BitVec 64} (i : Nat)
