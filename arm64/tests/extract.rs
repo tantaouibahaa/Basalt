@@ -51,13 +51,28 @@ fn pt_switch_reextracts_identically() {
 
 /// The vector table and the EL0 entry/exit code (milestone 2.5): symbol,
 /// generated file, Lean base name, number of words.
-const TRAP_CODE: [(&str, &str, &str, usize); 6] = [
+const TRAP_CODE: [(&str, &str, &str, usize); 21] = [
     ("__pt_vectors", "PtVectors.lean", "ptVectors", 483),
     ("__pt_run_user", "PtRunUser.lean", "ptRunUser", 13),
     ("__pt_eret_to_user", "PtEretToUser.lean", "ptEretToUser", 40),
     ("__pt_leave_user", "PtLeaveUser.lean", "ptLeaveUser", 15),
     ("__pt_el0_sync", "PtEl0Sync.lean", "ptEl0Sync", 42),
     ("__pt_el0_irq", "PtEl0Irq.lean", "ptEl0Irq", 56),
+    ("__pt_sync_el1h", "PtSyncEl1h.lean", "ptSyncEl1h", 41),
+    ("__pt_irq_el1h", "PtIrqEl1h.lean", "ptIrqEl1h", 45),
+    ("__pt_trap_return", "PtTrapReturn.lean", "ptTrapReturn", 40),
+    ("__pt_fatal_0", "PtFatal0.lean", "ptFatal0", 41),
+    ("__pt_fatal_1", "PtFatal1.lean", "ptFatal1", 41),
+    ("__pt_fatal_2", "PtFatal2.lean", "ptFatal2", 41),
+    ("__pt_fatal_3", "PtFatal3.lean", "ptFatal3", 41),
+    ("__pt_fatal_6", "PtFatal6.lean", "ptFatal6", 41),
+    ("__pt_fatal_7", "PtFatal7.lean", "ptFatal7", 41),
+    ("__pt_fatal_10", "PtFatal10.lean", "ptFatal10", 41),
+    ("__pt_fatal_11", "PtFatal11.lean", "ptFatal11", 41),
+    ("__pt_fatal_12", "PtFatal12.lean", "ptFatal12", 41),
+    ("__pt_fatal_13", "PtFatal13.lean", "ptFatal13", 41),
+    ("__pt_fatal_14", "PtFatal14.lean", "ptFatal14", 41),
+    ("__pt_fatal_15", "PtFatal15.lean", "ptFatal15", 41),
 ];
 
 #[test]
