@@ -5,7 +5,8 @@
 //! path also `adr`/`adrp`, logical immediates, shifted-register
 //! add/sub/orr and compares, `lsr`/`ubfx`, literal loads,
 //! register-offset stores, `b.cond`, barriers, `wfe`, `ic iallu`,
-//! `tlbi vmalle1`). Anything else prints as
+//! `tlbi vmalle1`; for the compiled `irq_stack_top` and `irq_exit`
+//! pre/post-indexed loads/stores and shifted add immediates). Anything else prints as
 //! `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
 //! immediates), which a test cross-checks when LLVM is installed. It is
 //! commentary only: the proofs use the instruction words.
@@ -216,6 +217,22 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
         let target = pc.wrapping_add((sext(bits(5, 19), 19) << 2) as u64);
         return Some(format!("ldr {}, 0x{target:x}", xreg(rd, true, false)));
     }
+    // STR/LDR X or W, pre-index and post-index.
+    if bits(27, 3) == 0b111 && bits(24, 3) == 0b000 && bits(21, 1) == 0 && bits(10, 1) == 1 && bits(30, 1) == 1 {
+        let off = sext(bits(12, 9), 9);
+        let r = xreg(rd, bits(31, 1) == 1, false);
+        let op = match bits(22, 2) {
+            0 => "str",
+            1 => "ldr",
+            _ => return None,
+        };
+        let b = xreg(rn, true, true);
+        return Some(if bits(11, 1) == 1 {
+            format!("{op} {r}, [{b}, {}]!", imm(off))
+        } else {
+            format!("{op} {r}, [{b}], {}", imm(off))
+        });
+    }
     // STR/LDR X (register offset), LSL #3 or no shift.
     if bits(21, 11) & 0b11111111101 == 0b11111000001 && bits(10, 2) == 0b10 && bits(13, 3) == 0b011 {
         let op = if bits(22, 1) == 1 { "ldr" } else { "str" };
@@ -235,16 +252,18 @@ pub fn disasm(w: u32, pc: u64) -> String {
     let bits = |lo: u32, len: u32| (w >> lo) & ((1u32 << len) - 1);
     let (rd, rn) = (bits(0, 5), bits(5, 5));
     let sf = bits(31, 1) == 1;
-    // ADD/SUB (immediate), without flags: MOV to/from SP when #0.
+    // ADD/SUB (immediate), without flags: MOV to/from SP when #0; a
+    // shifted immediate prints as `#imm, lsl #12`, as `llvm-objdump` does.
     if bits(23, 6) == 0b100010 && bits(29, 1) == 0 {
         let sub = bits(30, 1) == 1;
         let sh = bits(22, 1);
-        let v = i64::from(bits(10, 12)) << (12 * sh);
+        let v = i64::from(bits(10, 12));
         if !sub && v == 0 && (rd == 31 || rn == 31) {
             return format!("mov {}, {}", xreg(rd, sf, true), xreg(rn, sf, true));
         }
         let op = if sub { "sub" } else { "add" };
-        return format!("{op} {}, {}, {}", xreg(rd, sf, true), xreg(rn, sf, true), imm(v));
+        let opnd = if sh == 1 { format!("{}, lsl #12", imm(v)) } else { imm(v) };
+        return format!("{op} {}, {}, {opnd}", xreg(rd, sf, true), xreg(rn, sf, true));
     }
     // ORR (shifted register) with XZR, LSL #0: MOV.
     if bits(24, 5) == 0b01010 && bits(29, 2) == 0b01 && bits(21, 1) == 0 && bits(22, 2) == 0 && bits(10, 6) == 0 && rn == 31 {
@@ -406,6 +425,15 @@ mod tests {
             (0x54fffec3, 0x400800cc, "b.lo 0x400800a4"),
             (0x58000e0d, 0x40080098, "ldr x13, 0x40080258"),
             (0xd51be33f, 0, "msr CNTV_CTL_EL0, xzr"),
+            // `irq_stack_top` and `kernel::irq_exit`.
+            (0xf1000c1f, 0, "cmp x0, #0x3"),
+            (0x540000c8, 0x4008bb58, "b.hi 0x4008bb70"),
+            (0x104a2688, 0x4008bb60, "adr x8, 0x40120030"),
+            (0x8b003908, 0, "add x8, x8, x0, lsl #14"),
+            (0x91401100, 0, "add x0, x8, #0x4, lsl #12"),
+            (0xf81f0ffe, 0, "str x30, [sp, #-0x10]!"),
+            (0xf84107fe, 0, "ldr x30, [sp], #0x10"),
+            (0x34000068, 0x40090088, "cbz w8, 0x40090094"),
         ];
         for &(w, pc, t) in cases {
             assert_eq!(disasm(w, pc), t, "{w:08x}");
