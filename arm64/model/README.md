@@ -22,6 +22,9 @@ ARM64_VECTORS=all cargo test --release -p prover-tactic --test arm64_model -- ve
 | `Arm64/Vector.lean` | `runVector` for `arm64/VECTORS.md` vectors, `vectorDiffs` |
 | `Arm64/Examples.lean` | about 170 `decide`/`rfl` examples over every instruction class |
 | `Arm64/Proofs.lean` | ADDS/SUBS flags via `BitVec.adc`, isolation, TLBI lemmas |
+| `Arm64/FpExt.lean` | `XState`: the core state plus `V0`–`V31`, executing the `STP/LDP` D and Q pairs pt-os uses; `xstep_conservative` |
+| `Arm64/SymExec.lean` | symbolic execution lemmas for straight-line code on extracted words (`__pt_switch`) |
+| `Arm64/SymTrap.lean` | more of them for the exception paths: code regions, translation contexts, pre/post-index pairs, `ERET`, exception entry from EL0 |
 
 ## Design
 
