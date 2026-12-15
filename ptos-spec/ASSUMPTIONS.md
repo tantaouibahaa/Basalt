@@ -226,8 +226,11 @@ re-checked by `arm64/tests/extract.rs`). The proof assumes:
   `PtOs.Check.core_undefined`: the plain model faults at step 8). The proof
   runs on `Arm64.FpExt.xstep`, a conservative extension (the core state plus
   `V0`–`V31`) that executes exactly the 64-bit signed-offset `STP/LDP Dt`
-  form and is `step` on every other word. That form is not validated
-  against QEMU.
+  form. `Arm64.xstep_conservative` proves it is `step` (vector registers
+  unchanged) on every word the core model does not decode as UNDEFINED and
+  on every fetch fault (`decodeFpPair_undefined`: each word it executes is
+  UNDEFINED in the core model). The added form is not validated against
+  QEMU.
 * **`SwitchPre`** (`PtOs/SwitchSpec.lean`): entered at the first word with
   the words in memory, EL1 on `SP_EL1` (`SPSel = 1`; `msr SP_EL0` is
   UNDEFINED otherwise), `PSTATE.IL = 0`, SP 16-aligned with room for the
