@@ -125,8 +125,8 @@ memory. -/
 def nrd (x0 : XState) (o k : Nat) : Nat := readLE x0.core.mem (BitVec.ofNat 64 (swN x0 + o)) k
 
 /-- The first and the last address of the code. -/
-def codeLo : Nat := 0x40081c38
-def codeHi : Nat := 0x40081ce4
+def codeLo : Nat := ptSwitchAddr.toNat
+def codeHi : Nat := codeLo + 4 * ptSwitchLen
 
 /-- What the proof assumes about the state in which `__pt_switch` is entered. -/
 structure SwitchPre (x0 : XState) : Prop where
@@ -235,6 +235,11 @@ theorem sw_rd (h : SwitchPre x0) (o k : Nat) (hok : o + k ≤ 192) (m : BitVec 6
 theorem sw_inW (o n : Nat) (hon : o + n ≤ 192) : ∀ y, swF x0 + o ≤ y → y < swF x0 + o + n → swW x0 y :=
   fun _ h1 h2 => Or.inl ⟨by omega, by omega⟩
 
+theorem fetch_arith (L k P : Nat) (hk : k < 43) (hal : L % 4 = 0) (hbig : L + 176 ≤ P) :
+    L + 4 * k < P ∧ L ≤ L + 4 * k ∧ L + 4 * k < L + 172 ∧ (L + 4 * k) % 4 = 0 ∧ L + 4 * k + 4 ≤ P ∧
+      ∀ y, L + 4 * k ≤ y → y < L + 4 * k + 4 → L ≤ y ∧ y < L + 172 :=
+  ⟨by omega, by omega, by omega, by omega, by omega, fun _ h1 h2 => ⟨by omega, by omega⟩⟩
+
 /-- The fetch of code word `k`. -/
 theorem sw_fetch (h : SwitchPre x0) (s : State) (k : Nat) (hk : k < 43) (w : BitVec 32)
     (hpc : s.PC = BitVec.ofNat 64 (codeLo + 4 * k))
@@ -242,21 +247,20 @@ theorem sw_fetch (h : SwitchPre x0) (s : State) (k : Nat) (hk : k < 43) (w : Bit
     (h3 : s.sys.TTBR0_EL1 = x0.core.sys.TTBR0_EL1) (h4 : s.sys.MAIR_EL1 = x0.core.sys.MAIR_EL1)
     (h5 : s.PSTATE.EL = x0.core.PSTATE.EL) (hag : Agree s.mem x0.core.mem (swW x0))
     (hw : readLE x0.core.mem (BitVec.ofNat 64 (codeLo + 4 * k)) 4 = w.toNat) : fetch (translate s) s = .ok w := by
-  -- `codeLo` stays an atom: `omega` on large numerals is slow for `checker2`
+  -- the arithmetic is done for a variable `L` (`omega` on large numerals is slow for `checker2`)
   have hch : codeHi = codeLo + 172 := rfl
-  have hal : codeLo % 4 = 0 := by decide
-  have hbig : codeLo + 176 ≤ 2 ^ 64 := by decide
-  have hlt : codeLo + 4 * k < 2 ^ 64 := by omega
+  obtain ⟨hlt, a1, a2, a3, a4, a5⟩ := fetch_arith codeLo k (2 ^ 64) hk (by decide) (by decide)
   have ht : (BitVec.ofNat 64 (codeLo + 4 * k)).toNat = codeLo + 4 * k := toNat_ofNat_lt hlt
   apply fetch_of x0.core s (swW x0) _ w hpc h1 h2 h3 h4 h5 hag
   · apply h.fetch_id
-    · rw [ht]; omega
-    · rw [ht]; omega
-  · rw [ht]; omega
+    · rw [ht]; exact a1
+    · rw [ht, hch]; exact a2
+  · rw [ht]; exact a3
   · intro y hy1 hy2
     rw [ht] at hy1 hy2
-    exact h.code_disj y (by omega) (by omega)
-  · rw [ht]; omega
+    obtain ⟨hy3, hy4⟩ := a5 y hy1 hy2
+    exact h.code_disj y hy3 (by rw [hch]; exact hy4)
+  · rw [ht]; exact a4
   · exact hw
 
 /-- `str x9, [x0]`: the address is `prev_sp`. -/

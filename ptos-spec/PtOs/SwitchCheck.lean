@@ -98,30 +98,26 @@ theorem cMMU : bit cState.core.sys.SCTLR_EL1 0 = false := by decide
 
 -- Large numerals stay out of `omega` (slow for `checker2`): the layout facts
 -- are closed comparisons, checked by `decide`.
+theorem below (L S y : Nat) (h : S ≤ L) (h1 : L ≤ y) (h2 : y < S) : False := by omega
+
+theorem in_frames (F P y : Nat) (hy : (F - 192 ≤ y ∧ y < F - 192 + 192) ∨ (P ≤ y ∧ y < P + 8)) (h1 : 192 ≤ F)
+    (h2 : P ≤ F) : y < F + 8 := by omega
+
 theorem cW (y : Nat) (hy : swW cState y) : y < cSP + 8 := by
   unfold swW at hy
   rw [cF, cPv] at hy
-  have e1 : 192 ≤ cSP := by decide
-  have e2 : cP ≤ cSP := by decide
-  omega
+  exact in_frames cSP cP y hy (by decide) (by decide)
 
 theorem c48 (va : BitVec 64) (X : Nat) (h : va.toNat < X) (hX : X ≤ 2 ^ 48) : va.toNat < 2 ^ 48 :=
   Nat.lt_of_lt_of_le h hX
 
 theorem cCode : codeAt cState.core.mem ptSwitchAddr ptSwitchCode := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, True.intro⟩
 
-theorem cNextDisj : ∀ y, swN cState ≤ y → y < swN cState + 192 → ¬ swW cState y := by
-  intro y h1 _ hw
-  have := cW y hw
-  rw [cNv] at h1
-  have e : cSP + 8 ≤ cN := by decide
-  omega
+theorem cNextDisj : ∀ y, swN cState ≤ y → y < swN cState + 192 → ¬ swW cState y :=
+  fun y h1 _ hw => below cN (cSP + 8) y (by decide) h1 (cW y hw)
 
-theorem cCodeDisj : ∀ y, codeLo ≤ y → y < codeHi → ¬ swW cState y := by
-  intro y h1 _ hw
-  have := cW y hw
-  have e : cSP + 8 ≤ codeLo := by decide
-  omega
+theorem cCodeDisj : ∀ y, codeLo ≤ y → y < codeHi → ¬ swW cState y :=
+  fun y h1 _ hw => below codeLo (cSP + 8) y (by decide) h1 (cW y hw)
 
 theorem cFetch : ∀ va : BitVec 64, codeLo ≤ va.toNat → va.toNat < codeHi → IdAt cState.core (swW cState) .FETCH va :=
   fun va _ h2 => idAt_mmu_off _ _ _ va cMMU (c48 va _ h2 (by decide))
