@@ -214,3 +214,30 @@ PR #2), which the model follows.
   by the `KStep` operations (items 1, 7 and 11).
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
+
+## Context switch (`PtOs/Switch*.lean`)
+
+`__pt_switch` is proved on its 43 instruction words as extracted from the
+kernel ELF (`PtOs/Generated/PtSwitch.lean`, `arm64-oracle extract`,
+re-checked by `arm64/tests/extract.rs`). The proof assumes:
+
+* **SIMD&FP pairs.** The core model decodes `stp/ldp d8..d15` as
+  UNDEFINED (`Arm64.FpExt.fpPair_words_undefined`, and
+  `PtOs.Check.core_undefined`: the plain model faults at step 8). The proof
+  runs on `Arm64.FpExt.xstep`, a conservative extension (the core state plus
+  `V0`–`V31`) that executes exactly the 64-bit signed-offset `STP/LDP Dt`
+  form. `Arm64.xstep_conservative` proves it is `step` (vector registers
+  unchanged) on every word the core model does not decode as UNDEFINED and
+  on every fetch fault (`decodeFpPair_undefined`: each word it executes is
+  UNDEFINED in the core model). The added form is not validated against
+  QEMU.
+* **`SwitchPre`** (`PtOs/SwitchSpec.lean`): entered at the first word with
+  the words in memory, EL1 on `SP_EL1` (`SPSel = 1`; `msr SP_EL0` is
+  UNDEFINED otherwise), `PSTATE.IL = 0`, SP 16-aligned with room for the
+  192-byte frame, `prev_sp` 8-aligned and outside the new frame, `next_sp`
+  16-aligned, the incoming frame and the code not overlapping the written
+  bytes, and every fetch/store/load the code makes translating to itself
+  (`IdAt`; discharged by `idAt_mmu_off` when the MMU is off, assumed for
+  the kernel's identity map otherwise).
+* **No interrupts** during the 43 steps (the model's `step` takes none;
+  pt-os's contract is that IRQs are masked by the caller).
