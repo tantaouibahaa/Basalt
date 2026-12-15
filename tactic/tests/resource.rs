@@ -141,3 +141,46 @@ fn the_default_budget_fits_a_64_mib_stack() {
         .expect("elaboration thread panicked");
     assert!(r);
 }
+
+/// An evaluation within the elaborator's budget but too deep for the
+/// kernel's (DESIGN.md §7a): `decide` and the `rfl` tactic check their
+/// proof with the kernel's limits and fail at the tactic, naming the limit,
+/// instead of the declaration being rejected by the kernel afterwards. The
+/// same evaluation, shallow enough, is accepted.
+#[test]
+fn evaluation_too_deep_for_the_kernel_fails_at_the_tactic() {
+    big_stack(|| {
+        let src = "def addU (n : Nat) : Nat → Nat
+  | 0 => n
+  | m + 1 => Nat.succ (addU n m)
+theorem t1 : addU 0 5000 = 5000 := by decide
+theorem t2 : addU 0 5000 = 5000 := by rfl
+theorem t3 : addU 0 5000 = 5000 := by trivial
+theorem t4 : addU 0 5000 = 5000 := rfl
+theorem s1 : addU 0 1000 = 1000 := by decide
+theorem s2 : addU 0 1000 = 1000 := by rfl
+";
+        let (fe, errs) = run(src);
+        let limit = format!("the kernel's recursion limit is {}", kernel::tc::DEFAULT_MAX_REC_DEPTH);
+        for (line, what) in [(4, "decide failed"), (5, "The rfl tactic failed")] {
+            let at = format!("{line}:");
+            assert!(
+                errs.iter().any(|e| e.starts_with(&at)
+                    && e.contains(what)
+                    && e.contains("checking the proof exceeds the kernel's resource limits")
+                    && e.contains(&limit)),
+                "line {line}: {errs:#?}"
+            );
+            assert!(!errs.iter().any(|e| e.starts_with(&at) && e.contains("(kernel)")), "line {line}: {errs:#?}");
+        }
+        // `trivial` fails (it tries `rfl` and `decide`); the term `rfl` is
+        // left to the kernel.
+        assert!(errs.iter().any(|e| e.starts_with("6:")), "{errs:#?}");
+        assert!(errs.iter().any(|e| e.starts_with("7:") && e.contains("DeepRecursion")), "{errs:#?}");
+        assert_eq!(errs.len(), 4, "{errs:#?}");
+        for (t, ok) in [("t1", false), ("t2", false), ("t3", false), ("t4", false), ("s1", true), ("s2", true)] {
+            assert_eq!(fe.env.get(&kernel::Name::from(t)).is_some(), ok, "{t}");
+        }
+        common::round_trip(&fe, "kernel limit");
+    });
+}

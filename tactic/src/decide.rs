@@ -43,10 +43,12 @@ impl<'e, 'a> TacM<'e, 'a> {
             return err(self.span, format!("decide: the proposition contains metavariables\n  {s}"));
         }
         let evals = elab::depth::open_nat_evals();
-        let pf = match self.decide_prop(g, &p) {
+        // The proof, the proposition it proves, and whether the closed
+        // proposition was tried.
+        let (pf, prop, closed_tried) = match self.decide_prop(g, &p) {
             // Evaluated without arithmetic on open terms: the kernels can
             // follow.
-            Ok(pf) if elab::depth::open_nat_evals() == evals || !p.has_fvar() => pf,
+            Ok(pf) if elab::depth::open_nat_evals() == evals || !p.has_fvar() => (pf, p.clone(), false),
             // Evaluated with arithmetic on terms with locals, which the
             // kernels would only redo in unary: prefer the proposition with
             // the applications that ignore their local arguments unfolded,
@@ -54,8 +56,11 @@ impl<'e, 'a> TacM<'e, 'a> {
             Ok(pf) => {
                 let closed = self.in_goal(g, |tm| Ok(tm.close_consts(&p)))?;
                 match closed {
-                    Some(p2) => self.decide_prop(g, &p2).unwrap_or(pf),
-                    None => pf,
+                    Some(p2) => match self.decide_prop(g, &p2) {
+                        Ok(pf2) => (pf2, p2, true),
+                        Err(_) => (pf, p.clone(), true),
+                    },
+                    None => (pf, p.clone(), true),
                 }
             }
             Err(e) => {
@@ -63,8 +68,25 @@ impl<'e, 'a> TacM<'e, 'a> {
                 // arguments unfolded (see the module documentation).
                 let closed = if p.has_fvar() { self.in_goal(g, |tm| Ok(tm.close_consts(&p)))? } else { None };
                 match closed {
-                    Some(p2) => self.decide_prop(g, &p2).map_err(|_| e)?,
+                    Some(p2) => (self.decide_prop(g, &p2).map_err(|_| e)?, p2, true),
                     None => return Err(e),
+                }
+            }
+        };
+        // The kernel must be able to re-check the proof (see
+        // `kernel_precheck`). Only the proof chosen is checked: an open
+        // attempt replaced by the closed one may be far too expensive for
+        // the kernel, which evaluates open terms in unary.
+        let pf = match self.in_goal(g, |tm| tm.kernel_precheck(&pf, &prop, "decide")) {
+            Ok(()) => pf,
+            Err(e) => {
+                // The closed proposition may be within the kernel's reach.
+                let closed =
+                    if closed_tried || !p.has_fvar() { None } else { self.in_goal(g, |tm| Ok(tm.close_consts(&p)))? };
+                let Some(p2) = closed else { return Err(e) };
+                match self.decide_prop(g, &p2) {
+                    Ok(pf2) if self.in_goal(g, |tm| tm.kernel_precheck(&pf2, &p2, "decide")).is_ok() => pf2,
+                    _ => return Err(e),
                 }
             }
         };
@@ -132,6 +154,49 @@ impl<'e, 'a> TacM<'e, 'a> {
             let r = tm.el.pp(&v);
             err(tm.span, format!("decide failed: the instance for\n  {s}\ndid not reduce to `true` or `false`, but to\n  {r}"))
         })
+    }
+}
+
+/// The start of the error [`TacM::kernel_precheck`] reports.
+pub(crate) const KERNEL_LIMIT_MSG: &str = "checking the proof exceeds the kernel's resource limits";
+
+impl<'e, 'a> TacM<'e, 'a> {
+    /// Check `pf : ty` (in the current local context) with the kernel, as
+    /// the declaration will be checked, and fail if the kernel runs into
+    /// its resource limits (`DESIGN.md` §7a).
+    ///
+    /// The elaborator's recursion budget (`elab::depth`, 20000) is larger
+    /// than the kernel's (`kernel::tc::DEFAULT_MAX_REC_DEPTH`, 4000), and
+    /// the two reduce differently (§9a), so an evaluation that succeeds in
+    /// the elaborator can still be too deep for the kernel. The tactics that
+    /// prove by evaluation (`decide`, `rfl`) call this so that the error is
+    /// reported at the tactic, naming the kernel's limit, instead of as a
+    /// `DeepRecursion` rejection of the whole declaration. Other kernel
+    /// errors are left to the declaration's own check (this only improves
+    /// the error, it is not a soundness check), and so is a term that still
+    /// has metavariables.
+    pub(crate) fn kernel_precheck(&mut self, pf: &Expr, ty: &Expr, what: &str) -> EResult<()> {
+        match self.el.meta.kernel_check(pf, Some(ty)) {
+            Err(elab::MetaError::Kernel(e)) if e.is_resource() => {
+                let s = self.el.pp(ty);
+                let m = match &e {
+                    kernel::KernelError::DeepRecursion(m) => m.clone(),
+                    e => e.to_string(),
+                };
+                err(
+                    self.span,
+                    format!(
+                        "{what} failed: {KERNEL_LIMIT_MSG} ({m}; the kernel's recursion limit is {}, the \
+                         elaborator's {})\n  {s}\nThe elaborator's evaluation succeeded, but the kernel would \
+                         reject the declaration: prove it in smaller steps (lemmas, induction, `simp`, \
+                         `omega`) instead of by evaluation.",
+                        self.el.meta.env().max_rec_depth(),
+                        elab::depth::max_rec_depth()
+                    ),
+                )
+            }
+            _ => Ok(()),
+        }
     }
 }
 
