@@ -15,7 +15,9 @@
 //! On top of it, the front end (Lean's `Lean.Elab`) turns the `syntax`
 //! crate's AST into kernel declarations:
 //! - [`term`], [`app`], [`binders`]: term elaboration with expected types,
-//!   implicit arguments, postponement and field notation;
+//!   implicit arguments, postponement and field notation; string and
+//!   character literals, `Σ` types and `if let` are elaborated there too,
+//!   and `do` notation in `do_notation`;
 //! - [`matcher`], [`structural`]: pattern matching compiled to recursors
 //!   and structural recursion through the recursors' induction hypotheses;
 //! - [`instance`]: instance resolution;
@@ -35,6 +37,7 @@ pub mod check;
 pub mod command;
 pub mod defeq;
 pub mod diag;
+mod do_notation;
 pub mod error;
 pub mod inductive;
 pub mod infer;

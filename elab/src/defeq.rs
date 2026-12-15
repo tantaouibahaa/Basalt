@@ -818,6 +818,43 @@ impl<'a> Meta<'a> {
     // ------------------------------------------------------------------
     // Postponed constraints
 
+    /// Solve one postponed constraint `?m a₁…aₙ =?= f b₁…bₖ` by first-order
+    /// approximation (the first step of the final pass of
+    /// `synthesize_postponed`). Returns whether one was solved. Used before
+    /// instance problems with metavariables are forced, so that
+    /// `?f ?α =?= Id Nat` determines `?f` before `Pure ?f` is searched.
+    pub fn fo_approx_one_postponed(&mut self) -> MetaResult<bool> {
+        let cs = self.mctx.take_postponed();
+        let mut done = false;
+        let mut rest = Vec::new();
+        for c in cs {
+            if !done {
+                let lhs = self.instantiate_mvars(&c.lhs);
+                let rhs = self.instantiate_mvars(&c.rhs);
+                let ok = self.with_lctx(c.lctx.clone(), |me| -> MetaResult<bool> {
+                    for (a, b) in [(&lhs, &rhs), (&rhs, &lhs)] {
+                        if me.flex_head(a).is_some_and(|m| me.can_assign(m))
+                            && me.flex_head(b).is_none()
+                            && me.attempt(|me| me.fo_approx(a, b))?
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })?;
+                if ok {
+                    done = true;
+                    continue;
+                }
+            }
+            rest.push(c);
+        }
+        for c in rest {
+            self.mctx.push_postponed(c);
+        }
+        Ok(done)
+    }
+
     /// Re-check postponed constraints (expression and level) until no
     /// more progress is made. With `final_pass`, approximate what remains
     /// (see the module docs) and fail if anything is still unsolved.

@@ -94,3 +94,39 @@ fn add_comm_statement() {
         assert!(t.get_app_fn().is_const_named(&Name::from("Eq")));
     });
 }
+
+/// The Prelude's `List`, `Nat.isValidChar`, `Char` and `String` have exactly
+/// the shapes the kernel requires for string literals (DESIGN.md §9b), and
+/// the elaborator writes a literal as the kernel's own expansion of it.
+#[test]
+fn string_literals_are_the_kernel_expansion() {
+    big_stack(|| {
+        let mut fe = with_prelude();
+        assert!(fe.env.extensions().string, "the Prelude does not enable the kernel's string literals");
+        let s = "héllo, ∀ 🦀\n";
+        let src = format!("def lit : String := {s:?}\ndef ch : Char := '∀'");
+        let msgs = fe.process_source(&src);
+        assert!(msgs.iter().all(|m| !m.is_error()), "{msgs:?}");
+        let value = |n: &str| match fe.env.get(&Name::from(n)) {
+            Some(ConstantInfo::Definition { value, .. }) => value.clone(),
+            other => panic!("{n}: {other:?}"),
+        };
+        let lit = value("lit");
+        assert!(lit == kernel::string::str_lit_to_ctor(s), "{lit}");
+        // The kernel's literal is definitionally equal to it.
+        let string = Expr::cnst(Name::from("String"), Vec::<kernel::Level>::new());
+        let eq = |a: Expr, b: Expr| {
+            Expr::apps(Expr::cnst(Name::from("Eq"), vec![kernel::Level::one()]), [string.clone(), a, b])
+        };
+        let refl = Expr::apps(Expr::cnst(Name::from_dotted("Eq.refl"), vec![kernel::Level::one()]), [string.clone(), lit.clone()]);
+        let mut env = fe.env.clone();
+        let thm = |name: &str, ty: Expr| kernel::Declaration::Theorem { name: Name::from(name), lparams: vec![], ty, value: refl.clone() };
+        env.add(thm("lit_eq", eq(Expr::str_lit(s), lit.clone()))).expect("literal ≡ expansion");
+        assert!(env.add(thm("lit_ne", eq(Expr::str_lit("hello"), lit))).is_err());
+        let ch = value("ch");
+        let Some((_, args)) = kernel::string::str_lit_to_ctor("∀").get_app_fn_args().1.first().map(|l| l.get_app_fn_args()) else {
+            panic!()
+        };
+        assert!(ch == args[1], "{ch}");
+    });
+}

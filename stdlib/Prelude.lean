@@ -395,6 +395,18 @@ structure PProd (α : Sort u) (β : Sort v) : Sort (max (max 1 u) v) where
   fst : α
   snd : β
 
+/-- Dependent pairs `Σ a, β a`, also written `(a : α) × β a`. -/
+structure Sigma {α : Type u} (β : α → Type v) where
+  mk ::
+  fst : α
+  snd : β fst
+
+/-- Dependent pairs of arbitrary sorts `Σ' a, β a`, also written `(a : α) ×' β a`. -/
+structure PSigma {α : Sort u} (β : α → Sort v) : Sort (max (max 1 u) v) where
+  mk ::
+  fst : α
+  snd : β fst
+
 def Prod.swap {α : Type u} {β : Type v} (p : α × β) : β × α := (p.2, p.1)
 
 theorem Prod.swap_swap {α : Type u} {β : Type v} (p : α × β) : p.swap.swap = p :=
@@ -419,7 +431,43 @@ def isSome {α : Type u} : Option α → Bool
   | none => false
   | some _ => true
 
+def bind {α : Type u} {β : Type v} : Option α → (α → Option β) → Option β
+  | none, _ => none
+  | some a, f => f a
+
 end Option
+
+/-! ## Monads
+
+Enough of Lean's monad hierarchy for `do` notation: `Pure`, `Bind` and
+`Monad`, the identity monad `Id` (run with `Id.run`) and `Option`. -/
+
+class Pure (f : Type u → Type v) where
+  pure {α : Type u} : α → f α
+
+class Bind (m : Type u → Type v) where
+  bind {α β : Type u} : m α → (α → m β) → m β
+
+class Monad (m : Type u → Type v) extends Pure m, Bind m
+
+export Pure (pure)
+export Bind (bind)
+
+/-- The identity monad. -/
+def Id (type : Type u) : Type u := type
+
+namespace Id
+
+def run {α : Type u} (x : Id α) : α := x
+
+instance instMonad : Monad Id where
+  pure x := x
+  bind x f := f x
+
+end Id
+
+instance Option.instMonad : Monad Option := Monad.mk ⟨Option.some⟩ ⟨Option.bind⟩
+
 
 /-! ## Sums -/
 
@@ -1219,6 +1267,38 @@ def head? {α : Type u} : List α → Option α
   | nil => .none
   | cons x _ => .some x
 
+def headD {α : Type u} : List α → α → α
+  | nil, d => d
+  | cons x _, _ => x
+
+def tail {α : Type u} : List α → List α
+  | nil => nil
+  | cons _ xs => xs
+
+def isEmpty {α : Type u} : List α → Bool
+  | nil => true
+  | cons _ _ => false
+
+theorem nil_ne_cons {α : Type u} {x : α} {xs : List α} : nil ≠ cons x xs :=
+  fun h => Bool.true_ne_false (congrArg isEmpty h)
+
+theorem cons_ne_nil {α : Type u} {x : α} {xs : List α} : cons x xs ≠ nil :=
+  fun h => Bool.false_ne_true (congrArg isEmpty h)
+
+theorem cons.inj {α : Type u} {x y : α} {xs ys : List α} (h : cons x xs = cons y ys) : x = y ∧ xs = ys :=
+  ⟨congrArg (fun l => headD l x) h, congrArg tail h⟩
+
+instance decEq {α : Type u} [DecidableEq α] : (xs ys : List α) → Decidable (xs = ys)
+  | nil, nil => Decidable.isTrue rfl
+  | nil, cons _ _ => Decidable.isFalse nil_ne_cons
+  | cons _ _, nil => Decidable.isFalse cons_ne_nil
+  | cons x xs, cons y ys =>
+    if hx : x = y then
+      match decEq xs ys with
+      | Decidable.isTrue h => Decidable.isTrue (Eq.subst (motive := fun z => cons x xs = cons z ys) hx (congrArg (cons x) h))
+      | Decidable.isFalse h => Decidable.isFalse (fun e => h (cons.inj e).2)
+    else Decidable.isFalse (fun e => hx (cons.inj e).1)
+
 theorem nil_append {α : Type u} (xs : List α) : [] ++ xs = xs := rfl
 
 theorem cons_append {α : Type u} (x : α) (xs ys : List α) : (x :: xs) ++ ys = x :: (xs ++ ys) := rfl
@@ -1260,3 +1340,69 @@ example : [1, 2] ++ [3] = [1, 2, 3] := rfl
 example : length [1, 2, 3] = 3 := rfl
 
 end List
+
+/-! ## Characters and strings
+
+A `Char` is a Unicode scalar value with a proof of validity, a `String` a
+list of characters. These are exactly the shapes the kernel requires for
+string literals (DESIGN.md §9b); the elaborator writes a literal `"hi"` as
+`String.mk [Char.mk 104 (Eq.refl true), Char.mk 105 (Eq.refl true)]` and
+`'a'` as `Char.mk 97 (Eq.refl true)`. -/
+
+namespace Nat
+
+/-- `n < 0xD800 ∨ (0xE000 ≤ n ∧ n < 0x110000)`, as a Boolean equation, so
+that for a literal code point the proof is `Eq.refl true`. -/
+def isValidChar (n : Nat) : Prop :=
+  @Eq Bool
+    (Bool.rec (motive := fun _ => Bool)
+      (Bool.rec (motive := fun _ => Bool) Bool.false (Nat.ble (Nat.succ n) 1114112) (Nat.ble 57344 n))
+      Bool.true
+      (Nat.ble (Nat.succ n) 55296))
+    Bool.true
+
+end Nat
+
+structure Char where
+  val : Nat
+  valid : Nat.isValidChar val
+
+namespace Char
+
+def toNat (c : Char) : Nat := c.val
+
+theorem ext : (c d : Char) → c.val = d.val → c = d
+  | ⟨v, hv⟩, ⟨_, hw⟩, h =>
+    Eq.subst (motive := fun x => (hx : Nat.isValidChar x) → Char.mk v hv = Char.mk x hx) h (fun _ => rfl) hw
+
+instance decEq (c d : Char) : Decidable (c = d) :=
+  match Nat.decEq c.val d.val with
+  | Decidable.isTrue h => Decidable.isTrue (ext c d h)
+  | Decidable.isFalse h => Decidable.isFalse (fun e => h (congrArg Char.val e))
+
+end Char
+
+structure String where
+  data : List Char
+
+namespace String
+
+def length (s : String) : Nat := s.data.length
+
+def append (s t : String) : String := ⟨s.data ++ t.data⟩
+
+instance instAppend : Append String := ⟨String.append⟩
+
+def push (s : String) (c : Char) : String := ⟨s.data ++ [c]⟩
+
+def toList (s : String) : List Char := s.data
+
+theorem ext : (s t : String) → s.data = t.data → s = t
+  | ⟨_⟩, ⟨_⟩, h => congrArg String.mk h
+
+instance decEq (s t : String) : Decidable (s = t) :=
+  match List.decEq s.data t.data with
+  | Decidable.isTrue h => Decidable.isTrue (ext s t h)
+  | Decidable.isFalse h => Decidable.isFalse (fun e => h (congrArg String.data e))
+
+end String

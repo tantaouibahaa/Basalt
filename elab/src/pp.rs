@@ -172,6 +172,10 @@ impl<'a> Printer<'a> {
                         return;
                     }
                     // `@OfNat.ofNat α n _` is the numeral `n`.
+                    if let Some(lit) = char_or_string_lit(e) {
+                        out.push_str(&lit);
+                        return;
+                    }
                     if args.len() == 3
                         && n.to_string() == "OfNat.ofNat"
                         && let ExprKind::Lit(Literal::Nat(k)) = args[1].kind()
@@ -303,6 +307,50 @@ impl<'a> Printer<'a> {
 }
 
 /// Precedence and right-associativity of the default operators.
+/// The code point of `Char.mk c (Eq.refl true)` (a character literal as
+/// the elaborator writes it).
+fn char_lit(e: &Expr) -> Option<char> {
+    let (f, args) = e.get_app_fn_args();
+    let (n, _) = f.as_const()?;
+    if n.to_string() != "Char.mk" || args.len() != 2 {
+        return None;
+    }
+    let ExprKind::Lit(Literal::Nat(c)) = args[0].kind() else { return None };
+    let (g, gargs) = args[1].get_app_fn_args();
+    let refl = g.as_const().is_some_and(|(r, _)| r.to_string() == "Eq.refl")
+        && gargs.len() == 2
+        && gargs[1].as_const().is_some_and(|(t, _)| t.to_string() == "Bool.true");
+    if !refl {
+        return None;
+    }
+    u32::try_from(&**c).ok().and_then(char::from_u32)
+}
+
+/// `'c'` for a character literal, `"s"` for `String.mk` applied to a list
+/// literal of character literals.
+fn char_or_string_lit(e: &Expr) -> Option<String> {
+    if let Some(c) = char_lit(e) {
+        return Some(format!("{c:?}"));
+    }
+    let (f, args) = e.get_app_fn_args();
+    if f.as_const()?.0.to_string() != "String.mk" || args.len() != 1 {
+        return None;
+    }
+    let mut s = String::new();
+    let mut l = args[0].clone();
+    loop {
+        let (g, gargs) = l.get_app_fn_args();
+        match g.as_const()?.0.to_string().as_str() {
+            "List.nil" if gargs.len() == 1 => return Some(format!("{s:?}")),
+            "List.cons" if gargs.len() == 3 => {
+                s.push(char_lit(&gargs[1])?);
+                l = gargs[2].clone();
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn op_prec(op: &str) -> (u32, bool) {
     match op {
         "∘" => (90, false),

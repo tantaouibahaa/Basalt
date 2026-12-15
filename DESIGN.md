@@ -533,6 +533,13 @@ wrong `Nat.ble`, a different predicate, a `Char` without the proof field, a
 which these shapes are not, so replay keeps reporting `UNSUPPORTED` for
 string literals. The native front ends (S-expressions) can use them.
 
+**Surface syntax.** `stdlib/Prelude.lean` declares `Nat.isValidChar`, `Char`
+and `String` with exactly the shapes above (a test checks that the gate
+opens). The elaborator does not emit `Lit (Str s)`: it writes a source
+literal `"s"` as the expansion itself (and `'c'` as `Char.mk c (Eq.refl
+true)`), which the kernel checks like any other term. So exports of `.lean`
+files contain no `ET` and both checkers replay them.
+
 ## 10. Inductive types
 
 See `kernel/src/inductive.rs`. The checks follow Lean 4's `inductive.cpp`:

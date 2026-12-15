@@ -162,6 +162,10 @@ pub struct Elab<'a> {
     /// Set when structural recursion was compiled through `brecOn` (the
     /// definition then gets an unfolding equation `f.eq_def`).
     pub(crate) brecon_used: bool,
+    /// The mutable variables of `do` blocks (`let mut x`).
+    pub(crate) do_mut: rustc_hash::FxHashSet<kernel::FVarId>,
+    /// Counter for the hygienic names of `do` blocks.
+    pub(crate) do_fresh: u32,
     depth: usize,
 }
 
@@ -187,6 +191,8 @@ impl<'a> Elab<'a> {
             may_postpone: true,
             errors: Vec::new(),
             brecon_used: false,
+            do_mut: rustc_hash::FxHashSet::default(),
+            do_fresh: 0,
             depth: 0,
         }
     }
@@ -576,9 +582,8 @@ impl<'a> Elab<'a> {
                 self.elab_field_chain(base, &fields, pos, named, expected, span)
             }
             TermKind::Num(s) => self.elab_num(t, s, expected),
-            TermKind::Str(_) | TermKind::Char(_) => {
-                Err(ElabError::new(span, "string and character literals are not supported yet"))
-            }
+            TermKind::Str(s) => self.elab_str_lit(s, span),
+            TermKind::Char(c) => self.elab_char_lit(*c, span),
             TermKind::Hole => {
                 let ty = match expected {
                     Some(e) => e.clone(),
@@ -666,11 +671,31 @@ impl<'a> Elab<'a> {
                 Err(ElabError::new(span, "`match (motive := …)` is not supported yet"))
             }
             TermKind::Match { motive: None, discrs, alts } => self.elab_match(t, discrs, alts, expected),
-            TermKind::IfLet { .. } => Err(ElabError::new(span, "`if let` is not supported yet")),
-            TermKind::LetRec { .. } => Err(ElabError::new(span, "`let rec` is not supported yet")),
-            TermKind::Do(_) | TermKind::NestedAction(_) => {
-                Err(ElabError::new(span, "`do` notation is not supported yet"))
+            TermKind::IfLet { pat, val, then_branch, else_branch } => {
+                // `if let p := v then a else b` is `match v with | p => a | _ => b`.
+                let m = Term::new(
+                    TermKind::Match {
+                        motive: None,
+                        discrs: vec![syntax::Discr { hyp: None, term: (**val).clone() }],
+                        alts: vec![
+                            syntax::MatchAlt { pats: vec![vec![(**pat).clone()]], rhs: (**then_branch).clone(), span: pat.span },
+                            syntax::MatchAlt {
+                                pats: vec![vec![Term::new(TermKind::Hole, else_branch.span)]],
+                                rhs: (**else_branch).clone(),
+                                span: else_branch.span,
+                            },
+                        ],
+                    },
+                    span,
+                );
+                self.elab_term_core(&m, expected)
             }
+            TermKind::LetRec { .. } => Err(ElabError::new(span, "`let rec` is not supported yet")),
+            TermKind::Do(seq) => self.elab_do(t, seq, expected),
+            TermKind::NestedAction(_) => Err(ElabError::new(
+                span,
+                "`(← …)` must be inside a `do` block, and not under a binder (`fun`, `match` alternative, ...) within it",
+            )),
             TermKind::BoundedQuant { quant, names, pred, body } => {
                 // Lean's `binderPred`: `∀ x op b, p` is `∀ x, x op b → p`,
                 // `∃ x op b, p` is `∃ x, x op b ∧ p`.
@@ -713,7 +738,7 @@ impl<'a> Elab<'a> {
                 self.elab_term_core(&acc, expected)
             }
             TermKind::SetBuilder { .. } => Err(ElabError::new(span, "set-builder notation is not supported yet")),
-            TermKind::Sigma { .. } => Err(ElabError::new(span, "`Σ` types are not supported yet")),
+            TermKind::Sigma { binders, body, psigma, .. } => self.elab_sigma(binders, body, *psigma, span, expected),
             TermKind::AnonCtor(args) => self.elab_anon_ctor(t, args, expected),
             TermKind::Tuple(args) => self.elab_tuple(args, span, expected),
             TermKind::Unit => {
@@ -1285,6 +1310,93 @@ impl<'a> Elab<'a> {
         }
         let pos: Vec<AppArg> = args.iter().map(AppArg::Stx).collect();
         self.elab_app(t, &ctor_term, pos, Vec::new(), expected)
+    }
+
+    // ------------------------------------------------------------------
+    // String and character literals (DESIGN.md §9b)
+
+    /// `Char.mk c (@Eq.refl.{1} Bool Bool.true)`: the proof of
+    /// `Nat.isValidChar c` for a Unicode scalar value `c`.
+    fn char_expr(c: char) -> Expr {
+        let boolean = Expr::cnst(Name::from("Bool"), Vec::<Level>::new());
+        let tt = Expr::cnst(Name::from_dotted("Bool.true"), Vec::<Level>::new());
+        let refl = Expr::apps(Expr::cnst(Name::from_dotted("Eq.refl"), vec![Level::one()]), [boolean, tt]);
+        Expr::apps(
+            Expr::cnst(Name::from_dotted("Char.mk"), Vec::<Level>::new()),
+            [Expr::nat_lit(BigUint::from(c as u32)), refl],
+        )
+    }
+
+    fn check_char_decls(&self, what: &str, span: Span, extra: &[&str]) -> EResult<()> {
+        for c in ["Nat", "Bool.true", "Eq.refl", "Char.mk"].iter().chain(extra) {
+            if !self.env().contains(&Name::from_dotted(c)) {
+                return Err(ElabError::new(span, format!("{what} need `{c}`, which is not declared (it is in the Prelude)")));
+            }
+        }
+        Ok(())
+    }
+
+    /// `'c'` is `Char.mk c (Eq.refl true)`.
+    fn elab_char_lit(&mut self, c: char, span: Span) -> EResult<Expr> {
+        self.check_char_decls("character literals", span, &[])?;
+        Ok(Self::char_expr(c))
+    }
+
+    /// `"s"` is `String.mk [Char.mk c₁ (Eq.refl true), …]`, the expansion
+    /// the kernel gives its string literals (DESIGN.md §9b), written out so
+    /// that both checkers replay it without string-literal support.
+    fn elab_str_lit(&mut self, s: &str, span: Span) -> EResult<Expr> {
+        self.check_char_decls("string literals", span, &["String.mk", "List.cons", "List.nil"])?;
+        let char_ty = Expr::cnst(Name::from("Char"), Vec::<Level>::new());
+        let mut acc = Expr::app(Expr::cnst(Name::from_dotted("List.nil"), vec![Level::zero()]), char_ty.clone());
+        for c in s.chars().rev() {
+            acc = Expr::apps(
+                Expr::cnst(Name::from_dotted("List.cons"), vec![Level::zero()]),
+                [char_ty.clone(), Self::char_expr(c), acc],
+            );
+        }
+        Ok(Expr::app(Expr::cnst(Name::from_dotted("String.mk"), Vec::<Level>::new()), acc))
+    }
+
+    // ------------------------------------------------------------------
+    // `Σ x, B` / `(x : A) × B`
+
+    /// `Σ x y, B` is `Sigma fun x => Sigma fun y => B` (`PSigma` for `Σ'` /
+    /// `×'`).
+    fn elab_sigma(
+        &mut self,
+        binders: &[syntax::ast::Binder],
+        body: &Term,
+        psigma: bool,
+        span: Span,
+        expected: Option<&Expr>,
+    ) -> EResult<Expr> {
+        let head = if psigma { "PSigma" } else { "Sigma" };
+        let mut acc = body.clone();
+        for b in binders.iter().rev() {
+            for n in b.names.iter().rev() {
+                let binder = syntax::ast::Binder {
+                    kind: BinderKind::Explicit,
+                    names: vec![n.clone()],
+                    ty: b.ty.clone(),
+                    default: None,
+                    bracketed: true,
+                    span: b.span,
+                };
+                let lam = Term::new(
+                    TermKind::Fun { binders: vec![syntax::FunBinder::Binder(binder)], body: Box::new(acc) },
+                    span,
+                );
+                acc = Term::new(
+                    TermKind::App { func: Box::new(root_ident(head, span)), args: vec![Arg::Pos(lam)] },
+                    span,
+                );
+            }
+        }
+        if binders.iter().all(|b| b.names.is_empty()) {
+            return Err(ElabError::new(span, "`Σ` needs at least one bound variable"));
+        }
+        self.elab_term(&acc, expected)
     }
 
     fn elab_tuple(&mut self, args: &[Term], span: Span, expected: Option<&Expr>) -> EResult<Expr> {
