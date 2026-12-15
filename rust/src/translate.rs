@@ -2133,9 +2133,21 @@ impl<'a> Fcx<'a> {
         let ms = self.fresh("s");
         let mut menv = env.clone();
         let mpre = self.unpack(&ms, &mut menv, &carried);
-        let m = self.expr(hint, menv, Some(Ty::U64), Rc::new(|_fx: &mut Fcx<'a>, _env: Env, v: Val| Ok(format!("\u{0}{}", v.t))))?;
-        let Some(m) = m.strip_prefix('\u{0}') else { return err(l.span(), f, "the loop measure must be pure") };
-        let measure = format!("(fun {ms} =>\n{mpre}({m}).toNat)");
+        let saved = self.out_ty.clone();
+        self.out_ty = "UInt64".into();
+        let m = self.expr(
+            hint,
+            menv,
+            Some(Ty::U64),
+            Rc::new(move |fx: &mut Fcx<'a>, _env: Env, v: Val| {
+                if v.ty != Ty::U64 {
+                    return err(l.span(), fx.file(), "a loop measure is a `usize`/`u64`");
+                }
+                Ok(format!(".ok {}", v.p()))
+            }),
+        )?;
+        self.out_ty = saved;
+        let measure = format!("(fun {ms} =>\n{mpre}Rust.measureOf ({m}))");
         self.loop_common(
             &l.body,
             env,
@@ -2172,6 +2184,9 @@ impl<'a> Fcx<'a> {
                         _ => Ty::Option(Box::new(Ty::Infer)),
                     };
                     return Ok(Val { t: "Option.none".into(), ty });
+                }
+                if self.cx.static_muts.iter().any(|(s, _, _)| s == n) {
+                    return err(e.span(), f, format!("`static mut {n}` is reached only through `addr_of!`/`addr_of_mut!`"));
                 }
                 err(e.span(), f, format!("unknown name `{n}`"))
             }

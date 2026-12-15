@@ -332,6 +332,12 @@ proof that the outcome is not `ub` thus proves that the loop terminates. -/
 def loopDec {σ ρ : Type} (m : σ → Nat) (s : σ) (body : σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
   loopN m (m s + 1) s body
 
+/-- A loop measure written with checked arithmetic: its value, or `0` if
+it panics (then it cannot decrease, and `loopDec` gives `ub`). -/
+def measureOf : Out UInt64 → Nat
+  | .ok n => n.toNat
+  | _ => 0
+
 /-- After a loop: `next`/`brk` continue with the loop's variables, `ret`
 returns. -/
 def loopThen {σ ρ β : Type} (c : Ctl σ ρ) (k : σ → Out β) (ret : ρ → Out β) : Out β :=
