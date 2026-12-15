@@ -49,6 +49,9 @@ pub struct Config {
     pub max_draws: u64,
     /// Mismatching vectors kept per opcode.
     pub keep_mismatches: usize,
+    /// If set, the report so far is rendered to this file every few
+    /// minutes, so that a run that dies leaves its partial results.
+    pub snapshot: Option<std::path::PathBuf>,
 }
 
 impl Default for Config {
@@ -63,6 +66,7 @@ impl Default for Config {
             sample_draws: 20_000,
             max_draws: 60_000_000,
             keep_mismatches: 50,
+            snapshot: None,
         }
     }
 }
@@ -98,7 +102,7 @@ pub struct Mismatch {
 }
 
 /// Results of a run.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     pub ops: BTreeMap<&'static str, OpStats>,
     pub mismatches: Vec<Mismatch>,
@@ -283,9 +287,28 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
                 }
             }
         }
+        // Merge into the shared report after every batch, so that a
+        // snapshot (and a run that dies) has everything checked so far.
+        merge(
+            &mut sh.report.lock().unwrap(),
+            std::mem::take(&mut ops),
+            std::mem::take(&mut mismatches),
+            std::mem::take(&mut decode_bad),
+            std::mem::take(&mut harness_errors),
+            std::mem::take(&mut words),
+        );
         sh.done.fetch_add(batch.cases.len() as u64, Ordering::Relaxed);
     }
-    let mut r = sh.report.lock().unwrap();
+}
+
+fn merge(
+    r: &mut Report,
+    ops: BTreeMap<&'static str, OpStats>,
+    mismatches: Vec<Mismatch>,
+    decode_bad: Vec<(u32, String, String)>,
+    harness_errors: Vec<(String, &'static str, String)>,
+    words: u64,
+) {
     for (name, s) in ops {
         let t = r.ops.entry(name).or_default();
         t.vectors += s.vectors;
@@ -304,7 +327,9 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
     }
     r.mismatches.extend(mismatches);
     r.decode_mismatches.extend(decode_bad);
-    r.harness_errors.extend(harness_errors);
+    if r.harness_errors.len() < 1000 {
+        r.harness_errors.extend(harness_errors);
+    }
     r.words_decoded += words;
 }
 
@@ -346,7 +371,31 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
     let (tx, rx) = mpsc::sync_channel::<Batch>(cfg.threads * 2);
     let rx = Mutex::new(rx);
     let mut class_stats: BTreeMap<String, ClassStats> = BTreeMap::new();
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    let mut panicked = 0usize;
     std::thread::scope(|s| {
+        if let Some(path) = &cfg.snapshot {
+            let (sh, finished) = (&sh, &finished);
+            s.spawn(move || {
+                let mut last = Instant::now();
+                while !finished.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if last.elapsed() < Duration::from_secs(300) {
+                        continue;
+                    }
+                    last = Instant::now();
+                    let mut r = sh.report.lock().unwrap().clone();
+                    r.wall = start.elapsed();
+                    r.qemu = Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
+                    let text = format!(
+                        "PARTIAL: {} of {target} vectors checked\n\n{}",
+                        sh.done.load(Ordering::Relaxed),
+                        render(&r, cfg)
+                    );
+                    let _ = std::fs::write(path, text);
+                }
+            });
+        }
         let mut handles = vec![];
         for _ in 0..cfg.threads {
             let (sh, rx) = (&sh, &rx);
@@ -411,9 +460,15 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
         }
         drop(tx);
         for h in handles {
-            let _ = h.join();
+            if h.join().is_err() {
+                panicked += 1;
+            }
         }
+        finished.store(true, Ordering::Relaxed);
     });
+    if panicked > 0 {
+        return Err(format!("{panicked} worker thread(s) panicked; their batches are not counted"));
+    }
     let mut r = sh.report.into_inner().unwrap();
     r.classes = class_stats;
     r.qemu = Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));

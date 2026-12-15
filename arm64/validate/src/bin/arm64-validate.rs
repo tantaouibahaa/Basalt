@@ -81,7 +81,18 @@ fn cmd_full(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let Some(fe) = load() else { return ExitCode::FAILURE };
-    let r = match full::run(&fe.env, &cfg, &|line| eprintln!("{line}")) {
+    if let Err(e) = std::fs::create_dir_all(&out) {
+        eprintln!("creating {}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+    cfg.snapshot = Some(out.join("report.partial.md"));
+    // Progress lines must not abort the run if stderr cannot be written
+    // (`eprintln!` panics then).
+    let progress = |line: String| {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "{line}");
+    };
+    let r = match full::run(&fe.env, &cfg, &progress) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
@@ -89,10 +100,6 @@ fn cmd_full(args: &[String]) -> ExitCode {
         }
     };
     let text = full::render(&r, &cfg);
-    if let Err(e) = std::fs::create_dir_all(&out) {
-        eprintln!("creating {}: {e}", out.display());
-        return ExitCode::FAILURE;
-    }
     let _ = std::fs::write(out.join("report.md"), &text);
     for mut f in full::mismatch_files(&r) {
         for (i, v) in f.vectors.iter_mut().enumerate() {
