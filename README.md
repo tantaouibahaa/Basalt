@@ -45,9 +45,11 @@ interrupts arrive, as long as pt-os flushes the TLB the way it does.
   the model's page-table steps: the tables in memory, read through the
   ARM64 walk, agree with the model before and after each call
   (`ptos-spec/PtOs/MmuRefine.lean`: `map_refines`, `unmap_refines`).
-- pt-os's real boot page tables and control-register values, transcribed
-  from the Rust source with file and line references, are checked against
-  the model.
+- pt-os's boot path, from `_start` to the call of `boot_primary`, run on
+  the model from the machine code of its ELF, leaves the kernel page
+  tables, control registers, vector base, stack and a zeroed `.bss` that
+  the isolation proof assumes, so its invariant holds at boot
+  (`ptos-spec/PtOs/BootMain.lean`: `boot_correct`, `boot_isolation`).
 
 `ptos-spec/ASSUMPTIONS.md` lists every assumption: where the model
 simplifies the Rust code, and what is assumed about the hardware (single
