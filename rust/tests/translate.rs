@@ -1,7 +1,7 @@
 //! The translator on small programs: what it produces for the supported
 //! subset, and that it refuses what is outside it.
 
-use basalt_rust::translate::{Dep, LoopHint, SysReg, Unit, translate_source};
+use basalt_rust::translate::{Dep, LoopHint, Object, Opaque, SysReg, Unit, translate_source};
 
 const T: Unit = Unit {
     name: "test",
@@ -21,6 +21,10 @@ const T: Unit = Unit {
     skip: &[],
     loop_hints: &[],
     sys_regs: &[],
+    rust_module: "crate::t",
+    only: &[],
+    objects: &[],
+    opaque: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
@@ -35,6 +39,19 @@ const CTR: Unit = Unit { sys_regs: &[SysReg { reg: "ctr_el0", field: "CTR_EL0" }
 /// A unit `T` depends on.
 const D: Unit = Unit { name: "dep", file: "src/d.rs", namespace: "D", module: "D", ..T };
 const WITH_DEP: Unit = Unit { deps: &[Dep { path: "crate::d", unit: &D, field: "d" }], ..T };
+
+/// `T` with an object `S` (fields `a`, `n` and `cur` modelled).
+const OBJ: Unit = Unit { objects: &[Object { name: "S", fields: &["a", "n", "cur"] }], ..T };
+
+/// `T` with an opaque function `g`.
+const OPQ: Unit = Unit { opaque: &[Opaque { name: "g", reason: "test" }], ..T };
+
+/// `T` translating only `f` (and `C`).
+const ONLY: Unit = Unit { only: &["f", "C"], ..T };
+
+fn ok_in(u: &Unit, src: &str) -> String {
+    translate_source(u, src, &[], &[]).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
 
 fn ok(src: &str) -> String {
     translate_source(&T, src, &[], &[]).unwrap_or_else(|e| panic!("{e}\n{src}"))
@@ -258,4 +275,110 @@ fn calls_into_a_dependency() {
     assert!(t.contains("import D") && t.contains("D.g c.d (1 : UInt64)"), "{t}");
     let r = translate_source(&WITH_DEP, "use crate::d;\npub fn f() -> usize { d::h(1) }", &[], &deps);
     assert!(r.is_err_and(|e| e.contains("unknown function")));
+}
+
+const S_DECL: &str = "use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};\nuse core::cell::UnsafeCell;\nuse alloc::sync::Arc;\n\
+    pub struct S { pub a: AtomicBool, pub n: usize, pub cur: UnsafeCell<Option<Arc<S>>>, pub other: AtomicU64 }\n";
+
+#[test]
+fn objects_and_atomics() {
+    let t = ok_in(&OBJ, &format!("{S_DECL}pub fn f(s: &S) -> bool {{ s.a.load(Ordering::Relaxed) }}"));
+    assert!(t.contains("S_a : (Rust.Field Bool)") && t.contains("st.S_a s"), "{t}");
+    let t = ok_in(&OBJ, &format!("{S_DECL}pub fn f(s: &S) -> usize {{ s.n }}"));
+    assert!(t.contains("st.S_n s"), "{t}");
+    let t = ok_in(&OBJ, &format!("{S_DECL}pub fn f(s: &S) {{ s.a.store(true, Ordering::Release) }}"));
+    assert!(t.contains("Rust.Field.set st.S_a s true"), "{t}");
+    let t = ok_in(&OBJ, &format!("{S_DECL}pub fn f(s: &S) -> bool {{ s.a.swap(false, Ordering::AcqRel) }}"));
+    assert!(t.contains("let old := st.S_a s") && t.contains("Rust.Field.set st.S_a s false"), "{t}");
+    let t = ok_in(&OBJ, &format!("{S_DECL}pub fn f(s: &S) -> bool {{ unsafe {{ (*s.cur.get()).as_ref().expect(\"x\").a.load(Ordering::Relaxed) }} }}"));
+    assert!(t.contains("Rust.expect (st.S_cur s)"), "{t}");
+    let t = ok_in(&OBJ, &format!("{S_DECL}pub fn f(p: u64) -> usize {{ let s = unsafe {{ &*(p as *const S) }}; s.n }}"));
+    assert!(t.contains("Rust.objRef p"), "{t}");
+    let no = |src: &str, msg: &str| refused_in(&OBJ, &format!("{S_DECL}{src}"), msg);
+    no("pub fn f(s: &S) -> u64 { s.other.load(Ordering::Relaxed) }", "not modelled");
+    no("pub fn f(s: &S) -> bool { s.a.fetch_or(true, Ordering::Relaxed) }", "unsupported atomic method");
+    no("pub fn f(s: &S) -> bool { s.a.load(Ordering::Weird) }", "expected an `Ordering`");
+    no("pub fn f(s: &S) -> bool { let x = &s.a; true }", "unsupported");
+    no("pub fn f(s: &S) -> usize { s.cur }", "only used through its methods");
+    no("pub fn f(s: &mut S) {}", "unsupported type");
+    no("pub fn f(s: &S) -> usize { (*s.cur.get()).as_ref().expect(\"x\").n }", "outside `unsafe`");
+    no("pub fn f(p: u64) -> usize { let s = &*(p as *const S); s.n }", "outside `unsafe`");
+    no("pub fn f(s: &S) { s.a.store(1, Ordering::Relaxed) }", "another type");
+    // `==` on references compares values.
+    no("pub fn f(s: &S, t: &S) -> bool { s == t }", "reference to an object");
+    // The field types the subset models, from the right crates.
+    let bad = "use core::cell::UnsafeCell;\npub struct S { pub a: UnsafeCell<usize>, pub n: usize, pub cur: usize }\n";
+    refused_in(&OBJ, &format!("{bad}pub fn f() {{}}"), "`UnsafeCell` field");
+    let bad = "pub struct AtomicBool;\npub struct S { pub a: AtomicBool, pub n: usize, pub cur: usize }\n";
+    refused_in(&OBJ, &format!("{bad}pub fn f() {{}}"), "unsupported type");
+    refused_in(&OBJ, "pub struct S { pub a: usize }\npub fn f() {}", "has no field `n`");
+}
+
+#[test]
+fn closures_of_generic_functions() {
+    let src = format!(
+        "{S_DECL}pub fn w<R>(s: &S, f: impl FnOnce(&S) -> R) -> R {{ f(s) }}\n\
+         pub fn g(s: &S) -> bool {{ w(s, |t| t.a.load(Ordering::Relaxed)) }}"
+    );
+    let t = ok_in(&OBJ, &src);
+    assert!(t.contains("def w {R : Type} (c : Ctx)") && t.contains("@w Bool c s (fun t st_1 =>"), "{t}");
+    let no = |src: &str, msg: &str| refused_in(&OBJ, &format!("{S_DECL}pub fn w<R>(s: &S, f: impl FnOnce(&S) -> R) -> R {{ f(s) }}\n{src}"), msg);
+    no("pub fn g(s: &S) -> bool { w(s, |t| { return true; }) }", "unsupported in a closure");
+    no("pub fn g(s: &S) -> usize { let mut x: usize = 0; w(s, |t| { x = 1; }); x }", "unsupported in a closure");
+    no("pub fn g(s: &S) -> usize { w(s, |t| { let mut i: usize = 0; for j in 0..3 { i += j; } i }) }", "unsupported in a closure");
+    no("pub fn g(s: &S, h: impl FnOnce(&S) -> bool) -> bool { w(s, h) }", "takes a closure expression");
+    no("pub fn g(s: &S) -> bool { w(s, |t, u| true) }", "closure parameters");
+    refused_in(&OBJ, &format!("{S_DECL}pub fn w<R>(x: R) -> R {{ x }}"), "not the result of a closure parameter");
+    refused_in(&OBJ, &format!("{S_DECL}pub fn w<R: Copy>(f: impl FnOnce() -> R) -> R {{ f() }}"), "unsupported function signature");
+    refused_in(&OBJ, &format!("{S_DECL}pub fn w(f: impl Fn(&S) -> bool + Send) -> bool {{ true }}"), "unsupported type");
+}
+
+#[test]
+fn opaque_functions() {
+    let t = ok_in(&OPQ, "fn g(b: bool) { loop {} }\npub fn f() { g(true) }\npub fn h() { f() }");
+    assert!(t.contains("def f (c : Ctx) (g : Bool → St → Rust.Out (Unit × St)) (st : St)"), "{t}");
+    assert!(t.contains("g true st") && t.contains("f c g st"), "{t}");
+    refused_in(&OPQ, "pub fn f() {}", "no function `g` to leave opaque");
+    refused_in(&OPQ, "fn g(k: impl FnOnce() -> bool) {}", "unsupported parameter for an opaque function");
+}
+
+#[test]
+fn only_listed_items() {
+    let t = ok_in(&ONLY, "use crate::nothing::Here;\npub const C: usize = 3;\npub fn f() -> usize { C }\npub fn g(x: f64) -> f64 { x }\nmod m;");
+    assert!(t.contains("def f") && !t.contains("def g"), "{t}");
+    refused_in(&ONLY, "pub const C: usize = 3;\npub fn g() {}", "no item `f`");
+    // What is used must still resolve.
+    refused_in(&ONLY, "use crate::nothing::h;\npub const C: usize = 3;\npub fn f() { h() }", "unknown function");
+}
+
+#[test]
+fn extern_c_and_aliases() {
+    let t = ok("pub type T = u64;\npub extern \"C\" fn f(x: T) -> T { x }");
+    assert!(t.contains("def f (c : Ctx) (x : UInt64)"), "{t}");
+    refused("pub extern \"system\" fn f() {}", "unsupported function signature");
+}
+
+#[test]
+fn daif() {
+    let u = "use core::arch::asm;\n";
+    let t = ok(&format!(
+        "{u}pub fn s() -> u64 {{ let d: u64; unsafe {{ asm!(\"mrs {{}}, daif\", \"msr daifset, #2\", out(reg) d, options(nostack, preserves_flags)); }} d }}\n\
+         pub fn r(d: u64) {{ unsafe {{ asm!(\"msr daif, {{}}\", in(reg) d, options(nostack, preserves_flags)); }} }}"
+    ));
+    assert!(t.contains("daif : UInt64") && t.contains("let d := st.daif"), "{t}");
+    assert!(t.contains("Rust.Arm.Insn.daifSet (2 : UInt64)") && t.contains("daif := (Rust.Arm.daifSetVal st.daif (2 : UInt64))"), "{t}");
+    assert!(t.contains("Rust.Arm.Insn.msrDaif d") && t.contains("daif := (Rust.Arm.msrDaifVal d)"), "{t}");
+    refused(&format!("{u}pub fn f() {{ unsafe {{ asm!(\"msr daifset, #16\"); }} }}"), "bad immediate");
+    refused(&format!("{u}pub fn f(a: u64) -> u64 {{ let d: u64; unsafe {{ asm!(\"mrs {{}}, daif\", in(reg) a, out(reg) d); }} d }}"), "one output and no input");
+    refused(&format!("{u}pub fn f() -> u64 {{ let d: u64; unsafe {{ asm!(\"mrs {{}}, daif\", \"isb\", out(reg) d); }} d }}"), "after `mrs {}, daif`");
+}
+
+#[test]
+fn address_of_an_array_element() {
+    let decl = "pub const N: usize = 16;\n#[repr(C, align(16))]\nstruct B([[u8; N]; 4]);\nstatic mut X: B = B([[0; N]; 4]);\n";
+    let t = ok(&format!("{decl}pub fn f(i: usize) -> usize {{ unsafe {{ core::ptr::addr_of!(X.0[i]) as usize }} }}"));
+    assert!(t.contains("Rust.elemAddr (4 : UInt64).toNat (N c).toNat c.X i"), "{t}");
+    let norepr = "pub const N: usize = 16;\nstruct B([[u8; N]; 4]);\nstatic mut X: B = B([[0; N]; 4]);\n";
+    refused(&format!("{norepr}pub fn f(i: usize) -> usize {{ unsafe {{ core::ptr::addr_of!(X.0[i]) as usize }} }}"), "`#[repr(C)]`");
+    refused(&format!("{decl}pub fn f(i: usize) -> usize {{ unsafe {{ core::ptr::addr_of!(Y.0[i]) as usize }} }}"), "not a `static mut`");
 }

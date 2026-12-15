@@ -43,6 +43,13 @@ inductive Insn where
   | dcCvau (x : UInt64)
   /-- `ic ialluis`: invalidate all instruction caches (inner shareable) -/
   | icIalluis
+  /-- `msr daifset, #imm`: mask the exceptions of the 4-bit `imm` (D A I F,
+  bit 3 to bit 0) -/
+  | daifSet (imm : UInt64)
+  /-- `msr daifclr, #imm`: unmask them -/
+  | daifClr (imm : UInt64)
+  /-- `msr daif, Xt` with `Xt = x`: D A I F from bits 9 to 6 of `x` -/
+  | msrDaif (x : UInt64)
 
 /-- The 64-bit value of a register operand. -/
 def bv (x : UInt64) : BitVec 64 := BitVec.ofNat 64 x.toNat
@@ -62,6 +69,9 @@ def Insn.exec : Insn → State → State
   | .msrTtbr0 x, s => { s with sys := { s.sys with TTBR0_EL1 := bv x } }
   | .dcCvau _, s => s
   | .icIalluis, s => s
+  | .daifSet imm, s => s.setDAIF (s.daifBits ||| imm.toNat)
+  | .daifClr imm, s => s.setDAIF (s.daifBits &&& (15 - imm.toNat))
+  | .msrDaif x, s => s.setDAIF (fld (bv x) 6 4)
 
 /-- A sequence of instructions, oldest first. -/
 def run : List Insn → State → State
@@ -72,6 +82,27 @@ theorem run_append (a b : List Insn) (s : State) : run (a ++ b) s = run b (run a
   induction a generalizing s with
   | nil => rfl
   | cons i is ih => exact ih (i.exec s)
+
+/-! ## `DAIF` as the translated code sees it
+
+A unit whose `asm!` reads or writes `DAIF` has a field `St.daif`: the value
+`mrs Xt, daif` reads (`daifOf`: bits 9 to 6, the rest zero). The writes
+update it as `Insn.exec` updates `PSTATE`. That `St.daif` stays `daifOf`
+of the machine is not proved: no isolation proof depends on `DAIF`
+(`KStep.other` allows any `PSTATE` change), and the translated code only
+saves and restores it. -/
+
+/-- `DAIF` after `msr daifset, #imm` from `d`. -/
+def daifSetVal (d imm : UInt64) : UInt64 := d ||| ((imm &&& 15) <<< 6)
+
+/-- `DAIF` after `msr daifclr, #imm` from `d`. -/
+def daifClrVal (d imm : UInt64) : UInt64 := d &&& ~~~((imm &&& 15) <<< 6)
+
+/-- `DAIF` after `msr daif, x`. -/
+def msrDaifVal (x : UInt64) : UInt64 := x &&& 960
+
+/-- The value `mrs Xt, daif` reads in the model state `s` (`Arm64.sysRead`). -/
+def daifOf (s : State) : UInt64 := UInt64.ofNat (s.daifBits * 2 ^ 6)
 
 /-! ## Agreement with the model's instruction semantics
 
@@ -93,6 +124,57 @@ theorem tlbiAside1is_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) 
     Arm64.exec fail tr (.TLBI .ASIDE1 t) s = .ok ((Insn.tlbiAside1is x).exec s).next := by
   rw [Arm64.Proofs.exec_tlbi_el1 fail tr .ASIDE1 t s hel, hx]
   rfl
+
+/-- `msr daifset, #imm` and `msr daifclr, #imm` at EL1: the model's `exec`
+of the decoded instruction is `Insn.exec` followed by the PC advance. -/
+theorem daifSet_exec (fail : Bool) (tr : Translator) (s : State) (imm : Nat) (hel : s.PSTATE.EL = .EL1) (h : imm < 2 ^ 64) :
+    Arm64.exec fail tr (.MSR_IMM .DAIFSet imm) s = .ok ((Insn.daifSet (UInt64.ofNat imm)).exec s).next := by
+  have e : Arm64.exec fail tr (.MSR_IMM .DAIFSet imm) s = (match s.PSTATE.EL with
+      | .EL1 => Res.ok (s.setDAIF (s.daifBits ||| imm)).next
+      | .EL0 => (match el0Access s (sreg 3 3 4 2 1) true with
+        | .ok => Res.ok (s.setDAIF (s.daifBits ||| imm)).next
+        | .undef => .exc .UNDEFINED
+        | .trap => .exc (.SYSTRAP (sysTrapIss (sreg 3 3 4 2 1) 31 (!true))))) := rfl
+  rw [e, hel]
+  have hn : (UInt64.ofNat imm).toNat = imm := (UInt64.toNat_ofNat imm).trans (Nat.mod_eq_of_lt h)
+  show Res.ok (s.setDAIF (s.daifBits ||| imm)).next = Res.ok (s.setDAIF (s.daifBits ||| (UInt64.ofNat imm).toNat)).next
+  rw [hn]
+
+theorem daifClr_exec (fail : Bool) (tr : Translator) (s : State) (imm : Nat) (hel : s.PSTATE.EL = .EL1) (h : imm < 2 ^ 64) :
+    Arm64.exec fail tr (.MSR_IMM .DAIFClr imm) s = .ok ((Insn.daifClr (UInt64.ofNat imm)).exec s).next := by
+  have e : Arm64.exec fail tr (.MSR_IMM .DAIFClr imm) s = (match s.PSTATE.EL with
+      | .EL1 => Res.ok (s.setDAIF (s.daifBits &&& (15 - imm))).next
+      | .EL0 => (match el0Access s (sreg 3 3 4 2 1) true with
+        | .ok => Res.ok (s.setDAIF (s.daifBits &&& (15 - imm))).next
+        | .undef => .exc .UNDEFINED
+        | .trap => .exc (.SYSTRAP (sysTrapIss (sreg 3 3 4 2 1) 31 (!true))))) := rfl
+  rw [e, hel]
+  have hn : (UInt64.ofNat imm).toNat = imm := (UInt64.toNat_ofNat imm).trans (Nat.mod_eq_of_lt h)
+  show Res.ok (s.setDAIF (s.daifBits &&& (15 - imm))).next = Res.ok (s.setDAIF (s.daifBits &&& (15 - (UInt64.ofNat imm).toNat))).next
+  rw [hn]
+
+/-- `msr daif, Xt` at EL1, if `Xt` holds the operand. -/
+theorem msrDaif_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) (x : UInt64)
+    (hel : s.PSTATE.EL = .EL1) (hx : s.rX t = bv x) :
+    Arm64.exec fail tr (.MSR_REG (sreg 3 3 4 2 1) t) s = .ok ((Insn.msrDaif x).exec s).next := by
+  have hw : sysWrite s (sreg 3 3 4 2 1) (s.rX t) = .some (s.setDAIF (fld (s.rX t) 6 4)) := rfl
+  have e : Arm64.exec fail tr (.MSR_REG (sreg 3 3 4 2 1) t) s = (match s.PSTATE.EL with
+      | .EL1 => (match sysWrite s (sreg 3 3 4 2 1) (s.rX t) with
+        | .some s' => Res.ok s'.next
+        | .none => .exc .UNDEFINED)
+      | .EL0 => (match el0Access s (sreg 3 3 4 2 1) true with
+        | .ok => (match sysWrite s (sreg 3 3 4 2 1) (s.rX t) with
+          | .some s' => Res.ok s'.next
+          | .none => .exc .UNDEFINED)
+        | .undef => .exc .UNDEFINED
+        | .trap => .exc (.SYSTRAP (sysTrapIss (sreg 3 3 4 2 1) t (!true))))) := rfl
+  rw [e, hel, hw, hx]
+  rfl
+
+/-- `msr daifset, #2` (`0xd50342df`, IRQs masked) and `msr daif, x8`
+(`0xd51b4228`) decode to these operations. -/
+theorem decode_daifset2 : Arm64.decode 0xd50342df = .MSR_IMM .DAIFSet 2 := rfl
+theorem decode_msr_daif : Arm64.decode 0xd51b4228 = .MSR_REG (sreg 3 3 4 2 1) 8 := rfl
 
 theorem tlbiVmalle1is_exec (fail : Bool) (tr : Translator) (s : State) (hel : s.PSTATE.EL = .EL1) :
     Arm64.exec fail tr (.TLBI .VMALLE1 31) s = .ok ((Insn.tlbiVmalle1is).exec s).next := by
