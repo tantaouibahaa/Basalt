@@ -446,4 +446,291 @@ theorem el0_sync_exit (hu : UserRun r W C k) (ht : Trapped r W x C k vecSyncIdx)
 
 end
 
+/-! ## The IRQ path -/
+
+section
+variable {r : State} {W : Nat → Prop} {C : Nat} {k : Kctx} {x : XState}
+
+theorem irq_save (hu : UserRun r W C k) (ht : Trapped r W x C k vecIrqIdx) :
+    SavePre r W (vi3 x k.frame) irqLo ptEl0IrqCode (x.core.rX 0) (x.core.rX 1) :=
+  vec_save hu ht (viC3 (trapped_vec hu ht)) (viP3 (trapped_vec hu ht)) hu.irq (by decide) save_words_same ht.il ht.el
+    ht.spsel (vi_S hu ht k.frame) rfl rfl
+
+/-- **IRQ entry from EL0 up to the Rust code** (vector entry 9 and
+`__pt_el0_irq` up to the call of `irq_stack_top`: 47 steps). The trap frame
+holds the user state at the interrupt, `x20` the frame, `x19` the `KCTX`
+block (`SP`), `x0 = TPIDR_EL1` and the call goes to `irq_stack_top` with the
+return address in `x30`; the `KCTX` block, `PSTATE` (interrupts masked),
+the translation registers and the TLB are untouched, memory changed only
+in the frame and the scratch slot. -/
+theorem el0_irq_enter (hu : UserRun r W C k) (ht : Trapped r W x C k vecIrqIdx) :
+    ∃ z, xrun 47 x = .normal z ∧ TrapAt z.core.mem k.frame.toNat (savedFrame x) ∧ KctxAt z.core.mem C k ∧
+      z.core.PC = BitVec.ofNat 64 (irqStackTop + 4 * 0) ∧ z.core.rX 30 = BitVec.ofNat 64 (irqLo + 4 * 44) ∧
+      z.core.rX 20 = k.frame ∧ z.core.rX 19 = BitVec.ofNat 64 C ∧ z.core.rX 0 = x.core.sys.TPIDR_EL1 ∧
+      z.core.SP_EL1 = BitVec.ofNat 64 C ∧ z.core.PSTATE = x.core.PSTATE ∧ z.core.tlb = x.core.tlb ∧
+      z.core.sys.TTBR0_EL1 = x.core.sys.TTBR0_EL1 ∧ z.core.sys.TCR_EL1 = x.core.sys.TCR_EL1 ∧
+      z.core.sys.SCTLR_EL1 = x.core.sys.SCTLR_EL1 ∧
+      Agree z.core.mem x.core.mem (fun v => frW k.frame.toNat v ∨ scW (C - 16) v) := by
+  have hv := trapped_vec hu ht
+  have hs := irq_save hu ht
+  have hi : ICallPre r W (sa40 (vi3 x k.frame) irqLo ptEl0IrqCode (x.core.rX 0) (x.core.rX 1)) :=
+    ⟨saC40 hs, saP40 hs, hu.irq, ht.il, ht.el, ht.spsel⟩
+  have e := veC_eq hu ht
+  have hC : (sa40 (vi3 x k.frame) irqLo ptEl0IrqCode (x.core.rX 0) (x.core.rX 1)).core.SP_EL1 = BitVec.ofNat 64 C := by
+    show BitVec.ofNat 64 (veC x - 16 + 0) + BitVec.ofNat 64 16 = _
+    rw [ofNat_add_ofNat, e]
+    have := hu.c_ge
+    exact congrArg (BitVec.ofNat 64) (by omega)
+  refine ⟨ic4 (sa40 (vi3 x k.frame) irqLo ptEl0IrqCode (x.core.rX 0) (x.core.rX 1)),
+    xrun_comp (xrun_comp (vi_run hv) (sa_run hs)) (ic_run hi), ?_, ?_, icP4 hi,
+    pc_add4 _ irqLo 43 44 rfl (icP3 hi), rfl, hC, rfl, hC, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  · exact trapAt_congr (saF34 hs) (userFrame_saved_irq x k.frame) (fun _ _ => rfl)
+  · exact kctx_after hu ht (saA34 hs) (viA1 hv)
+  · have h1 := saA34 hs
+    have h2 := viA1 hv
+    rw [e] at h2
+    intro a ha
+    exact (h1 a (fun hf => ha (Or.inl hf))).trans (h2 a (fun hs' => ha (Or.inr hs')))
+
+end
+
+section
+variable {r : State} {W : Nat → Prop} {y : XState}
+
+/-- The state after `el0_irq_leave` returned: the frame at `x20`. -/
+structure ResumeArg (r : State) (W : Nat → Prop) (y : XState) (f : TrapFrame) : Prop where
+  code : CodeOk r W eretLo ptEretToUserCode
+  spsel : y.core.PSTATE.SPSel = true
+  al : (y.core.rX 20).toNat % 16 = 0
+  lt : (y.core.rX 20).toNat + 800 ≤ 2 ^ 64
+  frame : TrapAt y.core.mem (y.core.rX 20).toNat f
+  read_id : ∀ va : BitVec 64, frW (y.core.rX 20).toNat va.toNat → IdAt r W .READ va
+
+/-- **Back to EL0 after an IRQ** (`el0_irq_leave` returned `false`:
+`cbnz w0` not taken, `mov x0, x20`, `__pt_eret_to_user`: 43 steps): every
+register from the frame at `x20`, `PC = frame.elr`, `PSTATE` from
+`frame.spsr`; memory, `SP_EL1`, the translation registers and the TLB
+untouched. -/
+theorem el0_irq_resume {f : TrapFrame} (p : PState) (h : ResPre r W y) (ha : ResumeArg r W y f)
+    (hz : (trunc false (y.core.rX 0)).toNat = 0) (hp : f.spsr = spsrOf (userPState p)) :
+    ∃ z, xrun 43 y = .normal z ∧ Restored z f ∧ z.core.PSTATE = userPState p ∧ z.core.SP_EL1 = y.core.SP_EL1 ∧
+      z.core.mem = y.core.mem ∧ z.core.tlb = y.core.tlb ∧ z.core.sys.TTBR0_EL1 = y.core.sys.TTBR0_EL1 ∧
+      z.core.sys.TCR_EL1 = y.core.sys.TCR_EL1 ∧ z.core.sys.SCTLR_EL1 = y.core.sys.SCTLR_EL1 := by
+  have e : reF (rz3 y) = (y.core.rX 20).toNat := rfl
+  have hr : RestorePre r W (rz3 y) f := by
+    refine ⟨rzC3 h, rzP3 h, ha.code, h.il, h.el, ha.spsel, ?_, ?_, ?_, ?_⟩
+    · rw [e]
+      exact ha.al
+    · rw [e]
+      exact ha.lt
+    · rw [e]
+      exact ha.frame
+    · rw [e]
+      exact ha.read_id
+  obtain ⟨s1, s2, s3, s4, s5, s6, _⟩ := re_same hr
+  exact ⟨re40 (rz3 y) f, xrun_comp (rz_run h hz) (re_run hr), re_restored hr, re_pstate hr p hp, s1, s2, s3, s4, s5,
+    s6⟩
+
+/-- The state after `el0_irq_leave` returned, with `SP` back at the `KCTX`
+block. -/
+structure LeaveArg (r : State) (W : Nat → Prop) (y : XState) (C : Nat) (k : Kctx) : Prop where
+  code : CodeOk r W leaveLo ptLeaveUserCode
+  spsel : y.core.PSTATE.SPSel = true
+  sp : y.core.SP_EL1 = BitVec.ofNat 64 C
+  c_al : C % 16 = 0
+  c_lt : C + 176 ≤ 2 ^ 64
+  kctx : KctxAt y.core.mem C k
+  read_id : ∀ va : BitVec 64, kcW C va.toNat → IdAt r W .READ va
+
+/-- **Out of `run_user` after an IRQ** (`el0_irq_leave` returned `true`:
+`cbnz w0` taken, `mov x1, #1`, `__pt_leave_user`: 18 steps):
+`__pt_run_user` returns to its caller with `x0 = LEAVE_IRQ = 1` and the
+kernel context restored; memory, the translation registers and the TLB
+untouched. -/
+theorem el0_irq_leave {C : Nat} {k : Kctx} (h : ResPre r W y) (ha : LeaveArg r W y C k)
+    (hz : (trunc false (y.core.rX 0)).toNat ≠ 0) :
+    ∃ z, xrun 18 y = .normal z ∧ z.core.PC = k.x 30 ∧ z.core.rX 0 = 1 ∧
+      (∀ i, 19 ≤ i → i < 19 + 12 → z.core.rX i = k.x i) ∧ (∀ i, 8 ≤ i → i < 8 + 8 → z.rD i = k.d i) ∧
+      z.core.SP_EL1 = BitVec.ofNat 64 (C + 176) ∧ z.core.sys.FPCR = k.fpcr ∧ z.core.PSTATE = y.core.PSTATE ∧
+      z.core.mem = y.core.mem ∧ z.core.tlb = y.core.tlb ∧ z.core.sys.TTBR0_EL1 = y.core.sys.TTBR0_EL1 ∧
+      z.core.sys.TCR_EL1 = y.core.sys.TCR_EL1 ∧ z.core.sys.SCTLR_EL1 = y.core.sys.SCTLR_EL1 := by
+  have hC : leC (rn3 y) = C := by
+    show y.core.SP_EL1.toNat = C
+    rw [ha.sp]
+    exact toNat_ofNat_lt (by have := ha.c_lt; omega)
+  have hl : LeavePre r W (rn3 y) k := by
+    refine ⟨rnC3 h, rnP3 h, ha.code, h.il, h.el, ha.spsel, ?_, ?_, ?_, ?_⟩
+    · rw [hC]
+      exact ha.c_al
+    · rw [hC]
+      exact ha.c_lt
+    · rw [hC]
+      exact ha.kctx
+    · rw [hC]
+      exact ha.read_id
+  refine ⟨le15 (rn3 y) k, xrun_comp (rn_run h hz) (le_run hl), rfl, rfl,
+    (forall_rng_succ (n := 11) (forall_rng_succ (n := 10) (forall_rng_succ (n := 9) (forall_rng_succ (n := 8) (forall_rng_succ (n := 7) (forall_rng_succ (n := 6) (forall_rng_succ (n := 5) (forall_rng_succ (n := 4) (forall_rng_succ (n := 3) (forall_rng_succ (n := 2) (forall_rng_succ (n := 1) (forall_rng_succ (n := 0) forall_rng_zero rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl),
+    (forall_rng_succ (n := 7) (forall_rng_succ (n := 6) (forall_rng_succ (n := 5) (forall_rng_succ (n := 4) (forall_rng_succ (n := 3) (forall_rng_succ (n := 2) (forall_rng_succ (n := 1) (forall_rng_succ (n := 0) forall_rng_zero (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 8) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 9) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 10) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 11) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 12) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 13) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 14) (by decide))) (BitVec.setWidth_setWidth_of_le (v := 128) (k.d 15) (by decide))),
+    ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  show y.core.SP_EL1 + BitVec.ofNat 64 176 = _
+  rw [ha.sp, ofNat_add_ofNat]
+
+end
+
+/-! ## A system call, there and back -/
+
+/-- The trap frame after the system call handler: the saved one with the
+result in `x0` (`syscall::dispatch` writes only `frame.x[0]`; the
+`spsr &= 0xf000_0000` in `run_user` leaves an EL0t `SPSR` with `DAIF`
+clear unchanged). -/
+def syscallFrame (f : TrapFrame) (v : BitVec 64) : TrapFrame :=
+  { f with x := fun i => if i = 0 then v else f.x i }
+
+/-- **A system call round trip.** User code at EL0 (in an EL0t `PSTATE`
+with `DAIF` clear, as `run_user` leaves it) executes `svc #imm` with
+`VBAR_EL1` at `__pt_vectors` and `SP_EL1` at the `KCTX` block of its
+thread. The vector code stores the user state in the trap frame and
+returns from `__pt_run_user` with `LEAVE_SYNC` (`el0_sync_exit`, 60 steps
+after the exception entry). When the kernel calls `__pt_run_user` again
+with the frame holding the saved state with the result `v` in `x0`
+(the assumption on the Rust code), the user code resumes at the
+instruction after the `svc` (53 steps) with every general register, `SP`,
+`PSTATE`, `FPCR`, `FPSR` and SIMD&FP register as it was, except `x0 = v`. -/
+theorem syscall_round_trip {W W' : Nat → Prop} {r' : State} {C : Nat} {k : Kctx} (x x' y : XState)
+    (imm : BitVec 16) (v : BitVec 64) (hel : x.core.PSTATE.EL = .EL0) (hp : x.core.PSTATE = userPState x.core.PSTATE)
+    (hvbar : x.core.sys.VBAR_EL1 = ptVectorsAddr) (hx : xstep x = .exception (.SVC imm) x')
+    (hu : UserRun x'.core W C k) (hsp : x.core.SP_EL1 = BitVec.ofNat 64 C) (hk : KctxAt x.core.mem C k)
+    (hy : PushPre r' W' y) (ha : RunArg r' W' y (syscallFrame (savedFrame x') v)) :
+    (∃ z, xrun 60 x' = .normal z ∧ TrapAt z.core.mem k.frame.toNat (savedFrame x') ∧ z.core.PC = k.x 30 ∧
+      z.core.rX 0 = 0) ∧
+    ∃ z, xrun 53 y = .normal z ∧ (∀ i, 1 ≤ i → i < 31 → z.core.rX i = x.core.rX i) ∧ z.core.rX 0 = v ∧
+      z.core.PC = x.core.PC + 4 ∧ z.core.PSTATE = x.core.PSTATE ∧ z.core.SP_EL0 = x.core.SP_EL0 ∧
+      (∀ i, i < 32 → z.rQ i = x.rQ i) ∧ z.core.sys.FPCR = x.core.sys.FPCR ∧ z.core.sys.FPSR = x.core.sys.FPSR := by
+  obtain ⟨e1, e2, e3, e4, _, e6, e7, e8, e9, e10, _, e12, e13, _⟩ := el0_exception_entry x x' (.SVC imm) hel hvbar hx
+  have ht : Trapped x'.core W x' C k vecSyncIdx := by
+    refine ⟨ctx_refl _ _, e1, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [e2]
+    · rw [e2]
+    · rw [e2]
+    · rw [e8]
+      exact hsp
+    · rw [e10]
+      exact hk
+  refine ⟨?_, ?_⟩
+  · obtain ⟨z, hz, hf, hpc, h0, _⟩ := el0_sync_exit hu ht
+    exact ⟨z, hz, hf, hpc, h0⟩
+  · have hsp' : (syscallFrame (savedFrame x') v).spsr = spsrOf (userPState x.core.PSTATE) :=
+      e4.trans (congrArg spsrOf hp)
+    obtain ⟨z, hz, hR, hps, _⟩ := run_user_enter x.core.PSTATE hy ha hsp'
+    have hrx : ∀ i, x'.core.rX i = x.core.rX i := fun i => by
+      unfold State.rX
+      rw [e6]
+    have hrq : ∀ i, x'.rQ i = x.rQ i := fun i => by
+      unfold XState.rQ
+      rw [e9]
+    refine ⟨z, hz, ?_, ?_, ?_, hps.trans hp.symm, ?_, ?_, ?_, ?_⟩
+    · intro i h1 h2
+      rw [hR.x i h2]
+      show (if i = 0 then v else x'.core.rX i) = _
+      rw [if_neg (by omega)]
+      exact hrx i
+    · rw [hR.x 0 (by decide)]
+      rfl
+    · rw [hR.pc]
+      exact e3
+    · rw [hR.spEl0]
+      exact e7
+    · intro i hi
+      rw [hR.q i hi]
+      exact hrq i
+    · rw [hR.fpcr]
+      exact e12
+    · rw [hR.fpsr]
+      exact e13
+
+/-! ## The paths preserve `Good` -/
+
+/-- A run that leaves the translation registers and the TLB alone and
+writes only bytes outside the table frames is a `KStep`. -/
+theorem trap_path_kstep {σ : Sys} {s s' : State} {W : Nat → Prop} (hW : ∀ v, W v → ¬Protected σ (v / 4096))
+    (hag : Agree s'.mem s.mem W) (h1 : s'.sys.TTBR0_EL1 = s.sys.TTBR0_EL1) (h2 : s'.sys.TCR_EL1 = s.sys.TCR_EL1)
+    (h3 : s'.sys.SCTLR_EL1 = s.sys.SCTLR_EL1) (h4 : s'.tlb = s.tlb) : KStep σ s σ s' :=
+  KStep.other h1 h2 h3 h4 (fun a hp => hag a (fun hw => hW _ hw hp))
+
+theorem agree_self (m : BitVec 64 → BitVec 8) : Agree m m (fun _ => False) := agree_refl m _
+
+/-- **`Good` is preserved** by each EL0 path, when the trap frame, the
+scratch slot and the `KCTX` block are not table frames (they live on the
+thread's kernel stack). -/
+theorem el0_paths_good {σ : Sys} {r : State} {W : Nat → Prop} {C : Nat} {k : Kctx} {x : XState}
+    (hu : UserRun r W C k) (hW : ∀ v, (frW k.frame.toNat v ∨ scW (C - 16) v) → ¬Protected σ (v / 4096))
+    (hg : Good σ x.core) :
+    (Trapped r W x C k vecSyncIdx → ∃ z, xrun 60 x = .normal z ∧ Good σ z.core) ∧
+    (Trapped r W x C k vecIrqIdx → ∃ z, xrun 47 x = .normal z ∧ Good σ z.core) := by
+  refine ⟨fun ht => ?_, fun ht => ?_⟩
+  · obtain ⟨z, hz, _, _, _, _, _, _, _, _, _, _, h4, h1, h2, h3, hag⟩ := el0_sync_exit hu ht
+    exact ⟨z, hz, kstep_good hg (trap_path_kstep hW hag h1 h2 h3 h4)⟩
+  · obtain ⟨z, hz, _, _, _, _, _, _, _, _, _, h4, h1, h2, h3, hag⟩ := el0_irq_enter hu ht
+    exact ⟨z, hz, kstep_good hg (trap_path_kstep hW hag h1 h2 h3 h4)⟩
+
+theorem run_user_good {σ : Sys} {r : State} {W : Nat → Prop} {y : XState} {f : TrapFrame} (p : PState)
+    (h : PushPre r W y) (ha : RunArg r W y f) (hp : f.spsr = spsrOf (userPState p))
+    (hW : ∀ v, kcW (puK y) v → ¬Protected σ (v / 4096)) (hg : Good σ y.core) :
+    ∃ z, xrun 53 y = .normal z ∧ Restored z f ∧ z.core.PSTATE = userPState p ∧ Good σ z.core := by
+  obtain ⟨z, hz, hR, hps, _, _, _, hag, h4, h1, h2, h3, _⟩ := run_user_enter p h ha hp
+  exact ⟨z, hz, hR, hps, kstep_good hg (trap_path_kstep hW hag h1 h2 h3 h4)⟩
+
+theorem irq_resume_good {σ : Sys} {r : State} {W : Nat → Prop} {y : XState} {f : TrapFrame} (p : PState)
+    (h : ResPre r W y) (ha : ResumeArg r W y f) (hz : (trunc false (y.core.rX 0)).toNat = 0)
+    (hp : f.spsr = spsrOf (userPState p)) (hg : Good σ y.core) :
+    ∃ z, xrun 43 y = .normal z ∧ Restored z f ∧ Good σ z.core := by
+  obtain ⟨z, hz', hR, _, _, hm, h4, h1, h2, h3⟩ := el0_irq_resume p h ha hz hp
+  have hag : Agree z.core.mem y.core.mem (fun _ => False) := by
+    rw [hm]
+    exact agree_self _
+  exact ⟨z, hz', hR, kstep_good hg (trap_path_kstep (fun _ hv => False.elim hv) hag h1 h2 h3 h4)⟩
+
+theorem irq_leave_good {σ : Sys} {r : State} {W : Nat → Prop} {y : XState} {C : Nat} {k : Kctx}
+    (h : ResPre r W y) (ha : LeaveArg r W y C k) (hz : (trunc false (y.core.rX 0)).toNat ≠ 0) (hg : Good σ y.core) :
+    ∃ z, xrun 18 y = .normal z ∧ Good σ z.core := by
+  obtain ⟨z, hz', _, _, _, _, _, _, _, hm, h4, h1, h2, h3⟩ := el0_irq_leave h ha hz
+  have hag : Agree z.core.mem y.core.mem (fun _ => False) := by
+    rw [hm]
+    exact agree_self _
+  exact ⟨z, hz', kstep_good hg (trap_path_kstep (fun _ hv => False.elim hv) hag h1 h2 h3 h4)⟩
+
+/-! ## The vector table -/
+
+/-- `__pt_vectors` is 2 KiB aligned (what `VBAR_EL1` requires) and only its
+entries 8 and 9 (lower EL, AArch64, synchronous and IRQ) take the user
+path: every other entry starts with `PT_ENTRY`'s `sub sp, sp, #0x320;
+stp x0, x1, [sp]` into a kernel handler (`__pt_fatal_*`, or the EL1
+handlers for entries 4 and 5). -/
+theorem vectors_layout :
+    ptVectorsAddr.toNat % 2048 = 0 ∧
+    (∀ e, e < 16 → e ≠ 8 → e ≠ 9 →
+      wordAt ptVectorsCode (32 * e) = 0xd10c83ff ∧ wordAt ptVectorsCode (32 * e + 1) = 0xa90007e0) := by
+  refine ⟨by decide, fun e he h8 h9 => ?_⟩
+  have h : (e == 8 || e == 9 ||
+      ((wordAt ptVectorsCode (32 * e)).toNat == 0xd10c83ff && (wordAt ptVectorsCode (32 * e + 1)).toNat == 0xa90007e0)) =
+      true := forallBelow_spec (fun e => e == 8 || e == 9 ||
+    ((wordAt ptVectorsCode (32 * e)).toNat == 0xd10c83ff && (wordAt ptVectorsCode (32 * e + 1)).toNat == 0xa90007e0))
+    16 (by decide) e he
+  have h8' : (e == 8) = false := by
+    cases hb : (e == 8)
+    · rfl
+    · exact absurd (Nat.eq_of_beq_eq_true _ _ hb) h8
+  have h9' : (e == 9) = false := by
+    cases hb : (e == 9)
+    · rfl
+    · exact absurd (Nat.eq_of_beq_eq_true _ _ hb) h9
+  rw [h8', h9'] at h
+  cases ha : ((wordAt ptVectorsCode (32 * e)).toNat == 0xd10c83ff)
+  · rw [ha] at h
+    cases h
+  · cases hb : ((wordAt ptVectorsCode (32 * e + 1)).toNat == 0xa90007e0)
+    · rw [ha, hb] at h
+      cases h
+    · exact ⟨BitVec.eq_of_toNat_eq (Nat.eq_of_beq_eq_true _ _ ha), BitVec.eq_of_toNat_eq (Nat.eq_of_beq_eq_true _ _ hb)⟩
+
 end PtOs
