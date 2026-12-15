@@ -7,17 +7,17 @@ entry (`LookupChoice`). `TlbOk σ s.tlb` says every cached entry is still
 harmless in the abstract state `σ`:
 
 * a global entry (`nG = 0`) is a kernel entry (`KEntry`: no EL0 access,
-  UXN, outside the user window), and
+  UXN, outside the user window, PXN except as a page of the kernel's code), and
 * a non-global entry is tagged with an ASID `a` in 1..255 that is still
   allocated, and if a live address space has ASID `a`, the entry is a
   translation of one of its pages, to the frame the page has now
   (`UEntry`).
 
 An entry of a destroyed address space may survive until its ASID is
-freed (`asid_free` flushes it, `src/arch/mmu.rs:229-238`); since no live
+freed (`asid_free` flushes it, `src/arch/mmu.rs:302-311`); since no live
 address space has that ASID meanwhile, no lookup can use it. Unmapping a
 page breaks the invariant for that page's entries, and the `TLBI VAE1`
-of `tlb_flush_page` (`mmu.rs:170-174`) restores it.
+of `tlb_flush_page` (`mmu.rs:243-247`) restores it.
 -/
 
 import PtOs.AddressSpace
@@ -102,7 +102,7 @@ theorem walk_va {s : State} {va : BitVec 64} {e : TlbEntry} (h : walk s va = .ok
 def pageNum (j k : Nat) : Nat := k + 2 ^ 9 * (j + 2 ^ 9 * USER_L1_INDEX)
 
 /-- The operand of `TLBI VAE1`/`ASIDE1`: `asid << 48 | n`
-(`mmu.rs:164-165`, `mmu.rs:171`). -/
+(`mmu.rs:237-238`, `mmu.rs:244`). -/
 def tlbiVal (a n : Nat) : BitVec 64 := BitVec.ofNat 64 (n + 2 ^ 48 * a)
 
 theorem pageNum_lt {j k : Nat} (hj : j < 512) (hk : k < 512) : pageNum j k < 2 ^ 27 := by
@@ -170,7 +170,7 @@ structure UTag (σ : Sys) (e : TlbEntry) (a : Nat) : Prop where
   ok : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → P.asid = a → UEntry a P.pages e
 
 structure EntryOk (σ : Sys) (e : TlbEntry) : Prop where
-  global : e.nG = false → KEntry e
+  global : e.nG = false → KEntry σ.K e
   user : e.nG = true → ∃ a, UTag σ e a
 
 def TlbOk (σ : Sys) (tlb : List TlbEntry) : Prop := ∀ e, Mem e tlb → EntryOk σ e
