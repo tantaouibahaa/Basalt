@@ -22,7 +22,8 @@
 //! patterns are rejected.
 //!
 //! Nat literal patterns `0`, `k`, `n + k` are `Nat.zero` / `Nat.succ`
-//! chains. Rows are tried in order; an alternative that is never used is
+//! chains. Structure-instance patterns `{ x := p, … }` are the structure's
+//! constructor applied to the given fields, `_` for the missing ones. Rows are tried in order; an alternative that is never used is
 //! an error ("redundant alternative"), and a constructor without rows is
 //! "missing cases". Structural recursion is handled afterwards
 //! (`structural.rs`).
@@ -36,7 +37,7 @@ use kernel::env::ConstantInfo;
 use kernel::{BinderInfo, Expr, ExprKind, FVarId, Level, Name};
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
-use syntax::{Arg, Discr, MatchAlt, Span, Term, TermKind};
+use syntax::{Arg, Discr, FieldVal, MatchAlt, Span, Term, TermKind};
 
 const MAX_NAT_PATTERN: u32 = 1024;
 
@@ -417,6 +418,7 @@ impl<'a> Elab<'a> {
                 let fields = self.ctor_fields(&c, ps, false, span)?;
                 Ok(Pat::Ctor { ctor: c, args: fields })
             }
+            TermKind::StructInst { base, fields } => self.interpret_struct_inst(base.as_deref(), fields, ind, span),
             TermKind::Tuple(xs) if xs.len() >= 2 => {
                 let c = Name::from("Prod.mk");
                 self.check_ctor_of(&c, ind, span)?;
@@ -445,6 +447,66 @@ impl<'a> Elab<'a> {
             }
             _ => Err(ElabError::new(span, "invalid pattern")),
         }
+    }
+
+    /// `{ x := p, y := q }` against structure `ind`: the constructor applied
+    /// to the field patterns in constructor order, `_` for missing fields
+    /// (as in Lean). A field of an `extends` parent becomes a nested
+    /// structure-instance pattern on the `toB` subobject field.
+    fn interpret_struct_inst(
+        &mut self,
+        base: Option<&Term>,
+        fields: &[FieldVal],
+        ind: &Name,
+        span: Span,
+    ) -> EResult<Pat> {
+        if let Some(b) = base {
+            return Err(ElabError::new(b.span, "invalid pattern: `{ s with … }` is not allowed in patterns"));
+        }
+        let (ctor, nparams) = match self.env().get(ind) {
+            Some(ConstantInfo::Inductive(iv)) if iv.ctors.len() == 1 && iv.nindices == 0 => {
+                (iv.ctors[0].clone(), iv.nparams as usize)
+            }
+            _ => {
+                return Err(ElabError::new(
+                    span,
+                    format!("invalid structure instance pattern: `{ind}` is not a structure"),
+                ));
+            }
+        };
+        let (field_names, parents) = self.struct_fields_and_parents(ind, &ctor, nparams);
+        for (i, fv) in fields.iter().enumerate() {
+            let fname = fv.name.dotted();
+            if !fv.binders.is_empty() {
+                return Err(ElabError::new(fv.span, "invalid pattern: field binders are not allowed in patterns"));
+            }
+            if fields[..i].iter().any(|g| g.name.dotted() == fname) {
+                return Err(ElabError::new(fv.name.span, format!("field `{fname}` has already been specified")));
+            }
+            let known = field_names.contains(&fname) || parents.iter().any(|(_, p)| self.struct_has_field(p, &fname));
+            if !known {
+                return Err(ElabError::new(fv.name.span, format!("`{fname}` is not a field of structure `{ind}`")));
+            }
+        }
+        let mut ps = Vec::with_capacity(field_names.len());
+        for fname in &field_names {
+            if let Some(fv) = fields.iter().find(|fv| &fv.name.dotted() == fname) {
+                ps.push(self.classify(&fv.val));
+                continue;
+            }
+            if let Some((_, parent)) = parents.iter().find(|(f, _)| f == fname) {
+                let sub: Vec<FieldVal> =
+                    fields.iter().filter(|fv| self.struct_has_field(parent, &fv.name.dotted())).cloned().collect();
+                if !sub.is_empty() {
+                    let sspan = sub[0].span.to(sub[sub.len() - 1].span);
+                    ps.push(Pat::Stx(Term::new(TermKind::StructInst { base: None, fields: sub }, sspan)));
+                    continue;
+                }
+            }
+            ps.push(Pat::Wild);
+        }
+        let fields = self.ctor_fields(&ctor, ps, true, span)?;
+        Ok(Pat::Ctor { ctor, args: fields })
     }
 
     fn check_ctor_of(&self, c: &Name, ind: &Name, span: Span) -> EResult<()> {
