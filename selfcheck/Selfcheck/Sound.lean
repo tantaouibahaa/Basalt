@@ -358,9 +358,9 @@ theorem checkGen_sound {n : Nat} {env' : Env} {L : Nat} {b : BlockD} (h : checkG
     obtain ⟨T, hT, h4⟩ := obool_true h3
     exact ⟨T, hr.infer hT, hr.check h4⟩
 
-theorem checkInd_sound {n : Nat} {env env' : Env} {L np : Nat} {ts : List IndType}
-    (h : checkInd n env L np ts = .some env') : DeclOK env (.ind L np ts) env' := by
-  unfold checkInd at h
+theorem checkBlock_sound {n : Nat} {env : Env} {L np : Nat} {ts : List IndType} {b : BlockD}
+    (h : checkBlock n env L np ts = .some b) : IndOK env L np ts b := by
+  unfold checkBlock at h
   obtain ⟨t0, ht0, h⟩ := obind_some h
   obtain ⟨p0, hp0, h⟩ := obind_some h
   obtain ⟨g0, h⟩ := oguard_some h
@@ -379,7 +379,7 @@ theorem checkInd_sound {n : Nat} {env env' : Env} {L np : Nat} {ts : List IndTyp
         (List.map (fun (p : Prod IndType (List Expr)) => List.length p.2) pairs) p0.2 := by
     show Shape.mk (List.map TypeD.name tds) (List.map (fun (t : TypeD) => List.length t.indices) tds) p0.2 = _
     rw [hnames, hm2]
-  refine DeclOK.ind (b := BlockD.mk (ltake np p0.1) p0.2 tds) ⟨?_, ?_, ?_, gf, ?_, checkGen_sound gg⟩
+  refine ⟨?_, ?_, ?_, gf, ?_, checkGen_sound gg⟩
   · show List.map BlockD.typeInput tds = ts
     rw [hm1, hmap1]
   · show 0 < List.length tds
@@ -400,6 +400,141 @@ theorem checkInd_sound {n : Nat} {env env' : Env} {L np : Nat} {ts : List IndTyp
     · intro k c hk
       rw [hshape]
       exact hctors k c hk
+
+theorem checkInd_sound {n : Nat} {env env' : Env} {L np : Nat} {ts : List IndType}
+    (h : checkInd n env L np ts = .some env') : DeclOK env (.ind L np ts) env' := by
+  unfold checkInd at h
+  obtain ⟨b, hb, h⟩ := obind_some h
+  cases h
+  exact DeclOK.ind (checkBlock_sound hb)
+
+/-! ## Nested blocks -/
+
+theorem ctorsBeq_eq : (cs ds : List (Prod Nat Expr)) → ctorsBeq cs ds = true → cs = ds := by
+  intro cs
+  induction cs with
+  | nil =>
+    intro ds h
+    cases ds with
+    | nil => rfl
+    | cons _ _ => cases h
+  | cons c cs ih =>
+    intro ds h
+    cases ds with
+    | nil => cases h
+    | cons d ds =>
+      obtain ⟨h12, h3⟩ := band_true h
+      obtain ⟨h1, h2⟩ := band_true h12
+      cases c with
+      | mk c1 c2 =>
+        cases d with
+        | mk d1 d2 =>
+          have e1 : c1 = d1 := Nat.eq_of_beq_eq_true c1 d1 h1
+          have e2 : c2 = d2 := Expr.beq_eq c2 d2 h2
+          rw [e1, e2, ih ds h3]
+
+theorem indTypesBeq_eq : (ts us : List IndType) → indTypesBeq ts us = true → ts = us := by
+  intro ts
+  induction ts with
+  | nil =>
+    intro us h
+    cases us with
+    | nil => rfl
+    | cons _ _ => cases h
+  | cons t ts ih =>
+    intro us h
+    cases us with
+    | nil => cases h
+    | cons u us =>
+      obtain ⟨h1234, h5⟩ := band_true h
+      obtain ⟨h123, h4⟩ := band_true h1234
+      obtain ⟨h12, h3⟩ := band_true h123
+      obtain ⟨h1, h2⟩ := band_true h12
+      cases t with
+      | mk tn tt tc tr =>
+        cases u with
+        | mk un ut uc ur =>
+          have e1 : tn = un := Nat.eq_of_beq_eq_true tn un h1
+          have e2 : tt = ut := Expr.beq_eq tt ut h2
+          have e3 : tc = uc := ctorsBeq_eq tc uc h3
+          have e4 : tr = ur := Nat.eq_of_beq_eq_true tr ur h4
+          rw [e1, e2, e3, e4, ih us h5]
+
+theorem checkLineCtors_sound {env : Env} {U : Nat} {r : Fns} (hr : Sound env U r) :
+    (ts : List IndType) → checkLineCtors r ts = true →
+    ∀ (j k : Nat) (t : IndType) (c : Prod Nat Expr), List.get? ts j = .some t →
+      List.get? t.ctors k = .some c → ∃ s, HasType env U .nil c.2 (.sort s) := by
+  intro ts
+  induction ts with
+  | nil => intro _ j k t c hj; cases hj
+  | cons t ts ih =>
+    intro h j k t' c hj hk
+    unfold checkLineCtors at h
+    obtain ⟨h1, h2⟩ := band_true h
+    cases j with
+    | zero =>
+      cases hj
+      obtain ⟨s, hs⟩ := isSome_eq (lall_nth _ h1 k c hk)
+      exact ⟨s, hr.inferSort hs⟩
+    | succ j => exact ih h2 j k t' c hj hk
+
+theorem checkNestedGen_sound {n : Nat} {env' : Env} {L : Nat} {R : Restorer} {ts : List IndType} {E : Elim}
+    {b : BlockD} (h : checkNestedGen n env' L R ts E b = true) : NestedGenOK env' L R ts E b := by
+  unfold checkNestedGen at h
+  obtain ⟨h123, h4⟩ := band_true h
+  obtain ⟨h12, h3⟩ := band_true h123
+  obtain ⟨h1, h2⟩ := band_true h12
+  have hr := fns_sound env' (BlockD.recL b L) n
+  constructor
+  · intro dj t hdj
+    obtain ⟨s, hs⟩ := isSome_eq (allIdx0_nth h1 dj t hdj)
+    exact ⟨s, hr.inferSort hs⟩
+  · intro q dj c t hq ht
+    obtain ⟨t', ht', h5⟩ := obool_true (allIdx0_nth h2 q (dj, c) hq)
+    have htt : t' = t := by
+      have e : List.get? b.types dj = .some t' := ht'
+      rw [ht] at e
+      exact Eq.symm (some_inj e)
+    rw [htt] at h5
+    obtain ⟨T, hT, h6⟩ := obool_true h5
+    exact ⟨T, hr.infer hT, hr.check h6⟩
+  · exact checkLineCtors_sound (fns_sound env' L n) ts h3
+  · intro k a hk
+    obtain ⟨T, hT⟩ := isSome_eq (allIdx0_nth h4 k a hk)
+    exact ⟨T, (fns_sound env' L n).infer hT⟩
+
+theorem checkNested_sound {n : Nat} {env env' : Env} {L np : Nat} {ts : List IndType} {rs : List Nat}
+    (h : checkNested n env L np ts rs = .some env') : DeclOK env (.nind L np ts rs) env' := by
+  unfold checkNested at h
+  cases he : elimNested env L np ts with
+  | none => rw [he] at h; cases h
+  | some E =>
+    rw [he] at h
+    try dsimp only at h
+    cases ha : E.aux with
+    | nil =>
+      rw [ha] at h
+      try dsimp only at h
+      unfold checkInd at h
+      obtain ⟨b, hb, h⟩ := obind_some h
+      cases h
+      exact DeclOK.nindMutual he ha (checkBlock_sound hb)
+    | cons a as =>
+      rw [ha] at h
+      try dsimp only at h
+      obtain ⟨g, h⟩ := oguard_some h
+      obtain ⟨b, hb, h⟩ := obind_some h
+      obtain ⟨g', h⟩ := oguard_some h
+      cases h
+      obtain ⟨g12, g3⟩ := band_true g
+      obtain ⟨g1, g2⟩ := band_true g12
+      obtain ⟨g'123, g'4⟩ := band_true g'
+      obtain ⟨g'12, g'3⟩ := band_true g'123
+      obtain ⟨g'1, g'2⟩ := band_true g'12
+      have hlen : 0 < List.length E.aux := by rw [ha]; show 0 < _ + 1; omega
+      exact DeclOK.nind ⟨he, hlen, (by rw [ha]; exact Nat.le_of_ble_eq_true _ _ g1), g2,
+        checkLineCtors_sound (fns_sound (BlockD.axEnv ts L env) L n) ts g3, checkBlock_sound hb,
+        indTypesBeq_eq _ _ g'1, g'2, g'3, checkNestedGen_sound g'4⟩
 
 theorem checkQuot_sound {n : Nat} {env env' : Env} (h : checkQuot n env = .some env') : DeclOK env .quot env' := by
   unfold checkQuot at h
@@ -451,6 +586,9 @@ theorem checkDecl_sound {n : Nat} {env env' : Env} {d : Decl} (h : checkDecl n e
   | ind L np ts =>
     unfold checkDecl at h
     exact checkInd_sound h
+  | nind L np ts rs =>
+    unfold checkDecl at h
+    exact checkNested_sound h
   | quot =>
     unfold checkDecl at h
     exact checkQuot_sound h

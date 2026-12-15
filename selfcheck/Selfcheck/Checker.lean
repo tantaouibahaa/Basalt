@@ -323,9 +323,9 @@ def iotaStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (pre :
         let m := toCtor env r Γ ri (r.whnf Γ a)
         obind (Expr.asConst (Expr.spine m).1) (fun h =>
           obind (findRule ri.rules h.1) (fun rule =>
-            oguard (Nat.beq (List.length (Expr.spine m).2) (ri.nparams + rule.nfields) &&
+            oguard (Nat.beq (List.length (Expr.spine m).2) (rule.nparams + rule.nfields) &&
                 (!ri.prop || Option.isSome (r.infer Γ (.app (Expr.apps (.const c ls) pre) m)))) (
-              .some (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri pre (Expr.spine m).2))))))))
+              .some (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams pre (Expr.spine m).2))))))))
 
 /-- `[_, _, x]`. -/
 def args3 : List Expr → Option Expr
@@ -693,9 +693,8 @@ def checkGen (n : Nat) (env' : Env) (L : Nat) (b : BlockD) : Bool :=
               (pushTele .nil (BlockD.prefixOf b L ++ BlockD.ruleFields b L p.2)) (BlockD.ruleBody b L q p.2) T)))
       0 (BlockD.ctors b)
 
-/-- Check an inductive block (DESIGN.md §10) and build the environment it
-adds. -/
-def checkInd (n : Nat) (env : Env) (L np : Nat) (ts : List IndType) : Option Env :=
+/-- Check an inductive block (DESIGN.md §10): its witnesses. -/
+def checkBlock (n : Nat) (env : Env) (L np : Nat) (ts : List IndType) : Option BlockD :=
   obind (headOpt ts) (fun t0 =>
     obind (peel (fns env L n) n .nil t0.type) (fun p0 =>
       oguard (Nat.ble np (List.length p0.1)) (
@@ -706,7 +705,71 @@ def checkInd (n : Nat) (env : Env) (L np : Nat) (ts : List IndType) : Option Env
             oguard (freshNames env (BlockD.allNames (BlockD.mk (ltake np p0.1) p0.2 tds)) &&
                 checkGen n (BlockD.blockEnv (BlockD.mk (ltake np p0.1) p0.2 tds) L env) L
                   (BlockD.mk (ltake np p0.1) p0.2 tds)) (
-              .some (BlockD.blockEnv (BlockD.mk (ltake np p0.1) p0.2 tds) L env)))))))
+              .some (BlockD.mk (ltake np p0.1) p0.2 tds)))))))
+
+/-- Check an inductive block and build the environment it adds. -/
+def checkInd (n : Nat) (env : Env) (L np : Nat) (ts : List IndType) : Option Env :=
+  obind (checkBlock n env L np ts) (fun b => .some (BlockD.blockEnv b L env))
+
+/-! ## Nested inductive blocks (DESIGN.md §10 "Nested inductives") -/
+
+/-- Equality of block lines. -/
+def ctorsBeq : List (Prod Nat Expr) → List (Prod Nat Expr) → Bool
+  | .nil, .nil => true
+  | .cons c cs, .cons d ds => Nat.beq c.1 d.1 && Expr.beq c.2 d.2 && ctorsBeq cs ds
+  | _, _ => false
+
+def indTypesBeq : List IndType → List IndType → Bool
+  | .nil, .nil => true
+  | .cons t ts, .cons u us =>
+    Nat.beq t.name u.name && Expr.beq t.type u.type && ctorsBeq t.ctors u.ctors && Nat.beq t.recName u.recName &&
+      indTypesBeq ts us
+  | _, _ => false
+
+/-- Every constructor type of the line, as written, is a type with the
+block's types as axioms. -/
+def checkLineCtors (r : Fns) : List IndType → Bool
+  | .nil => true
+  | .cons t ts =>
+    lall (fun (c : Prod Nat Expr) => Option.isSome (r.inferSort .nil c.2)) t.ctors && checkLineCtors r ts
+
+/-- Defense in depth after restoration (`NestedGenOK`). -/
+def checkNestedGen (n : Nat) (env' : Env) (L : Nat) (R : Restorer) (ts : List IndType) (E : Elim) (b : BlockD) : Bool :=
+  allIdx (fun dj t => Option.isSome ((fns env' (BlockD.recL b L) n).inferSort .nil
+      (restore R (BlockD.recType b L dj t)))) 0 b.types &&
+    allIdx (fun q (p : Prod Nat CtorD) =>
+        obool (List.get? b.types p.1) (fun t =>
+          obool ((fns env' (BlockD.recL b L) n).infer
+              (pushTele .nil (List.map (restore R) (BlockD.prefixOf b L ++ BlockD.ruleFields b L p.2)))
+              (restore R (BlockD.ruleLhs b L t p.2)))
+            (fun T => (fns env' (BlockD.recL b L) n).check
+              (pushTele .nil (List.map (restore R) (BlockD.prefixOf b L ++ BlockD.ruleFields b L p.2)))
+              (restore R (BlockD.ruleBody b L q p.2)) T)))
+      0 (BlockD.ctors b) &&
+    checkLineCtors (fns env' L n) ts &&
+    allIdx (fun _ (a : AuxD) => Option.isSome ((fns env' L n).infer .nil a.closed)) 0 E.aux
+
+/-- Check an `IND` line under `FEAT nested-inductive`: eliminate the nested
+occurrences; without any, it is an ordinary block; otherwise check the
+eliminated block, translate it back and check the translation
+(`NestedOK`). -/
+def checkNested (n : Nat) (env : Env) (L np : Nat) (ts : List IndType) (rs : List Nat) : Option Env :=
+  match elimNested env L np ts with
+  | .none => .none
+  | .some E =>
+    (match E.aux with
+     | .nil => checkInd n env L np ts
+     | .cons _ _ =>
+       oguard (Nat.ble (List.length E.aux) (List.length rs) &&
+           lall (fun (t : IndType) =>
+             lall (fun (c : Prod Nat Expr) => uniformOK (List.map IndType.name ts) np (BlockD.lv L) 0 0 c.2) t.ctors) ts &&
+           checkLineCtors (fns (BlockD.axEnv ts L env) L n) ts) (
+         obind (checkBlock n env L np E.types) (fun b =>
+           oguard (indTypesBeq (restoreInput (restorerOf E rs (List.length b.params)) (ltake (List.length ts) E.types)) ts &&
+               freshNames env (nestedNames ts rs E) &&
+               noAuxLeft (auxAllNames (restorerOf E rs (List.length b.params))) (nestedConsts ts rs E b L) &&
+               checkNestedGen n (nestedEnv ts rs E b L env) L (restorerOf E rs (List.length b.params)) ts E b) (
+             .some (nestedEnv ts rs E b L env)))))
 
 /-- Check `QUOT` (DESIGN.md §10a). -/
 def checkQuot (n : Nat) (env : Env) : Option Env :=
@@ -737,6 +800,7 @@ def checkDecl (n : Nat) (env : Env) : Decl → Option Env
         (fns env U n).check .nil v T)
       (.some (.cons (c, ConstInfo.mk U T .none .opq) env))
   | .ind L np ts => checkInd n env L np ts
+  | .nind L np ts rs => checkNested n env L np ts rs
   | .quot => checkQuot n env
 
 /-- Replay a list of declarations (EXPORT.md §9): each is checked in the

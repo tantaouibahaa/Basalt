@@ -12,7 +12,9 @@
 //! so the table sharing of the export survives. Constant names become
 //! numbers: the well-known names ([`WELL_KNOWN`]) have fixed numbers, the
 //! others are numbered from [`FIRST_FREE`] in order of first appearance;
-//! an inductive type `T`'s recursor is `T.rec`. Universe parameters become their
+//! an inductive type `T`'s recursor is `T.rec`. Under `FEAT
+//! nested-inductive` an `IND` line becomes `.nind`, with the names of the
+//! block's possible auxiliary recursors `T.rec_1` … (see [`AUX_RECS`]). Universe parameters become their
 //! position in the declaration's parameter list (EXPORT.md §4.2). Binder
 //! names and binder infos are dropped (they are irrelevant to checking).
 //!
@@ -109,11 +111,13 @@ enum DeclOut {
         ty: usize,
         val: Option<usize>,
     },
-    /// `.ind L np [types]`.
+    /// `.ind L np [types]`, or `.nind L np [types] [aux_recs]` under
+    /// `FEAT nested-inductive`.
     Ind {
         lparams: Vec<usize>,
         nparams: String,
         types: Vec<IndTypeOut>,
+        aux_recs: Option<Vec<usize>>,
     },
     /// `.quot`.
     Quot,
@@ -165,6 +169,11 @@ pub const WELL_KNOWN: &[&str] = &[
 /// The first number of an ordinary constant.
 pub const FIRST_FREE: usize = 40;
 
+/// How many auxiliary recursor names (`T.rec_1` … `T.rec_32`, EXPORT.md
+/// §9.3) an `IND` line under `FEAT nested-inductive` provides; a block
+/// that needs more is rejected by the reference checker.
+pub const AUX_RECS: usize = 32;
+
 struct Reader {
     /// Full name of each name-table entry (`None` for the anonymous name 0).
     names: Vec<Vec<String>>,
@@ -178,6 +187,8 @@ struct Reader {
     const_names: Vec<String>,
     decls: Vec<DeclOut>,
     decl_lines: Vec<usize>,
+    /// The file starts with `FEAT nested-inductive`.
+    nested: bool,
 }
 
 fn nat(tok: &str, line: usize) -> Result<usize, Error> {
@@ -225,6 +236,7 @@ impl Reader {
                 .collect(),
             decls: vec![],
             decl_lines: vec![],
+            nested: false,
         }
     }
 
@@ -581,6 +593,23 @@ impl Reader {
             return Err(short());
         }
         self.lparams(&lps, line)?;
+        // Lean's names for the auxiliary recursors of a nested block: the
+        // first type's recursor name with `_k` appended (DESIGN.md §10).
+        let aux_recs = match (self.nested, raw.first()) {
+            (true, Some((first, _, _))) => {
+                let first = self.nonanon(*first, line)?;
+                Some(
+                    (1..=AUX_RECS)
+                        .map(|k| {
+                            let mut n = first.clone();
+                            n.push(format!("rec_{k}"));
+                            self.number(n)
+                        })
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
         let mut types = Vec::new();
         for (name, ty, ctors) in raw {
             let full = self.nonanon(name, line)?;
@@ -604,6 +633,7 @@ impl Reader {
             lparams: lps,
             nparams: np,
             types,
+            aux_recs,
         });
         self.decl_lines.push(line);
         Ok(())
@@ -872,10 +902,33 @@ fn read_all(text: &str, r: &mut Reader) -> Result<(), Error> {
                         msg: "FEAT after the body".into(),
                     });
                 }
-                return Err(Error::Unsupported {
-                    line,
-                    msg: format!("feature {l}"),
-                });
+                let word = match toks[..] {
+                    [_, w] => w,
+                    _ => {
+                        return Err(Error::Malformed {
+                            line,
+                            msg: "FEAT takes one word".into(),
+                        });
+                    }
+                };
+                let b = word.as_bytes();
+                if !(b[0].is_ascii_lowercase()
+                    && b.iter()
+                        .all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || *x == b'-'))
+                {
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "bad feature word".into(),
+                    });
+                }
+                if word != "nested-inductive" {
+                    return Err(Error::Unsupported {
+                        line,
+                        msg: format!("feature {word}"),
+                    });
+                }
+                r.nested = true;
+                continue;
             }
             "END" => {
                 if toks.len() != 1 {
@@ -989,6 +1042,7 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
                 lparams,
                 nparams,
                 types,
+                aux_recs,
             } => {
                 let ctx = em.ctx(lparams);
                 let ts: Vec<String> = types
@@ -1003,7 +1057,18 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
                         format!("IndType.mk {} {ty} [{}] {}", t.name, cs.join(", "), t.rec)
                     })
                     .collect();
-                format!(".ind {} {nparams} [{}]", lparams.len(), ts.join(", "))
+                match aux_recs {
+                    None => format!(".ind {} {nparams} [{}]", lparams.len(), ts.join(", ")),
+                    Some(rs) => {
+                        let rs: Vec<String> = rs.iter().map(|r| r.to_string()).collect();
+                        format!(
+                            ".nind {} {nparams} [{}] [{}]",
+                            lparams.len(),
+                            ts.join(", "),
+                            rs.join(", ")
+                        )
+                    }
+                }
             }
             DeclOut::Quot => ".quot".to_string(),
         };

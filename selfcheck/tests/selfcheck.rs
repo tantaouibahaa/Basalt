@@ -26,6 +26,10 @@
 //! `SELFCHECK_HEAVY=1`. `SELFCHECK_ONLY=a,b` restricts the run to the cases
 //! whose names start with `a` or `b`.
 
+#[path = "../../checker2/tests/common/mod.rs"]
+mod c2b;
+mod nested;
+
 use elab::Frontend;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -58,7 +62,10 @@ const BLOCKED: &[(&str, &str)] = &[
 /// Cases compared only with `SELFCHECK_HEAVY=1`: the reference checker has
 /// no caches, so the first ones take 10 s or more each; the default run
 /// keeps four of the sixteen `nat_wrong_*` (`add`, `mod`, `gcd`, `xor`;
-/// `nat_accel_big` evaluates every operation).
+/// `nat_accel_big` evaluates every operation) and five of the generated
+/// nested cases (`tests/nested`: an accepted tree with `Tree.rec_1`, a
+/// wrong computation, a negative occurrence, dropped parameters, a taken
+/// auxiliary recursor name); `corpus/Nested.lean` takes about 15 s.
 const HEAVY_CASES: &[&str] = &[
     "nat_accel_bool_swapped",
     "nat_accel_symbolic",
@@ -75,6 +82,22 @@ const HEAVY_CASES: &[&str] = &[
     "nat_wrong_shl",
     "nat_wrong_shr",
     "nat_wrong_sub",
+    "Nested.lean",
+    "nested_in_index",
+    "nested_negative_domain",
+    "nested_negative_parameter_use",
+    "nested_only_index",
+    "nested_param_and_index",
+    "nested_parameters_with_locals",
+    "nested_prop",
+    "nested_rec_name_ctor",
+    "nested_through_",
+    "nested_two_blocks",
+    "nested_universe_",
+    "nested_unknown_aux",
+    "nested_user_aux_name",
+    "nested_dropped_ill_typed",
+    "nested_dropped_nonuniform",
 ];
 
 fn heavy_enabled() -> bool {
@@ -121,7 +144,7 @@ fn selfcheck_frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Sound\n";
+    let src = "import Selfcheck.NestedSound\n";
     let errs = errors(src, &fe.process_source(src));
     assert!(errs.is_empty(), "Selfcheck:\n{}", errs.join("\n"));
     fe
@@ -162,6 +185,9 @@ fn formalization_round_trip() {
             "Selfcheck.strCtor_sound",
             "Selfcheck.checkDecls_sound",
             "Selfcheck.checkDecls_valid",
+            "Selfcheck.NestedOK",
+            "Selfcheck.checkNested_sound",
+            "Selfcheck.restore_iota",
         ] {
             assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
         }
@@ -209,6 +235,12 @@ fn corpus(heavy: bool) -> Vec<Case> {
                 "selfcheck/corpus/{}",
                 f.file_name().unwrap().to_string_lossy()
             ),
+            text,
+        });
+    }
+    for (name, text) in nested::cases() {
+        cases.push(Case {
+            name: format!("selfcheck/tests/nested/{name}"),
             text,
         });
     }
@@ -285,7 +317,7 @@ fn corpus_agrees_with_checker2() {
     let report = big_stack(|| {
         let mut fe = selfcheck_frontend();
         let mut report = String::new();
-        let (mut agree, mut prefix, mut skipped) = (0, 0, 0);
+        let (mut agree, mut agree_kernel, mut prefix, mut skipped) = (0, 0, 0, 0);
         let mut failures = Vec::new();
         let heavy = heavy_enabled();
         let only = std::env::var("SELFCHECK_ONLY").ok();
@@ -305,15 +337,30 @@ fn corpus_agrees_with_checker2() {
                 continue;
             }
             let c2 = checker2::check_export_report(&case.text);
-            let c2v = match &c2.verdict {
-                checker2::Verdict::Accept => Verdict::Accept,
-                checker2::Verdict::Reject { line, .. } => Verdict::Reject(*line),
+            // `checker2` does not implement nested inductive types (EXPORT.md
+            // Changelog 7): files with the feature are compared with the
+            // kernel (`export::replay`) instead.
+            let (c2v, by_kernel) = match &c2.verdict {
+                checker2::Verdict::Accept => (Verdict::Accept, false),
+                checker2::Verdict::Reject { line, .. } => (Verdict::Reject(*line), false),
+                checker2::Verdict::Unsupported { msg, .. } if msg == "feature nested-inductive" => {
+                    match export::replay(&case.text).outcome {
+                        export::Outcome::Accept => (Verdict::Accept, true),
+                        export::Outcome::Reject { line, .. } => (Verdict::Reject(line), true),
+                        other => {
+                            skipped += 1;
+                            let _ = writeln!(report, "skip {}: export::replay {other:?}", case.name);
+                            continue;
+                        }
+                    }
+                }
                 other => {
                     skipped += 1;
                     let _ = writeln!(report, "skip {}: checker2 {other}", case.name);
                     continue;
                 }
             };
+            let reference = if by_kernel { "export::replay" } else { "checker2" };
             let ns = format!("SelfcheckCorpus.C{i}");
             let conv = selfcheck::convert(&case.text, &ns);
             let (stmt, accepted) = match plan(c2v, &conv) {
@@ -350,7 +397,7 @@ fn corpus_agrees_with_checker2() {
                 let probe = format!("#reduce Selfcheck.firstReject {FUEL} .nil {ns}.decls 0\n");
                 let answer = infos(&probe, &fe.process_source(&probe)).join(" ");
                 failures.push(format!(
-                    "{}: checker2 {c2v:?}{stop}; reference: {answer}\n{}",
+                    "{}: {reference} {c2v:?}{stop}; reference checker: {answer}\n{}",
                     case.name,
                     errs.join("\n")
                 ));
@@ -366,8 +413,11 @@ fn corpus_agrees_with_checker2() {
                 );
             } else {
                 agree += 1;
+                if by_kernel {
+                    agree_kernel += 1;
+                }
                 let line = format!(
-                    "agree {}: {c2v:?}{stop} ({:.1}s)",
+                    "agree {}: {reference} {c2v:?}{stop} ({:.1}s)",
                     case.name,
                     started.elapsed().as_secs_f64()
                 );
@@ -379,7 +429,8 @@ fn corpus_agrees_with_checker2() {
         }
         let _ = writeln!(
             report,
-            "{agree} agree, {prefix} prefixes accepted, {skipped} skipped, {} disagree",
+            "{agree} agree ({agree_kernel} of them with export::replay: nested inductive types, which \
+             checker2 does not implement), {prefix} prefixes accepted, {skipped} skipped, {} disagree",
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
