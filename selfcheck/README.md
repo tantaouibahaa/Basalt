@@ -92,7 +92,7 @@ from the previous one, so `Sound r` (everything `r` infers is a type,
 everything its `whnf` returns is definitionally equal, everything its
 `isDefEq` accepts is definitionally equal) is preserved by `step`
 (`fns_sound`). The declaration checks are then proved against `Sound`
-(`checkInd_sound`, `checkQuot_sound`, `checkDecl_sound`). The proof uses no
+(`checkInd_sound`, `checkNested_sound`, `checkQuot_sound`, `checkDecl_sound`). The proof uses no
 metatheory of the judgment (no weakening, substitution lemma, subject
 reduction or confluence): every step the checker takes is an instance of a
 rule.
@@ -482,15 +482,30 @@ the corpus comparison meaningless, though not unsound.
 
 ## Corpus results
 
-The corpus is `corpus/*.lean` (elaborated without the Prelude),
-`checker2/tests/cases/*.export`, and, with `SELFCHECK_HEAVY=1`, the whole
-Prelude (`stdlib/Prelude.lean`, exported). For every file `checker2`
-decides, the test compares the verdicts (ACCEPT, or REJECT at the same
-line, as EXPORT.md §9.1 defines agreement), with the reference checker's
-verdict proved in Basalt by `decide` and re-checked by both kernels:
+The corpus is `corpus/*.lean` (elaborated without the Prelude), the
+nested cases of `tests/nested/`, `checker2/tests/cases/*.export`, and,
+with `SELFCHECK_HEAVY=1`, the whole Prelude (`stdlib/Prelude.lean`,
+exported). For every file `checker2` decides, the test compares the
+verdicts (ACCEPT, or REJECT at the same line, as EXPORT.md §9.1 defines
+agreement), with the reference checker's verdict proved in Basalt by
+`decide` and re-checked by both kernels. `checker2` reports `UNSUPPORTED`
+for `FEAT nested-inductive` (EXPORT.md Changelog 7), so files with the
+feature are compared with `export::replay` (the kernel) instead; no file
+of `stdlib/`, `tests/lean/`, `tactic/tests/`, `elab/tests/` or
+`ptos-spec/` uses a nested inductive type, so the nested corpus is
+`corpus/Nested.lean`, the 22 generated cases (the shapes of
+`kernel/tests/nested.rs`) and `checker2`'s `nested_with_feat`:
 
-- by default, 92 files agree in full, none is checked only up to a
-  prefix: the 83 of the previous milestone (23 accepted: `corpus/Core.lean`,
+- by default, 102 files agree in full, none is checked only up to a
+  prefix: 96 compared with `checker2` and 6 nested ones with the kernel
+  (`nested_with_feat` and `nested_tree_iota`, a tree of `List` children
+  whose size is computed through `Tree.rec` and `Tree.rec_1`, accepted;
+  `nested_tree_wrong`, a wrong size, `nested_negative_param`
+  (`List (Tree → Nat)`), `nested_rec_name_taken` (`V.rec_1` already
+  declared), rejected; `nested_dropped_ok`, an auxiliary block whose
+  parameters disappear, accepted). The 96 are the four `shortcut_*` of
+  `checker2`'s lazy-delta fallback, all agreeing, and the 83 of the
+  second milestone (23 accepted: `corpus/Core.lean`,
   Church numerals, `Eq` symmetry and transitivity, mutual `Even`/`Odd` and
   `Tree`/`Forest`, indexed and reflexive families, `Acc`, `Vec`, `Prod`
   projections, `Subtype` eta, quotients, recursor shapes, universe
@@ -511,16 +526,29 @@ verdict proved in Basalt by `decide` and re-checked by both kernels:
   `Nat.add` that is not the reference), `nat_accel_opaque_add`,
   `nat_accel_dep_not_reference` (a reference body over a non-reference
   dependency), all rejected where `checker2` rejects them;
-- with `SELFCHECK_HEAVY=1`, the other twelve `nat_wrong_*` (under a
+- with `SELFCHECK_HEAVY=1`, 137 files agree (113 with `checker2`, 24
+  nested ones with the kernel): the other 18 nested cases
+  (`corpus/Nested.lean`, about 10 to 15 s: `Tree`/`L` with `Tree.rec_1`,
+  `R` nested in `Opt (Pair R R)` with structure eta through `R.rec_2` on a
+  variable, two levels `L (L T2)`, a nested mutual block, nesting through
+  the mutual `EvenL`/`OddL`, a universe-polymorphic `PTree`, a reflexive
+  `F` with `N → L F`, `T1 : Type 1` in `L.{1}`, each with computations
+  by `Eq'.refl`; rejected: negative occurrences, a block type in an index
+  or only in an index, nesting through a definition or an alias, a
+  negative use of the parameter, parameters depending on locals, an
+  ill-typed or non-uniform dropped parameter, a universe mismatch, an
+  unknown auxiliary name, `T.rec_1` as a constructor name; accepted: a
+  user constant named `_nested.List_1`, a nested proposition, two nested
+  blocks), the other twelve `nat_wrong_*` (under a
   second each) and `nat_accel_bool_swapped`, `nat_accel_symbolic`,
-  `whnf_cache_shared_states` and `whnf_cache_wrong` also agree (109 files
-  with the Prelude; these four take 10 to 30 s each: the
+  `whnf_cache_shared_states` and `whnf_cache_wrong` (these four take 10
+  to 30 s each: the
   checker has no `whnf` cache, so `whnf_cache_*`'s shared states and
   `nat_accel_symbolic`'s chain of 60 symbolic additions are re-reduced
   many times, and `nat_accel_bool_swapped` evaluates `Nat.mod` by
   unfolding because the gate is off), and the Prelude (413
-  declarations) is accepted in full (about 100 s idle, 240 s on a loaded
-  machine; the whole heavy run took 11 minutes there);
+  declarations) is accepted in full (about 100 s idle, 180 to 240 s on a
+  loaded machine; the whole heavy run took 8 to 11 minutes there);
 - 3 files are out of reach and counted, not compared (`BLOCKED` in the
   test, with the reason): `nat_accel_user_add` (its `300 + 200` passes,
   but `Nat.mul 30 20` over a user `Nat.add` that recurses on its first
@@ -534,14 +562,15 @@ verdict proved in Basalt by `decide` and re-checked by both kernels:
   `nat_accel_matches_unfolding` (160 comparisons with unaccelerated
   copies, whose unary `mod` loop is exponential without a `whnf` cache;
   it did not finish in 25 minutes);
-- 6 are `UNSUPPORTED` for `checker2` (string literals, nested inductives
-  with the feature, unknown features).
+- 5 are `UNSUPPORTED` for `checker2` (string literals, format version 2,
+  unknown features and line kinds).
 
 There are no disagreements.
 
-**Performance.** The default run of the selfcheck tests took 47 s of
-wall time (33 s of CPU) on a heavily loaded machine, where the
-previous milestone's 20 s was measured idle; the eight acceleration files
+**Performance.** The default run of the selfcheck tests took 46 s of
+wall time (41 s of CPU) on a loaded machine (52 s inside the whole
+workspace run); the five default nested cases add about 4 s, the other
+nested ones run with `SELFCHECK_HEAVY=1`. The eight acceleration files
 are about a third of the per-file time, and `string_literals` runs in
 parallel with the corpus. The checker re-infers
 types inside definitional equality (proof irrelevance, eta, typed iota
@@ -559,10 +588,17 @@ own, so it is far slower than `checker2`.
   matches the rules.
 - **The Rust kernel and `checker2` do not implement the reference
   checker** in any proved sense; they are only compared on the corpus.
+  For nested blocks the comparison is with the kernel only (`checker2`
+  does not implement them).
+- **Restoration preserves typing** is not a lemma: the admission rule
+  re-checks the restored constants (`NestedGenOK`, `restored`), as the
+  kernel does. What is proved about the translation is that it preserves
+  the iota rules (`restore_iota`).
 - **The converter** (`src/lib.rs`) is trusted.
 - **Metatheory**: no weakening, substitution, subject reduction,
   confluence, or uniqueness of types.
-- **Completeness** of the reference checker.
+- **Completeness** of the reference checker (for nested blocks: at most
+  32 auxiliary types, the converter's `AUX_RECS`).
 
 ## Not formalized yet
 
@@ -610,6 +646,11 @@ and `<;>`/`first` combinators. Things worth knowing:
   layer (`nat_arith`, fixed by comparing in a loop) or reductions of
   major premises nested inside each other (`nat_accel_user_add`, still
   blocked). The kernel's limit is not raised.
+- The elaborator declares nested inductive types (with `T.rec_1`, …) but
+  does not compile pattern matching or structural recursion on them
+  ("pattern matching on mutual or nested inductive `T` is not supported
+  yet"), so `corpus/Nested.lean` calls the recursors directly; none of
+  the repository's Basalt files uses a nested inductive type.
 - As in Lean, a `Prop` structure's data fields cannot be projected, so a
   property bundling witnesses has to take them as parameters. `0 + x = x` is not definitional (as in Lean): use
   `Nat.zero_add`.
