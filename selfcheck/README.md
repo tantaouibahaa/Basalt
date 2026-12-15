@@ -410,7 +410,8 @@ verdict proved in Basalt by `decide` and re-checked by both kernels:
   `nat_accel_symbolic`'s chain of 60 symbolic additions are re-reduced
   many times, and `nat_accel_bool_swapped` evaluates `Nat.mod` by
   unfolding because the gate is off), and the Prelude (413
-  declarations) is accepted in full in about 100 s;
+  declarations) is accepted in full (about 100 s idle, 240 s on a loaded
+  machine; the whole heavy run took 11 minutes there);
 - 3 files are out of reach and counted, not compared (`BLOCKED` in the
   test, with the reason): `nat_accel_user_add` (its `300 + 200` passes,
   but `Nat.mul 30 20` over a user `Nat.add` that recurses on its first
