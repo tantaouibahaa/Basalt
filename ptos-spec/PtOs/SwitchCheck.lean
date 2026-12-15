@@ -5,7 +5,7 @@ A concrete entry state `cState` (MMU off, the extracted words at their
 link address, a hand-made incoming frame `cFrame` at `next_sp`):
 
 * `cPre` proves it satisfies `SwitchPre`, so `pt_switch` predicts the
-  final state; `cRun_ok` checks by evaluation (`decide`) that 43 steps of
+  final state; `cRun_ok0`…`cRun_ok12` check by evaluation (`decide`) that 43 steps of
   the model really end there: the PC, every restored register, SP, `x0`,
   DAIF, the pushed frame and `*prev_sp` are the predicted values.
 * `cBad_differs`: with the `ldp x19, x20` word changed to `ldp x20, x19`
@@ -151,45 +151,92 @@ theorem cPredicted : ∃ x, xrun ptSwitchLen cState = .normal x ∧ SwitchPost c
 
 /-! ## The run, by evaluation -/
 
-/-- The predicted values (from `SwitchPost` with `cFrame`), checked on the
-result of actually running 43 steps. -/
-def check (r : XStepResult) : Bool :=
-  match r with
-  | .normal x =>
-    x.core.PC == cFrame.x30 && x.core.SP_EL1 == BitVec.ofNat 64 (cN + 192) && x.core.rX 0 == 0x4242 &&
-    x.core.rX 19 == cFrame.x19 && x.core.rX 20 == cFrame.x20 && x.core.rX 21 == cFrame.x21 &&
-    x.core.rX 22 == cFrame.x22 && x.core.rX 23 == cFrame.x23 && x.core.rX 24 == cFrame.x24 &&
-    x.core.rX 25 == cFrame.x25 && x.core.rX 26 == cFrame.x26 && x.core.rX 27 == cFrame.x27 &&
-    x.core.rX 28 == cFrame.x28 && x.core.rX 29 == cFrame.x29 && x.core.rX 30 == cFrame.x30 &&
-    x.rD 8 == cFrame.d8 && x.rD 9 == cFrame.d9 && x.rD 10 == cFrame.d10 && x.rD 11 == cFrame.d11 &&
-    x.rD 12 == cFrame.d12 && x.rD 13 == cFrame.d13 && x.rD 14 == cFrame.d14 && x.rD 15 == cFrame.d15 &&
-    x.core.sys.FPCR == 0x03000000 && x.core.sys.FPSR == 0x10 && x.core.SP_EL0 == cFrame.spEl0 &&
-    x.core.sys.TPIDR_EL0 == cFrame.tpidrEl0 &&
-    x.core.PSTATE.D == true && x.core.PSTATE.A == true && x.core.PSTATE.I == true && x.core.PSTATE.F == false &&
-    readLE x.core.mem (BitVec.ofNat 64 cP) 8 == cSP - 192 &&
-    -- the pushed frame: x19 = 0x1013, x30 = 0x101e, d8 = 0xd008, DAIF = A (4 << 6),
-    -- fp_ctl = FPCR | FPSR << 32, SP_EL0, TPIDR_EL0
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192)) 8 == 0x1013 &&
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 88)) 8 == 0x101e &&
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 96)) 8 == 0xd008 &&
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 160)) 8 == 0x100 &&
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 168)) 8 == 0x0000000102000000 &&
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 176)) 8 == 0x5000 &&
-    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 184)) 8 == 0x5151
+/-- `f` on the result of running 43 steps from `cStateOf code` (`false` on an
+exception). -/
+def onRun (code : List (BitVec 32)) (f : XState → Bool) : Bool :=
+  match xrun 43 (cStateOf code) with
+  | .normal x => f x
   | .exception _ _ => false
 
-theorem cRun_ok : check (xrun 43 cState) = true := by decide
+/-! The predicted values (`SwitchPost` with `cFrame`), checked on the result
+of actually running 43 steps, a few per theorem (each `decide` re-runs
+the 43 steps; `checker2` has a work budget per declaration). The pushed
+frame holds `x19 = 0x1013`, `x30 = 0x101e`, `d8 = 0xd008`, DAIF = A
+(`4 << 6`), `fp_ctl` = FPCR | FPSR << 32, `SP_EL0`, `TPIDR_EL0` of `cState`. -/
+
+theorem cRun_ok0 : onRun ptSwitchCode (fun x =>
+    x.core.PC == cFrame.x30 &&
+    x.core.SP_EL1 == BitVec.ofNat 64 (cN + 192) &&
+    x.core.rX 0 == 0x4242) = true := by decide
+
+theorem cRun_ok1 : onRun ptSwitchCode (fun x =>
+    x.core.rX 19 == cFrame.x19 &&
+    x.core.rX 20 == cFrame.x20 &&
+    x.core.rX 21 == cFrame.x21) = true := by decide
+
+theorem cRun_ok2 : onRun ptSwitchCode (fun x =>
+    x.core.rX 22 == cFrame.x22 &&
+    x.core.rX 23 == cFrame.x23 &&
+    x.core.rX 24 == cFrame.x24) = true := by decide
+
+theorem cRun_ok3 : onRun ptSwitchCode (fun x =>
+    x.core.rX 25 == cFrame.x25 &&
+    x.core.rX 26 == cFrame.x26 &&
+    x.core.rX 27 == cFrame.x27) = true := by decide
+
+theorem cRun_ok4 : onRun ptSwitchCode (fun x =>
+    x.core.rX 28 == cFrame.x28 &&
+    x.core.rX 29 == cFrame.x29 &&
+    x.core.rX 30 == cFrame.x30) = true := by decide
+
+theorem cRun_ok5 : onRun ptSwitchCode (fun x =>
+    x.rD 8 == cFrame.d8 &&
+    x.rD 9 == cFrame.d9 &&
+    x.rD 10 == cFrame.d10) = true := by decide
+
+theorem cRun_ok6 : onRun ptSwitchCode (fun x =>
+    x.rD 11 == cFrame.d11 &&
+    x.rD 12 == cFrame.d12 &&
+    x.rD 13 == cFrame.d13) = true := by decide
+
+theorem cRun_ok7 : onRun ptSwitchCode (fun x =>
+    x.rD 14 == cFrame.d14 &&
+    x.rD 15 == cFrame.d15 &&
+    x.core.sys.FPCR == 0x03000000) = true := by decide
+
+theorem cRun_ok8 : onRun ptSwitchCode (fun x =>
+    x.core.sys.FPSR == 0x10 &&
+    x.core.SP_EL0 == cFrame.spEl0 &&
+    x.core.sys.TPIDR_EL0 == cFrame.tpidrEl0) = true := by decide
+
+theorem cRun_ok9 : onRun ptSwitchCode (fun x =>
+    x.core.PSTATE.D == true &&
+    x.core.PSTATE.A == true &&
+    x.core.PSTATE.I == true) = true := by decide
+
+theorem cRun_ok10 : onRun ptSwitchCode (fun x =>
+    x.core.PSTATE.F == false &&
+    readLE x.core.mem (BitVec.ofNat 64 cP) 8 == cSP - 192 &&
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192)) 8 == 0x1013) = true := by decide
+
+theorem cRun_ok11 : onRun ptSwitchCode (fun x =>
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 88)) 8 == 0x101e &&
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 96)) 8 == 0xd008 &&
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 160)) 8 == 0x100) = true := by decide
+
+theorem cRun_ok12 : onRun ptSwitchCode (fun x =>
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 168)) 8 == 0x0000000102000000 &&
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 176)) 8 == 0x5000 &&
+    readLE x.core.mem (BitVec.ofNat 64 (cSP - 192 + 184)) 8 == 0x5151) = true := by decide
 
 /-- `ldp x19, x20, [sp]` (`0xa94053f3`) changed to `ldp x20, x19, [sp]`. -/
 def badCode : List (BitVec 32) := ptSwitchCode.map fun w => if w == 0xa94053f3 then 0xa9404ff4 else w
 
-theorem cBad_differs : check (xrun 43 (cStateOf badCode)) = false := by decide
+theorem cBad_differs : onRun badCode (fun x => x.core.rX 19 == cFrame.x19) = false := by decide
 
 /-- …because it loads `x19` and `x20` the other way round. -/
 theorem cBad_swapped :
-    (match xrun 43 (cStateOf badCode) with
-     | .normal x => x.core.rX 19 == cFrame.x20 && x.core.rX 20 == cFrame.x19
-     | _ => false) = true := by decide
+    onRun badCode (fun x => x.core.rX 19 == cFrame.x20 && x.core.rX 20 == cFrame.x19) = true := by decide
 
 /-- Without the SIMD&FP extension the core model faults on `stp d8, d9`. -/
 theorem core_undefined :
