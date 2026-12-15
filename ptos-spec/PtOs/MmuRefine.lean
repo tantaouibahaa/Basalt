@@ -414,6 +414,8 @@ theorem unmap_not_protected {σ : Sys} {p : Nat} {P : Proc} {j k f y : Nat} (hi 
     rw [e2] at h1
     cases h1
 
+theorem same_frame {a b : Nat} (ha : a % 4096 = 0) (hb : b % 4096 = 0) (h : b / 4096 = a / 4096) : b = a := by omega
+
 theorem mul_page_aligned (x : Nat) : 4096 * (x / 4096) % 4096 = 0 := by omega
 
 theorem outside_frame {x f : Nat} (h : x / 4096 ≠ f) : x < f * 4096 ∨ f * 4096 + 8 ≤ x := by omega
@@ -425,6 +427,119 @@ theorem rel_same {c : Ctx} {σ : Sys} {st : St} {s : State} (hr : Rel c σ st s)
   have hs : Steps σ s σ (after [] s st) :=
     Steps.step (KStep.other (s' := after [] s st) rfl rfl rfl rfl (fun x _ => by rw [hr.mem]; rfl)) (Steps.refl _ _)
   exact ⟨hs, ⟨steps_good hr.good hs, rfl, hr.pool, hr.coupled⟩⟩
+
+/-- Runs compose. -/
+theorem steps_trans {σ1 σ2 σ3 : Sys} {s1 s2 s3 : State} (h1 : Steps σ1 s1 σ2 s2) (h2 : Steps σ2 s2 σ3 s3) :
+    Steps σ1 s1 σ3 s3 := by
+  induction h1 with
+  | refl => exact h2
+  | step k _ ih => exact Steps.step k (ih h2)
+
+/-- Nothing the model sees changes. -/
+theorem rel_keep {c : Ctx} {σ : Sys} {st st1 : St} {s : State} (hr : Rel c σ st s) (hpool : st1.POOL = st.POOL)
+    (hmem : st1.mem = st.mem) : Steps σ s σ (after [] s st1) ∧ Rel c σ st1 (after [] s st1) := by
+  have hs : Steps σ s σ (after [] s st1) :=
+    Steps.step (KStep.other (s' := after [] s st1) rfl rfl rfl rfl (fun x _ => by rw [hr.mem, ← hmem]; rfl)) (Steps.refl _ _)
+  exact ⟨hs, ⟨steps_good hr.good hs, rfl, by rw [hpool]; exact hr.pool, by rw [hpool]; exact hr.coupled⟩⟩
+
+/-! ## Frames from the allocator -/
+
+theorem writeBytes_val {m m' : Rust.Mem} {a n : UInt64} {b : UInt8} (h : Rust.writeBytes m a b n = .ok m') :
+    ∀ x, a.toNat ≤ x → x < a.toNat + n.toNat → m' x = b := by
+  unfold Rust.writeBytes at h
+  by_cases h0 : a.toNat = 0
+  · rw [if_pos h0] at h
+    exact (Rust.ok_ne_ub h.symm).elim
+  rw [if_neg h0] at h
+  by_cases h1 : a.toNat + n.toNat ≤ UInt64.size
+  · rw [if_pos h1] at h
+    intro x hx1 hx2
+    rw [← Rust.ok_inj h]
+    exact if_pos ⟨hx1, hx2⟩
+  · rw [if_neg h1] at h
+    exact (Rust.ok_ne_ub h.symm).elim
+
+/-- `alloc_frame` zeroes the frame it returns (`src/mem/frame.rs:138`). -/
+theorem alloc_frame_zero {c : Frame.Ctx} {st st' : Frame.St} {a : UInt64} (h : Frame.alloc_frame c st = .ok (Option.some a, st')) :
+    ∀ x, a.toNat ≤ x → x < a.toNat + 4096 → st'.mem x = 0 := by
+  unfold Frame.alloc_frame at h
+  by_cases h0 : st.POOL.free_list ≠ 0
+  · rw [if_pos (decide_eq_true h0)] at h
+    obtain ⟨t, _, h1⟩ := Rust.bind_eq_ok h
+    obtain ⟨t3, _, h2⟩ := Rust.bind_eq_ok h1
+    cases t3 with
+    | false =>
+      rw [if_neg (show ¬(false = true) from fun e => by cases e)] at h2
+      exact (Rust.ok_ne_panic h2.symm).elim
+    | true =>
+      rw [if_pos rfl] at h2
+      obtain ⟨_, _, h3⟩ := Rust.bind_eq_ok h2
+      obtain ⟨_, _, h4⟩ := Rust.bind_eq_ok h3
+      obtain ⟨_, _, h5⟩ := Rust.bind_eq_ok h4
+      obtain ⟨m, hm, h6⟩ := Rust.bind_eq_ok h5
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h6)
+      have ha : st.POOL.free_list = a := congrArg (fun (x : Option UInt64 × Frame.St) => Option.getD x.1 0) (Rust.ok_inj h6)
+      subst hst
+      subst ha
+      intro x hx1 hx2
+      exact writeBytes_val hm x hx1 (by rw [Frame.frame_size]; exact hx2)
+  · rw [if_neg (fun e => h0 (of_decide_eq_true e))] at h
+    by_cases hb : st.POOL.bump < st.POOL.«end»
+    · rw [if_pos (decide_eq_true hb)] at h
+      obtain ⟨_, _, h1⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h2⟩ := Rust.bind_eq_ok h1
+      obtain ⟨_, _, h3⟩ := Rust.bind_eq_ok h2
+      obtain ⟨m, hm, h4⟩ := Rust.bind_eq_ok h3
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h4)
+      have ha : st.POOL.bump = a := congrArg (fun (x : Option UInt64 × Frame.St) => Option.getD x.1 0) (Rust.ok_inj h4)
+      subst hst
+      subst ha
+      intro x hx1 hx2
+      exact writeBytes_val hm x hx1 (by rw [Frame.frame_size]; exact hx2)
+    · rw [if_neg (fun e => hb (of_decide_eq_true e))] at h
+      have e : false = true := congrArg (fun (x : Option UInt64 × Frame.St) => Option.isSome x.1) (Rust.ok_inj h)
+      cases e
+
+theorem in_frame {x t : Nat} (h : x / 4096 = t) : t * 4096 ≤ x ∧ x < t * 4096 + 4096 := by omega
+
+theorem not_in_frame {x t : Nat} (h : ¬(x / 4096 = t)) : x < t * 4096 ∨ t * 4096 + 4096 ≤ x := by omega
+
+/-- After `alloc_frame` returns frame `t`, the model sees `t` zeroed and
+nothing else changed. -/
+theorem alloc_frame_table {c : Frame.Ctx} {st st' : Frame.St} {a : UInt64} {t : Nat}
+    (h : Frame.alloc_frame c st = .ok (Option.some a, st')) (ha : a.toNat = t * 4096) :
+    armMem st'.mem = writeTable (armMem st.mem) t (fun _ => 0) := by
+  funext x
+  unfold armMem writeTable
+  by_cases hx : x.toNat / 4096 = t
+  · rw [if_pos hx]
+    have hr := in_frame hx
+    rw [← ha] at hr
+    rw [alloc_frame_zero h x.toNat hr.1 hr.2]
+    show BitVec.ofNat 8 0 = BitVec.ofNat 8 (0 >>> (8 * (x.toNat % 8)))
+    rw [Nat.shiftRight_eq, Nat.zero_div]
+  · rw [if_neg hx]
+    have hr := not_in_frame hx
+    rw [← ha] at hr
+    rw [Frame.alloc_frame_mem h x.toNat hr]
+
+/-- After `alloc_frame` hands out `a`, the frame `a / 4096` is free in the
+model and nothing the allocator still considers free is in it. -/
+theorem coupled_take {c : Frame.Ctx} (hc : Frame.CtxOk c) {st st' : Frame.St} {a : UInt64} {σ σ' : Sys}
+    (hp : Frame.PoolInv c st.POOL) (h : Frame.alloc_frame c st = .ok (Option.some a, st'))
+    (hcp : Frame.Coupled c st'.POOL σ)
+    (hσ : ∀ x, σ'.owner x ≠ σ.owner x → x = a.toNat / 4096) : Frame.Coupled c st'.POOL σ' := by
+  obtain ⟨hf, hpost⟩ := Frame.alloc_frame_some hc hp h
+  have hl := Frame.AllocPost.live hp hf hpost
+  refine Frame.coupled_model hcp (fun x hx hx' b hb e => ?_)
+  have hxa : x = a.toNat / 4096 := hσ x (fun e2 => hx' (by rw [e2]; exact hx))
+  have hal : a.toNat % 4096 = 0 := hf.1.1
+  have hbl : b % 4096 = 0 := hb.1.1
+  have eb : b = a.toNat := by
+    rw [hxa] at e
+    exact same_frame hal hbl e
+  rw [eb] at hb
+  exact Frame.Live.not_free hl hb
 
 /-! ## `AddressSpace::unmap` -/
 
