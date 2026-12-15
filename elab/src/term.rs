@@ -671,8 +671,46 @@ impl<'a> Elab<'a> {
             TermKind::Do(_) | TermKind::NestedAction(_) => {
                 Err(ElabError::new(span, "`do` notation is not supported yet"))
             }
-            TermKind::BoundedQuant { .. } => {
-                Err(ElabError::new(span, "binder predicates (`∀ x ∈ s, p`) are not supported yet"))
+            TermKind::BoundedQuant { quant, names, pred, body } => {
+                // Lean's `binderPred`: `∀ x op b, p` is `∀ x, x op b → p`,
+                // `∃ x op b, p` is `∃ x, x op b ∧ p`.
+                let mut acc = (**body).clone();
+                for n in names.iter().rev() {
+                    let var = Term::new(TermKind::Ident { name: n.clone(), univs: None }, span);
+                    let cond = Term::new(
+                        TermKind::Binop { op: pred.op.clone(), lhs: Box::new(var), rhs: pred.bound.clone() },
+                        span,
+                    );
+                    let binder = syntax::ast::Binder {
+                        kind: syntax::ast::BinderKind::Explicit,
+                        names: vec![n.clone()],
+                        ty: None,
+                        default: None,
+                        bracketed: false,
+                        span,
+                    };
+                    acc = match quant {
+                        syntax::ast::Quantifier::Forall => Term::new(
+                            TermKind::Pi {
+                                binders: vec![binder],
+                                body: Box::new(Term::new(TermKind::Arrow { dom: Box::new(cond), cod: Box::new(acc) }, span)),
+                                style: syntax::ast::PiStyle::Forall,
+                            },
+                            span,
+                        ),
+                        syntax::ast::Quantifier::Exists => Term::new(
+                            TermKind::Exists {
+                                binders: vec![binder],
+                                body: Box::new(Term::new(
+                                    TermKind::Binop { op: "∧".into(), lhs: Box::new(cond), rhs: Box::new(acc) },
+                                    span,
+                                )),
+                            },
+                            span,
+                        ),
+                    };
+                }
+                self.elab_term_core(&acc, expected)
             }
             TermKind::SetBuilder { .. } => Err(ElabError::new(span, "set-builder notation is not supported yet")),
             TermKind::Sigma { .. } => Err(ElabError::new(span, "`Σ` types are not supported yet")),

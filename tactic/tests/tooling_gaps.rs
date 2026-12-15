@@ -93,3 +93,18 @@ fn omega_certificates_are_cheap_for_checker2() {
          theorem w4 (x y : Nat) (h : x * 4096 + 7 ≤ y * 4096) : x < y := by omega",
     );
 }
+
+/// `t' * 512 + i' = t * 512 + i` with `i, i' < 512` gives `i' = i` (the
+/// unit-coefficient equality), and literal powers such as `2 ^ 36` are
+/// evaluated rather than treated as atoms.
+#[test]
+fn omega_unit_equalities_and_literal_powers() {
+    checks_independently(
+        "theorem e1 {t i t2 i2 : Nat} (hi : i < 512) (hi2 : i2 < 512) (h : t2 * 512 + i2 = t * 512 + i) : i2 = i := by omega\n\
+         theorem p1 (t : Nat) (h : t < 2 ^ 36) : t * 4096 < 2 ^ 48 := by omega\n\
+         theorem p2 (i : Nat) (h : i < 4) : i * 2 ^ 21 < 0x1c000000 := by omega\n\
+         theorem p3 : ∀ t < 2 ^ 36, t * 4096 < 2 ^ 48 := by omega\n\
+         theorem p4 (t : Nat) (h : t < 2 ^ (30 + 6)) : t < 2 ^ 36 := by omega\n\
+         theorem p5 : ∃ x < 5, x > 3 := ⟨4, by decide, by decide⟩",
+    );
+}

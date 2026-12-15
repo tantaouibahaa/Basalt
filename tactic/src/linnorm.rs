@@ -91,6 +91,36 @@ pub fn cong_add(a1: &Expr, a2: &Expr, b1: &Expr, b2: &Expr, p: Option<Expr>, q: 
     ))
 }
 
+/// `f a1 b1 = f a2 b2` from `a1 = a2` and `b1 = b2`, for a binary `Nat`
+/// operation `f`.
+fn cong_op(f: &str, a1: &Expr, a2: &Expr, b1: &Expr, b2: &Expr, p: Option<Expr>, q: Option<Expr>) -> Option<Expr> {
+    if p.is_none() && q.is_none() {
+        return None;
+    }
+    let p = p.unwrap_or_else(|| refl(a1));
+    let q = q.unwrap_or_else(|| refl(b1));
+    let nn = Expr::arrow(nat(), nat());
+    let g = Expr::apps(Expr::cnst(Name::from("congrArg"), vec![one(), one()]), [nat(), nn, a1.clone(), a2.clone(), c0(f), p]);
+    Some(Expr::apps(
+        Expr::cnst(Name::from("congr"), vec![one(), one()]),
+        [nat(), nat(), Expr::app(c0(f), a1.clone()), Expr::app(c0(f), a2.clone()), b1.clone(), b2.clone(), g, q],
+    ))
+}
+
+/// `b ^ e` for constants, if small enough to evaluate (as the kernels do:
+/// literal powers are computed, not unfolded).
+pub fn const_pow(b: &Lin, e: &Lin) -> Option<BigUint> {
+    if !b.mons.is_empty() || !e.mons.is_empty() {
+        return None;
+    }
+    let e: u32 = e.k.clone().try_into().ok()?;
+    // At most 2^20 bits.
+    if b.k > BigUint::one() && u64::from(e) * b.k.bits() > 1 << 20 {
+        return None;
+    }
+    Some(b.k.pow(e))
+}
+
 /// `a1 * b1 = a2 * b2` from `a1 = a2` and `b1 = b2`.
 pub fn cong_mul(a1: &Expr, a2: &Expr, b1: &Expr, b2: &Expr, p: Option<Expr>, q: Option<Expr>) -> Option<Expr> {
     if p.is_none() && q.is_none() {
@@ -199,6 +229,13 @@ impl Normalizer {
                     return lin_scale(&b.k, &a);
                 }
             }
+            if ns == "Nat.pow" && args.len() == 2 {
+                let a = self.lin_of(&args[0]);
+                let b = self.lin_of(&args[1]);
+                if let Some(k) = const_pow(&a, &b) {
+                    return Lin { mons: vec![], k };
+                }
+            }
         }
         let i = self.atom(e);
         Lin { mons: vec![(i, BigUint::one())], k: BigUint::zero() }
@@ -257,6 +294,19 @@ impl Normalizer {
                     let pf = trans(e, &mid, &s.e, p1, trans(&mid, &mid2, &s.e, pc, s.pf));
                     return Normed { lin: s.lin, e: s.e, pf };
                 }
+            }
+        }
+        // `b ^ e` with constant `b`, `e`: evaluated (`Nat.pow` on literals
+        // reduces by definition).
+        if let Some((n, _)) = f.as_const()
+            && n.to_string() == "Nat.pow"
+            && args.len() == 2
+        {
+            let a = self.norm(&args[0]);
+            let b = self.norm(&args[1]);
+            if let Some(k) = const_pow(&a.lin, &b.lin) {
+                let pf = cong_op("Nat.pow", &args[0], &a.e, &args[1], &b.e, a.pf.clone(), b.pf.clone());
+                return Normed { lin: Lin { mons: vec![], k: k.clone() }, e: lit(&k), pf };
             }
         }
         // An atom: `x = 1 * x + 0`.
