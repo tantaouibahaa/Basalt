@@ -14,9 +14,11 @@
 //!   files and duplicate universe parameters).
 //!
 //! All these theorems are then exported and replayed by both kernels.
-//! Files the converter does not support (nested inductive types, string
-//! literals) are checked up to the first unsupported line, and
-//! `UNSUPPORTED`/`RESOURCE` verdicts of `checker2` are counted, not compared.
+//! Files the converter does not support (string literals) are checked up to
+//! the first unsupported line, and `UNSUPPORTED`/`RESOURCE` verdicts of
+//! `checker2` are counted, not compared. For files with nested inductive
+//! types (`FEAT nested-inductive`), `export::replay` must also give
+//! `checker2`'s verdict.
 //!
 //! The reference checker accelerates Nat operations as the kernel does
 //! (DESIGN.md §9a), proved sound (`NatOp.eval_sound`). The few cases it
@@ -40,6 +42,12 @@ const FUEL: u32 = 1_000_000;
 /// Cases whose verdict the reference checker cannot reach inside Basalt:
 /// counted, not compared.
 const BLOCKED: &[(&str, &str)] = &[
+    (
+        "nested_too_many_aux",
+        "2049 nested levels of `List`: rejected by both checkers before \
+         admission; deciding the converted file inside Basalt did not finish in \
+         3 minutes",
+    ),
     (
         "hint_abbrev_first",
         "needs lazy delta: unfolding `Nat.land x c` (`x` a variable) before \
@@ -98,6 +106,39 @@ const HEAVY_CASES: &[&str] = &[
     "nested_user_aux_name",
     "nested_dropped_ill_typed",
     "nested_dropped_nonuniform",
+    // checker2's nested cases (`checker2/tests/cases/`, matched with the
+    // extension); the default run keeps `nested_with_feat`,
+    // `nested_rule_tampered` (a computation through `Tree.rec_1`'s rules)
+    // and `lean_nested_structure` (elaborated by `basalt`).
+    "nested_aux_count_extra",
+    "nested_dropped_ok.export",
+    "nested_negative_param.export",
+    "nested_parameter_mentions_field",
+    "nested_rec_name_taken.export",
+    "nested_tree_wrong.export",
+    "lean_nested_indexed",
+    "lean_nested_mutual",
+    "lean_nested_option_prod",
+    "lean_nested_tree",
+    "nested_aux_count_missing",
+    "nested_defeq_params",
+    "nested_expected_tampered",
+    "nested_feat_twice",
+    "nested_in_result_index",
+    "nested_index_depends_on_param",
+    "nested_indexed",
+    "nested_let_field",
+    "nested_mutual",
+    "nested_option_prod",
+    "nested_param_alias",
+    "nested_parameter_mentions_binder",
+    "nested_rec_type_tampered",
+    "nested_rose",
+    "nested_structure",
+    "nested_tree.",
+    "nested_two_levels",
+    "nested_type_alias",
+    "nested_under_lambda",
 ];
 
 fn heavy_enabled() -> bool {
@@ -317,7 +358,7 @@ fn corpus_agrees_with_checker2() {
     let report = big_stack(|| {
         let mut fe = selfcheck_frontend();
         let mut report = String::new();
-        let (mut agree, mut agree_kernel, mut prefix, mut skipped) = (0, 0, 0, 0);
+        let (mut agree, mut agree_nested, mut prefix, mut skipped) = (0, 0, 0, 0);
         let mut failures = Vec::new();
         let heavy = heavy_enabled();
         let only = std::env::var("SELFCHECK_ONLY").ok();
@@ -337,30 +378,30 @@ fn corpus_agrees_with_checker2() {
                 continue;
             }
             let c2 = checker2::check_export_report(&case.text);
-            // `checker2` does not implement nested inductive types (EXPORT.md
-            // Changelog 7): files with the feature are compared with the
-            // kernel (`export::replay`) instead.
-            let (c2v, by_kernel) = match &c2.verdict {
-                checker2::Verdict::Accept => (Verdict::Accept, false),
-                checker2::Verdict::Reject { line, .. } => (Verdict::Reject(*line), false),
-                checker2::Verdict::Unsupported { msg, .. } if msg == "feature nested-inductive" => {
-                    match export::replay(&case.text).outcome {
-                        export::Outcome::Accept => (Verdict::Accept, true),
-                        export::Outcome::Reject { line, .. } => (Verdict::Reject(line), true),
-                        other => {
-                            skipped += 1;
-                            let _ = writeln!(report, "skip {}: export::replay {other:?}", case.name);
-                            continue;
-                        }
-                    }
-                }
+            let c2v = match &c2.verdict {
+                checker2::Verdict::Accept => Verdict::Accept,
+                checker2::Verdict::Reject { line, .. } => Verdict::Reject(*line),
                 other => {
                     skipped += 1;
                     let _ = writeln!(report, "skip {}: checker2 {other}", case.name);
                     continue;
                 }
             };
-            let reference = if by_kernel { "export::replay" } else { "checker2" };
+            // Nested inductive types (EXPORT.md §9.3) are also compared with
+            // the kernel (`export::replay`): the three must agree.
+            let nested = case.text.lines().take(4).any(|l| l == "FEAT nested-inductive");
+            if nested {
+                let kv = match export::replay(&case.text).outcome {
+                    export::Outcome::Accept => Some(Verdict::Accept),
+                    export::Outcome::Reject { line, .. } => Some(Verdict::Reject(line)),
+                    _ => None,
+                };
+                if kv != Some(c2v) {
+                    failures.push(format!("{}: checker2 {c2v:?}, export::replay {kv:?}", case.name));
+                    continue;
+                }
+            }
+            let reference = if nested { "checker2 and export::replay" } else { "checker2" };
             let ns = format!("SelfcheckCorpus.C{i}");
             let conv = selfcheck::convert(&case.text, &ns);
             let (stmt, accepted) = match plan(c2v, &conv) {
@@ -413,8 +454,8 @@ fn corpus_agrees_with_checker2() {
                 );
             } else {
                 agree += 1;
-                if by_kernel {
-                    agree_kernel += 1;
+                if nested {
+                    agree_nested += 1;
                 }
                 let line = format!(
                     "agree {}: {reference} {c2v:?}{stop} ({:.1}s)",
@@ -429,8 +470,8 @@ fn corpus_agrees_with_checker2() {
         }
         let _ = writeln!(
             report,
-            "{agree} agree ({agree_kernel} of them with export::replay: nested inductive types, which \
-             checker2 does not implement), {prefix} prefixes accepted, {skipped} skipped, {} disagree",
+            "{agree} agree ({agree_nested} of them nested inductive types, where export::replay \
+             agrees too), {prefix} prefixes accepted, {skipped} skipped, {} disagree",
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
