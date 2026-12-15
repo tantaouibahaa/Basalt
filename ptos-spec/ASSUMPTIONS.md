@@ -378,12 +378,14 @@ PR #2), which the model follows.
     Rust functions the exception paths call this is now a theorem, as far
     as they are translated (`PtOs/El1Rust.lean`, section "The Rust code of
     the exception paths" below): `el0_irq_leave`, `take_user_interrupt`,
-    `set_address_space`, and `irq_exit` up to its call of
-    `schedule_impl`, are runs of accepted `Steps` (`KStep.other` for their
-    instructions and the memory they write, `KStep.switchUser`/
-    `switchKernel` for `msr ttbr0_el1` with a live address space's or the
-    kernel's tables) that keep `Mmu.Rel`. What remains assumed is listed
-    there.
+    `set_address_space`, and `irq_exit` with the `schedule_impl(true)`
+    it may call (`PtOs/SchedRust.lean`, section "The scheduler core"),
+    are runs of accepted `Steps` (`KStep.other` for their instructions
+    and the memory they write, `KStep.switchUser`/`switchKernel` for
+    `msr ttbr0_el1` with a live address space's or the kernel's tables)
+    that keep `Mmu.Rel`. What remains assumed is listed there; for
+    `schedule_impl` it includes this item for the threads that run while
+    the caller is switched out (`SwitchOk`).
 
 ## Hardware assumptions
 
@@ -462,17 +464,18 @@ PR #2), which the model follows.
   by the `KStep` operations (items 1, 7 and 11), except `__pt_switch`, the
   EL0 exception paths and the EL1 vector entries and handlers, proved on
   their bytes (sections below). Of the Rust functions those paths call,
-  `irq_stack_top`, `el0_irq_leave` and `irq_exit` (but for the
-  `schedule_impl` it may call) are translated and proved to be accepted
-  steps, on their translation (`PtOs/El1Rust.lean`). Not translated:
-  `schedule_impl`, `irq_dispatch`, `fatal_exception` and
-  `syscall::dispatch` (see "The Rust code of the exception paths").
+  `irq_stack_top`, `el0_irq_leave` and `irq_exit` are translated and
+  proved to be accepted steps, on their translation (`PtOs/El1Rust.lean`),
+  and so is the `schedule_impl` `irq_exit` may call, under the switch
+  contract (`PtOs/SchedRust.lean`). Not translated: `irq_dispatch`,
+  `fatal_exception` and `syscall::dispatch` (see "The Rust code of the
+  exception paths").
   `irq_stack_top` and `kernel::irq_exit` are also proved on their
   compiled bytes and tied to their translation (`PtOs/RustCalls.lean`,
   below), which discharges `irq_stack_top`'s `Returns` hypothesis of
   `el1_irq_round_trip` and reduces `irq_exit`'s to `schedule_impl`'s;
-  `irq_dispatch`'s `Returns` and the glue of `__pt_el0_irq` are still
-  assumed.
+  `irq_dispatch`'s and `schedule_impl`'s `Returns` and the glue of
+  `__pt_el0_irq` are still assumed.
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 * Boot, beyond the section "Boot path": entry at EL2 or EL3
@@ -819,7 +822,7 @@ steps the isolation theorem accepts. The call graph from the vectors:
 |---|---|---|---|
 | `__pt_el0_irq`, `__pt_irq_el1h` | `irq_stack_top` (`sched/percpu.rs`) | `this_cpu` | translated; pure |
 | both | `irq_dispatch` (`kernel.rs`) | `PANICKED`, `platform::dispatch_irqs` (GIC/timer/UART drivers), `on_tick`, `heartbeat`, `console::uart_irq` | not translated |
-| both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated, `schedule_impl` opaque |
+| both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated; `schedule_impl` translated separately (next section) |
 | `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
 | `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
 | `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | not translated |
@@ -873,14 +876,10 @@ now includes objects and atomics, items 11 and 12):
   `msr daif*` the translated code issues; that it agrees with the
   machine's `PSTATE.{D,A,I,F}` (which the vectors and `eret` also change)
   is not proved. `Rust.Arm` proves the writes' effect on the model.
-* **`schedule_impl`** is a parameter: `irq_exit_sched` assumes its call
-  is `SchedOk`. It switches threads (`__pt_switch`, proved in 2.4), and
-  returns only when this thread is switched back in, after other
-  threads ran; it reloads `TTBR0` with `load_ttbr0(next.ttbr0)` (proved
-  accepted given `TcbTtbrOk`), reaps dead threads' stacks and takes run
-  queue locks. Proving it means translating `Arc` reference counting,
-  run queues (`VecDeque`) and the heap, and a theorem about all threads'
-  steps; it is not done.
+* **`schedule_impl`** is a parameter here: `irq_exit_sched` assumes its
+  call is `SchedOk`. That hypothesis is discharged for the translated
+  `schedule_impl` in `PtOs/SchedRust.lean` (`irq_exit_steps_sched`,
+  next section), under the switch contract `SwitchOk` stated there.
 * **Callers of `set_address_space`** pass a live address space's `TTBR0`
   and switch back to 0 before dropping it (its `# Safety`;
   `process_main` and `exit_process` in `os/src/process.rs` do). The
@@ -920,6 +919,139 @@ Findings:
   cache with it, and boot loads the kernel tables, which the initial
   cache value 0 stands for: the cache always names what the register
   holds.
+
+## The scheduler core (`PtOs/SchedRust.lean`)
+
+`schedule_impl` and everything it calls but the context switch are
+translated by `basalt-rust` (unit `ptos-schedule`,
+`PtOs/Generated/Schedule.lean`) from six SHA-256-pinned files:
+`sched/mod.rs` (`schedule_impl`, `schedule`, `pick_next`,
+`try_steal_work`, `publish_current`, `should_preempt`, `maybe_preempt`,
+`kick`, `finish_switch`, `reap`, `load_ttbr0`, `Tcb::{priority,
+set_state, allowed_on}`), `sched/runqueue.rs` (`RunQueue::{push,
+pop_where}`, `band`), `sched/percpu.rs` (`this_cpu`, `PERCPU`),
+`mem/stack.rs` (`Stack::{layout, canary_ok}`, `StackPool::release`),
+`arch/timer.rs` (`counter`) and `arch/mod.rs` (`irq_save`,
+`irq_restore`, `irqs_enabled`), with `arch/mmu.rs`'s `set_ttbr0` and
+`kernel_ttbr0` from the `ptos-mmu` unit. The model (`rust/README.md`,
+`rust/Rust/Std.lean`):
+
+* `Arc<Tcb>` is the `Tcb`'s address with its strong count in
+  `St.Tcb_strong`: `clone` adds one, a drop takes one and frees the `Tcb`
+  at zero (logged in `St.heap.frees`), `into_raw`/`from_raw` keep it;
+  any of them on a freed `Tcb` is `.ub`.
+* A run queue is an array of four lists (`BANDS`), one per priority
+  band; `push_back` may fail to allocate (`St.heap.fails`), which aborts
+  (`.panic`).
+* `switch_context(prev_sp, next_sp, handoff)` is a parameter
+  (`sw`), the `__pt_switch` of `PtOs/Switch.lean`.
+* `CNTPCT_EL0` (`counter`, after an `isb`) is a context value, as
+  `TPIDR_EL1`.
+* `send_resched_ipi` (`kick`) is the primitive `Rust.sendReschedIpi`,
+  which changes nothing modelled.
+
+What is proved (`Kept σ st₀ st`: from `st₀` to `st` the instructions
+logged are `InsOk` and the Rust memory changed outside the protected
+frames only (`Accepted`), the frame and ASID allocators are unchanged,
+and every thread's saved `ttbr0` is 0 or a live address space's
+(`TcbOk`, the `TcbTtbrOk` of `El1Rust`)):
+
+* `schedule_impl_kept`: with `BOOT_L1` the kernel's L1 frame, `TcbOk`
+  on entry and a `switch_context` satisfying `SwitchOk`, every run of
+  `schedule_impl(preempting)` that returns (`.ok`), for both values of
+  `preempting`, is `Kept`. One lemma per function (`pop_where_kept`,
+  `pick_next_kept`, `finish_switch_kept`, `load_ttbr0_kept`, ...), with
+  loop invariants for `pop_where`'s band loop and `position` scan and
+  `try_steal_work`'s loop over the cores.
+* `schedOf_true`, `schedOf_false`: on `PtOs.Generated.Sched`'s state
+  (`schedOf c sw x`: the translation run on that state extended with the
+  scheduler fields `x`), `schedule_impl(true)` and `schedule_impl(false)`
+  are `SchedOk`, and keep `TcbTtbrOk` (`schedOf_ok`).
+* `schedule_impl_tcb`: the scheduler keeps `TcbTtbrOk`.
+* `schedule_impl_ttbr0`: **a destroyed address space is never switched
+  to**: every `msr ttbr0_el1` from the call to its return writes the
+  kernel's `TTBR0` or that of an address space live in `σ` (`TtbrOk`).
+  The one `schedule_impl` itself issues is `load_ttbr0(next.ttbr0)`,
+  accepted because of `TcbOk`.
+* `reap_frees`: **reaping frees only the dead thread's own blocks**:
+  `reap(t)` empties `t`'s stack slot and no other thread's, changes no
+  other object's count, and the blocks it frees are `t`'s stack (when
+  `StackPool::release` does not keep it for reuse) and `t`'s `Tcb` (when
+  that was the last reference). `finish_switch` reaps only the thread
+  that switched out, and only if it is `Dead`.
+* `pt_switch_accepted`: the 43 steps of `__pt_switch` keep `TTBR0` and
+  change no protected byte, if the bytes they write (the outgoing frame
+  and `*prev_sp`, `swW`) are outside the protected frames.
+* `irq_exit_steps_sched`: **`irq_exit_steps` with its `SchedOk`
+  hypothesis discharged**: `irq_exit()` calling the translated
+  `schedule_impl(true)` is a run of accepted `Steps` that keeps
+  `Mmu.Rel`, given `SwitchOk`, `TcbTtbrOk` and the two translations
+  sharing the `mmu` context.
+
+Assumed:
+
+* **The switch contract, `SwitchOk σ sw`.** A call of
+  `switch_context`, as the calling thread sees it (from its switch out to
+  its switch back in), is `Kept` from a state with `TcbOk`: the switch
+  itself (`pt_switch_accepted`, given the next assumption) and whatever
+  the core runs until it switches back (other threads' kernel code, item
+  11; their `set_address_space` calls keep `TcbOk` by
+  `set_address_space_tcb`) are accepted and leave the frame and ASID
+  allocators alone. That last part is the same assumption
+  `irq_exit_sched` made of all of `schedule_impl`, narrowed to what
+  happens while this thread is switched out. What `switch_context`
+  returns (the `handoff` of whichever thread switched back to this one)
+  is unconstrained.
+* **The kernel heap** (`rust/README.md` item 13). The `Tcb`s, the thread
+  stacks and the run queues' buffers are blocks the allocator returned,
+  in the kernel heap, disjoint from page-table frames and user frames;
+  `PERCPU` and `STACKS` are `static`s of the kernel image. Their
+  contents are modelled as object fields and lists, not as bytes of
+  `St.mem`, so writing them is `KStep.other`. In particular the bytes
+  `__pt_switch` writes (a kernel stack and a `Tcb`'s `saved_sp`) are not
+  protected: the hypothesis `hw` of `pt_switch_accepted`. None of this is
+  proved (there is no model of the allocator's addresses).
+* **Locks.** `PerCpu::rq`'s `IrqSpinLock` gives exclusive access, and
+  `Tcb` fields under the `on_cpu`/`state` protocol are touched by one
+  core at a time (the `SAFETY` comments); its IRQ masking is not
+  modelled. Atomic `Ordering`s are ignored (item 11 of the translator's
+  base).
+* **`send_resched_ipi`** writes only the interrupt controller (GIC
+  `GICD_SGIR` on `virt`, the BCM2836 mailboxes on `rpi`), MMIO outside
+  the model's memory.
+* **The `Tcb` drop.** When the last `Arc<Tcb>` is dropped the model logs
+  the `Tcb`'s block as freed; what the `Tcb` owns (its `name` string, its
+  `start` closure) is freed with it by `Tcb`'s drop glue and is not
+  logged.
+* **Partial correctness.** The theorems are about runs that return:
+  that `schedule_impl` does not panic (`expect("no current thread")`,
+  the canary check, a failed allocation) or hit undefined behaviour (a
+  `from_raw` of a freed `Tcb`) is not proved.
+
+Not proved:
+
+* **`schedule_impl`'s `Returns` on its bytes** (`el1_irq_round_trip_bin`
+  still assumes it when `need_resched` is set). `schedule_impl` is 2,536
+  bytes (634 instructions) at `0x40089220`, with `pick_next`, `kick`,
+  `reap` and the lock code inlined; it calls `finish_switch` (992 bytes
+  at `0x40088d70`), the `pop_where` instance for `try_steal_work` (884
+  bytes at `0x4008cfb0`), `__pt_switch`, the allocator (`VecDeque` growth,
+  `dealloc`), `Arc::drop_slow` and the panic paths. Proving it would need
+  the compiled layouts of `Tcb`, `PerCpu`, `RunQueue` and `StackPool`
+  (to tie bytes to the translation's fields, as `RustCalls.lean` does
+  for two `PerCpu` fields), the allocator on its bytes, and an argument
+  across the switch: the call returns only after other threads ran, so
+  its `Returns` is a statement about the whole system, not about this
+  thread's instructions.
+* That the other threads' code is accepted (`SwitchOk`'s second half,
+  item 11).
+
+Findings:
+
+* No bug found in the translated code. `reap` takes the stack out of the
+  `Tcb` before the last `Arc` is dropped, which matters: `Stack` has no
+  `Drop`, so a `Tcb` freed with its `stack` still `Some` would leak the
+  stack's block (no path through the scheduler does that).
 
 ## Boot path (`PtOs/Boot*.lean`)
 
