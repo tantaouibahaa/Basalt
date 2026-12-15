@@ -334,6 +334,22 @@ Order, following Lean's `is_def_eq_core`:
      `tests/lean/stdlib/structure_update.lean` and
      `tests/lean/stdlib/reject/structure_update.lean` cover the surface
      shapes.
+
+     `checker2` (`TC::shortcut`) falls back the same way, on either of its
+     resource limits, recursion depth and its work budget; argument
+     comparisons that are too costly for the budget come from its lack of
+     a cache of open terms. Falling back from the work budget needs an
+     allowance, or nothing would be left to unfold with: an outermost
+     shortcut may spend 1/64 of the work left when it starts, and shortcuts
+     nested in it share that allowance. The work is charged even when the
+     shortcut gives up, so the budget still bounds a declaration's total
+     work (refunding it would make every abandoned attempt free, so the
+     number of attempts would no longer be bounded by the budget). The
+     price is a possible `RESOURCE` where a shortcut needs more than its
+     allowance to succeed and unfolding costs more still; in this
+     repository's exports the costliest completed shortcut takes ~0.25M
+     steps, against an allowance of ~3M. Tests:
+     `checker2/tests/cases/shortcut_{depth,work}{,_wrong}.export`.
 5. If stuck: the same constant with equivalent levels; the same free
    variable; the same projection with defeq structures.
 6. **Application congruence** (same arity, defeq heads and arguments).

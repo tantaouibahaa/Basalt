@@ -1434,6 +1434,109 @@ fn whnf_cache_wrong() -> String {
     reject_at(b, "fib60_wrong")
 }
 
+/// A structure `P` of two `Nat`s with its projection functions, and a
+/// `sub` by iterated `pred` (neither is the accelerated `Nat.sub`).
+fn shortcut_base(b: &mut Builder) {
+    nat(b);
+    eq(b);
+    b.ind(&[], 0, &[("P", "Type", &[("P.mk", "(-> Nat Nat P)")])]);
+    b.def("P.a", &[], "(-> P Nat)", "(fun ((p P)) (proj P 0 p))");
+    b.def("P.b", &[], "(-> P Nat)", "(fun ((p P)) (proj P 1 p))");
+    b.def(
+        "pred",
+        &[],
+        "(-> Nat Nat)",
+        "(fun ((n Nat)) (Nat.rec.{1} (fun ((_ Nat)) Nat) Nat.zero (fun ((k Nat) (_ Nat)) k) n))",
+    );
+    b.def(
+        "sub",
+        &[],
+        "(-> Nat Nat Nat)",
+        "(fun ((n Nat) (m Nat)) (Nat.rec.{1} (fun ((_ Nat)) Nat) n (fun ((_ Nat) (ih Nat)) (pred ih)) m))",
+    );
+}
+
+/// `(P.mk (p.a - 60000) p.b).b = p.b`: both sides are `P.b _`, and the
+/// same-head shortcut compares `P.mk (p.a - 60000) p.b` with `p`, i.e. (by
+/// structure eta) `p.a - 60000` with `p.a`, which nests one `pred` per unit
+/// and runs out of depth, while unfolding `P.b` decides at once. Running
+/// out of resources in the shortcut must fall back to unfolding (the shape
+/// of `(s.setNZCV (adc x y c).2).PSTATE.EL = s.PSTATE.EL`).
+fn shortcut_depth() -> String {
+    let mut b = Builder::new();
+    shortcut_base(&mut b);
+    b.thm(
+        "discarded",
+        &[],
+        "(pi ((p P)) (Eq.{1} Nat (P.b (P.mk (sub (P.a p) 60000) (P.b p))) (P.b p)))",
+        "(fun ((p P)) (Eq.refl.{1} Nat (P.b p)))",
+    );
+    accept(b)
+}
+
+/// The fallback adds no way to accept: here the shortcut is abandoned the
+/// same way, and unfolding gives `p.b = p.a`, which is false.
+fn shortcut_depth_wrong() -> String {
+    let mut b = Builder::new();
+    shortcut_base(&mut b);
+    b.thm(
+        "discarded_wrong",
+        &[],
+        "(pi ((p P)) (Eq.{1} Nat (P.b (P.mk (sub (P.a p) 60000) (P.b p))) (P.b (P.mk (P.a p) (P.a p)))))",
+        "(fun ((p P)) (Eq.refl.{1} Nat (P.b (P.mk (P.a p) (P.a p)))))",
+    );
+    reject_at(b, "discarded_wrong")
+}
+
+/// `tw n x` and `tw' n x` build the same binary tree of depth `n` over an
+/// opaque `h` (`tw'` through `h' a b := h a b`). Without a cache of proven
+/// equalities, comparing the two visits all `2^n` leaves at small depth.
+fn shortcut_work_base(b: &mut Builder) {
+    shortcut_base(b);
+    b.ax("h", &[], "(-> Nat Nat Nat)");
+    b.def("h'", &[], "(-> Nat Nat Nat)", "(fun ((a Nat) (c Nat)) (h a c))");
+    for (n, f) in [("tw", "h"), ("tw'", "h'")] {
+        b.def(
+            n,
+            &[],
+            "(-> Nat Nat Nat)",
+            &format!(
+                "(fun ((n Nat) (x Nat)) (Nat.rec.{{1}} (fun ((_ Nat)) Nat) x (fun ((_ Nat) (ih Nat)) ({f} ih ih)) n))"
+            ),
+        );
+    }
+}
+
+/// `(P.mk (tw 64 0) 1).b = (P.mk (tw' 64 0) 1).b`: the shortcut's argument
+/// comparison is true but far beyond the work budget, while unfolding
+/// `P.b` gives `1 = 1`. A shortcut that runs out of its share of the work
+/// budget must fall back to unfolding (the shape of
+/// `(is5 f y).core.rX 8 = ((is4 f y).core.wX 8 v).rX 8`).
+fn shortcut_work() -> String {
+    let mut b = Builder::new();
+    shortcut_work_base(&mut b);
+    b.thm(
+        "discarded",
+        &[],
+        "(Eq.{1} Nat (P.b (P.mk (tw 64 0) 1)) (P.b (P.mk (tw' 64 0) 1)))",
+        "(Eq.refl.{1} Nat (P.b (P.mk (tw 64 0) 1)))",
+    );
+    accept(b)
+}
+
+/// Its false twin: after the shortcut is abandoned, unfolding gives `1 = 2`.
+fn shortcut_work_wrong() -> String {
+    let mut b = Builder::new();
+    shortcut_work_base(&mut b);
+    b.thm(
+        "discarded_wrong",
+        &[],
+        "(Eq.{1} Nat (P.b (P.mk (tw 64 0) 1)) (P.b (P.mk (tw' 64 0) 2)))",
+        "(Eq.refl.{1} Nat (P.b (P.mk (tw 64 0) 1)))",
+    );
+    reject_at(b, "discarded_wrong")
+}
+
 const CASES: &[Case] = &[
     ("recursor_shapes", recursor_shapes),
     ("mutual_tree_forest", mutual_tree_forest),
@@ -1511,6 +1614,10 @@ const CASES: &[Case] = &[
     ("hint_opaque_unfolds", hint_opaque_unfolds),
     ("whnf_cache_shared_states", whnf_cache_shared_states),
     ("whnf_cache_wrong", whnf_cache_wrong),
+    ("shortcut_depth", shortcut_depth),
+    ("shortcut_depth_wrong", shortcut_depth_wrong),
+    ("shortcut_work", shortcut_work),
+    ("shortcut_work_wrong", shortcut_work_wrong),
 ];
 
 #[test]

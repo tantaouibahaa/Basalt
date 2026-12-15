@@ -37,6 +37,10 @@ pub struct Local {
 pub const FUEL: u64 = 200_000_000;
 /// Recursion budget of the checker's own functions.
 pub const MAX_DEPTH: u32 = 40_000;
+/// An outermost same-head shortcut of lazy delta may spend at most
+/// `1/SHORTCUT_SHARE` of the work budget left when it starts (see
+/// `TC::shortcut`).
+pub const SHORTCUT_SHARE: u64 = 64;
 
 pub struct TC<'e> {
     pub env: &'e Env,
@@ -45,6 +49,8 @@ pub struct TC<'e> {
     pub lparams: Vec<Name>,
     fuel: u64,
     depth: u32,
+    /// Inside a same-head shortcut: `fuel` is then that shortcut's allowance.
+    in_shortcut: bool,
     /// Types of closed terms (they do not depend on the context).
     /// Keyed by node address; the key is kept alive in the entry. The flag
     /// records whether the term was checked (a checked entry serves both modes).
@@ -87,6 +93,7 @@ impl<'e> TC<'e> {
             lparams,
             fuel: FUEL,
             depth: 0,
+            in_shortcut: false,
             infer_cache: HashMap::new(),
             numeral_cache: HashMap::new(),
             whnf_cache: FxHashMap::default(),
@@ -699,7 +706,7 @@ impl<'e> TC<'e> {
                     } else if b > a {
                         s = self.unfold_core(&s)?;
                     } else {
-                        if self.same_head_args(&t, &s)? {
+                        if self.shortcut(&t, &s)? {
                             return Ok(true);
                         }
                         t = self.unfold_core(&t)?;
@@ -743,6 +750,52 @@ impl<'e> TC<'e> {
 
     fn levels_equiv(&self, ls: &[Level], ms: &[Level]) -> bool {
         ls.len() == ms.len() && ls.iter().zip(ms).all(|(a, b)| level::equiv(a, b))
+    }
+
+    /// The same-head shortcut of lazy delta: `same_head_args`, where running
+    /// out of depth or work counts as `false`, so that the caller unfolds both
+    /// sides instead (DESIGN.md §8). Comparing the arguments can cost far
+    /// more than unfolding: in `(s.setNZCV (adc x y c).2).PSTATE.EL ≡
+    /// s.PSTATE.EL` it decides a false equation between symbolic 64-bit
+    /// flags, which the projections discard.
+    ///
+    /// Sound because the shortcut only ever answers `true` from a completed
+    /// comparison, and on `false` the caller unfolds, which is valid whatever
+    /// the arguments are. Nothing of the abandoned attempt survives as a
+    /// result: `enter`/`depth -= 1` and `push`/`pop` are paired on error paths
+    /// too (asserted below), and the caches only store computations that
+    /// returned, each valid on its own.
+    ///
+    /// Work: an outermost shortcut runs on an allowance of `1/SHORTCUT_SHARE`
+    /// of the remaining budget, since running out of the whole budget would
+    /// leave nothing to fall back with. Shortcuts nested in it share that
+    /// allowance (one that runs out of it falls back with no work left and
+    /// fails at once, up to the outermost). What a shortcut spends is
+    /// charged, also when it gives up, so the budget still bounds the total
+    /// work of a declaration; a refund would let every abandoned attempt
+    /// cost its allowance again for free. The share trades the cost of an
+    /// abandoned attempt against shortcuts that would have succeeded: at 64
+    /// the allowance starts at about 3M steps, while the costliest completed
+    /// shortcut in this repository's exports takes about 0.25M and the
+    /// costliest declaration 3.8M.
+    fn shortcut(&mut self, t: &Expr, s: &Expr) -> R<bool> {
+        let (depth, ctx) = (self.depth, self.ctx.len());
+        let outermost = !self.in_shortcut;
+        let (left, allowance) = (self.fuel, self.fuel / SHORTCUT_SHARE);
+        if outermost {
+            self.in_shortcut = true;
+            self.fuel = allowance;
+        }
+        let r = self.same_head_args(t, s);
+        if outermost {
+            self.in_shortcut = false;
+            self.fuel = left - (allowance - self.fuel);
+        }
+        debug_assert!(self.depth == depth && self.ctx.len() == ctx, "unbalanced shortcut");
+        match r {
+            Err(Error::Resource(_)) => Ok(false),
+            r => r,
+        }
     }
 
     /// Same head constant (equivalent levels) and pairwise defeq arguments.
