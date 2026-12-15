@@ -306,6 +306,41 @@ theorem pu_run (h : PushPre r W y) : xrun 13 y = .normal (pu13 y) :=
     ((xrun_succ_of_step 0 (puS12 h)).trans
     (xrun_zero _))))))))))))))
 
+theorem puF0 (h : PushPre r W y) : Prefix y.core.mem (puK y) 0 (frameByte (kctxOf y).slot) := prefix_zero _ _ _
+
+theorem puF1 (h : PushPre r W y) : Prefix (puM1 y) (puK y) 16 (frameByte (kctxOf y).slot) :=
+  prefix_slot 1 (prefix_slot 0 (puF0 h) (y.core.rX 0) rfl (off_le (puK y) 176 (8 * 0) 8 _ (push_K y h).1 (by decide))) (y.core.sys.FPCR) rfl (off_le (puK y) 176 (8 * 1) 8 _ (push_K y h).1 (by decide))
+
+theorem puF2 (h : PushPre r W y) : Prefix (puM2 y) (puK y) 32 (frameByte (kctxOf y).slot) :=
+  prefix_slot 3 (prefix_slot 2 (puF1 h) (y.core.rX 19) rfl (off_le (puK y) 176 (8 * 2) 8 _ (push_K y h).1 (by decide))) (y.core.rX 20) rfl (off_le (puK y) 176 (8 * 3) 8 _ (push_K y h).1 (by decide))
+
+theorem puF3 (h : PushPre r W y) : Prefix (puM3 y) (puK y) 48 (frameByte (kctxOf y).slot) :=
+  prefix_slot 5 (prefix_slot 4 (puF2 h) (y.core.rX 21) rfl (off_le (puK y) 176 (8 * 4) 8 _ (push_K y h).1 (by decide))) (y.core.rX 22) rfl (off_le (puK y) 176 (8 * 5) 8 _ (push_K y h).1 (by decide))
+
+theorem puF4 (h : PushPre r W y) : Prefix (puM4 y) (puK y) 64 (frameByte (kctxOf y).slot) :=
+  prefix_slot 7 (prefix_slot 6 (puF3 h) (y.core.rX 23) rfl (off_le (puK y) 176 (8 * 6) 8 _ (push_K y h).1 (by decide))) (y.core.rX 24) rfl (off_le (puK y) 176 (8 * 7) 8 _ (push_K y h).1 (by decide))
+
+theorem puF5 (h : PushPre r W y) : Prefix (puM5 y) (puK y) 80 (frameByte (kctxOf y).slot) :=
+  prefix_slot 9 (prefix_slot 8 (puF4 h) (y.core.rX 25) rfl (off_le (puK y) 176 (8 * 8) 8 _ (push_K y h).1 (by decide))) (y.core.rX 26) rfl (off_le (puK y) 176 (8 * 9) 8 _ (push_K y h).1 (by decide))
+
+theorem puF6 (h : PushPre r W y) : Prefix (puM6 y) (puK y) 96 (frameByte (kctxOf y).slot) :=
+  prefix_slot 11 (prefix_slot 10 (puF5 h) (y.core.rX 27) rfl (off_le (puK y) 176 (8 * 10) 8 _ (push_K y h).1 (by decide))) (y.core.rX 28) rfl (off_le (puK y) 176 (8 * 11) 8 _ (push_K y h).1 (by decide))
+
+theorem puF7 (h : PushPre r W y) : Prefix (puM7 y) (puK y) 112 (frameByte (kctxOf y).slot) :=
+  prefix_slot 13 (prefix_slot 12 (puF6 h) (y.core.rX 29) rfl (off_le (puK y) 176 (8 * 12) 8 _ (push_K y h).1 (by decide))) (y.core.rX 30) rfl (off_le (puK y) 176 (8 * 13) 8 _ (push_K y h).1 (by decide))
+
+theorem puF8 (h : PushPre r W y) : Prefix (puM8 y) (puK y) 128 (frameByte (kctxOf y).slot) :=
+  prefix_slot 15 (prefix_slot 14 (puF7 h) (y.rD 8) rfl (off_le (puK y) 176 (8 * 14) 8 _ (push_K y h).1 (by decide))) (y.rD 9) rfl (off_le (puK y) 176 (8 * 15) 8 _ (push_K y h).1 (by decide))
+
+theorem puF9 (h : PushPre r W y) : Prefix (puM9 y) (puK y) 144 (frameByte (kctxOf y).slot) :=
+  prefix_slot 17 (prefix_slot 16 (puF8 h) (y.rD 10) rfl (off_le (puK y) 176 (8 * 16) 8 _ (push_K y h).1 (by decide))) (y.rD 11) rfl (off_le (puK y) 176 (8 * 17) 8 _ (push_K y h).1 (by decide))
+
+theorem puF10 (h : PushPre r W y) : Prefix (puM10 y) (puK y) 160 (frameByte (kctxOf y).slot) :=
+  prefix_slot 19 (prefix_slot 18 (puF9 h) (y.rD 12) rfl (off_le (puK y) 176 (8 * 18) 8 _ (push_K y h).1 (by decide))) (y.rD 13) rfl (off_le (puK y) 176 (8 * 19) 8 _ (push_K y h).1 (by decide))
+
+theorem puF11 (h : PushPre r W y) : Prefix (puM11 y) (puK y) 176 (frameByte (kctxOf y).slot) :=
+  prefix_slot 21 (prefix_slot 20 (puF10 h) (y.rD 14) rfl (off_le (puK y) 176 (8 * 20) 8 _ (push_K y h).1 (by decide))) (y.rD 15) rfl (off_le (puK y) 176 (8 * 21) 8 _ (push_K y h).1 (by decide))
+
 end
 
 /-! ## `re`: 40 steps -/
@@ -1967,6 +2002,112 @@ theorem sa_run (h : SavePre r W y B ws u0 u1) : xrun 40 y = .normal (sa40 y B ws
     ((xrun_succ_of_step 1 (saS38 h)).trans
     ((xrun_succ_of_step 0 (saS39 h)).trans
     (xrun_zero _)))))))))))))))))))))))))))))))))))))))))
+
+theorem saF0 (h : SavePre r W y B ws u0 u1) : Span y.core.mem (saF y) 16 16 (trapByte (userFrame y u0 u1)) := span_empty _ _ _ _
+
+theorem saF1 (h : SavePre r W y B ws u0 u1) : Span (saM1 y B ws u0 u1) (saF y) 16 32 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF0 h) _ 8 (off_le (saF y) 800 16 8 _ h.fr_lt (by decide)) (trap_hv8 _ 2 16 (by decide) rfl (y.core.rX 2) rfl)) _ 8 (off_le (saF y) 800 24 8 _ h.fr_lt (by decide)) (trap_hv8 _ 3 24 (by decide) rfl (y.core.rX 3) rfl)
+
+theorem saF2 (h : SavePre r W y B ws u0 u1) : Span (saM2 y B ws u0 u1) (saF y) 16 48 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF1 h) _ 8 (off_le (saF y) 800 32 8 _ h.fr_lt (by decide)) (trap_hv8 _ 4 32 (by decide) rfl (y.core.rX 4) rfl)) _ 8 (off_le (saF y) 800 40 8 _ h.fr_lt (by decide)) (trap_hv8 _ 5 40 (by decide) rfl (y.core.rX 5) rfl)
+
+theorem saF3 (h : SavePre r W y B ws u0 u1) : Span (saM3 y B ws u0 u1) (saF y) 16 64 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF2 h) _ 8 (off_le (saF y) 800 48 8 _ h.fr_lt (by decide)) (trap_hv8 _ 6 48 (by decide) rfl (y.core.rX 6) rfl)) _ 8 (off_le (saF y) 800 56 8 _ h.fr_lt (by decide)) (trap_hv8 _ 7 56 (by decide) rfl (y.core.rX 7) rfl)
+
+theorem saF4 (h : SavePre r W y B ws u0 u1) : Span (saM4 y B ws u0 u1) (saF y) 16 80 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF3 h) _ 8 (off_le (saF y) 800 64 8 _ h.fr_lt (by decide)) (trap_hv8 _ 8 64 (by decide) rfl (y.core.rX 8) rfl)) _ 8 (off_le (saF y) 800 72 8 _ h.fr_lt (by decide)) (trap_hv8 _ 9 72 (by decide) rfl (y.core.rX 9) rfl)
+
+theorem saF5 (h : SavePre r W y B ws u0 u1) : Span (saM5 y B ws u0 u1) (saF y) 16 96 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF4 h) _ 8 (off_le (saF y) 800 80 8 _ h.fr_lt (by decide)) (trap_hv8 _ 10 80 (by decide) rfl (y.core.rX 10) rfl)) _ 8 (off_le (saF y) 800 88 8 _ h.fr_lt (by decide)) (trap_hv8 _ 11 88 (by decide) rfl (y.core.rX 11) rfl)
+
+theorem saF6 (h : SavePre r W y B ws u0 u1) : Span (saM6 y B ws u0 u1) (saF y) 16 112 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF5 h) _ 8 (off_le (saF y) 800 96 8 _ h.fr_lt (by decide)) (trap_hv8 _ 12 96 (by decide) rfl (y.core.rX 12) rfl)) _ 8 (off_le (saF y) 800 104 8 _ h.fr_lt (by decide)) (trap_hv8 _ 13 104 (by decide) rfl (y.core.rX 13) rfl)
+
+theorem saF7 (h : SavePre r W y B ws u0 u1) : Span (saM7 y B ws u0 u1) (saF y) 16 128 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF6 h) _ 8 (off_le (saF y) 800 112 8 _ h.fr_lt (by decide)) (trap_hv8 _ 14 112 (by decide) rfl (y.core.rX 14) rfl)) _ 8 (off_le (saF y) 800 120 8 _ h.fr_lt (by decide)) (trap_hv8 _ 15 120 (by decide) rfl (y.core.rX 15) rfl)
+
+theorem saF8 (h : SavePre r W y B ws u0 u1) : Span (saM8 y B ws u0 u1) (saF y) 16 144 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF7 h) _ 8 (off_le (saF y) 800 128 8 _ h.fr_lt (by decide)) (trap_hv8 _ 16 128 (by decide) rfl (y.core.rX 16) rfl)) _ 8 (off_le (saF y) 800 136 8 _ h.fr_lt (by decide)) (trap_hv8 _ 17 136 (by decide) rfl (y.core.rX 17) rfl)
+
+theorem saF9 (h : SavePre r W y B ws u0 u1) : Span (saM9 y B ws u0 u1) (saF y) 16 160 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF8 h) _ 8 (off_le (saF y) 800 144 8 _ h.fr_lt (by decide)) (trap_hv8 _ 18 144 (by decide) rfl (y.core.rX 18) rfl)) _ 8 (off_le (saF y) 800 152 8 _ h.fr_lt (by decide)) (trap_hv8 _ 19 152 (by decide) rfl (y.core.rX 19) rfl)
+
+theorem saF10 (h : SavePre r W y B ws u0 u1) : Span (saM10 y B ws u0 u1) (saF y) 16 176 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF9 h) _ 8 (off_le (saF y) 800 160 8 _ h.fr_lt (by decide)) (trap_hv8 _ 20 160 (by decide) rfl (y.core.rX 20) rfl)) _ 8 (off_le (saF y) 800 168 8 _ h.fr_lt (by decide)) (trap_hv8 _ 21 168 (by decide) rfl (y.core.rX 21) rfl)
+
+theorem saF11 (h : SavePre r W y B ws u0 u1) : Span (saM11 y B ws u0 u1) (saF y) 16 192 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF10 h) _ 8 (off_le (saF y) 800 176 8 _ h.fr_lt (by decide)) (trap_hv8 _ 22 176 (by decide) rfl (y.core.rX 22) rfl)) _ 8 (off_le (saF y) 800 184 8 _ h.fr_lt (by decide)) (trap_hv8 _ 23 184 (by decide) rfl (y.core.rX 23) rfl)
+
+theorem saF12 (h : SavePre r W y B ws u0 u1) : Span (saM12 y B ws u0 u1) (saF y) 16 208 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF11 h) _ 8 (off_le (saF y) 800 192 8 _ h.fr_lt (by decide)) (trap_hv8 _ 24 192 (by decide) rfl (y.core.rX 24) rfl)) _ 8 (off_le (saF y) 800 200 8 _ h.fr_lt (by decide)) (trap_hv8 _ 25 200 (by decide) rfl (y.core.rX 25) rfl)
+
+theorem saF13 (h : SavePre r W y B ws u0 u1) : Span (saM13 y B ws u0 u1) (saF y) 16 224 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF12 h) _ 8 (off_le (saF y) 800 208 8 _ h.fr_lt (by decide)) (trap_hv8 _ 26 208 (by decide) rfl (y.core.rX 26) rfl)) _ 8 (off_le (saF y) 800 216 8 _ h.fr_lt (by decide)) (trap_hv8 _ 27 216 (by decide) rfl (y.core.rX 27) rfl)
+
+theorem saF14 (h : SavePre r W y B ws u0 u1) : Span (saM14 y B ws u0 u1) (saF y) 16 240 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF13 h) _ 8 (off_le (saF y) 800 224 8 _ h.fr_lt (by decide)) (trap_hv8 _ 28 224 (by decide) rfl (y.core.rX 28) rfl)) _ 8 (off_le (saF y) 800 232 8 _ h.fr_lt (by decide)) (trap_hv8 _ 29 232 (by decide) rfl (y.core.rX 29) rfl)
+
+theorem saF15 (h : SavePre r W y B ws u0 u1) : Span (saM15 y B ws u0 u1) (saF y) 16 256 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF14 h) _ 8 (off_le (saF y) 800 240 8 _ h.fr_lt (by decide)) (trap_hv8 _ 30 240 (by decide) rfl (y.core.rX 30) rfl)) _ 8 (off_le (saF y) 800 248 8 _ h.fr_lt (by decide)) (trap_hv8 _ 31 248 (by decide) rfl (y.core.sys.ELR_EL1) rfl)
+
+theorem saF16 (h : SavePre r W y B ws u0 u1) : Span (saM16 y B ws u0 u1) (saF y) 16 272 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF15 h) _ 8 (off_le (saF y) 800 256 8 _ h.fr_lt (by decide)) (trap_hv8 _ 32 256 (by decide) rfl (y.core.sys.SPSR_EL1) rfl)) _ 8 (off_le (saF y) 800 264 8 _ h.fr_lt (by decide)) (trap_hv8 _ 33 264 (by decide) rfl (y.core.sys.FPCR) rfl)
+
+theorem saF17 (h : SavePre r W y B ws u0 u1) : Span (saM17 y B ws u0 u1) (saF y) 16 288 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF16 h) _ 8 (off_le (saF y) 800 272 8 _ h.fr_lt (by decide)) (trap_hv8 _ 34 272 (by decide) rfl (y.core.sys.FPSR) rfl)) _ 8 (off_le (saF y) 800 280 8 _ h.fr_lt (by decide)) (trap_hv8 _ 35 280 (by decide) rfl (y.core.SP_EL0) rfl)
+
+theorem saF18 (h : SavePre r W y B ws u0 u1) : Span (saM18 y B ws u0 u1) (saF y) 16 320 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF17 h) _ 16 (off_le (saF y) 800 288 16 _ h.fr_lt (by decide)) (trap_hv16 _ 0 288 (by decide) rfl (y.rQ 0) rfl)) _ 16 (off_le (saF y) 800 304 16 _ h.fr_lt (by decide)) (trap_hv16 _ 1 304 (by decide) rfl (y.rQ 1) rfl)
+
+theorem saF19 (h : SavePre r W y B ws u0 u1) : Span (saM19 y B ws u0 u1) (saF y) 16 352 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF18 h) _ 16 (off_le (saF y) 800 320 16 _ h.fr_lt (by decide)) (trap_hv16 _ 2 320 (by decide) rfl (y.rQ 2) rfl)) _ 16 (off_le (saF y) 800 336 16 _ h.fr_lt (by decide)) (trap_hv16 _ 3 336 (by decide) rfl (y.rQ 3) rfl)
+
+theorem saF20 (h : SavePre r W y B ws u0 u1) : Span (saM20 y B ws u0 u1) (saF y) 16 384 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF19 h) _ 16 (off_le (saF y) 800 352 16 _ h.fr_lt (by decide)) (trap_hv16 _ 4 352 (by decide) rfl (y.rQ 4) rfl)) _ 16 (off_le (saF y) 800 368 16 _ h.fr_lt (by decide)) (trap_hv16 _ 5 368 (by decide) rfl (y.rQ 5) rfl)
+
+theorem saF21 (h : SavePre r W y B ws u0 u1) : Span (saM21 y B ws u0 u1) (saF y) 16 416 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF20 h) _ 16 (off_le (saF y) 800 384 16 _ h.fr_lt (by decide)) (trap_hv16 _ 6 384 (by decide) rfl (y.rQ 6) rfl)) _ 16 (off_le (saF y) 800 400 16 _ h.fr_lt (by decide)) (trap_hv16 _ 7 400 (by decide) rfl (y.rQ 7) rfl)
+
+theorem saF22 (h : SavePre r W y B ws u0 u1) : Span (saM22 y B ws u0 u1) (saF y) 16 448 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF21 h) _ 16 (off_le (saF y) 800 416 16 _ h.fr_lt (by decide)) (trap_hv16 _ 8 416 (by decide) rfl (y.rQ 8) rfl)) _ 16 (off_le (saF y) 800 432 16 _ h.fr_lt (by decide)) (trap_hv16 _ 9 432 (by decide) rfl (y.rQ 9) rfl)
+
+theorem saF23 (h : SavePre r W y B ws u0 u1) : Span (saM23 y B ws u0 u1) (saF y) 16 480 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF22 h) _ 16 (off_le (saF y) 800 448 16 _ h.fr_lt (by decide)) (trap_hv16 _ 10 448 (by decide) rfl (y.rQ 10) rfl)) _ 16 (off_le (saF y) 800 464 16 _ h.fr_lt (by decide)) (trap_hv16 _ 11 464 (by decide) rfl (y.rQ 11) rfl)
+
+theorem saF24 (h : SavePre r W y B ws u0 u1) : Span (saM24 y B ws u0 u1) (saF y) 16 512 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF23 h) _ 16 (off_le (saF y) 800 480 16 _ h.fr_lt (by decide)) (trap_hv16 _ 12 480 (by decide) rfl (y.rQ 12) rfl)) _ 16 (off_le (saF y) 800 496 16 _ h.fr_lt (by decide)) (trap_hv16 _ 13 496 (by decide) rfl (y.rQ 13) rfl)
+
+theorem saF25 (h : SavePre r W y B ws u0 u1) : Span (saM25 y B ws u0 u1) (saF y) 16 544 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF24 h) _ 16 (off_le (saF y) 800 512 16 _ h.fr_lt (by decide)) (trap_hv16 _ 14 512 (by decide) rfl (y.rQ 14) rfl)) _ 16 (off_le (saF y) 800 528 16 _ h.fr_lt (by decide)) (trap_hv16 _ 15 528 (by decide) rfl (y.rQ 15) rfl)
+
+theorem saF26 (h : SavePre r W y B ws u0 u1) : Span (saM26 y B ws u0 u1) (saF y) 16 576 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF25 h) _ 16 (off_le (saF y) 800 544 16 _ h.fr_lt (by decide)) (trap_hv16 _ 16 544 (by decide) rfl (y.rQ 16) rfl)) _ 16 (off_le (saF y) 800 560 16 _ h.fr_lt (by decide)) (trap_hv16 _ 17 560 (by decide) rfl (y.rQ 17) rfl)
+
+theorem saF27 (h : SavePre r W y B ws u0 u1) : Span (saM27 y B ws u0 u1) (saF y) 16 608 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF26 h) _ 16 (off_le (saF y) 800 576 16 _ h.fr_lt (by decide)) (trap_hv16 _ 18 576 (by decide) rfl (y.rQ 18) rfl)) _ 16 (off_le (saF y) 800 592 16 _ h.fr_lt (by decide)) (trap_hv16 _ 19 592 (by decide) rfl (y.rQ 19) rfl)
+
+theorem saF28 (h : SavePre r W y B ws u0 u1) : Span (saM28 y B ws u0 u1) (saF y) 16 640 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF27 h) _ 16 (off_le (saF y) 800 608 16 _ h.fr_lt (by decide)) (trap_hv16 _ 20 608 (by decide) rfl (y.rQ 20) rfl)) _ 16 (off_le (saF y) 800 624 16 _ h.fr_lt (by decide)) (trap_hv16 _ 21 624 (by decide) rfl (y.rQ 21) rfl)
+
+theorem saF29 (h : SavePre r W y B ws u0 u1) : Span (saM29 y B ws u0 u1) (saF y) 16 672 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF28 h) _ 16 (off_le (saF y) 800 640 16 _ h.fr_lt (by decide)) (trap_hv16 _ 22 640 (by decide) rfl (y.rQ 22) rfl)) _ 16 (off_le (saF y) 800 656 16 _ h.fr_lt (by decide)) (trap_hv16 _ 23 656 (by decide) rfl (y.rQ 23) rfl)
+
+theorem saF30 (h : SavePre r W y B ws u0 u1) : Span (saM30 y B ws u0 u1) (saF y) 16 704 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF29 h) _ 16 (off_le (saF y) 800 672 16 _ h.fr_lt (by decide)) (trap_hv16 _ 24 672 (by decide) rfl (y.rQ 24) rfl)) _ 16 (off_le (saF y) 800 688 16 _ h.fr_lt (by decide)) (trap_hv16 _ 25 688 (by decide) rfl (y.rQ 25) rfl)
+
+theorem saF31 (h : SavePre r W y B ws u0 u1) : Span (saM31 y B ws u0 u1) (saF y) 16 736 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF30 h) _ 16 (off_le (saF y) 800 704 16 _ h.fr_lt (by decide)) (trap_hv16 _ 26 704 (by decide) rfl (y.rQ 26) rfl)) _ 16 (off_le (saF y) 800 720 16 _ h.fr_lt (by decide)) (trap_hv16 _ 27 720 (by decide) rfl (y.rQ 27) rfl)
+
+theorem saF32 (h : SavePre r W y B ws u0 u1) : Span (saM32 y B ws u0 u1) (saF y) 16 768 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF31 h) _ 16 (off_le (saF y) 800 736 16 _ h.fr_lt (by decide)) (trap_hv16 _ 28 736 (by decide) rfl (y.rQ 28) rfl)) _ 16 (off_le (saF y) 800 752 16 _ h.fr_lt (by decide)) (trap_hv16 _ 29 752 (by decide) rfl (y.rQ 29) rfl)
+
+theorem saF33 (h : SavePre r W y B ws u0 u1) : Span (saM33 y B ws u0 u1) (saF y) 16 800 (trapByte (userFrame y u0 u1)) :=
+  span_write (span_write (saF32 h) _ 16 (off_le (saF y) 800 768 16 _ h.fr_lt (by decide)) (trap_hv16 _ 30 768 (by decide) rfl (y.rQ 30) rfl)) _ 16 (off_le (saF y) 800 784 16 _ h.fr_lt (by decide)) (trap_hv16 _ 31 784 (by decide) rfl (y.rQ 31) rfl)
+
+theorem saF34 (h : SavePre r W y B ws u0 u1) : TrapAt (saM34 y B ws u0 u1) (saF y) (userFrame y u0 u1) :=
+  span_concat (span_write (span_write (span_empty (saM33 y B ws u0 u1) (saF y) 0 (trapByte (userFrame y u0 u1))) _ 8 (off_le (saF y) 800 0 8 _ h.fr_lt (by decide)) (trap_hv8 _ 0 0 (by decide) rfl (u0) rfl)) _ 8 (off_le (saF y) 800 8 8 _ h.fr_lt (by decide)) (trap_hv8 _ 1 8 (by decide) rfl (u1) rfl))
+    (span_out (span_out (saF33 h) _ _ 8 h.fr_lt (off_le (saF y) 800 0 8 _ h.fr_lt (by decide)) (Or.inl (by omega))) _ _ 8 h.fr_lt (off_le (saF y) 800 8 8 _ h.fr_lt (by decide))
+      (Or.inl (by omega)))
 
 end
 

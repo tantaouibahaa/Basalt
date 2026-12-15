@@ -644,4 +644,64 @@ theorem takeInterrupt_el0 (s s' : State) (hel : s.PSTATE.EL = .EL0) (h : takeInt
       rfl
     exact ⟨hpc, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ## Exception return to EL0 -/
+
+/-- An EL0t `PSTATE` with `D`, `A`, `I`, `F` and `IL` clear and the flags
+of `p`. -/
+def userPState (p : PState) : PState :=
+  { N := p.N, Z := p.Z, C := p.C, V := p.V, D := false, A := false, I := false, F := false, EL := .EL0,
+    SPSel := false, IL := false }
+
+/-- The `SPSR_EL1` value of such a `PSTATE`: its flags, mode EL0t, nothing
+masked, `IL` clear. -/
+theorem spsr_userPState (p : PState) :
+    bit (spsrOf (userPState p)) 31 = p.N ∧ bit (spsrOf (userPState p)) 30 = p.Z ∧
+    bit (spsrOf (userPState p)) 29 = p.C ∧ bit (spsrOf (userPState p)) 28 = p.V ∧
+    bit (spsrOf (userPState p)) 9 = false ∧ bit (spsrOf (userPState p)) 8 = false ∧
+    bit (spsrOf (userPState p)) 7 = false ∧ bit (spsrOf (userPState p)) 6 = false ∧
+    fld (spsrOf (userPState p)) 0 5 = 0 ∧ bit (spsrOf (userPState p)) 20 = false := by
+  show bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 31 = p.N ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 30 = p.Z ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 29 = p.C ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 28 = p.V ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 9 = false ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 8 = false ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 7 = false ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 6 = false ∧
+    fld (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 0 5 = 0 ∧
+    bit (spsrOf (userPState ⟨p.N, p.Z, p.C, p.V, false, false, false, false, .EL0, false, false⟩)) 20 = false
+  cases p.N <;> cases p.Z <;> cases p.C <;> cases p.V <;>
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `ERET` to EL0t (`SPSR_EL1.M = 0`, `IL` clear). -/
+theorem eret_el0t (s : State) (hm : fld s.sys.SPSR_EL1 0 5 = 0) (hil : bit s.sys.SPSR_EL1 20 = false) :
+    (eret s).PSTATE = { N := bit s.sys.SPSR_EL1 31, Z := bit s.sys.SPSR_EL1 30, C := bit s.sys.SPSR_EL1 29,
+      V := bit s.sys.SPSR_EL1 28, D := bit s.sys.SPSR_EL1 9, A := bit s.sys.SPSR_EL1 8,
+      I := bit s.sys.SPSR_EL1 7, F := bit s.sys.SPSR_EL1 6, EL := .EL0, SPSel := false, IL := false } := by
+  have e1 : (fld s.sys.SPSR_EL1 0 5 == 0 || fld s.sys.SPSR_EL1 0 5 == 4 || fld s.sys.SPSR_EL1 0 5 == 5) = true := by
+    rw [hm]
+    rfl
+  have e2 : (fld s.sys.SPSR_EL1 0 5 == 0) = true := by
+    rw [hm]
+  have e3 : (fld s.sys.SPSR_EL1 0 5 % 2 == 1) = false := by
+    rw [hm]
+  show ({ N := bit s.sys.SPSR_EL1 31, Z := bit s.sys.SPSR_EL1 30, C := bit s.sys.SPSR_EL1 29,
+          V := bit s.sys.SPSR_EL1 28, D := bit s.sys.SPSR_EL1 9, A := bit s.sys.SPSR_EL1 8,
+          I := bit s.sys.SPSR_EL1 7, F := bit s.sys.SPSR_EL1 6,
+          EL := if (fld s.sys.SPSR_EL1 0 5 == 0 || fld s.sys.SPSR_EL1 0 5 == 4 || fld s.sys.SPSR_EL1 0 5 == 5) = true
+            then (if (fld s.sys.SPSR_EL1 0 5 == 0) = true then .EL0 else .EL1) else s.PSTATE.EL,
+          SPSel := if (fld s.sys.SPSR_EL1 0 5 == 0 || fld s.sys.SPSR_EL1 0 5 == 4 || fld s.sys.SPSR_EL1 0 5 == 5) = true
+            then fld s.sys.SPSR_EL1 0 5 % 2 == 1 else s.PSTATE.SPSel,
+          IL := bit s.sys.SPSR_EL1 20 || !(fld s.sys.SPSR_EL1 0 5 == 0 || fld s.sys.SPSR_EL1 0 5 == 4 ||
+            fld s.sys.SPSR_EL1 0 5 == 5) } : PState) = _
+  rw [if_pos e1, if_pos e2, e3, e1, hil]
+  rfl
+
+/-- `ERET` with `SPSR_EL1` saved from such a `PSTATE` returns to it. -/
+theorem eret_userPState (s : State) (p : PState) (h : s.sys.SPSR_EL1 = spsrOf (userPState p)) :
+    (eret s).PSTATE = userPState p := by
+  obtain ⟨b31, b30, b29, b28, b9, b8, b7, b6, hm, hil⟩ := spsr_userPState p
+  rw [eret_el0t s (by rw [h]; exact hm) (by rw [h]; exact hil), h, b31, b30, b29, b28, b9, b8, b7, b6]
+  rfl
+
 end Arm64

@@ -352,6 +352,8 @@ def gen(sg):
         hzk = hz if k == 0 else ""
         chain = f"((xrun_succ_of_step {n - 1 - k} ({p}S{k} h{hzk})).trans\n    {chain})"
     w(f"/-- The {n} steps of `{p}`. -/\ntheorem {p}_run {H}{extra} : xrun {n} y = .normal {S(n)} :=\n  {chain}\n")
+    if hasattr(sg, "extra"):
+        sg.extra(sg, M, H, writes)
     w("end\n")
 
 
@@ -371,6 +373,19 @@ for i in range(6):
 for i in range(4):
     a = 8 + 2 * i
     sg.add("stpD", a, a + 1, "K", 112 + 16 * i, f"y.rD {a}", f"y.rD {a + 1}")
+
+
+def push_extra(sg, M, H, writes):
+    E = "(frameByte (kctxOf y).slot)"
+    hF = lambda i: f"(off_le (puK y) 176 (8 * {i}) 8 _ (push_K y h).1 (by decide))"
+    w(f"theorem puF0 {H} : Prefix y.core.mem (puK y) 0 {E} := prefix_zero _ _ _\n")
+    for j, ins in enumerate([i for i in sg.ins if i[0] in ("stpX", "stpD")]):
+        v1, v2 = ins[5], ins[6]
+        pr = f"prefix_slot {2 * j + 1} (prefix_slot {2 * j} (puF{j} h) ({v1}) rfl {hF(2 * j)}) ({v2}) rfl {hF(2 * j + 1)}"
+        w(f"theorem puF{j + 1} {H} : Prefix {M(j + 1)} (puK y) {16 * (j + 1)} {E} :=\n  {pr}\n")
+
+
+sg.extra = push_extra
 SEGS.append(sg)
 
 # restore: __pt_eret_to_user
@@ -447,6 +462,40 @@ sg.add("ldpPost", 2, 3, 16, "u0", "u1", "(BitVec.ofNat 64 (saS y + 0))", "(BitVe
        "(sa_al h 0 (Or.inl rfl))", "(sa_al h (0 + 8) (Or.inr rfl))", "save_rd h 0 (by decide)", "save_rd h (0 + 8) (by decide)",
        "sa_sc h (AGCUR h) 0 (Or.inl rfl) u0 h.sc0", "sa_sc h (AGCUR h) (0 + 8) (Or.inr rfl) u1 h.sc1")
 sg.add("stpX", 2, 3, "F", 0, "u0", "u1")
+
+
+def save_extra(sg, M, H, writes):
+    E = "(trapByte (userFrame y u0 u1))"
+    hF = lambda c, n: f"(off_le (saF y) 800 {c} {n} _ h.fr_lt (by decide))"
+    w(f"theorem saF0 {H} : Span y.core.mem (saF y) 16 16 {E} := span_empty _ _ _ _\n")
+    c = 16
+    stores = [i for i in sg.ins if i[0] in ("stpX", "stpQ")]
+    for j, ins in enumerate(stores[:-1]):
+        if ins[0] == "stpX":
+            a = ins[4] // 8
+            assert ins[4] == c
+            hv = lambda i, cc, v: f"(trap_hv8 _ {i} {cc} (by decide) rfl ({v}) rfl)"
+            pr = (f"span_write (span_write (saF{j} h) _ 8 {hF(c, 8)} {hv(a, c, ins[5])}) _ 8 {hF(c + 8, 8)} "
+                  f"{hv(a + 1, c + 8, ins[6])}")
+            c += 16
+        else:
+            q = (ins[4] - 288) // 16
+            assert ins[4] == c
+            hv = lambda i, cc, v: f"(trap_hv16 _ {i} {cc} (by decide) rfl ({v}) rfl)"
+            pr = (f"span_write (span_write (saF{j} h) _ 16 {hF(c, 16)} {hv(q, c, ins[5])}) _ 16 {hF(c + 16, 16)} "
+                  f"{hv(q + 1, c + 16, ins[6])}")
+            c += 32
+        w(f"theorem saF{j + 1} {H} : Span {M(j + 1)} (saF y) 16 {c} {E} :=\n  {pr}\n")
+    assert c == 800
+    j = len(stores) - 1
+    hv = lambda i, cc, v: f"(trap_hv8 _ {i} {cc} (by decide) rfl ({v}) rfl)"
+    w(f"theorem saF{j + 1} {H} : TrapAt {M(j + 1)} (saF y) (userFrame y u0 u1) :=\n"
+      f"  span_concat (span_write (span_write (span_empty {M(j)} (saF y) 0 {E}) _ 8 {hF(0, 8)} {hv(0, 0, 'u0')}) _ 8 {hF(8, 8)} {hv(1, 8, 'u1')})\n"
+      f"    (span_out (span_out (saF{j} h) _ _ 8 h.fr_lt {hF(0, 8)} (Or.inl (by omega))) _ _ 8 h.fr_lt {hF(8, 8)}\n"
+      f"      (Or.inl (by omega)))\n")
+
+
+sg.extra = save_extra
 SEGS.append(sg)
 
 # stail: __pt_el0_sync words 40, 41
