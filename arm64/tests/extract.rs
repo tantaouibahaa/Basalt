@@ -1,10 +1,11 @@
 //! The checked-in `ptos-spec/PtOs/Generated/*.lean` (`__pt_switch`,
-//! `__pt_thread_entry`, the vector table and the EL0 entry/exit code) are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
+//! `__pt_thread_entry`, the vector table and the EL0 entry/exit code, the
+//! boot path and the boot tables' initial contents) are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
 //! that ELF is not present; `PTOS_ELF` overrides where to read it, the
 //! recorded path must still match). Its disassembly comments agree with
 //! `llvm-objdump` when LLVM is installed.
 
-use basalt_arm64::extract::{extract, recorded_elf_path, render_lean};
+use basalt_arm64::extract::{extract, extract_data, recorded_elf_path, render_lean, render_lean_data};
 use basalt_arm64::tools;
 use std::path::PathBuf;
 
@@ -89,9 +90,50 @@ fn trap_code_reextracts_identically() {
     }
 }
 
+/// The boot path (milestone 2.6): symbol, generated file, Lean base name,
+/// number of words, number of instruction words (`__pt_cpu_setup` ends in
+/// its literal pool, which `llvm-objdump` does not disassemble).
+const BOOT_CODE: [(&str, &str, &str, usize, usize); 3] = [
+    ("_start", "PtStart.lean", "ptStart", 65, 65),
+    ("__pt_el_to_el1", "PtElToEl1.lean", "ptElToEl1", 43, 43),
+    ("__pt_cpu_setup", "PtCpuSetup.lean", "ptCpuSetup", 42, 30),
+];
+
+/// The boot tables' initial contents: symbol, generated file, Lean base
+/// name.
+const BOOT_DATA: [(&str, &str, &str); 2] =
+    [("BOOT_L1", "PtBootL1.lean", "ptBootL1"), ("BOOT_L2", "PtBootL2.lean", "ptBootL2")];
+
+#[test]
+fn boot_reextracts_identically() {
+    let (_, text) = generated();
+    let recorded = recorded_elf_path(&text).expect("header records the ELF path");
+    let Some(data) = elf_bytes(&recorded) else { return };
+    for (sym, file, base, n, _) in BOOT_CODE {
+        let (p, text) = generated_file(file);
+        assert_eq!(recorded_elf_path(&text).as_deref(), Some(recorded.as_str()), "{file}: same ELF as PtSwitch.lean");
+        let x = extract(&data, sym).expect("extract");
+        assert!(render_lean(&x, &recorded, "PtOs", base) == text, "{} is stale (sha256 {})", p.display(), x.sha256);
+        assert_eq!(x.words.len(), n, "{sym}");
+    }
+    for (sym, file, base) in BOOT_DATA {
+        let (p, text) = generated_file(file);
+        assert_eq!(recorded_elf_path(&text).as_deref(), Some(recorded.as_str()), "{file}: same ELF as PtSwitch.lean");
+        let x = extract_data(&data, sym).expect("extract");
+        assert!(render_lean_data(&x, &recorded, "PtOs", base) == text, "{} is stale (sha256 {})", p.display(), x.sha256);
+        assert_eq!(x.quads.len(), 512, "{sym}");
+    }
+}
+
 /// Our disassembly comments of `file` against `llvm-objdump` on `sym`
 /// (which prints runs of zero words as `...`, so zero words are skipped).
 fn objdump_matches(objdump: &std::path::Path, path: &str, sym: &str, file: &str) {
+    objdump_matches_upto(objdump, path, sym, file, usize::MAX);
+}
+
+/// The same, for the first `code` words of `file` only (a lone zero word
+/// among them prints as `udf #0x0` on both sides).
+fn objdump_matches_upto(objdump: &std::path::Path, path: &str, sym: &str, file: &str, code: usize) {
     let (_, text) = generated_file(file);
     let out = std::process::Command::new(objdump)
         .args(["-d", "--no-show-raw-insn", &format!("--disassemble-symbols={sym}"), path])
@@ -108,7 +150,8 @@ fn objdump_matches(objdump: &std::path::Path, path: &str, sym: &str, file: &str)
     let ours: Vec<String> = text
         .lines()
         .filter_map(|l| l.split_once(" -- "))
-        .filter(|(w, _)| !w.trim().trim_end_matches(',').ends_with("0x00000000"))
+        .take(code)
+        .filter(|(w, _)| code != usize::MAX || !w.trim().trim_end_matches(',').ends_with("0x00000000"))
         .filter_map(|(_, c)| c.split_once(": ").map(|(_, i)| norm(i)))
         .collect();
     assert!(!ours.is_empty(), "{file}");
@@ -131,5 +174,8 @@ fn disassembly_matches_llvm_objdump() {
     objdump_matches(&objdump, &path, "__pt_switch", "PtSwitch.lean");
     for (sym, file, _, _) in TRAP_CODE {
         objdump_matches(&objdump, &path, sym, file);
+    }
+    for (sym, file, _, _, code) in BOOT_CODE {
+        objdump_matches_upto(&objdump, &path, sym, file, code);
     }
 }
