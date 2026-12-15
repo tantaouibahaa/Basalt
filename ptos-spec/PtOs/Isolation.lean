@@ -13,7 +13,10 @@ holding arbitrary stale entries the architecture allows:
   table, and never a page of another address space;
 * `el0_kernel_tables`: with the kernel's tables loaded, every EL0 access
   faults;
-* `el1_no_user_exec`: EL1 never executes from the user window (PXN).
+* `el1_no_user_exec`: EL1 never executes from the user window (PXN);
+* `el1_fetch_text`, `el1_no_user_frame_exec`: EL1 executes only the
+  kernel's code frames, so never a frame owned by a user process, through
+  the identity map or the user window.
 -/
 
 import PtOs.System
@@ -41,7 +44,7 @@ architecture allows yields a kernel entry or a translation of one of
 `p`'s current pages, for an entry that covers the address. -/
 theorem lookup_user {σ : Sys} {s : State} {p : Nat} {P : Proc} {va : BitVec 64} {r : WalkResult} {e : TlbEntry}
     (hg : Good σ s) (hp : σ.procs p = .some P) (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (hr : LookupChoice s va r)
-    (he : r = .ok e) : (KEntry e ∨ UEntry P.asid P.pages e) ∧ e.coversVA va = true := by
+    (he : r = .ok e) : (KEntry σ.K e ∨ UEntry P.asid P.pages e) ∧ e.coversVA va = true := by
   have ok := hg.inv.procs p P hp
   cases hr with
   | fresh =>
@@ -74,7 +77,7 @@ theorem lookup_user {σ : Sys} {s : State} {p : Nat} {P : Proc} {va : BitVec 64}
 entry. -/
 theorem lookup_kernel {σ : Sys} {s : State} {va : BitVec 64} {r : WalkResult} {e : TlbEntry}
     (hg : Good σ s) (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) (hr : LookupChoice s va r) (he : r = .ok e) :
-    KEntry e ∧ e.coversVA va = true := by
+    KEntry σ.K e ∧ e.coversVA va = true := by
   cases hr with
   | fresh =>
     have hw : walk s va = .ok e := he
@@ -137,7 +140,8 @@ theorem translated_entry {s : State} {r : WalkResult} {acc : AccType} {va pa : B
       cases h
 
 /-- Kernel entries permit no EL0 access. -/
-theorem kentry_el0 {e : TlbEntry} {acc : AccType} {wxn : Bool} (ke : KEntry e) : permits e .EL0 acc wxn = false := by
+theorem kentry_el0 {K : KernelTables} {e : TlbEntry} {acc : AccType} {wxn : Bool} (ke : KEntry K e) :
+    permits e .EL0 acc wxn = false := by
   cases acc with
   | FETCH =>
     show (!(e.UXN || _)) = false
@@ -217,7 +221,7 @@ theorem el0_isolation_offset {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : T
     exact outAddr_toNat va ue.level hepa hf
 
 /-- Hence EL0 never reaches a kernel frame (the kernel image, its heap
-and stacks, `BOOT_L1`/`BOOT_L2`). -/
+and stacks, `BOOT_L1`/`BOOT_L2`/`BOOT_L3`). -/
 theorem el0_not_kernel {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : Translator} {acc : AccType}
     {va pa : BitVec 64} {dev : Bool} (hg : Good σ s) (hel : s.PSTATE.EL = .EL0) (hp : σ.procs p = .some P)
     (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr) (h : tr acc va = .ok pa dev) :
@@ -232,10 +236,12 @@ theorem el0_not_table {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : Translat
     ¬Protected σ (pa.toNat / 4096) := by
   have ho := el0_isolation hg hel hp ht htr h
   intro hpr
-  rcases hpr with h1 | h1 | h1
+  rcases hpr with h1 | h1 | h1 | h1
   · rw [h1, hg.inv.kl1_own] at ho
     cases ho
   · rw [h1, hg.inv.kl2_own] at ho
+    cases ho
+  · rw [h1, hg.inv.kl3_own] at ho
     cases ho
   · rw [ho] at h1
     cases h1
@@ -264,10 +270,10 @@ theorem el0_kernel_tables {σ : Sys} {s : State} {tr : Translator} {acc : AccTyp
 
 /-! ## PXN: the kernel never executes user pages -/
 
-theorem kentry_covers_window {e : TlbEntry} {va : BitVec 64} (ke : KEntry e) (hc : e.coversVA va = true)
-    (hw : va.toNat >>> 30 = USER_L1_INDEX) : False := by
+theorem kentry_covers_window {K : KernelTables} {e : TlbEntry} {va : BitVec 64} (ke : KEntry K e)
+    (hc : e.coversVA va = true) (hw : va.toNat >>> 30 = USER_L1_INDEX) : False := by
   have hc' := covers_eq hc
-  rcases ke.level with hl | hl
+  rcases ke.level with hl | hl | hl
   · rw [hl] at hc'
     have h30 : va.toNat >>> 30 = e.va.toNat >>> 30 := hc'
     exact ke.not_user (h30.symm.trans hw)
@@ -276,6 +282,12 @@ theorem kentry_covers_window {e : TlbEntry} {va : BitVec 64} (ke : KEntry e) (hc
     have a1 : va.toNat >>> 30 = va.toNat >>> 21 >>> 9 := Nat.shiftRight_add va.toNat 21 9
     have a2 : e.va.toNat >>> 30 = e.va.toNat >>> 21 >>> 9 := Nat.shiftRight_add e.va.toNat 21 9
     rw [a1, h21, ← a2] at hw
+    exact ke.not_user hw
+  · rw [hl] at hc'
+    have h12 : va.toNat >>> 12 = e.va.toNat >>> 12 := hc'
+    have a1 : va.toNat >>> 30 = va.toNat >>> 12 >>> 18 := Nat.shiftRight_add va.toNat 12 18
+    have a2 : e.va.toNat >>> 30 = e.va.toNat >>> 12 >>> 18 := Nat.shiftRight_add e.va.toNat 12 18
+    rw [a1, h12, ← a2] at hw
     exact ke.not_user hw
 
 theorem pxn_el1_fetch {e : TlbEntry} {wxn : Bool} (h : e.PXN = true) : permits e .EL1 .FETCH wxn = false := by
@@ -302,19 +314,74 @@ theorem el1_no_user_exec {σ : Sys} {s : State} {tr : Translator} {va pa : BitVe
     · rw [pxn_el1_fetch ue.pxn] at hperm
       cases hperm
 
+/-! ## PXN: the kernel executes only its own code -/
+
+/-- An EL1 fetch through a kernel entry is a fetch from one of the
+kernel's code frames: the entry is a 4 KiB page of `BOOT_L3` (every other
+kernel entry is PXN). -/
+theorem kentry_el1_fetch {K : KernelTables} {e : TlbEntry} {wxn : Bool} {va : BitVec 64} (ke : KEntry K e)
+    (hperm : permits e .EL1 .FETCH wxn = true) :
+    K.textLo ≤ (e.outAddr va).toNat / 4096 ∧ (e.outAddr va).toNat / 4096 < K.textHi := by
+  by_cases hx : e.PXN = true
+  · rw [pxn_el1_fetch hx] at hperm
+    cases hperm
+  · obtain ⟨hl, f, hlo, hhi, hf, hpa⟩ := ke.exec (bool_eq_false hx)
+    rw [outAddr_frame va hl hpa hf]
+    exact ⟨hlo, hhi⟩
+
+/-- **PXN.** At EL1, every instruction fetch that an allowed translator
+translates (a fresh walk or any matching TLB entry, however stale), with
+the kernel's tables or any live address space loaded, at any VA (the
+identity map, the user window or anything else), reaches one of the
+kernel's code frames `__kernel_start..__text_end`. -/
+theorem el1_fetch_text {σ : Sys} {s : State} {tr : Translator} {va pa : BitVec 64} {dev : Bool} (hg : Good σ s)
+    (hel : s.PSTATE.EL = .EL1) (htr : AllowedTranslator s tr) (h : tr .FETCH va = .ok pa dev) :
+    σ.K.textLo ≤ pa.toNat / 4096 ∧ pa.toNat / 4096 < σ.K.textHi := by
+  obtain ⟨r, hr, heq⟩ := htr .FETCH va
+  rw [heq] at h
+  obtain ⟨e, he, hperm, hpa⟩ := translated_entry hg.ctl.mmu h
+  rw [hel] at hperm
+  rw [hpa]
+  rcases hg.ttbr with hk | ⟨p, P, hp, ht⟩
+  · exact kentry_el1_fetch (lookup_kernel hg hk hr he).1 hperm
+  · rcases (lookup_user hg hp ht hr he).1 with ke | ue
+    · exact kentry_el1_fetch ke hperm
+    · rw [pxn_el1_fetch ue.pxn] at hperm
+      cases hperm
+
+/-- So every frame EL1 executes from is the kernel's. -/
+theorem el1_fetch_kernel {σ : Sys} {s : State} {tr : Translator} {va pa : BitVec 64} {dev : Bool} (hg : Good σ s)
+    (hel : s.PSTATE.EL = .EL1) (htr : AllowedTranslator s tr) (h : tr .FETCH va = .ok pa dev) :
+    σ.owner (pa.toNat / 4096) = .kernel := by
+  obtain ⟨hlo, hhi⟩ := el1_fetch_text hg hel htr h
+  exact hg.inv.text_own _ hlo hhi
+
+/-- **The kernel never executes a user frame.** At EL1, no instruction
+fetch that an allowed translator translates (a fresh walk or any allowed
+TLB entry, through the identity map or the user window, with any tables
+loaded) reaches a frame owned by a user process. -/
+theorem el1_no_user_frame_exec {σ : Sys} {s : State} {tr : Translator} {va pa : BitVec 64} {dev : Bool} {p : Nat}
+    (hg : Good σ s) (hel : s.PSTATE.EL = .EL1) (htr : AllowedTranslator s tr) (h : tr .FETCH va = .ok pa dev) :
+    σ.owner (pa.toNat / 4096) ≠ .user p := by
+  rw [el1_fetch_kernel hg hel htr h]
+  exact fun e => by cases e
+
 /-! ## Over runs -/
 
-/-- A good initial state: the kernel's tables in place, no address space,
-the kernel's tables loaded and an empty TLB (`cpu_setup` ends with
-`TLBI VMALLE1`, `src/arch/boot.rs:170-203`). -/
+/-- A good initial state: the kernel's tables in place, the kernel's
+tables and code frames owned by the kernel, no address space, the
+kernel's tables loaded and an empty TLB (`cpu_setup` ends with
+`TLBI VMALLE1`, `src/arch/boot.rs:205-238`). -/
 theorem init_good {σ : Sys} {s : State} (hK : KernelOk σ.K) (h1 : σ.owner σ.K.l1f = .kernel)
-    (h2 : σ.owner σ.K.l2f = .kernel) (hnone : ∀ p, σ.procs p = .none) (hctl : CtrlOk s) (hkm : KernelMem s.mem σ.K)
-    (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) (htlb : s.tlb = []) : Good σ s := by
+    (h2 : σ.owner σ.K.l2f = .kernel) (h3 : σ.owner σ.K.l3f = .kernel)
+    (htext : ∀ f, σ.K.textLo ≤ f → f < σ.K.textHi → σ.owner f = .kernel) (hnone : ∀ p, σ.procs p = .none)
+    (hctl : CtrlOk s) (hkm : KernelMem s.mem σ.K) (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) (htlb : s.tlb = []) :
+    Good σ s := by
   have np : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → False := by
     intro p P hp
     rw [hnone p] at hp
     cases hp
-  refine ⟨⟨hK, h1, h2, fun p P hp => (np p P hp).elim, fun p _ P _ hp _ _ => (np p P hp).elim⟩, hctl, hkm,
+  refine ⟨⟨hK, h1, h2, h3, htext, fun p P hp => (np p P hp).elim, fun p _ P _ hp _ _ => (np p P hp).elim⟩, hctl, hkm,
     fun p P hp => (np p P hp).elim, Or.inl ht, ?_⟩
   intro e he
   rw [htlb] at he
@@ -326,5 +393,11 @@ theorem reachable_isolation {σ0 σ : Sys} {s0 s : State} {p : Nat} {P : Proc} {
     (hp : σ.procs p = .some P) (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr)
     (h : tr acc va = .ok pa dev) : σ.owner (pa.toNat / 4096) = .user p :=
   el0_isolation (steps_good h0 hrun) hel hp ht htr h
+
+/-- The kernel never executes a user frame, in every reachable state. -/
+theorem reachable_el1_no_user_frame_exec {σ0 σ : Sys} {s0 s : State} {p : Nat} {tr : Translator} {va pa : BitVec 64}
+    {dev : Bool} (h0 : Good σ0 s0) (hrun : Steps σ0 s0 σ s) (hel : s.PSTATE.EL = .EL1) (htr : AllowedTranslator s tr)
+    (h : tr .FETCH va = .ok pa dev) : σ.owner (pa.toNat / 4096) ≠ .user p :=
+  el1_no_user_frame_exec (steps_good h0 hrun) hel htr h
 
 end PtOs

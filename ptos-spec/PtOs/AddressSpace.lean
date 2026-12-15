@@ -2,20 +2,20 @@
 # The abstract state of pt-os's memory management
 
 `Sys` is the abstract state: the live address spaces (`AddressSpace`,
-`src/arch/mmu.rs:296-300`, plus the table contents it owns), a ghost
+`src/arch/mmu.rs:369-373`, plus the table contents it owns), a ghost
 frame-ownership map, the ASID allocator's bitmap (`Asids.used`,
-`mmu.rs:203-209`) and the kernel's tables. The operations mirror the Rust
+`mmu.rs:276-282`) and the kernel's tables. The operations mirror the Rust
 code; frames and ASIDs handed out by the allocators are arguments, and
 the allocators' guarantees (a free frame, an unused ASID in 1..255) are
 the operations' preconditions (`ptos-spec/ASSUMPTIONS.md`, A1-A2).
 
 | operation | Rust |
 |---|---|
-| `Sys.create` | `AddressSpace::new` (`mmu.rs:308-331`) |
-| `Sys.allocL3` | the allocating branch of `AddressSpace::pte` (`mmu.rs:367-374`) |
-| `Sys.mapLeaf` | the rest of `AddressSpace::map` (`mmu.rs:382-412`) |
-| `Sys.unmap` | `AddressSpace::unmap` (`mmu.rs:416-431`) |
-| `Sys.destroy` | `Drop for AddressSpace` (`mmu.rs:451-475`) and `asid_free` (`mmu.rs:229-238`) |
+| `Sys.create` | `AddressSpace::new` (`mmu.rs:381-404`) |
+| `Sys.allocL3` | the allocating branch of `AddressSpace::pte` (`mmu.rs:440-447`) |
+| `Sys.mapLeaf` | the rest of `AddressSpace::map` (`mmu.rs:455-485`) |
+| `Sys.unmap` | `AddressSpace::unmap` (`mmu.rs:489-504`) |
+| `Sys.destroy` | `Drop for AddressSpace` (`mmu.rs:524-548`) and `asid_free` (`mmu.rs:302-311`) |
 
 `map` is `allocL3` (when the L2 entry is invalid) followed by `mapLeaf`;
 `sbrk` (`os/src/mm.rs:249-284`) and `map_region` (`mm.rs:138-155`) are
@@ -37,7 +37,8 @@ open Arm64
 free and used). -/
 inductive Owner where
   | free
-  /-- The kernel image, `BOOT_L1`, `BOOT_L2`, kernel heap and stacks. -/
+  /-- The kernel image (its code included), `BOOT_L1`, `BOOT_L2`, `BOOT_L3`,
+  kernel heap and stacks. -/
   | kernel
   /-- The private L1 table of address space `p`. -/
   | l1 (p : Nat)
@@ -119,13 +120,18 @@ structure ProcOk (σ : Sys) (p : Nat) (P : Proc) : Prop where
   /-- Each frame is mapped at most once (`map` always takes a fresh frame). -/
   page_inj : ∀ (j k j' k' f : Nat) (q q' : Perms), P.pages j k = .some (f, q) → P.pages j' k' = .some (f, q') →
     j' = j ∧ k' = k
-  /-- W^X (`mmu.rs:383-385`). -/
+  /-- W^X (`mmu.rs:456-458`). -/
   wx : ∀ (j k f : Nat) (q : Perms), P.pages j k = .some (f, q) → (q.write && q.exec) = false
 
 structure Inv (σ : Sys) : Prop where
   kernel : KernelOk σ.K
   kl1_own : σ.owner σ.K.l1f = .kernel
   kl2_own : σ.owner σ.K.l2f = .kernel
+  kl3_own : σ.owner σ.K.l3f = .kernel
+  /-- The kernel's code frames belong to the kernel: the frame allocator's
+  pool starts past their 2 MiB block (`ASSUMPTIONS.md`, "Rust code vs. the
+  model", item 2). -/
+  text_own : ∀ f, σ.K.textLo ≤ f → f < σ.K.textHi → σ.owner f = .kernel
   procs : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → ProcOk σ p P
   /-- ASIDs are unique among live address spaces. -/
   asid_inj : ∀ (p q : Nat) (P Q : Proc), σ.procs p = .some P → σ.procs q = .some Q → P.asid = Q.asid → p = q
@@ -141,7 +147,7 @@ theorem pages_disjoint {σ : Sys} (hi : Inv σ) {p q : Nat} {P Q : Proc} (hp : �
   rw [a] at b
   injection b
 
-/-- Kernel frames (including `BOOT_L1`/`BOOT_L2`) and page-table frames are
+/-- Kernel frames (including `BOOT_L1`/`BOOT_L2`/`BOOT_L3`) and page-table frames are
 never mapped into a user address space. -/
 theorem kernel_not_mapped {σ : Sys} (hi : Inv σ) {p : Nat} {P : Proc} (hp : σ.procs p = .some P)
     {j k f : Nat} {r : Perms} (h : P.pages j k = .some (f, r)) (hk : σ.owner f = .kernel) : False := by
@@ -190,8 +196,8 @@ def Sys.create (σ : Sys) (p a l1 l2 : Nat) : Sys :=
            owner := upd (upd σ.owner l1 (.l1 p)) l2 (.l2 p),
            asidUsed := upd σ.asidUsed a true }
 
-/-- What `asid_alloc` (`mmu.rs:211-227`) and two `alloc_frame` calls
-(`src/mem/frame.rs:56-77`) guarantee. -/
+/-- What `asid_alloc` (`mmu.rs:284-300`) and two `alloc_frame` calls
+(`src/mem/frame.rs:115-140`) guarantee. -/
 structure CreatePre (σ : Sys) (p a l1 l2 : Nat) : Prop where
   fresh : σ.procs p = .none
   asid_pos : 0 < a
@@ -218,13 +224,20 @@ theorem pid_not_free {o : Owner} {q : Nat} (h : o.belongs q = true) : o ≠ .fre
 theorem create_inv {σ : Sys} {p a l1 l2 : Nat} (hi : Inv σ) (pre : CreatePre σ p a l1 l2) :
     Inv (σ.create p a l1 l2) := by
   have hown := fun x (hx : σ.owner x ≠ .free) => create_owner_old pre hx
-  refine ⟨hi.kernel, ?_, ?_, ?_, ?_⟩
+  refine ⟨hi.kernel, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · show (σ.create p a l1 l2).owner σ.K.l1f = .kernel
     rw [hown σ.K.l1f (by rw [hi.kl1_own]; exact fun h => by cases h)]
     exact hi.kl1_own
   · show (σ.create p a l1 l2).owner σ.K.l2f = .kernel
     rw [hown σ.K.l2f (by rw [hi.kl2_own]; exact fun h => by cases h)]
     exact hi.kl2_own
+  · show (σ.create p a l1 l2).owner σ.K.l3f = .kernel
+    rw [hown σ.K.l3f (by rw [hi.kl3_own]; exact fun h => by cases h)]
+    exact hi.kl3_own
+  · intro x h1 h2
+    show (σ.create p a l1 l2).owner x = .kernel
+    rw [hown x (by rw [hi.text_own x h1 h2]; exact fun h => by cases h)]
+    exact hi.text_own x h1 h2
   · intro q Q hq
     by_cases e : q = p
     · rw [e] at hq
@@ -329,9 +342,12 @@ theorem allocL3_inv {σ : Sys} {p : Nat} {P : Proc} {j t : Nat} (hi : Inv σ) (p
     have : x ≠ t := fun e => hx (by rw [e]; exact pre.free)
     exact upd_ne _ _ this
   have ok := hi.procs p P pre.live
-  refine ⟨hi.kernel, ?_, ?_, ?_, asid_inj_upd hi pre.live (P' := P.setL3 j t) rfl⟩
+  refine ⟨hi.kernel, ?_, ?_, ?_, ?_, ?_, asid_inj_upd hi pre.live (P' := P.setL3 j t) rfl⟩
   · exact (hown σ.K.l1f (by rw [hi.kl1_own]; exact fun h => by cases h)).trans hi.kl1_own
   · exact (hown σ.K.l2f (by rw [hi.kl2_own]; exact fun h => by cases h)).trans hi.kl2_own
+  · exact (hown σ.K.l3f (by rw [hi.kl3_own]; exact fun h => by cases h)).trans hi.kl3_own
+  · intro x h1 h2
+    exact (hown x (by rw [hi.text_own x h1 h2]; exact fun h => by cases h)).trans (hi.text_own x h1 h2)
   · intro q Q hq
     rcases procs_upd_cases rfl hq with ⟨e, hQ⟩ | ⟨e, hq'⟩
     · rw [hQ, e]
@@ -382,13 +398,13 @@ def Sys.mapLeaf (σ : Sys) (p : Nat) (P : Proc) (j k f : Nat) (r : Perms) : Sys 
 structure MapLeafPre (σ : Sys) (p : Nat) (P : Proc) (j k f : Nat) (r : Perms) : Prop where
   live : σ.procs p = .some P
   tbl : ∃ t, P.l3 j = .some t
-  /-- `AlreadyMapped` otherwise (`mmu.rs:391-393`). -/
+  /-- `AlreadyMapped` otherwise (`mmu.rs:464-466`). -/
   none : P.pages j k = .none
   jidx : j < 512
   kidx : k < 512
   free : σ.owner f = .free
   lt : f < 2 ^ 36
-  /-- `WriteExec` otherwise (`mmu.rs:383-385`). -/
+  /-- `WriteExec` otherwise (`mmu.rs:456-458`). -/
   wx : (r.write && r.exec) = false
 
 theorem mapLeaf_inv {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (hi : Inv σ)
@@ -398,9 +414,12 @@ theorem mapLeaf_inv {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (h
     have : x ≠ f := fun e => hx (by rw [e]; exact pre.free)
     exact upd_ne _ _ this
   have ok := hi.procs p P pre.live
-  refine ⟨hi.kernel, ?_, ?_, ?_, asid_inj_upd hi pre.live (P' := P.setPage j k (.some (f, r))) rfl⟩
+  refine ⟨hi.kernel, ?_, ?_, ?_, ?_, ?_, asid_inj_upd hi pre.live (P' := P.setPage j k (.some (f, r))) rfl⟩
   · exact (hown σ.K.l1f (by rw [hi.kl1_own]; exact fun h => by cases h)).trans hi.kl1_own
   · exact (hown σ.K.l2f (by rw [hi.kl2_own]; exact fun h => by cases h)).trans hi.kl2_own
+  · exact (hown σ.K.l3f (by rw [hi.kl3_own]; exact fun h => by cases h)).trans hi.kl3_own
+  · intro x h1 h2
+    exact (hown x (by rw [hi.text_own x h1 h2]; exact fun h => by cases h)).trans (hi.text_own x h1 h2)
   · intro q Q hq
     rcases procs_upd_cases rfl hq with ⟨e, hQ⟩ | ⟨e, hq'⟩
     · rw [hQ, e]
@@ -472,9 +491,12 @@ theorem unmap_inv {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (hi 
   have ok := hi.procs p P pre.live
   have hfo := ok.page_own j k f r pre.mapped
   have hown : ∀ x, x ≠ f → (σ.unmap p P j k f).owner x = σ.owner x := fun x hx => upd_ne _ _ hx
-  refine ⟨hi.kernel, ?_, ?_, ?_, asid_inj_upd hi pre.live (P' := P.setPage j k .none) rfl⟩
+  refine ⟨hi.kernel, ?_, ?_, ?_, ?_, ?_, asid_inj_upd hi pre.live (P' := P.setPage j k .none) rfl⟩
   · exact (hown σ.K.l1f (owner_ne hi.kl1_own hfo (fun h => by cases h))).trans hi.kl1_own
   · exact (hown σ.K.l2f (owner_ne hi.kl2_own hfo (fun h => by cases h))).trans hi.kl2_own
+  · exact (hown σ.K.l3f (owner_ne hi.kl3_own hfo (fun h => by cases h))).trans hi.kl3_own
+  · intro x h1 h2
+    exact (hown x (owner_ne (hi.text_own x h1 h2) hfo (fun h => by cases h))).trans (hi.text_own x h1 h2)
   · intro q Q hq
     rcases procs_upd_cases rfl hq with ⟨e, hQ⟩ | ⟨e, hq'⟩
     · rw [hQ, e]
@@ -534,9 +556,12 @@ theorem destroy_inv {σ : Sys} {p : Nat} (hi : Inv σ) :
     · have h : upd σ.procs p .none q = .some Q := hq
       rw [upd_ne _ _ e] at h
       exact ⟨e, h⟩
-  refine ⟨hi.kernel, ?_, ?_, ?_, ?_⟩
+  refine ⟨hi.kernel, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · exact (hown σ.K.l1f (by rw [hi.kl1_own]; exact fun h => by cases h)).trans hi.kl1_own
   · exact (hown σ.K.l2f (by rw [hi.kl2_own]; exact fun h => by cases h)).trans hi.kl2_own
+  · exact (hown σ.K.l3f (by rw [hi.kl3_own]; exact fun h => by cases h)).trans hi.kl3_own
+  · intro x h1 h2
+    exact (hown x (by rw [hi.text_own x h1 h2]; exact fun h => by cases h)).trans (hi.text_own x h1 h2)
   · intro q Q hq
     obtain ⟨e, hq'⟩ := live q Q hq
     apply (hi.procs q Q hq').mono
@@ -550,7 +575,7 @@ theorem destroy_inv {σ : Sys} {p : Nat} (hi : Inv σ) :
 
 theorem freeAsid_inv {σ : Sys} {a : Nat} (hi : Inv σ) (hfree : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → P.asid ≠ a) :
     Inv (σ.freeAsid a) := by
-  refine ⟨hi.kernel, hi.kl1_own, hi.kl2_own, ?_, hi.asid_inj⟩
+  refine ⟨hi.kernel, hi.kl1_own, hi.kl2_own, hi.kl3_own, hi.text_own, ?_, hi.asid_inj⟩
   intro q Q hq
   exact (hi.procs q Q hq).mono (σ' := σ.freeAsid a) (fun _ _ => rfl) (upd_ne _ _ (hfree q Q hq))
 

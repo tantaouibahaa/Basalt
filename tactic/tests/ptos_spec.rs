@@ -30,13 +30,20 @@ const CORE: [&str; 10] = [
 const CONCRETE: [&str; 2] = ["PtOs.Concrete", "PtOs.Examples"];
 
 /// The headline theorems.
-const THEOREMS: [&str; 17] = [
+const THEOREMS: [&str; 24] = [
     "PtOs.el0_isolation",
     "PtOs.el0_not_kernel",
     "PtOs.el0_not_table",
     "PtOs.el0_not_other",
     "PtOs.el0_kernel_tables",
     "PtOs.el1_no_user_exec",
+    "PtOs.el1_fetch_text",
+    "PtOs.el1_no_user_frame_exec",
+    "PtOs.reachable_el1_no_user_frame_exec",
+    "PtOs.run_el1_no_user_frame_exec",
+    "PtOs.Concrete.rpi_kernelOk",
+    "PtOs.Concrete.virt_kernelOk",
+    "PtOs.Concrete.rust_desc_kl3",
     "PtOs.reachable_isolation",
     "PtOs.kstep_good",
     "PtOs.steps_good",

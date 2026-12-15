@@ -31,9 +31,10 @@ def Owner.isTable : Owner → Bool
   | .l3 _ _ => true
   | _ => false
 
-/-- Frames whose contents translation depends on: the kernel's two tables
-and every live address space's tables. -/
-def Protected (σ : Sys) (t : Nat) : Prop := t = σ.K.l1f ∨ t = σ.K.l2f ∨ (σ.owner t).isTable = true
+/-- Frames whose contents translation depends on: the kernel's three
+tables and every live address space's tables. -/
+def Protected (σ : Sys) (t : Nat) : Prop :=
+  t = σ.K.l1f ∨ t = σ.K.l2f ∨ t = σ.K.l3f ∨ (σ.owner t).isTable = true
 
 /-- `TTBR0_EL1` holds the kernel's tables or a live address space's. -/
 def TtbrOk (σ : Sys) (ttbr : BitVec 64) : Prop :=
@@ -47,7 +48,7 @@ structure Good (σ : Sys) (s : State) : Prop where
   ttbr : TtbrOk σ s.sys.TTBR0_EL1
   tlb : TlbOk σ s.tlb
 
-/-! ## The new L1 table (`AddressSpace::new`, `mmu.rs:317-326`) -/
+/-! ## The new L1 table (`AddressSpace::new`, `mmu.rs:390-399`) -/
 
 /-- A copy of `BOOT_L1` with entry 256 pointing at the new L2 table. -/
 def l1Init (K : KernelTables) (l2 : Nat) (i : Nat) : BitVec 64 := if i = USER_L1_INDEX then userL1Desc l2 else K.l1 i
@@ -80,10 +81,10 @@ inductive KStep : Sys → State → Sys → State → Prop where
       KStep σ s (σ.freeAsid a) (tlbi .ASIDE1 (tlbiVal a 0) s)
   /-- Any TLBI (e.g. the extra flush at the start of `Drop`). -/
   | tlbiAny {σ : Sys} {s : State} (op : TlbiOp) (val : BitVec 64) : KStep σ s σ (tlbi op val s)
-  /-- `set_ttbr0` with a live address space (`mmu.rs:149-153`). -/
+  /-- `set_ttbr0` with a live address space (`mmu.rs:222-226`). -/
   | switchUser {σ : Sys} {s : State} {p : Nat} {P : Proc} (hp : σ.procs p = .some P) :
       KStep σ s σ { s with sys := { s.sys with TTBR0_EL1 := ttbrOf P.l1 P.asid } }
-  /-- `set_ttbr0(kernel_ttbr0())` (`mmu.rs:138-140`). -/
+  /-- `set_ttbr0(kernel_ttbr0())` (`mmu.rs:211-213`). -/
   | switchKernel {σ : Sys} {s : State} : KStep σ s σ { s with sys := { s.sys with TTBR0_EL1 := kernelTtbr σ.K } }
   /-- The TLB caches a walk (at any time). -/
   | fill {σ : Sys} {s : State} (va : BitVec 64) : KStep σ s σ (tlbFill s va)
@@ -139,14 +140,18 @@ theorem spaceMem_congr {mem mem' : BitVec 64 → BitVec 8} {K : KernelTables} {l
     exact hs.l3 j t ht k hk
 
 theorem kernelMem_congr {mem mem' : BitVec 64 → BitVec 8} {K : KernelTables} (hk : KernelMem mem K)
-    (h1 : SameFrame mem mem' K.l1f) (h2 : SameFrame mem mem' K.l2f) : KernelMem mem' K := by
-  refine ⟨?_, ?_⟩
+    (h1 : SameFrame mem mem' K.l1f) (h2 : SameFrame mem mem' K.l2f) (h3 : SameFrame mem mem' K.l3f) :
+    KernelMem mem' K := by
+  refine ⟨?_, ?_, ?_⟩
   · intro i hi
     rw [h1 _ hi]
     exact hk.l1 i hi
   · intro j hj
     rw [h2 _ hj]
     exact hk.l2 j hj
+  · intro k hk'
+    rw [h3 _ hk']
+    exact hk.l3 k hk'
 
 /-- An address space whose frames a write leaves alone keeps its tables. -/
 theorem spaceMem_keep {σ : Sys} {q : Nat} {Q : Proc} {mem mem' : BitVec 64 → BitVec 8} (ok : ProcOk σ q Q)
@@ -168,6 +173,7 @@ theorem spaceMem_keep {σ : Sys} {q : Nat} {Q : Proc} {mem mem' : BitVec 64 → 
 theorem kernelMem_keep {σ : Sys} {mem mem' : BitVec 64 → BitVec 8} (hi : Inv σ) (hk : KernelMem mem σ.K)
     (h : ∀ t, t < 2 ^ 36 → σ.owner t = .kernel → SameFrame mem mem' t) : KernelMem mem' σ.K :=
   kernelMem_congr hk (h _ hi.kernel.l1f_lt hi.kl1_own) (h _ hi.kernel.l2f_lt hi.kl2_own)
+    (h _ hi.kernel.l3f_lt hi.kl3_own)
 
 theorem ne_of_belongs_free {σ : Sys} {t t' q : Nat} (h : (σ.owner t').belongs q = true) (hf : σ.owner t = .free) :
     t' ≠ t := by
@@ -243,10 +249,12 @@ theorem uentry_upd2 {a j k : Nat} {pages : Nat → Nat → Option (Nat × Perms)
 
 /-- `TlbOk` carries over when the TLB is unchanged and each tag's
 conditions do. -/
-theorem tlbOk_of {σ σ' : Sys} {tlb : List TlbEntry} (h : TlbOk σ tlb)
+theorem tlbOk_of {σ σ' : Sys} {tlb : List TlbEntry} (h : TlbOk σ tlb) (hK : σ'.K = σ.K)
     (hu : ∀ (e : TlbEntry) (a : Nat), Mem e tlb → e.nG = true → UTag σ e a → UTag σ' e a) : TlbOk σ' tlb := by
   intro e he
-  refine ⟨(h e he).global, ?_⟩
+  refine ⟨?_, ?_⟩
+  · rw [hK]
+    exact (h e he).global
   intro hn
   obtain ⟨a, ha⟩ := (h e he).user hn
   exact ⟨a, hu e a he hn ha⟩
@@ -341,7 +349,7 @@ theorem create_good {σ : Sys} {s : State} {p a l1 l2 : Nat} (hg : Good σ s) (p
       show upd σ.procs p (.some (Proc.empty a l1 l2)) q = .some Q
       rw [upd_ne _ _ e]
       exact hq
-  · apply tlbOk_of hg.tlb
+  · apply tlbOk_of hg.tlb (by rfl)
     intro e a' _ _ u
     have ha' : a' ≠ a := fun h => by
       have := u.used
@@ -433,7 +441,7 @@ theorem allocL3_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j t : Nat} (hg
     · have okq := hi.procs q Q hq'
       exact spaceMem_keep (σ := σ) okq (hg.smem q Q hq')
         (fun t' ht' hb => keep2 t' ht' (ne_of_belongs_free hb pre.free) (ne_of_belongs hb bl2 e))
-  · apply tlbOk_of hg.tlb
+  · apply tlbOk_of hg.tlb (by rfl)
     intro e a _ _ u
     refine ⟨u.pos, u.lt, u.tag, u.used, ?_⟩
     intro q Q hq hQa
@@ -506,7 +514,7 @@ theorem mapLeaf_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j k f t : Nat}
   have hi := hg.inv
   have parts := memParts_setPage (v := .some (f, r)) hi pre.live hg.kmem hg.smem ht pre.kidx
   refine ⟨mapLeaf_inv hi pre, ctrlOk_congr hg.ctl rfl rfl, parts.1, parts.2, ttbrOk_upd hg.ttbr rfl rfl pre.live rfl rfl, ?_⟩
-  apply tlbOk_of hg.tlb
+  apply tlbOk_of hg.tlb (by rfl)
   intro e a _ _ u
   refine ⟨u.pos, u.lt, u.tag, u.used, ?_⟩
   intro q Q hq hQa
@@ -532,7 +540,7 @@ theorem unmap_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j k f t : Nat} {
   have parts := memParts_setPage (v := .none) hi pre.live hg.kmem hg.smem ht hidx.2
   have hctl : CtrlOk { s with mem := writeSlot s.mem t k 0 } := ctrlOk_congr hg.ctl rfl rfl
   refine ⟨unmap_inv hi pre, ctrlOk_congr hg.ctl rfl rfl, parts.1, parts.2, ttbrOk_upd hg.ttbr rfl rfl pre.live rfl rfl, ?_⟩
-  apply tlbOk_of (tlbOk_tlbi (s := { s with mem := writeSlot s.mem t k 0 }) _ _ hg.tlb)
+  apply tlbOk_of (tlbOk_tlbi (s := { s with mem := writeSlot s.mem t k 0 }) _ _ hg.tlb) (by rfl)
   intro e a he hn u
   refine ⟨u.pos, u.lt, u.tag, u.used, ?_⟩
   intro q Q hq hQa
@@ -561,7 +569,7 @@ theorem destroy_good {σ : Sys} {s : State} {p : Nat} (hg : Good σ s) (ht : s.s
   refine ⟨destroy_inv hg.inv, hg.ctl, hg.kmem, ?_, Or.inl ht, ?_⟩
   · intro q Q hq
     exact hg.smem q Q (destroy_procs hq).2
-  · apply tlbOk_of hg.tlb
+  · apply tlbOk_of hg.tlb (by rfl)
     intro e a _ _ u
     exact ⟨u.pos, u.lt, u.tag, u.used, fun q Q hq hQa => u.ok q Q (destroy_procs hq).2 hQa⟩
 
@@ -569,7 +577,7 @@ theorem freeAsid_good {σ : Sys} {s : State} {a : Nat} (hg : Good σ s) (ha : a 
     (hfree : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → P.asid ≠ a) :
     Good (σ.freeAsid a) (tlbi .ASIDE1 (tlbiVal a 0) s) := by
   refine ⟨freeAsid_inv hg.inv hfree, ctrlOk_congr hg.ctl rfl rfl, hg.kmem, hg.smem, hg.ttbr, ?_⟩
-  apply tlbOk_of (tlbOk_tlbi _ _ hg.tlb)
+  apply tlbOk_of (tlbOk_tlbi _ _ hg.tlb) (by rfl)
   intro e a' he hn u
   have ne : a' ≠ a := by
     intro h
@@ -614,23 +622,24 @@ theorem other_good {σ : Sys} {s s' : State} (hg : Good σ s) (httbr : s'.sys.TT
   refine ⟨hi, ctrlOk_congr hg.ctl htcr hsctlr, ?_, ?_, ?_, ?_⟩
   · exact kernelMem_congr hg.kmem (sameFrame_bytes hi.kernel.l1f_lt (fun x hx => hmem x (Or.inl hx)))
       (sameFrame_bytes hi.kernel.l2f_lt (fun x hx => hmem x (Or.inr (Or.inl hx))))
+      (sameFrame_bytes hi.kernel.l3f_lt (fun x hx => hmem x (Or.inr (Or.inr (Or.inl hx)))))
   · intro p P hp
     have ok := hi.procs p P hp
     apply spaceMem_congr (hg.smem p P hp)
     · apply sameFrame_bytes ok.l1_lt
       intro x hx
-      apply hmem x (Or.inr (Or.inr _))
+      apply hmem x (Or.inr (Or.inr (Or.inr _)))
       rw [hx, ok.l1_own]
       rfl
     · apply sameFrame_bytes ok.l2_lt
       intro x hx
-      apply hmem x (Or.inr (Or.inr _))
+      apply hmem x (Or.inr (Or.inr (Or.inr _)))
       rw [hx, ok.l2_own]
       rfl
     · intro j t ht
       apply sameFrame_bytes (ok.l3_lt j t ht)
       intro x hx
-      apply hmem x (Or.inr (Or.inr _))
+      apply hmem x (Or.inr (Or.inr (Or.inr _)))
       rw [hx, ok.l3_own j t ht]
       rfl
   · have h := hg.ttbr

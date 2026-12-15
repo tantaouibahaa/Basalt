@@ -74,15 +74,19 @@ theorem leafEntry_ok {d : BitVec 64} {level : Nat} {va : BitVec 64} {asid : BitV
 
 /-! ## Entry shapes -/
 
-/-- A translation of the kernel's: global, no EL0 access, never
-executable at EL0, a block at level 1 or 2, outside the user window. -/
-structure KEntry (e : TlbEntry) : Prop where
+/-- A translation of the kernel's tables `K`: global, no EL0 access,
+never executable at EL0, a block at level 1 or 2 or a page at level 3,
+outside the user window, and executable at EL1 (`PXN = 0`) only as a
+4 KiB page of one of the kernel's code frames. -/
+structure KEntry (K : KernelTables) (e : TlbEntry) : Prop where
   nG : e.nG = false
   ap : e.AP % 2 = 0
   uxn : e.UXN = true
-  level : e.level = 1 ∨ e.level = 2
+  level : e.level = 1 ∨ e.level = 2 ∨ e.level = 3
   va_lt : e.va.toNat < 2 ^ 39
   not_user : e.va.toNat >>> 30 ≠ USER_L1_INDEX
+  exec : e.PXN = false → e.level = 3 ∧
+    ∃ f, K.textLo ≤ f ∧ f < K.textHi ∧ f < 2 ^ (36 : Nat) ∧ e.pa = BitVec.ofNat 64 (f * 4096)
 
 /-- The L2 and L3 indices of a VA (the walk's `idx` at levels 2 and 3). -/
 def l2Idx (va : BitVec 64) : Nat := (va.toNat >>> 21) % 2 ^ 9
@@ -175,10 +179,11 @@ theorem idx_lt (x : Nat) : x % 2 ^ 9 < 512 := Nat.mod_lt x (Nat.two_pow_pos 9)
 
 /-! ## Tables in memory -/
 
-/-- `BOOT_L1` and `BOOT_L2` are in memory. -/
+/-- `BOOT_L1`, `BOOT_L2` and `BOOT_L3` are in memory. -/
 structure KernelMem (mem : BitVec 64 → BitVec 8) (K : KernelTables) : Prop where
   l1 : ∀ i, i < 512 → readDesc mem (BitVec.ofNat 64 (K.l1f * 4096 + i * 8)) = K.l1 i
   l2 : ∀ j, j < 512 → readDesc mem (BitVec.ofNat 64 (K.l2f * 4096 + j * 8)) = K.l2 j
+  l3 : ∀ k, k < 512 → readDesc mem (BitVec.ofNat 64 (K.l3f * 4096 + k * 8)) = K.l3 k
 
 /-- One user address space's tables are in memory: the private L1 (a copy
 of `BOOT_L1` with entry 256 pointing at the private L2), the L2 (an L3
@@ -202,20 +207,73 @@ structure SpaceBounds (l2 : Nat) (l3 : Nat → Option Nat) (pages : Nat → Nat 
 theorem fault_ne_ok {ty : FaultType} {l : Nat} {e : TlbEntry} (h : WalkResult.fault ty l = .ok e) : False := by
   cases h
 
-theorem kentry_of_leaf {d : BitVec 64} {level : Nat} {va : BitVec 64} {asid : BitVec 16} {a0 a1 x0 x1 : Bool}
-    {e : TlbEntry} (h : leafEntry d level va asid a0 a1 x0 x1 = .ok e) (hk : KLeaf d)
-    (hl : level = 1 ∨ level = 2) (hva : va.toNat < 2 ^ 39) (hne : va.toNat >>> 30 ≠ USER_L1_INDEX) : KEntry e := by
+theorem fld36_lt (d : BitVec 64) : fld d 12 36 < 2 ^ 36 := by
+  unfold fld
+  exact BitVec.isLt _
+
+theorem bor_true_left (b : Bool) : (true || b) = true := rfl
+
+/-- `PXN = bit 53 || x1` is clear only if bit 53 is. -/
+theorem bit_of_or_false {d : BitVec 64} {i : Nat} {x : Bool} (h : (bit d i || x) = false) : bit d i = false := by
+  by_cases hb : bit d i = true
+  · rw [hb, bor_true_left] at h
+    cases h
+  · exact Arm64.Proofs.bool_eq_false hb
+
+theorem kentry_of_leaf {K : KernelTables} {d : BitVec 64} {level : Nat} {va : BitVec 64} {asid : BitVec 16}
+    {a0 a1 x0 x1 : Bool} {e : TlbEntry} (h : leafEntry d level va asid a0 a1 x0 x1 = .ok e) (hk : KLeaf d)
+    (hl : level = 1 ∨ level = 2) (hva : va.toNat < 2 ^ 39) (hne : va.toNat >>> 30 ≠ USER_L1_INDEX) : KEntry K e := by
   have ap := Arm64.Proofs.leafEntry_no_el0 h hk.b6
   have he := leafEntry_ok h
   rw [he]
   rw [he] at ap
-  exact ⟨hk.b11, ap, by rw [hk.b54]; rfl, hl, hva, hne⟩
+  refine ⟨hk.b11, ap, by rw [hk.b54]; rfl, ?_, hva, hne, ?_⟩
+  · rcases hl with h1 | h2
+    · exact Or.inl h1
+    · exact Or.inr (Or.inl h2)
+  · intro hp
+    have h53 := bit_of_or_false (hp : (bit d 53 || x1) = false)
+    rw [hk.b53] at h53
+    cases h53
+
+/-- A kernel page entry: executable at EL1 only for a code frame. -/
+theorem kentry_of_page {K : KernelTables} {d : BitVec 64} {va : BitVec 64} {asid : BitVec 16}
+    {a0 a1 x0 x1 : Bool} {e : TlbEntry} (h : leafEntry d 3 va asid a0 a1 x0 x1 = .ok e)
+    (hk : KPage K.textLo K.textHi d) (hva : va.toNat < 2 ^ 39) (hne : va.toNat >>> 30 ≠ USER_L1_INDEX) :
+    KEntry K e := by
+  have ap := Arm64.Proofs.leafEntry_no_el0 h hk.b6
+  have he := leafEntry_ok h
+  rw [he]
+  rw [he] at ap
+  refine ⟨hk.b11, ap, by rw [hk.b54]; rfl, Or.inr (Or.inr rfl), hva, hne, ?_⟩
+  intro hp
+  have h53 := bit_of_or_false (hp : (bit d 53 || x1) = false)
+  obtain ⟨hlo, hhi⟩ := hk.text h53
+  exact ⟨rfl, fld d 12 36, hlo, hhi, fld36_lt d, rfl⟩
+
+/-- Level 3 of a walk through `BOOT_L3`. -/
+theorem walk_kernel_l3 {K : KernelTables} {mem : BitVec 64 → BitVec 8} {va : BitVec 64} {asid : BitVec 16}
+    {a0 a1 x0 x1 : Bool} {e : TlbEntry} (hK : KernelOk K) (hkm : KernelMem mem K)
+    (hva : va.toNat < 2 ^ 39) (hne : va.toNat >>> 30 ≠ USER_L1_INDEX)
+    (h : walkLevel mem va asid false 2 3 (K.l3f * 4096) 9 a0 a1 x0 x1 = .ok e) : KEntry K e := by
+  have hk := idx_lt (va.toNat >>> 12)
+  have hd := hkm.l3 _ hk
+  cases hK.l3_ok _ hk with
+  | invalid h0 =>
+    rw [walkLevel_invalid (level := 3) (idxBits := 9) rfl hd h0] at h
+    exact (fault_ne_ok h).elim
+  | page kp =>
+    by_cases h0 : bit (K.l3 ((va.toNat >>> 12) % 2 ^ 9)) 0 = true
+    · rw [walkLevel_page (idxBits := 9) rfl hd h0 kp.b1] at h
+      exact kentry_of_page h kp hva hne
+    · rw [walkLevel_invalid (level := 3) (idxBits := 9) rfl hd (Arm64.Proofs.bool_eq_false h0)] at h
+      exact (fault_ne_ok h).elim
 
 /-- Level 2 of a walk through `BOOT_L2`. -/
 theorem walk_kernel_l2 {K : KernelTables} {mem : BitVec 64 → BitVec 8} {va : BitVec 64} {asid : BitVec 16}
     {a0 a1 x0 x1 : Bool} {e : TlbEntry} (hK : KernelOk K) (hkm : KernelMem mem K)
     (hva : va.toNat < 2 ^ 39) (hne : va.toNat >>> 30 ≠ USER_L1_INDEX)
-    (h : walkLevel mem va asid false 3 2 (K.l2f * 4096) 9 a0 a1 x0 x1 = .ok e) : KEntry e := by
+    (h : walkLevel mem va asid false 3 2 (K.l2f * 4096) 9 a0 a1 x0 x1 = .ok e) : KEntry K e := by
   have hj := idx_lt (va.toNat >>> 21)
   have hd := hkm.l2 _ hj
   cases hK.l2_ok _ hj with
@@ -228,6 +286,12 @@ theorem walk_kernel_l2 {K : KernelTables} {mem : BitVec 64 → BitVec 8} {va : B
       exact kentry_of_leaf h hk (Or.inr rfl) hva hne
     · rw [walkLevel_invalid (level := 2) (idxBits := 9) rfl hd (Arm64.Proofs.bool_eq_false h0)] at h
       exact (fault_ne_ok h).elim
+  | table h1 haddr =>
+    by_cases h0 : bit (K.l2 ((va.toNat >>> 21) % 2 ^ 9)) 0 = true
+    · rw [walkLevel_table (level := 2) (idxBits := 9) rfl hd h0 rfl h1, haddr] at h
+      exact walk_kernel_l3 hK hkm hva hne h
+    · rw [walkLevel_invalid (level := 2) (idxBits := 9) rfl hd (Arm64.Proofs.bool_eq_false h0)] at h
+      exact (fault_ne_ok h).elim
 
 /-- A walk whose level-1 entry is a kernel entry (`KL1Ok`) yields a
 kernel translation. -/
@@ -235,7 +299,7 @@ theorem walk_kernel_l1 {K : KernelTables} {mem : BitVec 64 → BitVec 8} {va : B
     {base : Nat} {d : BitVec 64} {e : TlbEntry} (hK : KernelOk K) (hkm : KernelMem mem K)
     (hva : va.toNat < 2 ^ 39) (hne : va.toNat >>> 30 ≠ USER_L1_INDEX)
     (hd : readDesc mem (BitVec.ofNat 64 (base + ((va.toNat >>> 30) % 2 ^ 9) * 8)) = d) (hk : KL1Ok K.l2f d)
-    (h : walkLevel mem va asid false 4 1 base 9 false false false false = .ok e) : KEntry e := by
+    (h : walkLevel mem va asid false 4 1 base 9 false false false false = .ok e) : KEntry K e := by
   cases hk with
   | invalid h0 =>
     rw [walkLevel_invalid (level := 1) (idxBits := 9) rfl hd h0] at h
@@ -336,7 +400,7 @@ theorem walk_ok_lt {s : State} {va : BitVec 64} {e : TlbEntry} (hctl : CtrlOk s)
 translations. -/
 theorem walk_kernel {s : State} {K : KernelTables} {va : BitVec 64} {e : TlbEntry} (hctl : CtrlOk s)
     (hK : KernelOk K) (hkm : KernelMem s.mem K) (ht : s.sys.TTBR0_EL1 = kernelTtbr K) (h : walk s va = .ok e) :
-    KEntry e := by
+    KEntry K e := by
   obtain ⟨hva, h⟩ := walk_ok_lt hctl h
   unfold kernelTtbr at ht
   rw [ht, ttbr_base hK.l1f_lt (Nat.two_pow_pos 16)] at h
@@ -355,7 +419,7 @@ theorem walk_space {s : State} {K : KernelTables} {va : BitVec 64} {e : TlbEntry
     {l3 : Nat → Option Nat} {pages : Nat → Nat → Option (Nat × Perms)} (hctl : CtrlOk s)
     (hK : KernelOk K) (hkm : KernelMem s.mem K) (hsm : SpaceMem s.mem K l1 l2 l3 pages)
     (hb : SpaceBounds l2 l3 pages) (hl1 : l1 < 2 ^ 36) (ha : a < 256)
-    (ht : s.sys.TTBR0_EL1 = ttbrOf l1 a) (h : walk s va = .ok e) : KEntry e ∨ UEntry a pages e := by
+    (ht : s.sys.TTBR0_EL1 = ttbrOf l1 a) (h : walk s va = .ok e) : KEntry K e ∨ UEntry a pages e := by
   obtain ⟨hva, h⟩ := walk_ok_lt hctl h
   rw [state_asid hctl ht hl1 ha] at h
   rw [ht, ttbr_base hl1 (lt_256_lt_16 ha)] at h

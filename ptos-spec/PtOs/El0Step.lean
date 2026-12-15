@@ -57,10 +57,12 @@ def InP (σ : Sys) (p : Nat) (x : BitVec 64) : Prop := σ.owner (x.toNat / 4096)
 
 theorem user_not_protected {σ : Sys} {t p : Nat} (hi : Inv σ) (h : σ.owner t = .user p) : ¬Protected σ t := by
   intro hpr
-  rcases hpr with h1 | h1 | h1
+  rcases hpr with h1 | h1 | h1 | h1
   · rw [h1, hi.kl1_own] at h
     cases h
   · rw [h1, hi.kl2_own] at h
+    cases h
+  · rw [h1, hi.kl3_own] at h
     cases h
   · rw [h] at h1
     cases h1
@@ -164,6 +166,15 @@ theorem run_isolation {σ0 σ : Sys} {s0 s : State} {p : Nat} {P : Proc} {tr : T
     (hp : σ.procs p = .some P) (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr)
     (h : tr acc va = .ok pa dev) : σ.owner (pa.toNat / 4096) = .user p :=
   el0_isolation (run_good h0 hrun) hel hp ht htr h
+
+/-- **The kernel never executes a user frame**, in every state a run with
+user code reaches: at EL1, every instruction fetch any allowed translator
+translates (fresh walk or TLB entry, identity map or user window) reaches
+one of the kernel's code frames, never a frame owned by a user process. -/
+theorem run_el1_no_user_frame_exec {σ0 σ : Sys} {s0 s : State} {p : Nat} {tr : Translator} {va pa : BitVec 64}
+    {dev : Bool} (h0 : Good σ0 s0) (hrun : Run σ0 s0 σ s) (hel : s.PSTATE.EL = .EL1) (htr : AllowedTranslator s tr)
+    (h : tr .FETCH va = .ok pa dev) : σ.owner (pa.toNat / 4096) ≠ .user p :=
+  el1_no_user_frame_exec (run_good h0 hrun) hel htr h
 
 /-- And every EL0 step in such a state is confined to `p`'s frames. -/
 theorem run_step_confined {σ0 σ : Sys} {s0 s : State} {p : Nat} {P : Proc} {tr : Translator} {fail : Bool}

@@ -20,15 +20,21 @@ open Arm64.Examples
 
 /-! ## The layout -/
 
-/-- pt-os's `TCR` (`mmu.rs:91`) and `SCTLR_MMU_ON` (`mmu.rs:97`). -/
+/-- pt-os's `TCR` (`mmu.rs:130`) and `SCTLR_MMU_ON` (`mmu.rs:137`). -/
 def tcr : BitVec 64 := 0x80803519
-def sctlr : BitVec 64 := 0x30d01805
+def sctlr : BitVec 64 := 0x30d81805
 def mair : BitVec 64 := 0xff00
 
-/-- A kernel L1 with one 1 GiB Normal block at 0 (`normal_block`,
-`mmu.rs:76-78`: AP = 00, UXN, nG = 0), and an empty kernel L2. -/
+/-- Kernel tables shaped like pt-os's: L1 entry 0 points at the L2
+(frame 0x41), whose entry 0 points at the L3 (frame 0x42) and whose
+entry 1 is a 2 MiB RAM block (`normal_block`: AP = 00, PXN, UXN,
+nG = 0). The L3 maps the first 2 MiB in pages: frames 0x10..0x20 are the
+kernel's code (`KERNEL_TEXT_PAGE`), the rest data (`KERNEL_DATA_PAGE`). -/
 def kTables : KernelTables :=
-  ⟨fun i => if i = 0 then 0x0040000000000705 else 0, fun _ => 0, 0x40, 0x41⟩
+  ⟨fun i => if i = 0 then l3TableDesc 0x41 else 0,
+   fun j => if j = 0 then l3TableDesc 0x42 else if j = 1 then 0x0060000000200705 else 0,
+   fun k => if 0x10 ≤ k ∧ k < 0x20 then kTextDesc k else kDataDesc k,
+   0x40, 0x41, 0x42, 0x10, 0x20⟩
 
 def rw : Perms := ⟨true, false⟩
 def rx : Perms := ⟨false, true⟩
@@ -53,6 +59,7 @@ def spaceMemOf (mem : BitVec 64 → BitVec 8) (P : Proc) (t3 : Nat) : BitVec 64 
 def mem0 : BitVec 64 → BitVec 8 :=
   let m := writeTable (fun _ => 0) kTables.l1f kTables.l1
   let m := writeTable m kTables.l2f kTables.l2
+  let m := writeTable m kTables.l3f kTables.l3
   spaceMemOf (spaceMemOf m pP 0x52) pQ 0x5a
 
 /-- EL0 running process `P`. -/
@@ -63,7 +70,7 @@ def atP (P : Proc) (mem : BitVec 64 → BitVec 8) (tlb : List TlbEntry) : State 
     sys := { base.sys with SCTLR_EL1 := sctlr, TCR_EL1 := tcr, MAIR_EL1 := mair, TTBR0_EL1 := ttbrOf P.l1 P.asid }
     tlb := tlb }
 
-/-- `USER_BASE` (`mmu.rs:252`): L1 index 256. -/
+/-- `USER_BASE` (`mmu.rs:325`): L1 index 256. -/
 def userBase : BitVec 64 := 0x4000000000
 
 def okAt (r : TransResult) (pa : BitVec 64) : Bool :=
@@ -99,6 +106,18 @@ theorem check_11 : faults (translate { atP pP mem0 [] with PSTATE := base.PSTATE
   decide
 theorem check_12 : okAt (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .READ (userBase + 0x1000)) 0x61000 = true := by
   decide
+-- EL1 executes the kernel's code (frame 0x10), which it cannot write ...
+theorem check_18 : okAt (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .FETCH 0x10008) 0x10008 = true := by
+  decide
+theorem check_19 : faults (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .WRITE 0x10008) = true := by decide
+-- ... but not process 1's code frame 0x61 through the identity map (PXN),
+-- though it may read it (copy_from_user) ...
+theorem check_20 : faults (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .FETCH 0x61000) = true := by decide
+theorem check_21 : okAt (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .READ 0x61000) 0x61000 = true := by
+  decide
+-- ... nor a data page of the kernel's block, nor a RAM block.
+theorem check_22 : faults (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .FETCH 0x20000) = true := by decide
+theorem check_23 : faults (translate { atP pP mem0 [] with PSTATE := base.PSTATE } .FETCH 0x200000) = true := by decide
 -- The walk lemmas' TLBI operand: `tlb_flush_page(1, USER_BASE)` is `1 << 48 | USER_BASE >> 12`.
 theorem check_13 : tlbiVal 1 (pageNum 0 0) = 0x0001000004000000 := by decide
 

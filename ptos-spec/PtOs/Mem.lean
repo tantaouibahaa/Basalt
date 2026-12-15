@@ -8,10 +8,10 @@ descriptor as 8 little-endian bytes (`readDesc`). Table frames are
 page-table writes and what `readDesc` sees after them:
 
 * `writeSlot mem t i v`: the aligned 64-bit store of `v` into slot `i`
-  of frame `t` (a `write_volatile` of a `u64`, `src/arch/mmu.rs:326, 373,
-  407, 425`);
-* `zeroFrame mem t`: `alloc_frame` zeroing a frame (`src/mem/frame.rs:75`);
-* `writeTable mem t D`: the 512 stores filling a table (`mmu.rs:324-327`).
+  of frame `t` (a `write_volatile` of a `u64`, `src/arch/mmu.rs:399, 446,
+  480, 498`);
+* `zeroFrame mem t`: `alloc_frame` zeroing a frame (`src/mem/frame.rs:138`);
+* `writeTable mem t D`: the 512 stores filling a table (`mmu.rs:397-400`).
 -/
 
 import PtOs.Walk
@@ -180,7 +180,7 @@ theorem readDesc_frame (mem mem' : BitVec 64 → BitVec 8) {t i : Nat} (ht : t <
 def writeSlot (mem : BitVec 64 → BitVec 8) (t i : Nat) (v : BitVec 64) : BitVec 64 → BitVec 8 :=
   fun x => if x.toNat / 8 = t * 512 + i then BitVec.ofNat 8 (v.toNat >>> (8 * (x.toNat % 8))) else mem x
 
-/-- `alloc_frame`'s zeroing of frame `t` (`src/mem/frame.rs:75`). -/
+/-- `alloc_frame`'s zeroing of frame `t` (`src/mem/frame.rs:138`). -/
 def zeroFrame (mem : BitVec 64 → BitVec 8) (t : Nat) : BitVec 64 → BitVec 8 :=
   fun x => if x.toNat / 4096 = t then 0 else mem x
 
