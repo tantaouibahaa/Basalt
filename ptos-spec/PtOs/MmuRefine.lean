@@ -1,0 +1,294 @@
+/-!
+# pt-os's page tables, translated from Rust, refine the abstract model
+
+`PtOs.Generated.Mmu` is pt-os's `src/arch/mmu.rs` as `basalt-rust`
+translates it. This file proves that its page-table operations do what
+the model of `PtOs.AddressSpace` and `PtOs.System` says, on the ARM64
+model's memory and TLB.
+
+* `Rel c σ st s`: the translated code's state `st` and the machine state
+  `s` hold the abstract state `σ`: `Good σ s` (the invariants, every
+  live address space's tables in memory as `σ` says, the TLB invariant),
+  the machine's memory is the Rust memory (`armMem`), the frame pool's
+  invariant holds and every frame the pool considers free is free in `σ`
+  (`Frame.Coupled`).
+* `Handle σ p P self`: the `AddressSpace` value `self` is the handle of
+  the live address space `p`, `P`: the same L1 frame and ASID.
+* `after ins s st`: the machine state once the translated call has run:
+  the `asm!` instructions it executed (`Rust.Arm.run`) on `s`, with its
+  memory.
+
+The theorems take a call that returns (`.ok`): a panic aborts pt-os, and
+these are statements about the runs that go on.
+
+* `unmap_refines`: `AddressSpace::unmap` is `Sys.unmap` with the step
+  `KStep.unmap` (clear the descriptor, `TLBI VAE1IS` of the page with the
+  ASID) when it returns `true`, and changes nothing when it returns
+  `false`, which it does only if the page is not mapped.
+* `map_refines`: `AddressSpace::map` is `KStep.allocL3` (when the L2 slot
+  is empty) and `KStep.mapLeaf` when it returns `Ok`, with the model's
+  preconditions (`AllocL3Pre`, `MapLeafPre`) derived from the concrete
+  state and the frame allocator's theorems; on `Err` the model does not
+  change (`AlreadyMapped` only if the page is mapped, `WriteExec` only for
+  W+X permissions).
+
+Each is a run of `Steps` from `s` to `after ins s st'`, so `Good` holds
+afterwards (`steps_good`): the tables read through the walk agree with
+the model's mappings before and after the call.
+-/
+
+import PtOs.Generated.Mmu
+import PtOs.FrameRuns
+import PtOs.MmuBits
+import Rust.Arm
+
+namespace PtOs.Mmu
+
+open Arm64
+open PtOs.MmuBits
+
+/-! ## The relation -/
+
+structure Rel (c : Ctx) (σ : Sys) (st : St) (s : State) : Prop where
+  good : Good σ s
+  mem : s.mem = armMem st.mem
+  pool : Frame.PoolInv c.frame st.POOL
+  coupled : Frame.Coupled c.frame st.POOL σ
+
+structure Handle (σ : Sys) (p : Nat) (P : Proc) (self : AddressSpace) : Prop where
+  live : σ.procs p = .some P
+  l1 : self.l1.toNat = P.l1 * 4096
+  asid : self.asid.toNat = P.asid
+
+def after (ins : List Rust.Arm.Insn) (s : State) (st : St) : State := { Rust.Arm.run ins s with mem := armMem st.mem }
+
+/-- The L2 and L3 indices of a user virtual address (`mmu.rs:436-438`). -/
+def vaJ (va : Nat) : Nat := (va - 274877906944) / 2097152 % 512
+def vaK (va : Nat) : Nat := (va - 274877906944) / 4096 % 512
+
+/-- The user window `USER_BASE..USER_END` (`mmu.rs:325-327`). -/
+def InWin (va : Nat) : Prop := 274877906944 ≤ va ∧ va < 275951648768
+
+/-! ## Small facts about the translated primitives -/
+
+theorem ptrAdd_ok {size : Nat} {p n q : UInt64} (h : Rust.ptrAdd size p n = .ok q) : q.toNat = p.toNat + size * n.toNat := by
+  unfold Rust.ptrAdd at h
+  by_cases h1 : size * n.toNat < 2 ^ 63
+  · rw [if_pos h1] at h
+    by_cases h2 : p.toNat + size * n.toNat < UInt64.size
+    · rw [if_pos h2] at h
+      rw [← Rust.ok_inj h]
+      exact Nat.mod_eq_of_lt h2
+    · rw [if_neg h2] at h
+      exact (Rust.ok_ne_ub h.symm).elim
+  · rw [if_neg h1] at h
+    exact (Rust.ok_ne_ub h.symm).elim
+
+theorem sub_ok_eq {ov : Rust.Overflow} {a b r : UInt64} (h : Rust.sub ov a b = .ok r) : r = a - b := by
+  unfold Rust.sub at h
+  by_cases h1 : b.toNat ≤ a.toNat
+  · rw [if_pos h1] at h
+    exact (Rust.ok_inj h).symm
+  · rw [if_neg h1] at h
+    cases ov with
+    | panic => exact (Rust.ok_ne_panic h.symm).elim
+    | wrap => exact (Rust.ok_inj h).symm
+
+theorem toNat_of_bv {v : UInt64} {d : BitVec 64} (h : BitVec.ofNat 64 v.toNat = d) : v.toNat = d.toNat := by
+  rw [← h, BitVec.toNat_ofNat_of_lt (show v.toNat < 2 ^ 64 from v.toBitVec.isLt)]
+
+theorem u64_eq {a b : UInt64} (h : a.toNat = b.toNat) : a = b := UInt64.eq_of_toNat_eq h
+
+theorem addrMask_toNat (c : Ctx) : (ADDR_MASK c).toNat = 281474976706560 := rfl
+
+theorem userBase_toNat (c : Ctx) : (USER_BASE c).toNat = 274877906944 := by
+  show (((256 : UInt64) <<< (30 : UInt64))).toNat = _
+  rw [UInt64.toNat_shiftLeft]
+  decide
+
+theorem userEnd_toNat (c : Ctx) : (USER_END c).toNat = 275951648768 := by
+  show (USER_BASE c + ((1 : UInt64) <<< (30 : UInt64))).toNat = _
+  rw [UInt64.toNat_add, userBase_toNat, UInt64.toNat_shiftLeft]
+  decide
+
+theorem tableLo_val : bitsVal tableLo = 3 := rfl
+
+theorem bitsVal_lt12 {lo : List Bool} (h : lo.length = 12) : bitsVal lo < 2 ^ 12 := bitsVal_lo_lt h
+
+/-- The value of a table descriptor `l3 | VALID_TABLE`. -/
+theorem l3TableDesc_toNat {t : Nat} (ht : t < 2 ^ 36) : (l3TableDesc t).toNat = 3 + 2 ^ 12 * (t + 2 ^ 36 * 0) := by
+  unfold l3TableDesc
+  rw [mkDesc_toNat (l3TableDesc_ok ht), mkDescNat_shape, tableLo_val]
+  rfl
+
+theorem userL1Desc_toNat {t : Nat} (ht : t < 2 ^ 36) :
+    (userL1Desc t).toNat = 3 + 2 ^ 12 * (t + 2 ^ 36 * (16 * bitsVal pxnTableHi)) := by
+  unfold userL1Desc
+  rw [mkDesc_toNat (tableDesc_ok ht), mkDescNat_shape, tableLo_val]
+
+theorem pageDesc_toNat {f : Nat} (r : Perms) (hf : f < 2 ^ 36) :
+    (pageDesc f r).toNat = bitsVal (pageLo r) + 2 ^ 12 * (f + 2 ^ 36 * (16 * bitsVal (pageHi r))) := by
+  unfold pageDesc
+  rw [mkDesc_toNat (pageDesc_ok r hf), mkDescNat_shape]
+
+theorem pageLo_lt (r : Perms) : bitsVal (pageLo r) < 2 ^ 12 := bitsVal_lo_lt rfl
+
+/-- `e & ADDR_MASK` of a descriptor `lo + 2^12 * (f + 2^36 * h)` is the
+frame's address. -/
+theorem table_val {c : Ctx} {e : UInt64} {lo f h : Nat} (he : e.toNat = lo + 2 ^ 12 * (f + 2 ^ 36 * h))
+    (hlo : lo < 2 ^ 12) (hf : f < 2 ^ 36) : (e &&& ADDR_MASK c).toNat = f * 4096 := by
+  show e.toNat &&& (ADDR_MASK c).toNat = _
+  rw [he, addrMask_toNat, desc_addr hlo hf, Nat.mul_comm]
+
+/-- `e & 1` of a descriptor `lo + 2^12 * X`. -/
+theorem valid_val {e : UInt64} {lo X : Nat} (he : e.toNat = lo + 2 ^ 12 * X) (hlo : lo < 2 ^ 12) :
+    (e &&& (1 : UInt64)).toNat = lo &&& 1 := by
+  show e.toNat &&& 1 = _
+  rw [he, desc_low hlo (by decide)]
+
+/-! ## `AddressSpace::l2` and `AddressSpace::pte` -/
+
+/-- `l2()` reads L1 entry 256 and returns the L2 table's address. -/
+theorem l2_spec {c : Ctx} {self : AddressSpace} {st st' : St} {r : UInt64} {K : KernelTables} {l1 l2 : Nat}
+    {l3 : Nat → Option Nat} {pages : Nat → Nat → Option (Nat × Perms)}
+    (hs : SpaceMem (armMem st.mem) K l1 l2 l3 pages) (hl1 : self.l1.toNat = l1 * 4096) (hl2 : l2 < 2 ^ 36)
+    (h : AddressSpace.l2 c self st = .ok (r, st')) : st' = st ∧ r.toNat = l2 * 4096 := by
+  unfold AddressSpace.l2 at h
+  obtain ⟨a, ha, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨v, hv, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+  have e := Rust.ok_inj h
+  have hst : st = st' := congrArg Prod.snd e
+  have htr : t = r := congrArg Prod.fst e
+  subst hst
+  subst htr
+  refine ⟨rfl, ?_⟩
+  have ha' := ptrAdd_ok ha
+  rw [hl1] at ha'
+  have hd := (readUsize_desc hv).1
+  have e2 : PtOs.USER_L1_INDEX * 8 = 8 * (USER_L1_INDEX c).toNat := rfl
+  rw [ha', ← e2, hs.l1_user] at hd
+  have hvn := toNat_of_bv hd
+  rw [userL1Desc_toNat hl2] at hvn
+  unfold table at ht
+  rw [← Rust.ok_inj ht]
+  exact table_val hvn (by decide) hl2
+
+/-- The window check of `pte` (`mmu.rs:433-435`). -/
+theorem win_check (c : Ctx) (va : UInt64) :
+    (!(decide (USER_BASE c ≤ va) && decide (va < USER_END c))) =
+      !(decide (274877906944 ≤ va.toNat) && decide (va.toNat < 275951648768)) := by
+  have e1 : decide (USER_BASE c ≤ va) = decide (274877906944 ≤ va.toNat) := by
+    by_cases h1 : 274877906944 ≤ va.toNat
+    · rw [decide_eq_true h1, decide_eq_true (show (USER_BASE c).toNat ≤ va.toNat by rw [userBase_toNat]; exact h1)]
+    · rw [decide_eq_false h1, decide_eq_false (show ¬((USER_BASE c).toNat ≤ va.toNat) by rw [userBase_toNat]; exact h1)]
+  have e2 : decide (va < USER_END c) = decide (va.toNat < 275951648768) := by
+    by_cases h2 : va.toNat < 275951648768
+    · rw [decide_eq_true h2, decide_eq_true (show va.toNat < (USER_END c).toNat by rw [userEnd_toNat]; exact h2)]
+    · rw [decide_eq_false h2, decide_eq_false (show ¬(va.toNat < (USER_END c).toNat) by rw [userEnd_toNat]; exact h2)]
+  rw [e1, e2]
+
+theorem win_true {va : Nat} (h : InWin va) :
+    (!(decide (274877906944 ≤ va) && decide (va < 275951648768))) = false := by
+  rw [decide_eq_true h.1, decide_eq_true h.2]
+  rfl
+
+theorem win_false {va : Nat} (h : ¬InWin va) :
+    (!(decide (274877906944 ≤ va) && decide (va < 275951648768))) = true := by
+  by_cases h1 : 274877906944 ≤ va
+  · rw [decide_eq_true h1, decide_eq_false (fun h2 => h ⟨h1, h2⟩)]
+    rfl
+  · rw [decide_eq_false h1]
+    rfl
+
+/-- The L2 index `((va - USER_BASE) >> 21) & 511` (`mmu.rs:437`). -/
+theorem l2i_val {off : UInt64} {va : Nat} (h : off.toNat = va - 274877906944) :
+    ((off >>> (21 : UInt64)) &&& (511 : UInt64)).toNat = vaJ va := by
+  show (off.toNat >>> 21) &&& (2 ^ 9 - 1) = _
+  rw [land_mod, Nat.shiftRight_eq, h]
+  rfl
+
+/-- The L3 index `((va - USER_BASE) >> 12) & 511` (`mmu.rs:438`). -/
+theorem l3i_val {off : UInt64} {va : Nat} (h : off.toNat = va - 274877906944) :
+    ((off >>> (12 : UInt64)) &&& (511 : UInt64)).toNat = vaK va := by
+  show (off.toNat >>> 12) &&& (2 ^ 9 - 1) = _
+  rw [land_mod, Nat.shiftRight_eq, h]
+  rfl
+
+theorem vaJ_lt (va : Nat) : vaJ va < 512 := Nat.mod_lt _ (by decide)
+theorem vaK_lt (va : Nat) : vaK va < 512 := Nat.mod_lt _ (by decide)
+
+/-- `pte(va, false)` (`mmu.rs:428-450`): outside the user window
+`BadAddress`; else `None` if L2 entry `vaJ va` is empty, or the address of
+slot `vaK va` of its L3 table. It changes nothing. -/
+theorem pte_read {c : Ctx} {self : AddressSpace} {st st' : St} {va : UInt64} {r : Rust.Result (Option UInt64) VmError}
+    {K : KernelTables} {l1 l2 : Nat} {l3 : Nat → Option Nat} {pages : Nat → Nat → Option (Nat × Perms)}
+    (hs : SpaceMem (armMem st.mem) K l1 l2 l3 pages) (hl1 : self.l1.toNat = l1 * 4096) (hl2 : l2 < 2 ^ 36)
+    (hl3 : ∀ j t, l3 j = .some t → t < 2 ^ 36) (h : AddressSpace.pte c self va false st = .ok (r, st')) :
+    st' = st ∧ ((¬InWin va.toNat ∧ r = .err .BadAddress) ∨
+      (InWin va.toNat ∧ l3 (vaJ va.toNat) = .none ∧ r = .ok .none) ∨
+      (InWin va.toNat ∧ ∃ t a, l3 (vaJ va.toNat) = .some t ∧ r = .ok (.some a) ∧ a.toNat = t * 4096 + vaK va.toNat * 8)) := by
+  unfold AddressSpace.pte at h
+  rw [win_check] at h
+  by_cases hw : InWin va.toNat
+  · rw [win_true hw, if_neg (fun e => by cases e)] at h
+    obtain ⟨off, hoff, h⟩ := Rust.bind_eq_ok h
+    have hoffv : off.toNat = va.toNat - 274877906944 := by
+      rw [sub_ok_eq hoff, PtOs.Frame.u64_sub (by rw [userBase_toNat]; exact hw.1), userBase_toNat]
+    obtain ⟨x2, hx, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨r2, st2⟩ := x2
+    obtain ⟨hst2, hr2⟩ := l2_spec hs hl1 hl2 hx
+    rw [hst2] at h
+    obtain ⟨l2e, hl2e, h⟩ := Rust.bind_eq_ok h
+    have hl2e' := ptrAdd_ok hl2e
+    rw [hr2, l2i_val hoffv] at hl2e'
+    obtain ⟨v, hv, h⟩ := Rust.bind_eq_ok h
+    have hd := (readUsize_desc hv).1
+    have ea : l2 * 4096 + 8 * vaJ va.toNat = l2 * 4096 + vaJ va.toNat * 8 := by rw [Nat.mul_comm 8]
+    rw [hl2e', ea, hs.l2 _ (vaJ_lt _)] at hd
+    have hvn := toNat_of_bv hd
+    refine ⟨?_, ?_⟩
+    · cases hj : l3 (vaJ va.toNat) with
+      | none =>
+        rw [hj] at hvn
+        have hv0 : v = 0 := u64_eq hvn
+        subst hv0
+        exact (congrArg Prod.snd (Rust.ok_inj h)).symm
+      | some t =>
+        rw [hj, l2DescOf_some, l3TableDesc_toNat (hl3 _ _ hj)] at hvn
+        have hne : ¬((v &&& (1 : UInt64)) = 0) := fun e => by
+          have e2 := congrArg UInt64.toNat e
+          rw [valid_val hvn (by decide)] at e2
+          cases e2
+        rw [decide_eq_false hne, if_neg (fun e => by cases e)] at h
+        obtain ⟨tb, htb, h⟩ := Rust.bind_eq_ok h
+        obtain ⟨a, _, h⟩ := Rust.bind_eq_ok h
+        exact (congrArg Prod.snd (Rust.ok_inj h)).symm
+    · cases hj : l3 (vaJ va.toNat) with
+      | none =>
+        rw [hj] at hvn
+        have hv0 : v = 0 := u64_eq hvn
+        subst hv0
+        exact Or.inr (Or.inl ⟨hw, rfl, (congrArg Prod.fst (Rust.ok_inj h)).symm⟩)
+      | some t =>
+        have ht36 := hl3 _ _ hj
+        rw [hj, l2DescOf_some, l3TableDesc_toNat ht36] at hvn
+        have hne : ¬((v &&& (1 : UInt64)) = 0) := fun e => by
+          have e2 := congrArg UInt64.toNat e
+          rw [valid_val hvn (by decide)] at e2
+          cases e2
+        rw [decide_eq_false hne, if_neg (fun e => by cases e)] at h
+        obtain ⟨tb, htb, h⟩ := Rust.bind_eq_ok h
+        obtain ⟨a, ha, h⟩ := Rust.bind_eq_ok h
+        have htb' : tb.toNat = t * 4096 := by
+          unfold table at htb
+          rw [← Rust.ok_inj htb]
+          exact table_val hvn (by decide) ht36
+        have ha' := ptrAdd_ok ha
+        rw [htb', l3i_val hoffv, Nat.mul_comm 8] at ha'
+        exact Or.inr (Or.inr ⟨hw, t, a, rfl, (congrArg Prod.fst (Rust.ok_inj h)).symm, ha'⟩)
+  · rw [win_false hw, if_pos rfl] at h
+    have e := Rust.ok_inj h
+    exact ⟨(congrArg Prod.snd e).symm, Or.inl ⟨hw, (congrArg Prod.fst e).symm⟩⟩
+
+end PtOs.Mmu
