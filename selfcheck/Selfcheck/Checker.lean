@@ -52,11 +52,17 @@ def neverZero : Level → Bool
   | imax _ b => neverZero b
   | param _ => false
 
+/-- `succ l`, pushed through `max`. -/
+def succMax : Level → Level
+  | max a b => max (succMax a) (succMax b)
+  | l => succ l
+
 /-- Simplification preserving the value: `imax a b` is `max a b` when `b`
-is never zero and `0` when `b` is always zero. -/
+is never zero and `0` when `b` is always zero, and `succ` is pushed
+through `max`. -/
 def simp : Level → Level
   | zero => zero
-  | succ l => succ (simp l)
+  | succ l => succMax (simp l)
   | max a b => max (simp a) (simp b)
   | imax a b =>
     if neverZero b then max (simp a) (simp b)
@@ -286,6 +292,12 @@ environment of the ones before it. -/
 def checkDecls (n : Nat) : Env → List Decl → Bool
   | _, .nil => true
   | env, .cons d ds => checkDecl n env d && checkDecls n (Decl.add env d) ds
+
+/-- The position of the first declaration the checker does not accept
+(counting from `i`), if any. -/
+def firstReject (n : Nat) : Env → List Decl → Nat → Option Nat
+  | _, .nil, _ => .none
+  | env, .cons d ds, i => if checkDecl n env d then firstReject n (Decl.add env d) ds (i + 1) else .some i
 
 /-- The environment a list of declarations builds. -/
 def addDecls : Env → List Decl → Env

@@ -134,11 +134,25 @@ theorem le_eval_imax (σ : Nat → Nat) (a b : Level) : eval σ b ≤ eval σ (i
   · rw [if_pos h] <;> omega
   · rw [if_neg h] <;> exact le_nmax_right _ _
 
+theorem nmax_succ (a b : Nat) : nmax (a + 1) (b + 1) = nmax a b + 1 := by
+  unfold nmax
+  by_cases h : a ≤ b
+  · rw [if_pos h, if_pos (show a + 1 ≤ b + 1 by omega)]
+  · rw [if_neg h, if_neg (show ¬(a + 1 ≤ b + 1) by omega)]
+
+theorem succMax_eval (σ : Nat → Nat) : (l : Level) → eval σ (succMax l) = eval σ l + 1 := by
+  intro l
+  induction l with
+  | max a b iha ihb =>
+    show nmax (eval σ (succMax a)) (eval σ (succMax b)) = nmax (eval σ a) (eval σ b) + 1
+    rw [iha, ihb, nmax_succ]
+  | _ => rfl
+
 theorem simp_eval (σ : Nat → Nat) : (l : Level) → eval σ (simp l) = eval σ l := by
   intro l
   induction l with
   | zero => rfl
-  | succ l ih => show eval σ (simp l) + 1 = eval σ l + 1; rw [ih]
+  | succ l ih => show eval σ (succMax (simp l)) = eval σ l + 1; rw [succMax_eval, ih]
   | max a b iha ihb =>
     show nmax (eval σ (simp a)) (eval σ (simp b)) = nmax (eval σ a) (eval σ b)
     rw [iha, ihb]
