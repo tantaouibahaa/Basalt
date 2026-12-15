@@ -56,3 +56,8 @@ theorem protected_demo : Nat.add 1 2 = 3 := rfl
 #check Nat.add_comm
 #reduce (fun x => x + 2) 3
 #reduce [1, 2] ++ [3]
+
+-- A binder shadows the declaration being defined (term mode).
+theorem shadowT (shadowT b : Nat) (h : shadowT = b) : shadowT = b := (h : shadowT = b)
+def shadowD (shadowD : Nat) : Nat := shadowD + 1
+example : shadowD 2 = 3 := rfl

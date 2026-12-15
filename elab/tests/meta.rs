@@ -286,3 +286,20 @@ fn whnf_stuck_on_mvars() {
     assert_eq!(m.whnf(&app(f, [lit(0)])), lit(1));
     assert_eq!(m.get_stuck_mvar(&lit(1)), None);
 }
+
+#[test]
+fn insert_and_remove_local_keep_positions() {
+    let mut m = Meta::new(env());
+    let x = m.push_local(nm("x"), BinderInfo::Default, nat());
+    let y = m.push_local(nm("y"), BinderInfo::Default, nat());
+    let f = m.insert_local(0, nm("f"), BinderInfo::Default, arrow(nat(), nat()));
+    let (xi, yi, fi) = (x.as_fvar().unwrap(), y.as_fvar().unwrap(), f.as_fvar().unwrap());
+    assert_eq!(m.lctx().fvars(), vec![fi, xi, yi]);
+    assert_eq!((m.lctx().position(fi), m.lctx().position(xi), m.lctx().position(yi)), (Some(0), Some(1), Some(2)));
+    m.remove_local(fi);
+    assert_eq!(m.lctx().fvars(), vec![xi, yi]);
+    assert_eq!((m.lctx().position(fi), m.lctx().position(xi), m.lctx().position(yi)), (None, Some(0), Some(1)));
+    // Abstraction still sees the remaining locals.
+    let e = m.mk_lambda_fvars(&[x.clone(), y.clone()], &x).unwrap();
+    assert_eq!(e, lam("x", nat(), lam("y", nat(), Expr::bvar(1))));
+}
