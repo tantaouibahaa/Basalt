@@ -45,8 +45,15 @@ inductive types (fourth). It contains:
   environment weakening), `Selfcheck/Substitution.lean` (substitution and
   universe instantiation), `Selfcheck/CtxConv.lean` (context conversion),
   `Selfcheck/Inversion.lean` (inversion and the subject reduction steps
-  that do not need confluence) and `Selfcheck/Metatheory.lean` (replay
-  only extends the environment).
+  that do not need confluence), `Selfcheck/Metatheory.lean` (replay
+  only extends the environment), `Selfcheck/Closed.lean` (typed terms are
+  closed, and replayed environments are closed), `Selfcheck/ParRed.lean`
+  (parallel reduction, with weakening and substitution),
+  `Selfcheck/Confluence.lean` (complete developments, the triangle,
+  confluence and Church–Rosser, injectivity) and
+  `Selfcheck/Injectivity.lean` (the untyped fragment of `IsDefEq` is the
+  convertibility of parallel reduction; `PiInj` refuted in ill-formed
+  contexts).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
@@ -281,12 +288,25 @@ theorem HasType.beta_sr (hc : Env.Closed env) (hpi : PiInj env U)
 - `Env.Closed env`: every constant's type, value and iota right-hand
   sides are closed terms. Context weakening and substitution need it (a
   constant whose type is `bvar 0` would make the lemmas false: lifting
-  does not touch the constant, but its type mentions a local). Replay
-  only admits closed constants (it types them in the empty context), but
-  `Replays → Env.Closed` is not proved yet: for `AX`…`OPQ` it follows from
-  "typed in `Γ` implies closed below `|Γ|`", for `IND` and nested blocks
-  it needs the closedness of the generated recursors and rules, a
-  syntactic fact about `BlockD.recType`/`ruleOf` and restoration.
+  does not touch the constant, but its type mentions a local). It holds
+  for every replayed environment (`Closed.lean`):
+
+  ```lean
+  theorem HasType.closed (h : HasType env U Γ e T) : Expr.closedN (List.length Γ) e = true
+  theorem Replays.closed (h : Replays env ds env') (hc : Env.Closed env) : Env.Closed env'
+  theorem Replays.closed_nil (h : Replays .nil ds env') : Env.Closed env'
+  ```
+
+  `AX`…`OPQ` follow from `HasType.closed` (for every rule, by the
+  recursor). For `IND`, the generated types, constructors, recursor
+  types and iota right-hand sides are closed because the block's types
+  and constructors are typed in the empty context and `recType`/`ruleOf`
+  only abstract over what they build (`IndOK.allClosed`). For nested
+  blocks the restored constants are closed because the translation
+  (`elimNested`) only introduces auxiliary types `lams pbs (apps
+  (const I ls) ds)` built from typed pieces (`elimNested_auxOK`), and
+  restoration replaces closed subterms by closed terms
+  (`NestedOK.allClosed`). `QUOT` adds four closed constants.
 - `ProjInstOK env U U' ls` (universe instantiation): the `proj` rule asks
   for the projected fields to be propositions only when the structure's
   sort `l` satisfies `Level.alwaysZero l`, and that premise is not stable
@@ -296,34 +316,144 @@ theorem HasType.beta_sr (hc : Env.Closed env) (hpi : PiInj env U)
   propositions; `ProjInstOK` asks for exactly that and nothing else. In
   a replayed environment it should follow from `FieldsOK` (each field's
   sort is `≤` the structure's level), but deriving it needs sort
-  injectivity (`sort l ≡ sort l'` implies `l ≈ l'`), which needs
-  confluence (below). A formulation of the premise that is stable under
+  injectivity (`sort l ≡ sort l'` implies `l ≈ l'`) of the full
+  conversion, proof irrelevance included, which confluence does not give
+  (see "Confluence" below). A formulation of the premise that is stable under
   instantiation (for example, "unless `l` is never zero, each needed field
   has a sort `≤ l`") would remove the hypothesis, but it changes the rule,
   so it is not done here.
 - `PiInj env U` (beta): `pi A B ≡ pi A' B'` implies `A ≡ A'` and
-  `B ≡ B'`.
+  `B ≡ B'`, in every context. As stated it is too strong:
+  `piInj_sortInj_false` (below) shows it fails in an ill-formed context
+  unless sort injectivity does. `PiInjWF` asks for it in well-formed
+  contexts only (`CtxWF`), which is all `HasType.beta_sr_wf` needs.
 
-**What blocks subject reduction: Π-injectivity, that is confluence.**
-Inversion gives, for `(fun x : A => b) a : T`, that the function has a
-type `pi A B₀` convertible to the type `pi A' B'` it is applied at, and
-`a : A'`; substituting needs `A ≡ A'` and `B₀ ≡ B'`. `IsDefEq` is untyped
-conversion closed under symmetry and transitivity, so `pi A B ≡ pi A' B'`
-can pass through arbitrary terms, and injectivity needs a confluent
-reduction relation whose conversion contains `IsDefEq`: a parallel
-reduction for beta, zeta, zeta-delta, delta, iota, projection reduction,
-the literal and string rules and the quotient rules, its diamond property
-(Takahashi's complete development), and then the rules that are not
-reductions: function eta (confluent with beta only on well-typed terms or
-as an expansion), structure eta, and proof irrelevance (which identifies
-any two proofs and so is not a rewrite at all; it has to be handled by
-showing a `pi`/`sort` is never a proof, which needs the typing judgment
-again, as in lean4lean). The same injectivity, for sorts, discharges
-`ProjInstOK` in replayed environments. Subject reduction for the other
-rules (delta: needs `Env` well-typedness from `Replays`; iota and
-projection reduction: needs the constructor inversion of a typed major
-premise, again through injectivity of the inductive's head) is not
-started.
+### Confluence
+
+`IsDefEq` is untyped conversion closed under symmetry and transitivity,
+so `pi A B ≡ pi A' B'` can pass through arbitrary terms; Π-injectivity
+(what beta subject reduction needs: inversion gives `fun x : A => b :
+pi A B₀` convertible to `pi A' B'`) and sort injectivity (what
+`ProjInstOK` needs) are the standard consequences of confluence.
+
+**The plan.**
+
+1. *Parallel reduction* `PRed env L a b` (`ParRed.lean`) over a context
+   `L : LCtx = List (Option Expr)` of `let` values (binders push
+   `none`): congruence for every former, with levels up to equivalence;
+   beta, zeta, zeta-delta, delta, iota, projection reduction, the
+   literal and string rules and `Quot.lift`/`Quot.ind`. It is untyped:
+   the typing premises of iota and projection reduction are dropped, and
+   the redex rules carry *spine premises* (`apps (const c ls) args ⇛ apps
+   (const c ls₂) args₂`, so arguments reduce in parallel with the
+   contraction). Weakening and substitution (`PRed.lift`, `PRed.subst`,
+   `PRed.inst`) need `Env.Closed`.
+2. *Complete development* `Dev env L a a*` (`Confluence.lean`): the
+   relation contracting every redex of `a` at once, with negative
+   premises (`¬AppRedex`, `¬ProjRedex`, `¬DeltaRedex`) on its congruence
+   rules. Existence (`Dev.exists`) is by structural induction, deciding
+   each redex shape constructively (no classical logic; Basalt's Prelude
+   has none). Takahashi's triangle (`PRed.triangle`: `a ⇛ b` and `Dev a
+   a*` give `b ⇛ a*`) then gives the diamond, confluence of `⇛*` and
+   Church–Rosser for the equivalence `PConv` it generates.
+3. *Injectivity*: Π-injectivity, sort injectivity and `sort ≢ pi` for
+   `PConv`, and for the untyped fragment of `IsDefEq` (`DefEqU`,
+   `Injectivity.lean`), which is exactly `PConv`.
+4. *The rules that are not reductions*: function eta, structure eta and
+   proof irrelevance. The standard route (lean4lean's
+   `Theory/Typing/ChurchRosser.lean`, the only formalization of Lean's
+   type theory with these rules) proves Church–Rosser *up to* a
+   "normal equality" containing eta and proof irrelevance, under
+   well-formed contexts, and leaves Π-injectivity, sort injectivity and
+   `sort ≢ pi` for the full system as `sorry`
+   (`Theory/Typing/Injectivity.lean`: "important structural theorems
+   which we can't prove"); its own reduction of them to typing is open.
+   So this step is research, not engineering, and is not done here.
+
+Redexes overlap only through constants (an iota redex whose head
+unfolds, a constructor that is a recursor, `Quot.lift` declared as an
+ordinary constant), so confluence needs an orthogonality hypothesis on
+the environment, `Env.Ortho`: recursors have no value and, once `QUOT`
+is declared, are not `Quot.lift`/`Quot.ind`; the constructors iota and
+projection reduction fire on have no value and are not redex heads; the
+quotient constants have no value and are not recursors. Replay
+establishes this (recursors and constructors are added without values,
+all names are fresh, `QUOT` adds the quotient constants with their
+kinds), but `Replays → Env.Ortho` is not proved yet.
+
+**What is proved.**
+
+```lean
+-- ParRed.lean
+inductive PRed (env : Env) : LCtx → Expr → Expr → Prop   -- ⇛
+theorem PRed.lift (hc : Env.Closed env) (h : PRed env L a b) :
+    ∀ k L0 Ξ, L = nones k ++ L0 →
+      PRed env (nones k ++ (Ξ ++ L0)) (Expr.liftN |Ξ| k a) (Expr.liftN |Ξ| k b)
+theorem PRed.subst (hc : Env.Closed env) (h : PRed env L b b') :
+    ∀ k L0, L = nones k ++ (none :: L0) → ∀ a a', PRed env L0 a a' →
+      PRed env (nones k ++ L0) (Expr.instN a k b) (Expr.instN a' k b')
+
+-- Confluence.lean
+theorem Dev.exists (ho : Env.Ortho env) (e : Expr) (L : LCtx) : ∃ X, Dev env L e X
+theorem PRed.triangle (hc : Env.Closed env) (ho : Env.Ortho env) (h : PRed env L a b) :
+    ∀ X, Dev env L a X → PRed env L b X
+theorem PRed.diamond (hc : Env.Closed env) (ho : Env.Ortho env)
+    (h1 : PRed env L a b) (h2 : PRed env L a c) : ∃ d, PRed env L b d ∧ PRed env L c d
+theorem PRedStar.confluent (hc : Env.Closed env) (ho : Env.Ortho env) (h1 : PRedStar env L a b) :
+    ∀ c, PRedStar env L a c → ∃ d, PRedStar env L b d ∧ PRedStar env L c d
+theorem PConv.church_rosser (hc : Env.Closed env) (ho : Env.Ortho env) (h : PConv env L a b) :
+    ∃ d, PRedStar env L a d ∧ PRedStar env L b d
+theorem PConv.pi_inj (hc) (ho) (h : PConv env L (.pi A b) (.pi A' b')) :
+    PConv env L A A' ∧ PConv env (none :: L) b b'
+theorem PConv.sort_inj (hc) (ho) (h : PConv env L (.sort l) (.sort l')) : Level.Equiv l l'
+theorem PConv.sort_ne_pi (hc) (ho) (h : PConv env L (.sort l) (.pi A b)) : False
+
+-- Injectivity.lean: DefEqU is IsDefEq without eta, proofIrrel and
+-- structEta, with untyped iota and projection reduction, plus let
+-- congruence; it reads only the let values of the context.
+theorem DefEqU.pconv (h : DefEqU env L a b) : PConv env L a b
+theorem PConv.defEqU (ho : Env.Ortho env) (h : PConv env L a b) : DefEqU env L a b
+theorem DefEqU.pi_inj (hc) (ho) (h : DefEqU env L (.pi A B) (.pi A' B')) :
+    DefEqU env L A A' ∧ DefEqU env (none :: L) B B'
+theorem DefEqU.sort_inj (hc) (ho) (h : DefEqU env L (.sort l) (.sort l')) : Level.Equiv l l'
+theorem DefEqU.sort_ne_pi (hc) (ho) (h : DefEqU env L (.sort l) (.pi A B)) : False
+theorem piInj_sortInj_false (hpi : PiInj env U) (hs : SortInj env U) : False
+theorem HasType.beta_sr_wf (hc : Env.Closed env) (hpi : PiInjWF env U) (hΓ : CtxWF env U Γ)
+    (h : HasType env U Γ (.app (.lam A b) a) T) : HasType env U Γ (Expr.inst b a) T
+```
+
+So (a) parallel reduction and (b) its confluence are done, for every
+reduction rule of the judgment, under `Env.Closed` (proved for replays)
+and `Env.Ortho` (not yet). (c) holds for the untyped fragment: any
+`IsDefEq` derivation that uses neither eta, nor proof irrelevance, nor
+structure eta is a `DefEqU` derivation, and for those Π-injectivity
+holds in exactly the form `PiInj` states.
+
+**Where it stops.** For full `IsDefEq` no injectivity is proved, and
+`PiInj` as stated (every context) cannot be proved without also
+refuting sort injectivity: typing does not require well-formed contexts,
+and in `x : Prop := Prop` both `Prop → x` and `Type → x` are proofs of
+the proposition `x` (their sorts `imax 1 0` and `imax 2 0` are
+equivalent to `0`, and `Prop ≡ x` by zeta-delta), so proof
+irrelevance equates them and `PiInj` would equate `Prop` and `Type`
+(`piInj_sortInj_false`). Subject reduction only needs the well-formed
+case (`PiInjWF`, `HasType.beta_sr_wf`). Proving it needs step 4 above:
+showing that proof irrelevance, eta and structure eta never relate two
+Π-types or sorts with different components, which needs typing
+(uniqueness of types up to conversion, and that a Π-type or sort is
+never a proof) and so injectivity again — the circularity lean4lean
+also stops at. Consequently `PiInj`/`PiInjWF` are not discharged in
+beta subject reduction, and `ProjInstOK` is not discharged for replayed
+environments (it needs sort injectivity of the typed conversion between
+a structure's type and its sort). The confluence work found no
+counterexample to the instantiation lemma in replayed environments: the
+instability of `Level.alwaysZero` under instantiation is only a failure
+of the proof method until typed sort injectivity is available.
+
+Subject reduction for the other rules (delta: needs `Env` well-typedness
+from `Replays`; iota and projection reduction: needs the constructor
+inversion of a typed major premise, again through injectivity of the
+inductive's head) is not started.
 
 ## The rules
 
@@ -743,10 +873,16 @@ own, so it is far slower than `checker2`.
 - **The converter** (`src/lib.rs`) is trusted.
 - **Metatheory**: weakening, substitution, universe instantiation,
   context conversion and inversion are proved ("Metatheory" above), under
-  `Env.Closed` (not yet derived from `Replays`) and, for universe
-  instantiation, `ProjInstOK`. Not proved: confluence, Π- and sort
-  injectivity, subject reduction (only zeta, and beta given Π-injectivity),
-  uniqueness of types, and that restoration preserves typing.
+  `Env.Closed` (proved for replayed environments) and, for universe
+  instantiation, `ProjInstOK`. Parallel reduction is confluent for every
+  reduction rule, under `Env.Ortho` (not yet derived from `Replays`), so
+  the untyped fragment of `IsDefEq` is Π- and sort-injective ("Confluence"
+  above). Not proved: Π- and sort injectivity of `IsDefEq` with eta,
+  proof irrelevance and structure eta (open, as in lean4lean; and `PiInj`
+  needs well-formed contexts), so `ProjInstOK` and `PiInj` stay
+  hypotheses; subject reduction (only zeta, and beta given
+  Π-injectivity); uniqueness of types; and that restoration preserves
+  typing.
 - **Completeness** of the reference checker (for nested blocks: at most
   32 auxiliary types, the converter's `AUX_RECS`).
 
@@ -822,4 +958,22 @@ and `<;>`/`first` combinators. Things worth knowing:
   as "invalid field notation".
 - `omega` only proves linear arithmetic goals: from contradictory
   hypotheses it cannot close an arbitrary goal, so `exact absurd h (by
-  omega)` is needed.
+  omega)` (or `exfalso; omega`) is needed.
+- `have x := e` where `e` leaves a `_` unassigned does not fail as in
+  Lean ("don't know how to synthesize placeholder"): the `_` becomes a
+  new goal *before* the main one, so the error shows up later and
+  elsewhere. Minimal reproduction:
+
+  ```lean
+  theorem bar : True := by
+    have s1 := List.length (α := Nat) _
+    have s2 : s1 = s1 := rfl   -- unknown identifier `s1`
+    exact True.intro
+  ```
+- There is no `Classical` in the Prelude, so `by_cases` needs a
+  `Decidable` instance; the confluence proof decides its redex shapes
+  by hand (`AppRedex.dec`, `ProjRedex.dec`, `DeltaRedex.dec`).
+- `induction h with | c x y => …` names only the explicit fields; the
+  implicit ones are inaccessible, and `rename_i` names the last ones, so
+  every explicit field and `intro` has to be named for `rename_i` to pick
+  the intended variables.
