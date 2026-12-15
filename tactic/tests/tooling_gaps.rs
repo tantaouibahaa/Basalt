@@ -156,3 +156,26 @@ fn if_pos_instances_come_from_the_goal() {
          example (l : Nat) : 4096 * l = l * 2 ^ 12 := by\n  rw [Nat.mul_comm (2 ^ 12)]",
     );
 }
+
+// --------------------------------------------------- postponed `by` blocks
+
+/// A `by` block argument runs once the metavariables of its expected type
+/// are known: in terms (synthetic opaque, elaborated last), and in `apply`
+/// and `rw` rules after the unification with the goal (it used to run
+/// first, on `?n < 10`).
+#[test]
+fn by_blocks_wait_for_their_expected_type() {
+    accepts(
+        "theorem bar {n : Nat} (h : n < 10) : n < 11 := by omega\n\
+         theorem baz {n : Nat} (h : n < 10) : n + 0 = n := by omega\n\
+         theorem lt_of {a b : Nat} (h : a < b) (c : Nat) : a < b + c := by omega\n\
+         example : 3 < 5 + 2 := lt_of (by decide) 2\n\
+         example : 3 < 11 := bar (by decide)\n\
+         example : 3 < 11 ∧ 4 < 11 := ⟨bar (by decide), bar (by decide)⟩\n\
+         example : 3 < 11 := by apply bar (by decide)\n\
+         example : 3 < 11 := by apply id (bar (by decide))\n\
+         example : 3 < 11 := by exact bar (by decide)\n\
+         example : 3 < 11 := by refine bar (by decide)\n\
+         example : 3 + 0 = 3 := by rw [baz (by decide)]",
+    );
+}

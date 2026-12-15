@@ -110,8 +110,13 @@ impl<'e, 'a> TacM<'e, 'a> {
             TacticKind::Apply(e) => {
                 let g = self.main_goal()?;
                 let mark = self.mvar_mark();
-                let f = self.elab_in(g, e, None)?;
+                // As Lean's `apply`: tactic blocks and undetermined instances
+                // in `e` wait for the unification with the goal
+                // (`apply f (by decide)` decides `3 < 10`, not `?n < 10`).
+                let f = self.elab_in_postponing(g, e)?;
                 let gs = self.apply_expr(g, &f, mark)?;
+                self.finish_elab(e.span)?;
+                let gs: Vec<MVarId> = gs.into_iter().filter(|m| !self.is_assigned(*m)).collect();
                 self.replace_main(gs);
                 Ok(())
             }
