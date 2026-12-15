@@ -3,7 +3,8 @@
 This directory is self-verification milestone 2b (PHASE2.md,
 "Self-verification (MetaCoq-style)"): the core type theory (first
 milestone), inductive types, projections and quotients (second), and Nat
-literal acceleration as a theorem (third). It contains:
+literal acceleration as a theorem and string literals (third). It
+contains:
 
 - `Selfcheck/Syntax.lean`: universe levels and de Bruijn terms, mirroring
   the export format (EXPORT.md §3–§4), with lifting, instantiation and
@@ -17,6 +18,8 @@ literal acceleration as a theorem (third). It contains:
   the admission checks for inductive blocks and the recursors they
   generate, `QUOT`, what replay checks for each declaration (`DeclOK`) and
   replaying a list of them (`Replays`).
+- `Selfcheck/Strings.lean`: the gate for string literals (DESIGN.md §9b):
+  the shapes `List`, `Nat.isValidChar`, `Char` and `String` must have.
 - `Selfcheck/NatOps.lean`: the sixteen accelerated Nat operations
   (DESIGN.md §9a): their reference bodies as terms, the gate that enables
   each one, and their evaluation on numbers (`NatOp.eval`).
@@ -146,6 +149,36 @@ proof covers the gate as written in `checker2/src/nat.rs`; it does not
 check that `kernel/src/nat.rs` and `checker2/src/nat.rs` implement it, nor
 that GMP and Basalt's `Nat` agree (the corpus compares them).
 
+### String literals
+
+`Expr.str s` is the kernel's string literal (DESIGN.md §9b), a list of
+code points. The judgment treats it as an abbreviation of its expansion
+`strExpand s` = `String.mk [Char.mk c₁ (Eq.refl.{1} Bool Bool.true), …]`
+built with `List.cons.{0} Char`/`List.nil.{0} Char`: `IsDefEq.strLit`
+relates the two, and `HasType.str` gives the literal the types of its
+expansion. The kernel's rule `"s" : String` is not taken as an axiom:
+the reference checker types a literal as `String` only when the gate
+holds (`strOn`: `Nat`, `Bool`, `Eq`, an accelerated `Nat.ble`, and
+`List`, `Nat.isValidChar`, `Char`, `String` exactly as in
+`kernel/src/string.rs`), every code point is a Unicode scalar value, and
+it *checks* that the expansion has type `String` (each `Eq.refl` proves
+`Nat.isValidChar c` by evaluation). Whether the gate alone implies that
+typing is not proved, only checked per literal. `whnf` leaves a literal
+alone; iota and projections expand it first (`toCtor`, `strCtor`), and
+`isDefEq` compares two literals by their code points and a literal with
+anything else through its expansion, as the kernel does. Soundness is
+`strCtor_sound` and the `str` cases of `stepInfer_sound`,
+`toCtor_sound` and `defEqCore_sound`.
+
+The export format's `ET` has Lean 4's semantics (EXPORT.md §7.2), which
+both kernels report as `UNSUPPORTED`, so no export contains the kernel's
+literals and the converter still stops at `ET`. `tests/StringLiterals.lean`
+exercises the checker on declarations written in the formal syntax
+instead: `"hi"` equals its expansion and itself through it, `String.data
+"hi"` reduces, U+10FFFF is accepted, and `"hi" = "hj"`, a surrogate code
+point and a literal without `String` are rejected; the verdicts are
+proved by `decide` and re-checked by both kernels.
+
 On the corpus, the test proves `accepts F .nil decls = true` (or
 `firstReject F .nil decls 0 = .some k`) by `decide` and then derives, for
 each accepted file, `Replays .nil decls (...)` as a Basalt theorem, which
@@ -167,6 +200,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `pi` | `A : sort u → B : sort v` under `A` `→ pi A B : sort (imax u v)` | §3, §6 `Pi` |
 | `letE` | `T : sort u → v : T → b : B` under `x : T := v` `→ letE T v b : B[v]` | §6 `Let` |
 | `lit` | `Nat` has the standard shape `→ lit n : Nat` | §6, §9 |
+| `str` | `strExpand s : T → str s : T` | §9b |
 | `proj` | `e : S ps`, `S` a structure (one type, one constructor, no indices), the field's type from the constructor's type with earlier fields replaced by projections; if `S ps` is a proposition, the field and every earlier field a later type depends on are propositions | §6 `Proj` |
 | `conv` | `e : A → A ≡ B → e : B` | §6 |
 
@@ -189,6 +223,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `projIota` | `proj S i (c ps fields) ≡ fields[i]`; typed when `S` may be a proposition | §7 |
 | `structEta` | `t : S ps`, `S` structure-like (not recursive) `→ t ≡ S.mk ps (proj S 0 t) …` | §8 steps 9, 10 |
 | `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only); acceleration (§9a) is derived from these, not a rule | §9, §9a, EXPORT.md §7.2 |
+| `strLit` | `str s ≡ strExpand s` | §9b |
 | `quotLift`, `quotInd` | `Quot.lift f h (Quot.mk r a) ≡ f a`, `Quot.ind h (Quot.mk r a) ≡ h a`, once `QUOT` is declared | §10a |
 
 K-like reduction needs no rule: the major premise is a proof, equal to the
@@ -289,7 +324,7 @@ form:
 - `isDefEq` tries alpha-equality, then compares weak head normal forms
   structurally (sorts by level equivalence, binders, application and
   projection congruence, constants with equivalent levels, a Nat literal
-  against its constructor form), then function eta, proof irrelevance,
+  against its constructor form, a string literal against its expansion), then function eta, proof irrelevance,
   structure eta both ways and unit-like types;
 - level equivalence and `≤` are sound but incomplete tests
   (`Level.equiv`, `Level.geq`: a simplification that resolves `imax` with
@@ -330,7 +365,8 @@ duplicate universe parameters, so a malformed file is rejected at the line
 `checker2` rejects, and it stops at the first line it does not support
 (string literals, the `nested-inductive` feature). It numbers the
 well-known names (`Nat`, `Nat.zero`, `Nat.succ`, `Eq`, `Eq.refl`, the
-quotient constants, `Bool`, the Nat operations; `Selfcheck.WK`) with fixed
+quotient constants, `Bool`, the Nat operations, `List`, `Char`, `String`
+and their constructors, `Nat.isValidChar`; `Selfcheck.WK`) with fixed
 numbers, which the shape checks refer to, and names the recursor of `T`
 `T.rec`. It is **trusted to translate faithfully**: a bug there would make
 the corpus comparison meaningless, though not unsound.
@@ -389,7 +425,6 @@ caches of its own, so it is far slower than `checker2`.
 
 ## Not formalized yet
 
-- **String literals** (§9b).
 - **Nested inductive types** (§10): rejected.
 - the axiom report (which axioms a file uses; EXPORT.md §8.2);
 - reducibility hints (they cannot change a verdict).

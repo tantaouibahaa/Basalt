@@ -399,6 +399,15 @@ theorem stepInfer_sound (hr : Sound env U r) {Γ : Ctx} {e T : Expr} (h : stepIn
       exact HasType.lit hn
     · rw [if_neg hn] at h
       cases h
+  | str t =>
+    unfold stepInfer at h
+    try dsimp only at h
+    by_cases hs : (strOn env && lall validChar t && r.check Γ (strExpand t) (.const WK.string .nil)) = true
+    · rw [if_pos hs] at h
+      cases h
+      exact HasType.str (hr.check (band_true hs).2)
+    · rw [if_neg hs] at h
+      cases h
   | proj s i e =>
     unfold stepInfer at h
     try dsimp only at h
@@ -531,6 +540,12 @@ theorem toCtor_sound (hr : Sound env U r) {Γ : Ctx} (ri : RecInfo) (m : Expr) :
     try dsimp only
     by_cases hn : natStd env = true
     · rw [if_pos hn]; exact litCtor_sound hn n
+    · rw [if_neg hn]; exact IsDefEq.refl _
+  | str t =>
+    unfold toCtor
+    try dsimp only
+    by_cases hn : strOn env = true
+    · rw [if_pos hn]; exact IsDefEq.strLit
     · rw [if_neg hn]; exact IsDefEq.refl _
   | _ => exact toCtor'_sound hr ri _
 
@@ -680,13 +695,23 @@ theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}
       rw [← hw] at key
       exact key
 
+theorem strCtor_sound {Γ : Ctx} (e : Expr) : IsDefEq env U Γ e (strCtor env e) := by
+  cases e with
+  | str t =>
+    unfold strCtor
+    by_cases hn : strOn env = true
+    · rw [if_pos hn]; exact IsDefEq.strLit
+    · rw [if_neg hn]; exact IsDefEq.refl _
+  | _ => exact IsDefEq.refl _
+
 theorem whnfProj_sound (hr : Sound env U r) (Γ : Ctx) (s i : Nat) (e : Expr) :
     IsDefEq env U Γ (.proj s i e) (whnfProj env r Γ s i e) := by
   unfold whnfProj
-  cases hp : projStep env r Γ s i (r.whnf Γ e) with
+  cases hp : projStep env r Γ s i (strCtor env (r.whnf Γ e)) with
   | none => exact IsDefEq.refl _
   | some a =>
-    exact IsDefEq.trans (IsDefEq.proj (hr.whnf Γ e)) (IsDefEq.trans (projStep_sound hr hp) (hr.whnf Γ a))
+    exact IsDefEq.trans (IsDefEq.proj (IsDefEq.trans (hr.whnf Γ e) (strCtor_sound _)))
+      (IsDefEq.trans (projStep_sound hr hp) (hr.whnf Γ a))
 
 theorem whnfBVar_sound (hr : Sound env U r) (Γ : Ctx) (i : Nat) :
     IsDefEq env U Γ (.bvar i) (whnfBVar r Γ i) := by
@@ -850,6 +875,7 @@ theorem stepWhnf_sound (hr : Sound env U r) (Γ : Ctx) (e : Expr) :
   | lam A b => exact IsDefEq.refl _
   | pi A b => exact IsDefEq.refl _
   | lit n => exact IsDefEq.refl _
+  | str t => exact IsDefEq.refl _
   | proj s i e => exact whnfProj_sound hr Γ s i e
 
 /-! ### Definitional equality -/
@@ -940,6 +966,19 @@ theorem defEq_litR (hr : Sound env U r) {Γ : Ctx} {n : Nat} {e : Expr}
     (h : (natStd env && litDefEq r Γ n e) = true) : IsDefEq env U Γ e (.lit n) :=
   IsDefEq.symm (defEq_litL hr h)
 
+theorem defEq_str {Γ : Ctx} {t t' : List Nat} (h : natsBeq t t' = true) :
+    IsDefEq env U Γ (.str t) (.str t') := by
+  rw [natsBeq_eq t t' h]
+  exact IsDefEq.refl _
+
+theorem defEq_strL (hr : Sound env U r) {Γ : Ctx} {t : List Nat} {e : Expr}
+    (h : (strOn env && r.isDefEq Γ (strExpand t) e) = true) : IsDefEq env U Γ (.str t) e :=
+  IsDefEq.trans IsDefEq.strLit (hr.isDefEq (band_true h).2)
+
+theorem defEq_strR (hr : Sound env U r) {Γ : Ctx} {t : List Nat} {e : Expr}
+    (h : (strOn env && r.isDefEq Γ e (strExpand t)) = true) : IsDefEq env U Γ e (.str t) :=
+  IsDefEq.trans (hr.isDefEq (band_true h).2) (IsDefEq.symm IsDefEq.strLit)
+
 theorem defEqCore_sound (hr : Sound env U r) {Γ : Ctx} (a b : Expr) (h : defEqCore env r Γ a b = true) :
     IsDefEq env U Γ a b := by
   cases a <;> cases b <;> unfold defEqCore at h <;> (try dsimp only at h) <;>
@@ -948,6 +987,9 @@ theorem defEqCore_sound (hr : Sound env U r) {Γ : Ctx} (a b : Expr) (h : defEqC
     | exact defEq_proj hr h
     | exact defEq_litL hr h
     | exact defEq_litR hr h
+    | exact defEq_str h
+    | exact defEq_strL hr h
+    | exact defEq_strR hr h
     | exact defEq_bvar h
     | exact defEq_lit h
     | exact defEq_sort h

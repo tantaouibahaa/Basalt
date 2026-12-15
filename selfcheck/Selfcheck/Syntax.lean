@@ -10,8 +10,12 @@ Universe levels and terms, mirroring the export format (EXPORT.md §3–§4):
   constructors of `Expr`. Binder names and binder infos are dropped: they
   are irrelevant to checking (EXPORT.md §4.2, DESIGN.md §4). Constant names
   are natural numbers; the converter (`selfcheck/src/lib.rs`) numbers the
-  names of an export. String literals (`ET`) are not represented: both
-  checkers report `UNSUPPORTED` for them on export replay.
+  names of an export.
+* `str` is the kernel's string literal (DESIGN.md §9b), a list of code
+  points. The export format's `ET` line has Lean 4's semantics instead
+  (EXPORT.md §7.2), which both kernels report as `UNSUPPORTED`, so the
+  converter never produces `str` (`tests/StringLiterals.lean` builds
+  declarations with literals directly).
 
 Terms use de Bruijn indices (`bvar 0` is the innermost binder), as in
 the export format. The operations below are the ones the typing rules
@@ -160,6 +164,12 @@ def lvlsFrom (k : Nat) : Nat → List Level
   | 0 => .nil
   | n + 1 => .cons (Level.param k) (lvlsFrom (k + 1) n)
 
+/-- Equality of lists of numbers. -/
+def natsBeq : List Nat → List Nat → Bool
+  | .nil, .nil => true
+  | .cons a as, .cons b bs => Nat.beq a b && natsBeq as bs
+  | _, _ => false
+
 /-- Pointwise structural equality of level lists. -/
 def levelsBeq : List Level → List Level → Bool
   | .nil, .nil => true
@@ -185,6 +195,8 @@ inductive Expr where
   | letE (T v b : Expr) : Expr
   /-- `EN`: a Nat literal. -/
   | lit (n : Nat) : Expr
+  /-- A string literal (DESIGN.md §9b): its code points. -/
+  | str (s : List Nat) : Expr
   /-- `EJ`: field `i` of `e`, a value of the structure `s`. -/
   | proj (s i : Nat) (e : Expr) : Expr
 
@@ -201,6 +213,7 @@ def liftN (n : Nat) : Nat → Expr → Expr
   | k, pi A b => pi (liftN n k A) (liftN n (k + 1) b)
   | k, letE T v b => letE (liftN n k T) (liftN n k v) (liftN n (k + 1) b)
   | _, lit m => lit m
+  | _, str t => str t
   | k, proj s i e => proj s i (liftN n k e)
 
 /-- Replace bound variable `k` by `s` (lifted over the `k` binders it moves
@@ -214,6 +227,7 @@ def instN (s : Expr) : Nat → Expr → Expr
   | k, pi A b => pi (instN s k A) (instN s (k + 1) b)
   | k, letE T v b => letE (instN s k T) (instN s k v) (instN s (k + 1) b)
   | _, lit m => lit m
+  | _, str t => str t
   | k, proj p i e => proj p i (instN s k e)
 
 /-- `b[0 := s]`: the body of a binder instantiated with `s`. -/
@@ -230,6 +244,7 @@ def instL (ls : List Level) : Expr → Expr
   | pi A b => pi (instL ls A) (instL ls b)
   | letE T v b => letE (instL ls T) (instL ls v) (instL ls b)
   | lit m => lit m
+  | str t => str t
   | proj s i e => proj s i (instL ls e)
 
 /-- Structural equality (alpha-equivalence, since binder names are not
@@ -243,6 +258,7 @@ def beq : Expr → Expr → Bool
   | pi A b, pi B c => beq A B && beq b c
   | letE T v b, letE T' v' b' => beq T T' && beq v v' && beq b b'
   | lit n, lit m => Nat.beq n m
+  | str t, str t' => natsBeq t t'
   | proj s i e, proj s' i' e' => Nat.beq s s' && Nat.beq i i' && beq e e'
   | _, _ => false
 
@@ -288,6 +304,7 @@ def mentions (cs : List Nat) : Expr → Bool
   | pi A b => mentions cs A || mentions cs b
   | letE T v b => mentions cs T || mentions cs v || mentions cs b
   | lit _ => false
+  | str _ => false
   | proj _ _ e => mentions cs e
 
 /-- The term has the loose bound variable `k`. -/
@@ -300,6 +317,7 @@ def looseBVar (k : Nat) : Expr → Bool
   | pi A b => looseBVar k A || looseBVar (k + 1) b
   | letE T v b => looseBVar k T || looseBVar k v || looseBVar (k + 1) b
   | lit _ => false
+  | str _ => false
   | proj _ _ e => looseBVar k e
 
 /-- Head and arguments of an application spine, with an accumulator. -/
@@ -322,7 +340,7 @@ end Expr
 The export format names constants; the formal syntax numbers them. The
 converter (`selfcheck/src/lib.rs`) gives the names below these fixed
 numbers, so that the rules that depend on names (literals, quotients) can
-refer to them. Every other name gets a number from 32 on. -/
+refer to them. Every other name gets a number from 40 on. -/
 
 namespace WK
 def nat : Nat := 0
@@ -355,6 +373,14 @@ def natLor : Nat := 26
 def natXor : Nat := 27
 def natShiftLeft : Nat := 28
 def natShiftRight : Nat := 29
+def list : Nat := 30
+def listNil : Nat := 31
+def listCons : Nat := 32
+def natIsValidChar : Nat := 33
+def char : Nat := 34
+def charMk : Nat := 35
+def string : Nat := 36
+def stringMk : Nat := 37
 end WK
 
 end Selfcheck

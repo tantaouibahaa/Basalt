@@ -216,6 +216,24 @@ minors, then the constructor's fields. -/
 def iotaArgs (ri : RecInfo) (args cargs : List Expr) : List Expr :=
   ltake (ri.nparams + ri.nmotives + ri.nminors) args ++ ldrop ri.nparams cargs
 
+/-! ## String literals (DESIGN.md §9b) -/
+
+/-- The character `c` of a literal: `Char.mk c (@Eq.refl.{1} Bool Bool.true)`. -/
+def charOf (c : Nat) : Expr :=
+  Expr.apps (.const WK.charMk .nil)
+    (.cons (.lit c) (.cons (Expr.apps (.const WK.eqRefl (.cons (.succ .zero) .nil))
+      (.cons (.const WK.bool .nil) (.cons (.const WK.boolTrue .nil) .nil))) .nil))
+
+/-- `[charOf c₁, …]` as a `List.{0} Char`, with `List.cons`/`List.nil`. -/
+def charList : List Nat → Expr
+  | .nil => .app (.const WK.listNil (.cons .zero .nil)) (.const WK.char .nil)
+  | .cons c cs =>
+    Expr.apps (.const WK.listCons (.cons .zero .nil)) (.cons (.const WK.char .nil) (.cons (charOf c) (.cons (charList cs) .nil)))
+
+/-- What a string literal stands for (DESIGN.md §9b):
+`String.mk [Char.mk c₁ h, …, Char.mk cₙ h]`. -/
+def strExpand (s : List Nat) : Expr := .app (.const WK.stringMk .nil) (charList s)
+
 /-! ## The judgments -/
 
 mutual
@@ -271,6 +289,11 @@ inductive HasType (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       (Level.alwaysZero l = true → ∀ (k : Nat) (A : Expr), List.get? needs k = .some A →
         HasType env U Γ A (.sort .zero)) →
       HasType env U Γ (.proj S i e) T
+  /-- A string literal has the types of its expansion (DESIGN.md §9b: the
+  literal is an abbreviation; the kernel's rule `"s" : String` under its
+  gate is a consequence, proved for the reference checker in
+  `Selfcheck.StringSound`). -/
+  | str {Γ : Ctx} {s : List Nat} {T : Expr} : HasType env U Γ (strExpand s) T → HasType env U Γ (.str s) T
   /-- Conversion (DESIGN.md §6: "`a : A'` with `A' ≡ A`"). -/
   | conv {Γ : Ctx} {e A B : Expr} :
       HasType env U Γ e A → IsDefEq env U Γ A B → HasType env U Γ e B
@@ -365,6 +388,8 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   | litZero {Γ : Ctx} : natStd env = true → IsDefEq env U Γ (.lit 0) (.const WK.natZero .nil)
   | litSucc {Γ : Ctx} {n : Nat} :
       natStd env = true → IsDefEq env U Γ (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
+  /-- A string literal is its expansion (DESIGN.md §9b). -/
+  | strLit {Γ : Ctx} {s : List Nat} : IsDefEq env U Γ (.str s) (strExpand s)
   /-- `Quot.lift f h (Quot.mk r a) ≡ f a` (DESIGN.md §10a). -/
   | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} :
       quotOn env = true →

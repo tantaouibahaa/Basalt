@@ -207,6 +207,22 @@ theorem levelsBeq_eq : (as bs : List Level) → levelsBeq as bs = true → as = 
       rw [Level.beq_eq a b h1, ih bs h2]
 
 
+theorem natsBeq_eq : (as bs : List Nat) → natsBeq as bs = true → as = bs := by
+  intro as
+  induction as with
+  | nil =>
+    intro bs h
+    cases bs with
+    | nil => rfl
+    | cons _ _ => cases h
+  | cons a as ih =>
+    intro bs h
+    cases bs with
+    | nil => cases h
+    | cons b bs =>
+      obtain ⟨h1, h2⟩ := band_true h
+      rw [Nat.eq_of_beq_eq_true a b h1, ih bs h2]
+
 theorem Expr.beq_eq : (a b : Expr) → Expr.beq a b = true → a = b := by
   intro a
   induction a with
@@ -260,6 +276,11 @@ theorem Expr.beq_eq : (a b : Expr) → Expr.beq a b = true → a = b := by
     intro b h
     cases b with
     | lit m => rw [Nat.eq_of_beq_eq_true n m h]
+    | _ => cases h
+  | str t =>
+    intro b h
+    cases b with
+    | str t' => rw [natsBeq_eq t t' h]
     | _ => cases h
   | proj s i e ih =>
     intro b h

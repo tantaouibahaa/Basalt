@@ -144,6 +144,7 @@ fn formalization_round_trip() {
             "Selfcheck.fns_sound",
             "Selfcheck.NatOp.eval_sound",
             "Selfcheck.natStep_sound",
+            "Selfcheck.strCtor_sound",
             "Selfcheck.checkDecls_sound",
             "Selfcheck.checkDecls_valid",
         ] {
@@ -372,4 +373,29 @@ fn corpus_agrees_with_checker2() {
         report
     });
     println!("{report}");
+}
+
+/// String literals (DESIGN.md §9b). No export carries them (`ET` has Lean
+/// 4's semantics, which both kernels report as `UNSUPPORTED`), so the
+/// reference checker's support is exercised on declarations written in the
+/// formal syntax (`StringLiterals.lean`): the prerequisites of a corpus
+/// file, then `List`, `Nat.isValidChar`, `Char` and `String` with the
+/// kernel's shapes, then theorems about literals, accepted or rejected by
+/// `decide` and re-checked by both kernels.
+#[test]
+fn string_literals() {
+    big_stack(|| {
+        let mut fe = selfcheck_frontend();
+        let path = root().join("checker2/tests/cases/nat_accel_big.export");
+        let text = std::fs::read_to_string(path).expect("case");
+        let conv = selfcheck::convert(&text, "StrBase");
+        assert!(conv.stop.is_none(), "{:?}", conv.stop);
+        let base = conv.lean.replace("import Selfcheck.Decls\n", "");
+        let errs = errors(&base, &fe.process_source(&base));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        let src = include_str!("StringLiterals.lean");
+        let errs = errors(src, &fe.process_source(src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        round_trip(&fe, "string literals");
+    });
 }

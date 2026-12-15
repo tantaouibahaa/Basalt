@@ -48,6 +48,7 @@ theorem liftN_zero : (e : Expr) → (c : Nat) → liftN 0 c e = e := by
     show letE (liftN 0 c T) (liftN 0 c v) (liftN 0 (c + 1) b) = letE T v b
     rw [ihT c, ihv c, ihb (c + 1)]
   | lit n => intro c; rfl
+  | str t => intro c; rfl
   | proj s i e ih => intro c; show proj s i (liftN 0 c e) = proj s i e; rw [ih c]
 
 /-- Instantiating a variable that lifting skipped over. -/
@@ -91,6 +92,7 @@ theorem instN_liftN (s : Expr) : (e : Expr) → (c k j : Nat) → c ≤ k → k 
       letE (liftN j c T) (liftN j c v) (liftN j (c + 1) b)
     rw [ihT c k j h1 h2, ihv c k j h1 h2, ihb (c + 1) (k + 1) j (by omega) (by omega)]
   | lit n => intro c k j _ _; rfl
+  | str t => intro c k j _ _; rfl
   | proj p i e ih =>
     intro c k j h1 h2
     show proj p i (instN s k (liftN (j + 1) c e)) = proj p i (liftN j c e)

@@ -27,7 +27,7 @@ form:
   (`Level.leq`), not the kernel's complete procedure.
 -/
 
-import Selfcheck.NatOps
+import Selfcheck.Strings
 
 namespace Selfcheck
 
@@ -253,6 +253,9 @@ def stepInfer (env : Env) (U : Nat) (r : Fns) (Γ : Ctx) : Expr → Option Expr
        else .none
      | .none => .none)
   | .lit _ => if natStd env then .some (.const WK.nat .nil) else .none
+  | .str t =>
+    if strOn env && lall validChar t && r.check Γ (strExpand t) (.const WK.string .nil)
+    then .some (.const WK.string .nil) else .none
   | .proj S i e => inferProj env r Γ S i e
 
 /-! ### Reduction -/
@@ -304,6 +307,7 @@ made one: a Nat literal, K-like reduction, or structure eta. -/
 def toCtor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Expr :=
   match m with
   | .lit n => if natStd env then litCtor n else m
+  | .str t => if strOn env then strExpand t else m
   | _ => toCtor' env r Γ ri m
 
 /-- Iota (DESIGN.md §7) for `c.{ls} pre a`, where `c` may be a recursor
@@ -382,8 +386,14 @@ def projStep (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (w : Expr) : Option Ex
         obind (List.get? (Expr.spine w).2 (ci.2.1 + i)) (fun a =>
           oguard (!Env.indProp env s || Option.isSome (r.infer Γ (.proj s i w))) (.some a)))))
 
+/-- A string literal as a constructor application (DESIGN.md §9b), once
+string literals are available. -/
+def strCtor (env : Env) : Expr → Expr
+  | .str t => if strOn env then strExpand t else .str t
+  | e => e
+
 def whnfProj (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (e : Expr) : Expr :=
-  match projStep env r Γ s i (r.whnf Γ e) with
+  match projStep env r Γ s i (strCtor env (r.whnf Γ e)) with
   | .some a => r.whnf Γ a
   | .none => .proj s i e
 
@@ -466,6 +476,7 @@ def stepWhnf (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr
   | .lam A b => .lam A b
   | .pi A b => .pi A b
   | .lit n => .lit n
+  | .str t => .str t
   | .proj s i e => whnfProj env r Γ s i e
 
 /-! ### Definitional equality -/
@@ -503,6 +514,9 @@ def defEqCore (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
   | f, .lam A b => etaCheck r Γ A b f
   | .lit n, e => natStd env && litDefEq r Γ n e
   | e, .lit n => natStd env && litDefEq r Γ n e
+  | .str t, .str t' => natsBeq t t'
+  | .str t, e => strOn env && r.isDefEq Γ (strExpand t) e
+  | e, .str t => strOn env && r.isDefEq Γ e (strExpand t)
   | _, _ => false
 
 /-- Proof irrelevance: `a : p` with `p : Prop`, and `b`'s type is `p`
