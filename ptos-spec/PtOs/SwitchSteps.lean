@@ -497,6 +497,96 @@ theorem st42 (h : SwitchPre x0) : xstep (sw42 x0) = .normal (sw43 x0) :=
     h.il rfl rfl
     (exec_ret (translate (sw42 x0).core) (sw42 x0).core)
 
+theorem pfM0 (_h : SwitchPre x0) : Prefix x0.core.mem (swF x0) 0 (frameByte (saved x0).slot) := prefix_zero _ _ _
+
+theorem pfM1 (h : SwitchPre x0) : Prefix (swM1 x0) (swF x0) 16 (frameByte (saved x0).slot) :=
+  prefix_slot 1 (prefix_slot 0 (pfM0 x0 h) (x0.core.rX 19) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.rX 20) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM2 (h : SwitchPre x0) : Prefix (swM2 x0) (swF x0) 32 (frameByte (saved x0).slot) :=
+  prefix_slot 3 (prefix_slot 2 (pfM1 x0 h) (x0.core.rX 21) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.rX 22) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM3 (h : SwitchPre x0) : Prefix (swM3 x0) (swF x0) 48 (frameByte (saved x0).slot) :=
+  prefix_slot 5 (prefix_slot 4 (pfM2 x0 h) (x0.core.rX 23) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.rX 24) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM4 (h : SwitchPre x0) : Prefix (swM4 x0) (swF x0) 64 (frameByte (saved x0).slot) :=
+  prefix_slot 7 (prefix_slot 6 (pfM3 x0 h) (x0.core.rX 25) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.rX 26) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM5 (h : SwitchPre x0) : Prefix (swM5 x0) (swF x0) 80 (frameByte (saved x0).slot) :=
+  prefix_slot 9 (prefix_slot 8 (pfM4 x0 h) (x0.core.rX 27) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.rX 28) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM6 (h : SwitchPre x0) : Prefix (swM6 x0) (swF x0) 96 (frameByte (saved x0).slot) :=
+  prefix_slot 11 (prefix_slot 10 (pfM5 x0 h) (x0.core.rX 29) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.rX 30) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM7 (h : SwitchPre x0) : Prefix (swM7 x0) (swF x0) 112 (frameByte (saved x0).slot) :=
+  prefix_slot 13 (prefix_slot 12 (pfM6 x0 h) (x0.rD 8) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.rD 9) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM8 (h : SwitchPre x0) : Prefix (swM8 x0) (swF x0) 128 (frameByte (saved x0).slot) :=
+  prefix_slot 15 (prefix_slot 14 (pfM7 x0 h) (x0.rD 10) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.rD 11) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM9 (h : SwitchPre x0) : Prefix (swM9 x0) (swF x0) 144 (frameByte (saved x0).slot) :=
+  prefix_slot 17 (prefix_slot 16 (pfM8 x0 h) (x0.rD 12) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.rD 13) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM10 (h : SwitchPre x0) : Prefix (swM10 x0) (swF x0) 160 (frameByte (saved x0).slot) :=
+  prefix_slot 19 (prefix_slot 18 (pfM9 x0 h) (x0.rD 14) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.rD 15) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM11 (h : SwitchPre x0) : Prefix (swM11 x0) (swF x0) 168 (frameByte (saved x0).slot) :=
+  prefix_slot 20 (pfM10 x0 h) (BitVec.ofNat 64 (x0.core.daifBits * 2 ^ 6)) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM12 (h : SwitchPre x0) : Prefix (swM12 x0) (swF x0) 176 (frameByte (saved x0).slot) :=
+  prefix_slot_halves 21 (pfM11 x0 h) _ _ (Nat.mod_lt _ (by decide)) (Nat.mod_lt _ (by decide)) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM13 (h : SwitchPre x0) : Prefix (swM13 x0) (swF x0) 192 (frameByte (saved x0).slot) :=
+  prefix_slot 23 (prefix_slot 22 (pfM12 x0 h) (x0.core.SP_EL0) rfl (by have := sw_Flt (x0 := x0) h; omega)) (x0.core.sys.TPIDR_EL0) rfl (by have := sw_Flt (x0 := x0) h; omega)
+
+theorem pfM14 (h : SwitchPre x0) : Prefix (swM14 x0) (swF x0) 192 (frameByte (saved x0).slot) :=
+  prefix_write_out (pfM13 x0 h) (swP x0) _ 8 (by have := sw_Flt (x0 := x0) h; omega) h.prev_lt h.prev_disj
+
+/-- The 43 steps. -/
+theorem sw_run (h : SwitchPre x0) : xrun 43 x0 = .normal (sw43 x0) :=
+  ((xrun_succ_of_step 42 (st0 x0 h)).trans
+    ((xrun_succ_of_step 41 (st1 x0 h)).trans
+    ((xrun_succ_of_step 40 (st2 x0 h)).trans
+    ((xrun_succ_of_step 39 (st3 x0 h)).trans
+    ((xrun_succ_of_step 38 (st4 x0 h)).trans
+    ((xrun_succ_of_step 37 (st5 x0 h)).trans
+    ((xrun_succ_of_step 36 (st6 x0 h)).trans
+    ((xrun_succ_of_step 35 (st7 x0 h)).trans
+    ((xrun_succ_of_step 34 (st8 x0 h)).trans
+    ((xrun_succ_of_step 33 (st9 x0 h)).trans
+    ((xrun_succ_of_step 32 (st10 x0 h)).trans
+    ((xrun_succ_of_step 31 (st11 x0 h)).trans
+    ((xrun_succ_of_step 30 (st12 x0 h)).trans
+    ((xrun_succ_of_step 29 (st13 x0 h)).trans
+    ((xrun_succ_of_step 28 (st14 x0 h)).trans
+    ((xrun_succ_of_step 27 (st15 x0 h)).trans
+    ((xrun_succ_of_step 26 (st16 x0 h)).trans
+    ((xrun_succ_of_step 25 (st17 x0 h)).trans
+    ((xrun_succ_of_step 24 (st18 x0 h)).trans
+    ((xrun_succ_of_step 23 (st19 x0 h)).trans
+    ((xrun_succ_of_step 22 (st20 x0 h)).trans
+    ((xrun_succ_of_step 21 (st21 x0 h)).trans
+    ((xrun_succ_of_step 20 (st22 x0 h)).trans
+    ((xrun_succ_of_step 19 (st23 x0 h)).trans
+    ((xrun_succ_of_step 18 (st24 x0 h)).trans
+    ((xrun_succ_of_step 17 (st25 x0 h)).trans
+    ((xrun_succ_of_step 16 (st26 x0 h)).trans
+    ((xrun_succ_of_step 15 (st27 x0 h)).trans
+    ((xrun_succ_of_step 14 (st28 x0 h)).trans
+    ((xrun_succ_of_step 13 (st29 x0 h)).trans
+    ((xrun_succ_of_step 12 (st30 x0 h)).trans
+    ((xrun_succ_of_step 11 (st31 x0 h)).trans
+    ((xrun_succ_of_step 10 (st32 x0 h)).trans
+    ((xrun_succ_of_step 9 (st33 x0 h)).trans
+    ((xrun_succ_of_step 8 (st34 x0 h)).trans
+    ((xrun_succ_of_step 7 (st35 x0 h)).trans
+    ((xrun_succ_of_step 6 (st36 x0 h)).trans
+    ((xrun_succ_of_step 5 (st37 x0 h)).trans
+    ((xrun_succ_of_step 4 (st38 x0 h)).trans
+    ((xrun_succ_of_step 3 (st39 x0 h)).trans
+    ((xrun_succ_of_step 2 (st40 x0 h)).trans
+    ((xrun_succ_of_step 1 (st41 x0 h)).trans
+    ((xrun_succ_of_step 0 (st42 x0 h)).trans (xrun_zero _))))))))))))))))))))))))))))))))))))))))))))
+
 end
 
 end PtOs

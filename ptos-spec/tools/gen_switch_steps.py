@@ -256,5 +256,43 @@ for k,p in enumerate(P[:LIMIT]):
     else:
         w(f"theorem st{k} (h : SwitchPre x0) : xstep {st(k)} = .normal (sw{k+1} x0) :=\n  xstep_exec {st(k)} {W} ({I}) (sw{k+1} x0).core\n    ({fe})\n    h.il rfl rfl\n    ({he})\n")
 
+# the outgoing frame, slot by slot
+E = "(frameByte (saved x0).slot)"
+HF = "(by have := sw_Flt (x0 := x0) h; omega)"
+w(f"theorem pfM0 (_h : SwitchPre x0) : Prefix x0.core.mem (swF x0) 0 {E} := prefix_zero _ _ _\n")
+j = 0; c = 0
+for k,p in enumerate(P[:LIMIT]):
+    kind = p[0]; prev = f"pfM{j} x0 h"
+    if kind in ("stpX","stpD"):
+        a, b = p[1], p[2]
+        if kind == "stpX":
+            v1, v2 = p[4], p[5]
+        else:
+            v1, v2 = f"x0.rD {a}", f"x0.rD {b}"
+        i = c // 8
+        pr = f"prefix_slot {i+1} (prefix_slot {i} ({prev}) ({v1}) rfl {HF}) ({v2}) rfl {HF}"
+        c += 16
+    elif kind == "strX":
+        i = c // 8
+        pr = f"prefix_slot {i} ({prev}) ({p[2]}) rfl {HF}"
+        c += 8
+    elif kind == "stpW":
+        i = c // 8
+        pr = f"prefix_slot_halves {i} ({prev}) _ _ (Nat.mod_lt _ (by decide)) (Nat.mod_lt _ (by decide)) rfl {HF}"
+        c += 8
+    elif kind == "strP":
+        pr = f"prefix_write_out ({prev}) (swP x0) _ 8 {HF} h.prev_lt h.prev_disj"
+    else:
+        continue
+    w(f"theorem pfM{j+1} (h : SwitchPre x0) : Prefix (swM{j+1} x0) (swF x0) {c} {E} :=\n  {pr}\n")
+    j += 1
+
+if LIMIT == 43:
+    w("/-- The 43 steps. -/")
+    chain = "(xrun_zero _)"
+    for k in reversed(range(43)):
+        chain = f"((xrun_succ_of_step {42 - k} (st{k} x0 h)).trans\n    {chain})" if k < 42 else f"((xrun_succ_of_step 0 (st42 x0 h)).trans {chain})"
+    w(f"theorem sw_run (h : SwitchPre x0) : xrun 43 x0 = .normal (sw43 x0) :=\n  {chain}\n")
+
 w("end\n\nend PtOs\n")
 open(OUT, "w").write("\n".join(out))
