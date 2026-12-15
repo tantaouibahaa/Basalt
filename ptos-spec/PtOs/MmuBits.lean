@@ -118,6 +118,64 @@ theorem or_desc {lo f h : Nat} (hf : f < 2 ^ 36) (hlo : lo < 2 ^ 12) :
   have e3 : 2 ^ 36 * h = 0 + 2 ^ 36 * h := (Nat.zero_add _).symm
   rw [e2, e3, lor_split hf (Nat.two_pow_pos 36), Nat.lor_zero, Nat.zero_lor, Nat.mul_zero, Nat.add_zero, Nat.zero_add]
 
+/-! ## Or-ing literals
+
+`|||` on `Nat` literals unfolds a loop whose fuel is the operands' sum, so
+the kernel cannot evaluate it on large constants; on bit lists it is
+cheap. -/
+
+def bitsOf : Nat → Nat → List Bool
+  | 0, _ => []
+  | n + 1, x => decide (x % 2 = 1) :: bitsOf n (x / 2)
+
+theorem bitsVal_bitsOf : ∀ (n x : Nat), x < 2 ^ n → bitsVal (bitsOf n x) = x := by
+  intro n
+  induction n with
+  | zero =>
+    intro x hx
+    have : x = 0 := by have e : (2 : Nat) ^ 0 = 1 := rfl; omega
+    rw [this]
+    rfl
+  | succ n ih =>
+    intro x hx
+    show 2 * bitsVal (bitsOf n (x / 2)) + b2n (decide (x % 2 = 1)) = x
+    have hp : (2 : Nat) ^ (n + 1) = 2 * 2 ^ n := Nat.two_pow_succ n
+    rw [hp] at hx
+    rw [ih (x / 2) (by omega)]
+    by_cases h : x % 2 = 1
+    · rw [decide_eq_true h]
+      show 2 * (x / 2) + 1 = x
+      omega
+    · rw [decide_eq_false h]
+      show 2 * (x / 2) + 0 = x
+      omega
+
+def orL : List Bool → List Bool → List Bool
+  | [], m => m
+  | a :: l, [] => a :: l
+  | a :: l, b :: m => (a || b) :: orL l m
+
+theorem b2n_lor (a b : Bool) : b2n a ||| b2n b = b2n (a || b) := by
+  cases a <;> cases b <;> rfl
+
+theorem lor_bitsVal : ∀ (l m : List Bool), bitsVal l ||| bitsVal m = bitsVal (orL l m) := by
+  intro l
+  induction l with
+  | nil => intro m; exact Nat.zero_lor _
+  | cons a l ih =>
+    intro m
+    cases m with
+    | nil => exact Nat.lor_zero _
+    | cons b m =>
+      show (2 * bitsVal l + b2n a) ||| (2 * bitsVal m + b2n b) = 2 * bitsVal (orL l m) + b2n (a || b)
+      have ha : b2n a < 2 ^ 1 := by have := b2n_le_one a; have e : (2 : Nat) ^ 1 = 2 := rfl; omega
+      have hb : b2n b < 2 ^ 1 := by have := b2n_le_one b; have e : (2 : Nat) ^ 1 = 2 := rfl; omega
+      have e1 : 2 * bitsVal l + b2n a = b2n a + 2 ^ 1 * bitsVal l := by rw [Nat.add_comm]
+      have e2 : 2 * bitsVal m + b2n b = b2n b + 2 ^ 1 * bitsVal m := by rw [Nat.add_comm]
+      rw [e1, e2, lor_split ha hb, b2n_lor, ih m, Nat.add_comm]
+
+theorem lit_bits (c : Nat) (h : c < 2 ^ 55) : c = bitsVal (bitsOf 55 c) := (bitsVal_bitsOf 55 c h).symm
+
 /-! ## Bytes
 
 The Rust memory `Rust.Mem` and the ARM64 model's memory hold the same

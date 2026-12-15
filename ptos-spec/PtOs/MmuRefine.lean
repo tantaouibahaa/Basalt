@@ -543,6 +543,76 @@ theorem coupled_take {c : Frame.Ctx} (hc : Frame.CtxOk c) {st st' : Frame.St} {a
   rw [eb] at hb
   exact Frame.Live.not_free hl hb
 
+/-! ## The page descriptor `map` writes -/
+
+/-- The attribute bits `map` or-s into a page descriptor
+(`mmu.rs:468-476`), for permissions that are not both W and X. -/
+theorem pageFlags_val (w x : Bool) (hwx : (w && x) = false) :
+    3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| ((if w = true then 64 else 192) |||
+      (if x = true then 0 else 18014398509481984))))))) =
+      bitsVal (pageLo ⟨w, x⟩) + 2 ^ 12 * (2 ^ 36 * (16 * bitsVal (pageHi ⟨w, x⟩))) := by
+  cases w <;> cases x
+  · show 3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| (192 ||| 18014398509481984)))))) = _
+    rw [lit_bits 3 (by decide), lit_bits 4 (by decide), lit_bits 768 (by decide), lit_bits 1024 (by decide),
+      lit_bits 2048 (by decide), lit_bits 9007199254740992 (by decide), lit_bits 192 (by decide),
+      lit_bits 18014398509481984 (by decide), lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal,
+      lor_bitsVal]
+    decide
+  · show 3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| (192 ||| 0)))))) = _
+    rw [Nat.lor_zero, lit_bits 3 (by decide), lit_bits 4 (by decide), lit_bits 768 (by decide), lit_bits 1024 (by decide),
+      lit_bits 2048 (by decide), lit_bits 9007199254740992 (by decide), lit_bits 192 (by decide),
+      lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal]
+    decide
+  · show 3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| (64 ||| 18014398509481984)))))) = _
+    rw [lit_bits 3 (by decide), lit_bits 4 (by decide), lit_bits 768 (by decide), lit_bits 1024 (by decide),
+      lit_bits 2048 (by decide), lit_bits 9007199254740992 (by decide), lit_bits 64 (by decide),
+      lit_bits 18014398509481984 (by decide), lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal,
+      lor_bitsVal]
+    decide
+  · cases hwx
+
+/-- The descriptor `map` computes for frame `f` (`mmu.rs:468-476`) is the
+model's `pageDesc f`. -/
+theorem pageEntry_val {c : Ctx} {pa : UInt64} {f : Nat} (perms : PagePerms) (hpa : pa.toNat = f * 4096) (hf : f < 2 ^ 36)
+    (hwx : (perms.write && perms.exec) = false) :
+    ((((((((pa ||| (VALID_PAGE c)) ||| (ATTR_NORMAL c)) ||| (SH_INNER c)) ||| (AF c)) ||| (NG c)) ||| (PXN c)) |||
+      (if perms.write = true then (AP_EL0_RW c) else (AP_EL0_RO c))) |||
+      (if perms.exec = true then (0 : UInt64) else (UXN c))).toNat = (pageDesc f ⟨perms.write, perms.exec⟩).toNat := by
+  have hap : (if perms.write = true then (AP_EL0_RW c) else (AP_EL0_RO c)).toNat = if perms.write = true then 64 else 192 := by
+    cases perms.write <;> rfl
+  have hux : (if perms.exec = true then (0 : UInt64) else (UXN c)).toNat = if perms.exec = true then 0 else 18014398509481984 := by
+    cases perms.exec
+    · show ((1 : UInt64) <<< (54 : UInt64)).toNat = _
+      rw [UInt64.toNat_shiftLeft]
+      decide
+    · rfl
+  have hpxn : (PXN c).toNat = 9007199254740992 := by
+    show ((1 : UInt64) <<< (53 : UInt64)).toNat = _
+    rw [UInt64.toNat_shiftLeft]
+    decide
+  have h1 : (VALID_PAGE c).toNat = 3 := rfl
+  have h2 : (ATTR_NORMAL c).toNat = 4 := by
+    show ((1 : UInt64) <<< (2 : UInt64)).toNat = _
+    rw [UInt64.toNat_shiftLeft]
+    decide
+  have h3 : (SH_INNER c).toNat = 768 := by
+    show ((3 : UInt64) <<< (8 : UInt64)).toNat = _
+    rw [UInt64.toNat_shiftLeft]
+    decide
+  have h4 : (AF c).toNat = 1024 := by
+    show ((1 : UInt64) <<< (10 : UInt64)).toNat = _
+    rw [UInt64.toNat_shiftLeft]
+    decide
+  have h5 : (NG c).toNat = 2048 := by
+    show ((1 : UInt64) <<< (11 : UInt64)).toNat = _
+    rw [UInt64.toNat_shiftLeft]
+    decide
+  show ((((((((pa.toNat ||| (VALID_PAGE c).toNat) ||| (ATTR_NORMAL c).toNat) ||| (SH_INNER c).toNat) ||| (AF c).toNat) |||
+    (NG c).toNat) ||| (PXN c).toNat) ||| (if perms.write = true then (AP_EL0_RW c) else (AP_EL0_RO c)).toNat) |||
+    (if perms.exec = true then (0 : UInt64) else (UXN c)).toNat) = _
+  rw [hap, hux, hpxn, h1, h2, h3, h4, h5, Nat.lor_assoc, Nat.lor_assoc, Nat.lor_assoc, Nat.lor_assoc, Nat.lor_assoc,
+    Nat.lor_assoc, Nat.lor_assoc, pageFlags_val _ _ hwx, hpa, Nat.mul_comm, or_desc hf (pageLo_lt _), pageDesc_toNat _ hf]
+
 /-! ## `AddressSpace::pte` with `alloc` -/
 
 /-- `l3 | VALID_TABLE` for an aligned `l3` is the model's table
