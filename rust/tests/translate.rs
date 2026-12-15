@@ -70,3 +70,11 @@ fn outside_the_subset() {
     refused("pub fn f() { g() }", "unknown");
     refused("use crate::foo::bar;", "not a configured import");
 }
+
+#[test]
+fn matches_and_early_return() {
+    let t = ok("pub fn f(a: Option<usize>) -> usize { match a { Some(x) => x, None => 0 } }");
+    assert!(t.contains("match"), "{t}");
+    let t = ok("pub fn f(a: usize) -> Option<usize> { if a == 0 { return None; } Some(a) }");
+    assert!(t.contains("Option.none") && t.contains("Option.some"), "{t}");
+}

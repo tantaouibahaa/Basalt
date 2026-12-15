@@ -11,14 +11,23 @@ back and refuses anything else.
   clear; `Live c p a`: a frame handed out whose bit is set. `PoolInv`
   holds of the pool after `init` (`init_inv`) and is kept by every call.
 * `alloc_frame_some`: a frame `alloc_frame` returns was `Free` and is now
-  `Live`; nothing else changes. `alloc_frame_none`: `None` changes
-  nothing. `alloc_frame_not_ub`, `alloc_frame_panic`: it never has
-  undefined behaviour, and it panics only on a corrupt free list (the
-  `assert!`) or, with overflow checks, on a zero free counter.
+  `Live`; no other bit changes (`AllocPost`), and the invariant is kept
+  (`AllocPost.inv`). `alloc_frame_none`: `None` comes only from an empty
+  free list and a used-up pool, and changes nothing.
 * `try_free_frame_live`, `try_free_frame_double`, `try_free_frame_bad`:
   freeing a `Live` frame makes it `Free`; freeing a frame handed out but
-  already free is `DoubleFree`, anything else `BadFrame`, and both leave
-  the state exactly as it was.
+  already free is `DoubleFree`, anything else (unaligned, outside the
+  pool, never handed out) `BadFrame`, and both leave the state exactly as
+  it was. `try_free_frame_cases`: those are the only outcomes.
+  `free_frame_ok`, `free_frame_not_live`: `free_frame` returns exactly on
+  `Live` frames and panics otherwise.
+* `alloc_frame_bad_head`: a free-list head that is not a frame handed
+  out and free makes `alloc_frame` panic (the `assert!`) instead of
+  handing it out.
+* `alloc_frame_mem`, `try_free_frame_mem`: `alloc_frame` writes only the
+  frame it returns, `try_free_frame` only the first word of the frame it
+  frees, and only when it succeeds.
+* `init_inv`: `init` establishes the invariant with an empty bitmap.
 * `Runs`/`alloc_fresh` (in `PtOs.FrameRuns`): over any sequence of calls,
   with any memory writes by the rest of the kernel in between, `alloc`
   never returns a frame that an earlier `alloc` returned and no `free`
@@ -717,6 +726,121 @@ theorem free_frame_not_live {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp
       | true => exact absurd ⟨hh, e⟩ h
     rw [try_free_frame_double hc hp ⟨HandedOut.inPool hp hh, hu⟩ hh, Rust.bind_ok]
   · rw [try_free_frame_bad hh, Rust.bind_ok]
+
+/-! ## What the allocator writes to memory -/
+
+theorem writeBytes_frame {m m' : Rust.Mem} {a n : UInt64} {b : UInt8} (h : Rust.writeBytes m a b n = .ok m') :
+    ∀ x, x < a.toNat ∨ a.toNat + n.toNat ≤ x → m' x = m x := by
+  unfold Rust.writeBytes at h
+  by_cases h0 : a.toNat = 0
+  · rw [if_pos h0] at h
+    exact (Rust.ok_ne_ub h.symm).elim
+  · rw [if_neg h0] at h
+    by_cases h1 : a.toNat + n.toNat ≤ UInt64.size
+    · rw [if_pos h1] at h
+      have e := Rust.ok_inj h
+      subst e
+      intro x hx
+      show (if a.toNat ≤ x ∧ x < a.toNat + n.toNat then b else m x) = m x
+      rw [if_neg (fun hh => by have := hh.1; have := hh.2; omega)]
+    · rw [if_neg h1] at h
+      exact (Rust.ok_ne_ub h.symm).elim
+
+theorem writeUsize_frame {m m' : Rust.Mem} {a v : UInt64} (h : Rust.writeUsize m a v = .ok m') :
+    ∀ x, x < a.toNat ∨ a.toNat + 8 ≤ x → m' x = m x := by
+  unfold Rust.writeUsize at h
+  by_cases h0 : a.toNat = 0
+  · rw [if_pos h0] at h
+    exact (Rust.ok_ne_ub h.symm).elim
+  · rw [if_neg h0] at h
+    by_cases h1 : a.toNat % 8 = 0
+    · rw [if_pos h1] at h
+      have e := Rust.ok_inj h
+      subst e
+      intro x hx
+      show (if a.toNat ≤ x ∧ x < a.toNat + 8 then Rust.byteOf v (x - a.toNat) else m x) = m x
+      rw [if_neg (fun hh => by have := hh.1; have := hh.2; omega)]
+    · rw [if_neg h1] at h
+      exact (Rust.ok_ne_ub h.symm).elim
+
+/-- `alloc_frame` writes only the frame it returns (zeroing it). -/
+theorem alloc_frame_mem {c : Ctx} {st st' : St} {a : UInt64} (h : alloc_frame c st = .ok (Option.some a, st')) :
+    ∀ x, x < a.toNat ∨ a.toNat + 4096 ≤ x → st'.mem x = st.mem x := by
+  unfold alloc_frame at h
+  by_cases h0 : st.POOL.free_list ≠ 0
+  · rw [if_pos (decide_eq_true h0)] at h
+    obtain ⟨t, _, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨t3, _, h⟩ := Rust.bind_eq_ok h
+    cases t3 with
+    | false =>
+      rw [if_neg (show ¬(false = true) from fun e => by cases e)] at h
+      exact (Rust.ok_ne_panic h.symm).elim
+    | true =>
+      rw [if_pos rfl] at h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨m, hm, h⟩ := Rust.bind_eq_ok h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      have ha : st.POOL.free_list = a := congrArg (fun (x : Option UInt64 × St) => Option.getD x.1 0) (Rust.ok_inj h)
+      subst hst
+      subst ha
+      intro x hx
+      exact writeBytes_frame hm x (by rw [frame_size]; exact hx)
+  · rw [if_neg (fun e => h0 (of_decide_eq_true e))] at h
+    by_cases hb : st.POOL.bump < st.POOL.«end»
+    · rw [if_pos (decide_eq_true hb)] at h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨m, hm, h⟩ := Rust.bind_eq_ok h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      have ha : st.POOL.bump = a := congrArg (fun (x : Option UInt64 × St) => Option.getD x.1 0) (Rust.ok_inj h)
+      subst hst
+      subst ha
+      intro x hx
+      exact writeBytes_frame hm x (by rw [frame_size]; exact hx)
+    · rw [if_neg (fun e => hb (of_decide_eq_true e))] at h
+      have e : false = true := congrArg (fun (x : Option UInt64 × St) => Option.isSome x.1) (Rust.ok_inj h)
+      cases e
+
+/-- `try_free_frame(pa)` writes memory only when it succeeds, and then only
+the first word of the frame it frees (the free-list link). -/
+theorem try_free_frame_mem {c : Ctx} {st st' : St} {pa : UInt64} {r : Rust.Result Unit FreeError}
+    (h : try_free_frame c pa st = .ok (r, st')) :
+    ∀ x, (isOkR r = false ∨ x < pa.toNat ∨ pa.toNat + 8 ≤ x) → st'.mem x = st.mem x := by
+  unfold try_free_frame at h
+  obtain ⟨t, _, h⟩ := Rust.bind_eq_ok h
+  cases t with
+  | false =>
+    rw [if_pos (show (!false) = true from rfl)] at h
+    have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+    subst hst
+    intro x _
+    rfl
+  | true =>
+    rw [if_neg (show ¬((!true) = true) from fun e => by cases e)] at h
+    obtain ⟨t1, _, h⟩ := Rust.bind_eq_ok h
+    cases t1 with
+    | false =>
+      rw [if_pos (show (!false) = true from rfl)] at h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      subst hst
+      intro x _
+      rfl
+    | true =>
+      rw [if_neg (show ¬((!true) = true) from fun e => by cases e)] at h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨m, hm, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      have hr : true = isOkR r := congrArg (fun (x : Rust.Result Unit FreeError × St) => isOkR x.1) (Rust.ok_inj h)
+      subst hst
+      intro x hx
+      rcases hx with hx | hx
+      · rw [← hr] at hx
+        cases hx
+      · exact writeUsize_frame hm x hx
 
 /-! ## `init` -/
 
