@@ -69,19 +69,14 @@ fn decl_name_at(text: &str, line: usize) -> String {
             names.insert(i, (p, s.trim_matches('"').to_string()));
         }
     }
-    let full = |mut i: &str| {
-        let mut parts = vec![];
-        while let Some((p, s)) = names.get(i) {
-            parts.push(s.clone());
-            i = p;
-        }
-        parts.reverse();
-        parts.join(".")
-    };
-    match text.lines().nth(line.saturating_sub(1)).and_then(|l| l.split(' ').nth(1)) {
-        Some(i) => full(i),
-        None => "?".into(),
+    let mut parts = vec![];
+    let mut cur = text.lines().nth(line.saturating_sub(1)).and_then(|l| l.split(' ').nth(1));
+    while let Some((p, s)) = cur.and_then(|i| names.get(i)) {
+        parts.push(s.clone());
+        cur = Some(*p);
     }
+    parts.reverse();
+    parts.join(".")
 }
 
 #[test]
