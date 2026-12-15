@@ -180,6 +180,18 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
   kernels can check: when `decide`, `rfl` or `cases` needed such an
   evaluation, they first try the proposition with its irrelevant locals
   closed, as above.
+- **Evaluation depth.** The elaborator's recursion budget (20000) is
+  larger than the kernel's (4000, `DESIGN.md` §7a), so `decide` or `rfl`
+  can evaluate a proposition the kernel cannot re-check
+  (`addU 0 5000 = 5000` with a unary `addU`). Those tactics check their
+  proof with the kernel's limits first and fail at the tactic with
+  "checking the proof exceeds the kernel's resource limits"; the term
+  `rfl` is rejected by the kernel with `DeepRecursion`. Prove such facts
+  by induction or from lemmas.
+- **`rw` closes goals only up to reducible `rfl`**, as Lean's `rw`
+  (`try (with_reducible rfl)`): after `rw [h]` with `h : j = 0`,
+  `Tm.bvar (i + 0) = Tm.bvar i` stays open (`i + 0` is `i` only by
+  unfolding `Nat.add`), in Lean 4 as here; finish with `rfl`.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.
