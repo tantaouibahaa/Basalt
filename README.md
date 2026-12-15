@@ -80,25 +80,69 @@ Soundness design:
 
 ## Using it
 
-You need a Rust toolchain (stable, edition 2024).
+You need a recent stable Rust toolchain (the crates use edition 2024; CI
+builds with the latest stable).
+
+### Installing
+
+From a clone of this repository:
+
+```sh
+cargo install --path tactic     # basalt, the proof checker
+cargo install --path export     # basalt-replay, the first kernel on exported proofs
+cargo install --path checker2   # checker2, the second, independent kernel
+cargo install --path lsp        # basalt-lsp, the language server
+```
+
+or directly from GitHub:
+
+```sh
+cargo install --git https://github.com/tantaouibahaa/Basalt basalt-tactic basalt-export basalt-checker2 basalt-lsp
+```
+
+### Checking files
+
+`basalt` carries a copy of the standard library (`stdlib/`), so it works
+from any directory: the Prelude is loaded before your files, and
+`import BitVec` (or `Fin`, `Int`, `NatLemmas`, `UInt`) finds the library
+module.
+
+```sh
+basalt my.lean
+
+# Export the proofs and check them again with both kernels.
+basalt my.lean --export my.export
+basalt-replay my.export
+checker2 my.export
+```
+
+Errors are printed as `file:line:col: message`, and the exit status is 0
+only if everything was accepted. Other options:
+
+- `--stdlib DIR`, or the environment variable `BASALT_STDLIB=DIR`: use the
+  standard library in `DIR` (its `Prelude.lean` and modules) instead of the
+  built-in copy, for example while editing `stdlib/`.
+- Naming a Prelude yourself, `basalt stdlib/Prelude.lean my.lean`, also
+  works: it replaces the built-in one, and its directory is searched for
+  imports.
+- `-I DIR` adds a directory to search for imports (`import Foo.Bar` reads
+  `DIR/Foo/Bar.lean`); `--no-stdlib` loads no Prelude at all.
+
+### Working on Basalt
 
 ```sh
 cargo build --release
+./target/release/basalt my.lean    # or: cargo run --release --bin basalt -- my.lean
 
-# Check a file against the standard library (imports resolve from stdlib/).
-cargo run --release -p basalt-tactic --bin basalt -- stdlib/Prelude.lean my.lean
-
-# Export the proofs and check them with both kernels.
-cargo run --release -p basalt-tactic --bin basalt -- stdlib/Prelude.lean my.lean --export my.export
-cargo run --release -p basalt-export --bin basalt-replay -- my.export
-cargo run --release -p basalt-checker2 --bin checker2 -- my.export
-
-# Run everything: unit tests, both corpora, differential tests, the pt-os proofs.
-cargo test --workspace
+# Run everything: unit tests, both corpora, differential tests, the pt-os
+# proofs (a few minutes in release mode). CI runs this and Clippy.
+cargo test --release --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 `lsp/README.md` explains how to set up the language server for VS Code or
-Neovim.
+Neovim; point it at the Prelude of a clone (`preludePath` or
+`BASALT_PRELUDE`).
 
 ## Roadmap
 
