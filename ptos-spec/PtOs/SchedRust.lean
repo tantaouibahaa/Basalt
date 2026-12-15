@@ -1,5 +1,6 @@
 import PtOs.Generated.Schedule
 import PtOs.El1Rust
+import PtOs.Switch
 
 namespace PtOs.SchedRust
 
@@ -571,5 +572,197 @@ theorem schedule_impl_kept {pre : Bool} {st : S} {r : Unit × S}
   · exact j_kept hb hsw h (kept_refl ht)
 
 end
+
+
+/-! ## No TTBR0 write of a destroyed address space -/
+
+/-- Every `msr ttbr0_el1` of an accepted list writes the kernel's TTBR0 or
+that of an address space live in `σ`. -/
+theorem allOk_msr {σ : Sys} {v : UInt64} (ins : List Rust.Arm.Insn) :
+    AllOk σ ins → List.Mem (Rust.Arm.Insn.msrTtbr0 v) ins → TtbrOk σ (Rust.Arm.bv v) := by
+  induction ins with
+  | nil =>
+    intro _ hm
+    cases hm
+  | cons i is ih =>
+    intro ha hm
+    cases hm with
+    | head => exact ha.1
+    | tail _ hm' => exact ih ha.2 hm'
+
+/-- **`schedule_impl` never switches to a destroyed address space**: every
+TTBR0 written from the call to its return is the kernel's or a live
+address space's (`TtbrOk`: one of `σ.procs`). -/
+theorem schedule_impl_ttbr0 {sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)} {pre : Bool} {st : S}
+    {r : Unit × S} (hb : c.mmu.BOOT_L1.toNat = σ.K.l1f * 4096) (hsw : SwitchOk σ sw) (ht : TcbOk σ st)
+    (h : Schedule.schedule_impl c sw pre st = .ok r) :
+    ∃ ins, r.2.asm = st.asm ++ ins ∧ ∀ v, List.Mem (Rust.Arm.Insn.msrTtbr0 v) ins → TtbrOk σ (Rust.Arm.bv v) := by
+  obtain ⟨ins, hi, ha⟩ := (schedule_impl_kept hb hsw ht h).run
+  exact ⟨ins, hi, fun v hm => allOk_msr ins ha.ins hm⟩
+
+/-- **The scheduler keeps `TcbTtbrOk`**: every thread's saved TTBR0 stays 0
+or a live address space's. -/
+theorem schedule_impl_tcb {sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)} {pre : Bool} {st : S}
+    {r : Unit × S} (hb : c.mmu.BOOT_L1.toNat = σ.K.l1f * 4096) (hsw : SwitchOk σ sw) (ht : TcbOk σ st)
+    (h : Schedule.schedule_impl c sw pre st = .ok r) : TcbOk σ r.2 :=
+  (schedule_impl_kept hb hsw ht h).ttbr
+
+/-! ## Reaping -/
+
+theorem grow_frees {hp hp' : Rust.Heap} (h : Rust.Heap.grow hp = .ok hp') : hp'.frees = hp.frees := by
+  unfold Rust.Heap.grow at h
+  rcases ite_ok h with h | h
+  · cases h
+  · cases h
+    rfl
+
+/-- `StackPool::release(stack)` frees nothing or the stack's block. -/
+theorem release_frees {pool : UInt64} {sk : Schedule.Stack} {st : S} {r : Unit × S}
+    (h : Schedule.StackPool.release c pool sk st = .ok r) :
+    r.2.Tcb_stack = st.Tcb_stack ∧ r.2.Tcb_strong = st.Tcb_strong ∧
+    ∃ a, r.2.heap.frees = st.heap.frees ++ a ∧ (a = [] ∨ a = [sk.base]) := by
+  unfold Schedule.StackPool.release at h
+  rcases ite_ok h with h | h
+  · obtain ⟨hp, hg, h⟩ := Rust.bind_eq_ok h
+    cases h
+    exact ⟨rfl, rfl, [], (grow_frees hg).trans (List.append_nil _).symm, Or.inl rfl⟩
+  · obtain ⟨l, _, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨hp, hd, h⟩ := Rust.bind_eq_ok h
+    unfold Rust.Heap.dealloc at hd
+    cases hd
+    cases h
+    exact ⟨rfl, rfl, [sk.base], rfl, Or.inr rfl⟩
+
+/-- Dropping an `Arc` frees nothing or its object, and changes no other
+object's count. -/
+theorem drop_frees {n : Rust.Field Nat} {hp : Rust.Heap} {p : UInt64} {d : Rust.Field Nat × Rust.Heap}
+    (h : Rust.Arc.drop n hp p = .ok d) :
+    (∀ u, u ≠ p → d.1 u = n u) ∧ ∃ b, d.2.frees = hp.frees ++ b ∧ (b = [] ∨ b = [p]) := by
+  unfold Rust.Arc.drop at h
+  rcases ite_ok h with h | h
+  · cases h
+  · rcases ite_ok h with h | h
+    · cases h
+      exact ⟨fun u hu => if_neg hu, [p], rfl, Or.inr rfl⟩
+    · cases h
+      exact ⟨fun u hu => if_neg hu, [], (List.append_nil _).symm, Or.inl rfl⟩
+
+theorem frees_comb {D X F a b : List UInt64} (hb : D = X ++ b) (ha : X = F ++ a) : D = F ++ a ++ b := by
+  rw [hb, ha]
+
+/-- **Reaping frees only the dead thread's own stack and object**: `reap(t)`
+empties `t`'s stack slot and changes no other thread's; the blocks it
+frees are `t`'s stack (if it had one) and `t`'s `Tcb` (if this was the
+last reference); no other object's count changes. -/
+theorem reap_frees {t : UInt64} {st : S} {r : Unit × S} (h : Schedule.reap c t st = .ok r) :
+    (∀ u, u ≠ t → r.2.Tcb_stack u = st.Tcb_stack u) ∧ r.2.Tcb_stack t = .none ∧
+    (∀ u, u ≠ t → r.2.Tcb_strong u = st.Tcb_strong u) ∧
+    ∃ a b, r.2.heap.frees = st.heap.frees ++ a ++ b ∧
+      (a = [] ∨ ∃ sk, st.Tcb_stack t = .some sk ∧ a = [sk.base]) ∧ (b = [] ∨ b = [t]) := by
+  unfold Schedule.reap at h
+  rcases opt_ok h with ⟨x, hx, h⟩ | ⟨_, h⟩
+  · obtain ⟨t1, h1, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨e1, e2, a, ha, ha'⟩ := release_frees h1
+    unfold Schedule.reap.j at h
+    obtain ⟨d, hd, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨hs, b, hb, hb'⟩ := drop_frees hd
+    cases h
+    refine ⟨?_, ?_, ?_, a, b, frees_comb hb ha, ?_, hb'⟩
+    · intro u hu
+      show t1.2.Tcb_stack u = st.Tcb_stack u
+      rw [e1]
+      exact if_neg hu
+    · show t1.2.Tcb_stack t = .none
+      rw [e1]
+      exact if_pos rfl
+    · intro u hu
+      show d.1 u = st.Tcb_strong u
+      rw [hs u hu]
+      show t1.2.Tcb_strong u = st.Tcb_strong u
+      rw [e2]
+    · rcases ha' with e | e
+      · exact Or.inl e
+      · exact Or.inr ⟨x, hx, e⟩
+  · unfold Schedule.reap.j at h
+    obtain ⟨d, hd, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨hs, b, hb, hb'⟩ := drop_frees hd
+    cases h
+    refine ⟨?_, ?_, ?_, [], b, ?_, Or.inl rfl, hb'⟩
+    · intro u hu
+      exact if_neg hu
+    · exact if_pos rfl
+    · intro u hu
+      exact hs u hu
+    · rw [List.append_nil]
+      exact hb
+
+/-! ## The switch, on the bytes -/
+
+/-- **`__pt_switch` as `SwitchOk` sees it**: if the bytes it writes (the
+outgoing frame and `*prev_sp`, on kernel stacks and in a `Tcb`: the kernel
+heap, `ASSUMPTIONS.md`) are outside the protected frames, the 43 steps
+change no protected byte and keep TTBR0. -/
+theorem pt_switch_accepted (σ : Sys) (x0 : XState) (fr : SwitchFrame) (h : SwitchPre x0)
+    (hN : FrameAt x0.core.mem (swN x0) fr) (hw : ∀ y, swW x0 y → ¬ Protected σ (y / 4096)) :
+    ∃ x, xrun ptSwitchLen x0 = .normal x ∧ SwitchPost x0 fr x ∧ x.core.sys.TTBR0_EL1 = x0.core.sys.TTBR0_EL1 ∧
+      ∀ a : BitVec 64, Protected σ (a.toNat / 4096) → x.core.mem a = x0.core.mem a := by
+  obtain ⟨x, hr, hp⟩ := pt_switch x0 fr h hN
+  exact ⟨x, hr, hp, hp.ttbr0, fun a ha => hp.frame a (fun hW => hw a.toNat hW ha)⟩
+
+/-! ## `irq_exit` -/
+
+/-- The fields of `schedule_impl`'s state that `PtOs.Generated.Sched`'s
+holds, from `st`; the rest from `x`. -/
+def ofSched (st : Sched.St) (x : S) : S :=
+  { x with Tcb_ttbr0 := st.Tcb_ttbr0, PerCpu_id := st.PerCpu_id, PerCpu_current := st.PerCpu_current,
+    PerCpu_need_resched := st.PerCpu_need_resched, PerCpu_ttbr0 := st.PerCpu_ttbr0, ASIDS := st.ASIDS,
+    POOL := st.POOL, mem := st.mem, asm := st.asm, daif := st.daif }
+
+/-- `st` with the fields `schedule_impl` may change taken from `r`. -/
+def toSched (st : Sched.St) (r : S) : Sched.St :=
+  { st with Tcb_ttbr0 := r.Tcb_ttbr0, PerCpu_id := r.PerCpu_id, PerCpu_current := r.PerCpu_current,
+    PerCpu_need_resched := r.PerCpu_need_resched, PerCpu_ttbr0 := r.PerCpu_ttbr0, ASIDS := r.ASIDS,
+    POOL := r.POOL, mem := r.mem, asm := r.asm, daif := r.daif }
+
+/-- The translated `schedule_impl`, on `PtOs.Generated.Sched`'s state
+(`x`: the rest of the scheduler's state), as `irq_exit` calls it. -/
+def schedOf (c : Schedule.Ctx) (sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)) (x : S) (b : Bool)
+    (st : Sched.St) : Rust.Out (Unit × Sched.St) :=
+  Rust.bind (Schedule.schedule_impl c sw b (ofSched st x)) (fun r => .ok ((), toSched st r.2))
+
+/-- **`schedule_impl(b)` is `SchedOk`**, for `b` true and false. -/
+theorem schedOf_ok {sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)} {x : S} {b : Bool}
+    {st r : Sched.St} (hb : c.mmu.BOOT_L1.toNat = σ.K.l1f * 4096) (hsw : SwitchOk σ sw) (ht : TcbTtbrOk σ st)
+    (h : schedOf c sw x b st = .ok ((), r)) : SchedOk σ st r ∧ TcbTtbrOk σ r := by
+  unfold schedOf at h
+  obtain ⟨q, hq, h⟩ := Rust.bind_eq_ok h
+  have k := schedule_impl_kept hb hsw (st := ofSched st x) ht hq
+  cases h
+  exact ⟨⟨k.run, k.pool, k.asids⟩, k.ttbr⟩
+
+/-- `schedule_impl(true)`, the call `irq_exit` makes. -/
+theorem schedOf_true {sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)} {x : S} {st : Sched.St}
+    (hb : c.mmu.BOOT_L1.toNat = σ.K.l1f * 4096) (hsw : SwitchOk σ sw) (ht : TcbTtbrOk σ st) :
+    ∀ r, schedOf c sw x true st = .ok ((), r) → SchedOk σ st r :=
+  fun _ h => (schedOf_ok hb hsw ht h).1
+
+/-- `schedule_impl(false)` (`schedule()`). -/
+theorem schedOf_false {sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)} {x : S} {st : Sched.St}
+    (hb : c.mmu.BOOT_L1.toNat = σ.K.l1f * 4096) (hsw : SwitchOk σ sw) (ht : TcbTtbrOk σ st) :
+    ∀ r, schedOf c sw x false st = .ok ((), r) → SchedOk σ st r :=
+  fun _ h => (schedOf_ok hb hsw ht h).1
+
+/-- **`irq_exit()` on the machine, with `schedule_impl` translated**: the
+hypothesis of `irq_exit_steps` discharged under the switch contract and
+`TcbTtbrOk`. -/
+theorem irq_exit_steps_sched {cs : Sched.Ctx} {sw : UInt64 → UInt64 → UInt64 → S → Rust.Out (UInt64 × S)} {x : S}
+    {st st' : Sched.St} {s : State} {u : Unit} (hr : Mmu.Rel cs.mmu σ (mmuSt st) s) (hm : c.mmu = cs.mmu)
+    (hsw : SwitchOk σ sw) (ht : TcbTtbrOk σ st) (h : Sched.irq_exit cs (schedOf c sw x) st = .ok (u, st')) :
+    ∃ ins, st'.asm = st.asm ++ ins ∧ Steps σ s σ (land ins s st'.mem) ∧
+      Mmu.Rel cs.mmu σ (mmuSt st') (land ins s st'.mem) := by
+  have hb : c.mmu.BOOT_L1.toNat = σ.K.l1f * 4096 := by
+    rw [hm]
+    exact hr.boot
+  exact irq_exit_steps hr (schedOf_true hb hsw ht) h
 
 end PtOs.SchedRust
