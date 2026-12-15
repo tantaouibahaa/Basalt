@@ -10,7 +10,9 @@
 //!   metavariables, `mk_lambda_fvars` / `mk_pi_fvars`, transparency);
 //! - [`whnf`], [`infer`]: reduction and type inference with metavariables;
 //! - [`defeq`], [`level`]: unification of terms and universe levels;
-//! - [`check`]: re-checking finished terms with the kernel.
+//! - [`check`]: re-checking finished terms with the kernel;
+//! - [`depth`]: the recursion budget that keeps deep reductions off the
+//!   native stack.
 //!
 //! On top of it, the front end (Lean's `Lean.Elab`) turns the `syntax`
 //! crate's AST into kernel declarations:
@@ -36,6 +38,7 @@ pub mod brecon;
 pub mod check;
 pub mod command;
 pub mod defeq;
+pub mod depth;
 pub mod diag;
 mod do_notation;
 pub mod error;

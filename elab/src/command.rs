@@ -189,7 +189,23 @@ impl Frontend {
         self.messages.push(Message::error(span, msg));
     }
 
+    /// Elaborate one command. If it fails after the elaborator's recursion
+    /// budget made some reduction give up (`depth.rs`), the failure may be
+    /// an artifact of the limit, so a resource-limit error is added.
     fn command(&mut self, c: &Command) {
+        let trips = crate::depth::trips();
+        let start = self.messages.len();
+        self.command_inner(c);
+        if crate::depth::trips() != trips && !matches!(c.kind, CommandKind::Import(_)) {
+            let limit = crate::depth::limit_message();
+            let new = &self.messages[start..];
+            if new.iter().any(Message::is_error) && !new.iter().any(|m| m.text.contains(&limit)) {
+                self.error(c.span, format!("{limit}; the errors above may be caused by this limit"));
+            }
+        }
+    }
+
+    fn command_inner(&mut self, c: &Command) {
         let span = c.span;
         match &c.kind {
             CommandKind::Decl(d) => self.decl(d),
