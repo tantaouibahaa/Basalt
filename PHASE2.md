@@ -8,7 +8,7 @@ usable. Its target is pt-os (the `preemptive-threads` repository):
 
 ## Prerequisites (end of Phase 1, or Phase 1.5)
 
-1. **Tactics (`tactic/`)**, mostly **done**: everything listed below exists, with `omega` a proof-producing omega test over Nat and Int (rounding, exact equality elimination, dark and grey shadows). The `prover` CLI lives in `tactic/`. `intro`, `exact`, `apply`, `refine`, `rfl`,
+1. **Tactics (`tactic/`)**, mostly **done**: everything listed below exists, with `omega` a proof-producing omega test over Nat and Int (rounding, exact equality elimination, dark and grey shadows). The `basalt` CLI lives in `tactic/`. `intro`, `exact`, `apply`, `refine`, `rfl`,
    `rw`, `induction`/`cases`, `simp` (rewriting with a lemma set and
    congruence), `constructor`, `exists`, `decide`, plus an `omega`-style
    decision procedure for linear Nat/Int arithmetic. Every tactic produces
@@ -24,7 +24,7 @@ usable. Its target is pt-os (the `preemptive-threads` repository):
 
 ## The ARM64 model (`arm64/`)
 
-The model is written in the prover's own surface language, as `.lean`
+The model is written in Basalt's own surface language, as `.lean`
 files under `arm64/` with a Rust crate that bundles them. It is a
 *semantic* model that pt-os code is proved against.
 

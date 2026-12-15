@@ -54,11 +54,11 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 |---|---|
 | `kernel/` | The trusted kernel: Lean-4-style dependent type theory with universes, inductive families (mutual and nested), quotients, proof irrelevance, eta, and big-integer Nat arithmetic. No `unsafe`. About 7k lines. |
 | `checker2/` | A second, independent kernel, written from the export spec alone without reading `kernel/`. Every proof is replayed through it. |
-| `export/` | The proof export format (`EXPORT.md`), a writer, a reader, and `prover-replay`. |
+| `export/` | The proof export format (`EXPORT.md`), a writer, a reader, and `basalt-replay`. |
 | `difftest/` | Differential tests: both kernels must agree on every corpus file and on thousands of mutated proofs. |
 | `syntax/` | Lean-like parser with user notation, layout, error recovery and a round-tripping printer. |
 | `elab/` | Elaborator: unification, implicit arguments, type classes, `match`, structural, course-of-values, mutual and well-founded recursion. |
-| `tactic/` | Tactics: `intro`, `apply`, `cases`, `induction`, `rw`, `simp`, `omega` (complete for linear Nat/Int arithmetic), `decide`, `ring`, `calc`, and more. Also the `prover` command-line tool. |
+| `tactic/` | Tactics: `intro`, `apply`, `cases`, `induction`, `rw`, `simp`, `omega` (complete for linear Nat/Int arithmetic), `decide`, `ring`, `calc`, and more. Also the `basalt` command-line tool. |
 | `lsp/` | Language server: diagnostics, hover, goal view, go-to-definition. |
 | `stdlib/` | Prelude, `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
 | `arm64/` | ARM64 test oracle (native and QEMU runners, test vectors, a reference simulator) and the semantic model in `arm64/model/`. |
@@ -80,12 +80,12 @@ You need a Rust toolchain (stable, edition 2024).
 cargo build --release
 
 # Check a file against the standard library (imports resolve from stdlib/).
-cargo run --release -p prover-tactic --bin prover -- stdlib/Prelude.lean my.lean
+cargo run --release -p basalt-tactic --bin basalt -- stdlib/Prelude.lean my.lean
 
 # Export the proofs and check them with both kernels.
-cargo run --release -p prover-tactic --bin prover -- stdlib/Prelude.lean my.lean --export my.export
-cargo run --release -p prover-export --bin prover-replay -- my.export
-cargo run --release -p prover-checker2 --bin checker2 -- my.export
+cargo run --release -p basalt-tactic --bin basalt -- stdlib/Prelude.lean my.lean --export my.export
+cargo run --release -p basalt-export --bin basalt-replay -- my.export
+cargo run --release -p basalt-checker2 --bin checker2 -- my.export
 
 # Run everything: unit tests, both corpora, differential tests, the pt-os proofs.
 cargo test --workspace
@@ -93,9 +93,6 @@ cargo test --workspace
 
 `lsp/README.md` explains how to set up the language server for VS Code or
 Neovim.
-
-The command-line tools and crates still use the working name `prover`. They
-will be renamed to `basalt`.
 
 ## Roadmap
 

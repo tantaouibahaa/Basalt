@@ -1,7 +1,7 @@
 //! Export test cases. Each case is written with the test-only `Builder`
 //! (tests/common) and stored in `tests/cases/<name>.export`; the stored
 //! files must stay in sync with the builder (regenerate them with
-//! `CHECKER2_REGEN=1 cargo test -p prover-checker2 --test cases`).
+//! `CHECKER2_REGEN=1 cargo test -p basalt-checker2 --test cases`).
 //! Hand-written files in the same directory (lexical cases, the worked
 //! example of EXPORT.md) are checked too. Line 2 of every file states the
 //! expected verdict: `# expect: ACCEPT`, `# expect: REJECT <line>` or

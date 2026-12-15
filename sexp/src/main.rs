@@ -1,4 +1,4 @@
-//! `prover-check FILE...`: check s-expression files with the kernel.
+//! `basalt-check FILE...`: check s-expression files with the kernel.
 //!
 //! Each file is checked with a fresh environment (files import what they
 //! need). Prints `ok NAME` per accepted declaration,
@@ -13,7 +13,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() || files.iter().any(|f| f == "-h" || f == "--help") {
-        eprintln!("usage: prover-check FILE...");
+        eprintln!("usage: basalt-check FILE...");
         return ExitCode::from(2);
     }
     let all_ok = sexp::with_big_stack(move || {

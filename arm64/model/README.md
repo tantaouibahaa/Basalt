@@ -1,15 +1,15 @@
 # The ARM64 model (PHASE2.md 2.1/2.2)
 
-An Armv8.0-A AArch64 model at EL0/EL1, written in the prover's surface
+An Armv8.0-A AArch64 model at EL0/EL1, written in Basalt's surface
 language. Every declaration is kernel-checked; there are no axioms and no
 `sorry`. Everything that computes is structural, so `decide`/`rfl`
 evaluate it (`tactic/tests/arm64_model.rs` checks that no `Arm64.`
 definition uses `WellFounded.fix`).
 
 ```
-prover -I arm64/model stdlib/Prelude.lean file.lean     # file: `import Arm64.Exec`
-cargo test --release -p prover-tactic --test arm64_model -- --nocapture
-ARM64_VECTORS=all cargo test --release -p prover-tactic --test arm64_model -- vectors --nocapture
+basalt -I arm64/model stdlib/Prelude.lean file.lean     # file: `import Arm64.Exec`
+cargo test --release -p basalt-tactic --test arm64_model -- --nocapture
+ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- vectors --nocapture
 ```
 
 | Module | Contents |

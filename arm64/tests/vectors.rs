@@ -1,9 +1,9 @@
 //! The checked-in vectors: they parse, refsim agrees with them, and (ignored
 //! tests, needing the host CPU or QEMU) the runners reproduce them.
 
-use prover_arm64::oracle::{self, Runner};
-use prover_arm64::vectors::{Item, VecFile};
-use prover_arm64::{cases, isa, native, qemu, refsim, sys};
+use basalt_arm64::oracle::{self, Runner};
+use basalt_arm64::vectors::{Item, VecFile};
+use basalt_arm64::{cases, isa, native, qemu, refsim, sys};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 

@@ -1,7 +1,7 @@
-//! End-to-end test: spawn `prover-lsp`, speak JSON-RPC over its pipes.
+//! End-to-end test: spawn `basalt-lsp`, speak JSON-RPC over its pipes.
 
-use prover_lsp::json::{Value, obj};
-use prover_lsp::rpc::{self, Frame};
+use basalt_lsp::json::{Value, obj};
+use basalt_lsp::rpc::{self, Frame};
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -21,13 +21,13 @@ struct Client {
 
 impl Client {
     fn spawn() -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_prover-lsp"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_basalt-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .env_remove("PROVER_PRELUDE")
+            .env_remove("BASALT_PRELUDE")
             .spawn()
-            .expect("spawn prover-lsp");
+            .expect("spawn basalt-lsp");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
         let (tx, rx) = mpsc::channel();
@@ -215,7 +215,7 @@ fn session() {
 
     // Goals before/after `constructor`, and inside a bullet.
     let (l, col) = find(SRC, "constructor");
-    let g = c.request("$/prover/goals", doc_pos(uri, l, col + 3));
+    let g = c.request("$/basalt/goals", doc_pos(uri, l, col + 3));
     assert_eq!(g.get("tactic").and_then(Value::as_str), Some("constructor"));
     let before = g.get("goalsBefore").and_then(Value::as_array).expect("before");
     assert_eq!(before.len(), 1);
@@ -225,10 +225,10 @@ fn session() {
     assert_eq!(after.len(), 2, "{g}");
     assert_eq!(after[0].get("target").and_then(Value::as_str), Some("q"));
     let (l, col) = find(SRC, "exact h.1");
-    let g = c.request("$/prover/goals", doc_pos(uri, l, col + 9));
+    let g = c.request("$/basalt/goals", doc_pos(uri, l, col + 9));
     assert_eq!(g.get("rendered").and_then(Value::as_str), Some("no goals"));
     // Outside tactic blocks: null.
-    assert!(c.request("$/prover/goals", doc_pos(uri, 1, 5)).is_null());
+    assert!(c.request("$/basalt/goals", doc_pos(uri, 1, 5)).is_null());
     // Hover on a tactic shows the tactic state.
     let (l, col) = find(SRC, "constructor");
     let h = hover_text(&c.request("textDocument/hover", doc_pos(uri, l, col + 1)));
@@ -350,7 +350,7 @@ fn prelude_found_by_searching_upward() {
     // A document under the repository finds `stdlib/Prelude.lean` itself.
     let mut c = Client::spawn();
     c.request("initialize", obj([("capabilities", obj::<&str>([])), ("initializationOptions", obj([("debounceMs", Value::from(0i64))]))]));
-    let uri = prover_lsp::text::path_to_uri(&std::fs::canonicalize(root()).expect("root").join("tests/Scratch.lean"));
+    let uri = basalt_lsp::text::path_to_uri(&std::fs::canonicalize(root()).expect("root").join("tests/Scratch.lean"));
     let text = "theorem t (a b : Nat) : a + b = b + a := Nat.add_comm a b\n";
     c.notify(
         "textDocument/didOpen",

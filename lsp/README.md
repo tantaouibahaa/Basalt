@@ -1,10 +1,10 @@
-# prover-lsp
+# basalt-lsp
 
-A language server for the prover's Lean-like files, speaking LSP
+A language server for Basalt's Lean-like files, speaking LSP
 (JSON-RPC over stdin/stdout, `Content-Length` framing, UTF-16 positions).
 
 ```sh
-cargo build --release -p prover-lsp   # -> target/release/prover-lsp
+cargo build --release -p basalt-lsp   # -> target/release/basalt-lsp
 ```
 
 ## Features
@@ -14,7 +14,7 @@ cargo build --release -p prover-lsp   # -> target/release/prover-lsp
 | Parse and elaboration errors, `#check`/`#reduce` output (as information) | `textDocument/publishDiagnostics` |
 | Type of the constant, binder or local under the cursor, with its docstring | `textDocument/hover` |
 | Tactic state under the cursor inside a `by` block (when not on an identifier) | `textDocument/hover` |
-| Goals before/after the tactic at the cursor | `$/prover/goals` (custom request) |
+| Goals before/after the tactic at the cursor | `$/basalt/goals` (custom request) |
 | Go to definition of constants defined in the file or the Prelude | `textDocument/definition` |
 | Outline of declarations (namespaces, constructors, fields) | `textDocument/documentSymbol` |
 
@@ -32,7 +32,7 @@ found, in order, from:
 
 1. `initializationOptions.preludePath` (relative paths are resolved
    against the workspace root);
-2. the `PROVER_PRELUDE` environment variable;
+2. the `BASALT_PRELUDE` environment variable;
 3. the nearest `stdlib/Prelude.lean` in a parent directory of the document.
 
 Otherwise documents are elaborated without a Prelude. Opening the Prelude
@@ -44,7 +44,7 @@ itself elaborates it on its own.
 { "preludePath": "stdlib/Prelude.lean", "debounceMs": 200 }
 ```
 
-### `$/prover/goals`
+### `$/basalt/goals`
 
 Params: `TextDocumentPositionParams`. Result: `null` outside tactic
 blocks, otherwise
@@ -77,17 +77,17 @@ example *Generic LSP Client* (`zsol.vscode-glspc`). In `settings.json`
 ```jsonc
 {
   "files.associations": { "*.lean": "lean" },
-  "glspc.serverPath": "/abs/path/to/prover/target/release/prover-lsp",
+  "glspc.serverPath": "/abs/path/to/basalt/target/release/basalt-lsp",
   "glspc.languageId": "lean",
   "glspc.initializationOptions": {
-    "preludePath": "/abs/path/to/prover/stdlib/Prelude.lean"
+    "preludePath": "/abs/path/to/basalt/stdlib/Prelude.lean"
   }
 }
 ```
 
 Disable the official Lean 4 extension in this workspace, since it claims
 `*.lean` files too. The goal view is available as hover inside `by`
-blocks; the custom `$/prover/goals` request needs client-side code.
+blocks; the custom `$/basalt/goals` request needs client-side code.
 
 ## Neovim (0.10+)
 
@@ -98,18 +98,18 @@ vim.api.nvim_create_autocmd("FileType", {
   pattern = "lean",
   callback = function(args)
     vim.lsp.start({
-      name = "prover-lsp",
-      cmd = { "/abs/path/to/prover/target/release/prover-lsp" },
+      name = "basalt-lsp",
+      cmd = { "/abs/path/to/basalt/target/release/basalt-lsp" },
       root_dir = vim.fs.root(args.buf, { "stdlib", ".git" }),
       init_options = { preludePath = "stdlib/Prelude.lean" },
     })
   end,
 })
 
--- :ProverGoals shows the tactic state at the cursor in a floating window.
-vim.api.nvim_create_user_command("ProverGoals", function()
+-- :BasaltGoals shows the tactic state at the cursor in a floating window.
+vim.api.nvim_create_user_command("BasaltGoals", function()
   local params = vim.lsp.util.make_position_params(0, "utf-16")
-  vim.lsp.buf_request(0, "$/prover/goals", params, function(err, result)
+  vim.lsp.buf_request(0, "$/basalt/goals", params, function(err, result)
     if err or not result then
       vim.notify(err and err.message or "no goals here")
       return

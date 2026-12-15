@@ -7,17 +7,17 @@
 //! `example : runVector ⟨…⟩ = true := by decide` and checked.
 //!
 //! `ARM64_VECTORS=all` runs every vector instead of the sample (use a
-//! release build: `cargo test --release -p prover-tactic --test arm64_model
+//! release build: `cargo test --release -p basalt-tactic --test arm64_model
 //! -- vectors --nocapture`); `ARM64_VECTORS=<n>` samples `n` per class.
 //! `ARM64_VECTOR_DUMP=<dir>` writes the generated `.lean` files there, for
-//! `prover -I arm64/model stdlib/Prelude.lean <file>`.
+//! `basalt -I arm64/model stdlib/Prelude.lean <file>`.
 
 mod common;
 
 use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 use kernel::env::Declaration;
-use prover_arm64::vectors::{Item, VecFile, Vector};
+use basalt_arm64::vectors::{Item, VecFile, Vector};
 use std::fmt::Write as _;
 
 const MODULES: [&str; 9] = [

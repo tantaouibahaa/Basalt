@@ -4,8 +4,8 @@
 //! recorded path must still match). Its disassembly comments agree with
 //! `llvm-objdump` when LLVM is installed.
 
-use prover_arm64::extract::{extract, recorded_elf_path, render_lean};
-use prover_arm64::tools;
+use basalt_arm64::extract::{extract, recorded_elf_path, render_lean};
+use basalt_arm64::tools;
 use std::path::PathBuf;
 
 fn generated_file(name: &str) -> (PathBuf, String) {

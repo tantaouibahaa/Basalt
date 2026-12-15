@@ -442,12 +442,12 @@ impl Analyzer {
     }
 
     /// Which Prelude a document uses: the configured one, else
-    /// `$PROVER_PRELUDE`, else the nearest `stdlib/Prelude.lean` above the
+    /// `$BASALT_PRELUDE`, else the nearest `stdlib/Prelude.lean` above the
     /// document.
     pub fn find_prelude(&self, doc: Option<&Path>) -> Option<PathBuf> {
         let p = if let Some(p) = &self.prelude_path {
             Some(p.clone())
-        } else if let Some(p) = std::env::var_os("PROVER_PRELUDE").filter(|p| !p.is_empty()) {
+        } else if let Some(p) = std::env::var_os("BASALT_PRELUDE").filter(|p| !p.is_empty()) {
             Some(PathBuf::from(p))
         } else {
             doc.and_then(|d| {

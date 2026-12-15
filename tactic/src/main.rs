@@ -1,11 +1,11 @@
-//! `prover FILE.lean... [--export OUT]`: elaborate Lean-like source files
+//! `basalt FILE.lean... [--export OUT]`: elaborate Lean-like source files
 //! (with the tactic framework running `by` blocks).
 //!
 //! The files are processed in order in one environment (a later file sees
 //! the declarations of the earlier ones). `import Foo.Bar` elaborates
 //! `Foo/Bar.lean` from the search path once: the roots given with
 //! `-I DIR`, then the directory of a `Prelude.lean` given on the command
-//! line (so `prover stdlib/Prelude.lean f.lean` resolves `import BitVec`
+//! line (so `basalt stdlib/Prelude.lean f.lean` resolves `import BitVec`
 //! to `stdlib/BitVec.lean`). A command-line file under a root counts as
 //! imported. Errors are
 //! printed as `file:line:col: message`, the output of `#check` /
@@ -19,7 +19,7 @@
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: prover [-I DIR]... FILE.lean... [--export OUT]");
+    eprintln!("usage: basalt [-I DIR]... FILE.lean... [--export OUT]");
     ExitCode::from(2)
 }
 
@@ -56,7 +56,7 @@ fn main() -> ExitCode {
     match r.map(|h| h.join()) {
         Ok(Ok(code)) => ExitCode::from(code),
         _ => {
-            eprintln!("prover: internal error");
+            eprintln!("basalt: internal error");
             ExitCode::from(1)
         }
     }
@@ -89,13 +89,13 @@ fn run(files: Vec<String>, roots: Vec<std::path::PathBuf>, export: Option<String
     }
     if let Some(out) = export {
         if !ok {
-            eprintln!("prover: not exporting because of errors");
+            eprintln!("basalt: not exporting because of errors");
             return 1;
         }
         let text = match export::try_write(&fe.decls, Some(&fe.env)) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("prover: export failed: {e}");
+                eprintln!("basalt: export failed: {e}");
                 return 1;
             }
         };

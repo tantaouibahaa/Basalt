@@ -1,10 +1,10 @@
-//! The `prover-replay` binary.
+//! The `basalt-replay` binary.
 
 mod common;
 use std::process::Command;
 
 fn run(args: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_prover-replay")).args(args).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_basalt-replay")).args(args).output().unwrap();
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

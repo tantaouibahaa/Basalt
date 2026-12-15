@@ -1,8 +1,8 @@
 //! Cross-check every encoding the generator can produce against `llvm-mc`.
 
-use prover_arm64::encode::*;
-use prover_arm64::cases::{self, Rng};
-use prover_arm64::tools;
+use basalt_arm64::encode::*;
+use basalt_arm64::cases::{self, Rng};
+use basalt_arm64::tools;
 
 fn check(insns: &[Insn]) {
     let Some(mc) = tools::find("llvm-mc") else {
@@ -91,9 +91,9 @@ fn every_bitfield_alias_matches_llvm_mc() {
 fn system_class_instructions_match_llvm_mc() {
     let mut all = vec![];
     let mut rng = Rng::new(3);
-    for class in prover_arm64::sys::CLASSES {
+    for class in basalt_arm64::sys::CLASSES {
         for _ in 0..1500 {
-            all.extend(prover_arm64::sys::gen_case(class, &mut rng).case.insns);
+            all.extend(basalt_arm64::sys::gen_case(class, &mut rng).case.insns);
         }
     }
     check(&all);
