@@ -1,12 +1,19 @@
 # `basalt-rust`: safe Rust into Basalt
 
 `basalt-rust` translates a small subset of Rust into Basalt definitions,
-so that properties of Rust code can be proved in Basalt. It has two
-units:
+so that properties of Rust code can be proved in Basalt. Its units:
 - pt-os's physical frame allocator (`src/mem/frame.rs`), refined in
   `ptos-spec/PtOs/Frame*.lean`;
 - pt-os's page tables (`src/arch/mmu.rs`), which call the allocator,
-  refined in `ptos-spec/PtOs/Mmu{Bits,Refine}.lean`.
+  refined in `ptos-spec/PtOs/Mmu{Bits,Refine}.lean`;
+- the Rust functions pt-os's exception paths call, a few items each of
+  `src/arch/mod.rs` (`irq_save`, `irq_restore`), `src/sched/percpu.rs`
+  (`this_cpu`, `irq_stack_top`), `src/sched/mod.rs` (`with_current`,
+  `take_user_interrupt`, `irq_exit`, `load_ttbr0`, `set_address_space`),
+  `src/arch/user.rs` (`el0_irq_leave`) and `src/kernel.rs` (`irq_exit`),
+  proved to be steps of the isolation theorem in
+  `ptos-spec/PtOs/El1Rust.lean` (units `ptos-arch`, `ptos-percpu`,
+  `ptos-sched`, `ptos-user`, `ptos-kernel`).
 
 ```
 basalt-rust ptos-frame --root PT_OS_CHECKOUT --out ptos-spec/PtOs/Generated/Frame.lean
@@ -27,12 +34,13 @@ work.
 ## How the output is pinned
 
 - The generated file records the SHA-256 of every source file it read:
-  the unit's file, plus the board files whose constants it imports.
+  the unit's file, the files of the units it depends on (directly or
+  not), and the board files whose constants it imports.
 - `rust/tests/ptos-src/` holds copies of those files at the pt-os
   revision named in the header (pt-os is MIT-licensed; its licence is
   copied alongside).
-- `rust/tests/ptos_frame.rs` and `rust/tests/ptos_mmu.rs` check three
-  things:
+- `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs` and
+  `rust/tests/ptos_kernel.rs` check three things:
   - the copies have the recorded hashes;
   - translating the copies again gives the checked-in file byte for byte;
   - with `PTOS_SRC=<pt-os checkout>` set, the checkout's files have the
@@ -40,8 +48,8 @@ work.
 - `rust/tests/translate.rs` tests the translator on small programs,
   including programs outside the subset, which it must refuse.
 
-When pt-os changes `frame.rs` or `mmu.rs`, refresh the copies,
-regenerate the files, and re-run the proofs.
+When pt-os changes one of these files, refresh the copies, regenerate
+the files, and re-run the proofs.
 
 A unit lists, besides its file (`src/units.rs`):
 - `deps`: units it calls into (`mmu.rs` calls `crate::mem::frame`);
@@ -55,7 +63,20 @@ A unit lists, besides its file (`src/units.rs`):
   unsuffixed literals without a type rather than infer one;
 - `loop_hints`: the measure of each `loop` and `while`;
 - `sys_regs`: the system registers `asm!` may read with `mrs` (for
-  `mmu.rs`, `ctr_el0`), each a field of `Ctx`.
+  `mmu.rs`, `ctr_el0`; for `percpu.rs`, `tpidr_el1`, which holds the
+  core's `PerCpu` address from boot on), each a field of `Ctx`;
+- `rust_module`: the module the file is (`crate::sched`), against which
+  `use` declarations and the paths of calls are resolved
+  (`arch::mmu::set_ttbr0` in `sched/mod.rs` is a call into the unit of
+  `crate::arch::mmu`);
+- `only`: if not empty, the items of the file that are translated; the
+  rest is not looked at, and the `use` declarations only matter where
+  translated code uses what they import (which must then resolve to
+  something the translation knows);
+- `objects`: structs used through shared references, with the fields
+  translated code may use (below);
+- `opaque`: functions of the file that are not translated but that
+  translated functions call: they become parameters (below).
 
 ## The subset and its meaning
 
@@ -63,13 +84,15 @@ The translator parses the source with `syn` and translates each function
 on its own, in continuation-passing style. Anything outside the subset is
 an error, never a silent approximation: labelled loops, `while let`,
 `for` over anything but a `usize` range, a `loop` or `while` without a
-measure,
-closures, generics, traits, references other than `self`, heap
-allocation, a `static mut` used other than through `addr_of!`, locals of
-types with `Drop`, `let` of an unsuffixed literal without a type, `let`
-without an initializer (except a `u64` an `asm!` output sets), unknown
-methods or macros, `?` that would need `From`, and attributes other than
-`doc`, `derive`, `allow` and (on functions) `inline`.
+measure, closures other than the argument of a closure parameter,
+generics other than the result type of a closure parameter, traits,
+references other than `self` and those to objects, heap allocation, a
+`static mut` used other than through `addr_of!`, locals of types with
+`Drop`, `let` of an unsuffixed literal without a type, `let` without an
+initializer (except a `u64` an `asm!` output sets), unknown methods or
+macros, `?` that would need `From`, ABIs other than `extern "C"` (which
+changes the calling convention only), and attributes other than `doc`,
+`derive`, `allow` and (on functions) `inline`.
 
 **Outcomes.** Every function returns a `Rust.Out α`:
 - `.ok v`: it returned `v`.
@@ -132,6 +155,51 @@ ends the computation.
 - A `static mut` (pt-os's boot tables `BOOT_L1/L2/L3`) is reached only
   through `addr_of!`/`addr_of_mut!`, which give its address, a field of
   `Ctx`; its contents are raw memory. Naming it directly is refused.
+  `addr_of!(S.0[i])`, for `S` of a `#[repr(C)]` tuple struct whose one
+  field is an array of `n` elements of a known size, is
+  `Rust.elemAddr n size c.S i`: the address of element `i`, a panic if
+  `i ≥ n` (the place's bounds check), `.ub` if the address wraps
+  (`IRQ_STACKS.0[pcpu.id]` in `irq_stack_top`).
+
+**Objects** (`Unit::objects`: pt-os's `PerCpu` and `Tcb`) are structs the
+code reaches only through shared references: `&T`, `&'static T`,
+`&Arc<T>`, or `&*(p as *const T)` (in `unsafe`; `Rust.objRef p`, `.ub` if
+`p` is null or misaligned). A reference is the object's address (for
+`&Arc<T>`, the `Arc`'s pointer: the identity of the `T`), and each
+modelled field `f` of `T` is a field `St.T_f : Rust.Field τ` of the
+state, the field's value in every object, by address. Fields the unit
+does not list cannot be used. A modelled field is:
+- a plain `usize`/`u64`/`u8`/`bool` (or an `Option` of one), read only
+  (`x.f` is `st.T_f x`);
+- an `AtomicBool`/`AtomicU8`/`AtomicU64`/`AtomicUsize`
+  (`core::sync::atomic`), used only through `load(o)` (`st.T_f x`),
+  `store(v, o)` (`T_f := Rust.Field.set st.T_f x v`) and `swap(v, o)`
+  (both, the old value first); the `Ordering` `o` must be one but has no
+  meaning here (trusted base item 11);
+- an `UnsafeCell<Option<Arc<U>>>` (`core::cell`, `alloc::sync`), used
+  only as `(*x.f.get()).as_ref()` (in `unsafe`): a reference to the `U`,
+  if any. `Arc`s are never cloned, taken or dropped by translated code.
+
+No operator applies to references or closures (`==` on references
+compares the values, not the addresses). The object fields are not part
+of `St.mem`: nothing relates them to bytes (trusted base item 11).
+
+**Closures.** A parameter `f: impl FnOnce(A, ..) -> B` (or `Fn`, `FnMut`)
+is a function `A → .. → St → Rust.Out (B × St)`; a function with one is
+stateful. Its type parameters (`<R>`, without bounds) may only be the
+result of a closure parameter and of the function; it is a Lean
+definition with `{R : Type}`, called as `@f τ c ..`. Its argument must
+be a closure expression, translated as `fun x st => ..` with the state
+as a parameter: it may read the variables it captures, but not assign
+them, `return`, use `?`, loop, lock or define a closure.
+
+**Opaque functions** (`Unit::opaque`: `schedule_impl`) are functions of
+the file that are not translated. A translated function calling one
+takes it as a parameter of its Lean type (`Bool → St → Rust.Out (Unit ×
+St)` for `fn schedule_impl(preempting: bool)`), and so do its callers, in
+its unit and in the units depending on it (which pass on the
+dependency's `St`). A theorem about the caller holds for any function in
+that place, under what it states about it.
 
 **Raw pointers** are allowed only inside `unsafe` blocks (or `unsafe fn`;
 calling an `unsafe fn` outside `unsafe` is refused), with elements
@@ -180,10 +248,15 @@ model's memory and descriptors.
 **`asm!`** is allowed only inside `unsafe`, with string templates whose
 every line is one of the instructions of `Rust/Arm.lean` (`dsb ishst`,
 `dsb ish`, `isb`, `tlbi vae1is, {}`, `tlbi aside1is, {}`,
-`tlbi vmalle1is`, `msr ttbr0_el1, {}`, `dc cvau, {}`, `ic ialluis`), only
+`tlbi vmalle1is`, `msr ttbr0_el1, {}`, `dc cvau, {}`, `ic ialluis`,
+`msr daifset, #imm`, `msr daifclr, #imm`, `msr daif, {}`), only
 `in(reg)` operands and at most `options(nostack, preserves_flags)`. A
 block appends its instructions, in order, to `St.asm`; the translated
-code is otherwise unaffected. The one other form is a read of a fixed
+code is otherwise unaffected, except that a unit whose `asm!` names
+`daif` has a field `St.daif`, the value `mrs Xt, daif` would read, which
+the `DAIF` writes update. `mrs {}, daif` may start a block, followed only
+by `msr daifset/daifclr, #imm`, with one `out(reg)` `u64` local: the local
+is `st.daif` before the writes (`irq_save`). The one other form is a read of a fixed
 system register: a block whose only line is `mrs {}, reg`, with `reg`
 in the unit's `sys_regs`, one `out(reg)` operand that is a `u64` local
 (possibly declared `let x: u64;` without an initializer, which nothing
@@ -196,7 +269,10 @@ gives each instruction its meaning in the ARM64 model:
   `VAE1`/`ASIDE1`/`VMALLE1` and operand `x`; `tlbiVae1is_exec` etc. prove
   that this is `Arm64.exec` of the decoded `TLBI` at EL1, and
   `decode_tlbi_*` that the encodings decode to it;
-- `msr ttbr0_el1, x` sets `TTBR0_EL1`.
+- `msr ttbr0_el1, x` sets `TTBR0_EL1`;
+- `msr daifset, #imm`, `msr daifclr, #imm` and `msr daif, x` set
+  `PSTATE.{D,A,I,F}` as the model's `exec` does (`daifSet_exec`,
+  `daifClr_exec`, `msrDaif_exec`, `decode_daifset2`, `decode_msr_daif`).
 
 What is assumed (trusted base item 9 below): the assembler emits exactly
 the instruction the template names, with the operand in the register;
@@ -208,9 +284,13 @@ cache maintenance makes written code visible to instruction fetch; and a
 register in `sys_regs` has one value for the whole run (`CTR_EL0` is
 read-only identification).
 
-**Calls into another unit** (`frame::alloc_frame()` from `mmu.rs`) call
-the other unit's translation, passing its part of the context (`c.frame`)
-and of the state (`POOL` and `mem`), and write both back.
+**Calls into another unit** (`frame::alloc_frame()` from `mmu.rs`,
+`arch::mmu::set_ttbr0(v)` from `sched/mod.rs`) call the other unit's
+translation, passing its part of the context (`c.frame`) and of the
+state (`POOL` and `mem`; its `asm` and `daif`, its objects' fields and
+those of the units it depends on in turn), and write the state back. A
+unit's `St` has the fields of all the units it depends on, directly or
+not.
 
 **Calls to other modules** (`crate::arch::boot::kernel_region`, ...)
 become parameters of the functions that make them. A theorem that holds
@@ -224,7 +304,7 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 3,400 lines of Rust (`src/translate.rs`).
+   CPS plumbing. It is about 4,800 lines of Rust (`src/translate.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -263,6 +343,20 @@ function only if all of the following hold.
 10. **`AddressSpace` is used under its owner's lock** (`Mm`'s `Mutex`,
     `os/src/process.rs`) and the ASID allocator under its spin lock, so
     each call of the translated `mmu.rs` is a step on `St` (as item 5).
+11. **Objects.** The modelled fields of `PerCpu` and `Tcb` are accessed
+    as if by one core at a time: a core's `PerCpu` (and the `current`
+    thread in it) only by that core with IRQs masked, as pt-os's
+    `SAFETY` comments say, and an atomic field's operations as
+    indivisible steps (`load`/`store`/`swap` with any `Ordering` are the
+    sequentially consistent operations of one core; on several cores the
+    translation is a claim about each core's accesses only, not about
+    their interleaving). A reference is valid (it points to a live object
+    of its type: `TPIDR_EL1` holds the core's `PerCpu`, `current` a live
+    `Tcb`). The fields live outside `St.mem`, in memory that is not a
+    page-table frame (they are in the kernel image and heap), which is
+    what `ASSUMPTIONS.md` item 11 states for the isolation proof.
+12. **Opaque functions are parameters**, as imported functions (item 6):
+    `schedule_impl` is whatever the caller's theorem assumes it is.
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the

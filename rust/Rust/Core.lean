@@ -346,4 +346,47 @@ def loopThen {σ ρ β : Type} (c : Ctl σ ρ) (k : σ → Out β) (ret : ρ →
   | .brk s => k s
   | .ret r => ret r
 
+/-! ## Objects
+
+A struct a unit declares as an *object* (`rust/README.md`) is only used
+through shared references (`&T`, `&Arc<T>`), which are its address. Each
+of its modelled fields is a `Field`: the field's value in every object of
+the type, by address. An atomic's `load`, `store` and `swap` read and
+update it (single core, or the lock that serializes the callers: the
+memory ordering argument has no meaning here); an `UnsafeCell` field is
+read in place. -/
+
+/-- One field of every object of a type, by the object's address. -/
+def Field (α : Type) : Type := UInt64 → α
+
+/-- The field with object `p`'s value replaced by `v`. -/
+def Field.set {α : Type} (f : Field α) (p : UInt64) (v : α) : Field α :=
+  fun q => if q = p then v else f q
+
+theorem Field.set_same {α : Type} (f : Field α) (p : UInt64) (v : α) : Field.set f p v p = v := if_pos rfl
+
+theorem Field.set_other {α : Type} (f : Field α) {p q : UInt64} (v : α) (h : q ≠ p) : Field.set f p v q = f q :=
+  if_neg h
+
+/-- `&*(p as *const T)` for an object type `T`: undefined if `p` is null or
+not 8-aligned (that it points to a live `T` is not checked: `rust/README.md`,
+trusted base). -/
+def objRef (p : UInt64) : Out UInt64 :=
+  if p.toNat = 0 then .ub else if p.toNat % 8 = 0 then .ok p else .ub
+
+/-- `o.expect(msg)`: panics on `None`. -/
+def expect {α : Type} (o : Option α) : Out α :=
+  match o with
+  | .some a => .ok a
+  | .none => .panic
+
+/-- `addr_of!(S.0[i])` for a `static mut` `S` at `base` whose field `0`
+(at offset 0, `repr(C)`) is an array of `n` elements of `size` bytes:
+panics if `i ≥ n` (the place's bounds check), undefined if the address
+wraps around. -/
+def elemAddr (n size : Nat) (base i : UInt64) : Out UInt64 :=
+  if i.toNat < n then
+    (if base.toNat + size * i.toNat < UInt64.size then .ok (UInt64.ofNat (base.toNat + size * i.toNat)) else .ub)
+  else .panic
+
 end Rust
