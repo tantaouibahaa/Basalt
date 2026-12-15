@@ -35,13 +35,10 @@ theorem mod_mul_split (x a b : Nat) (ha : 0 < a) (hb : 0 < b) : x % (a * b) = x 
     (by omega)
   exact u.2
 
-/-- Slots are determined by their word index. (`omega` here cannot do
-this integer step, hence the division argument.) -/
+/-- Slots are determined by their word index. -/
 theorem word_inj {t i t' i' : Nat} (hi : i < 512) (hi' : i' < 512) (h : t' * 512 + i' = t * 512 + i) :
     t' = t ∧ i' = i := by
-  have a := Nat.div_mod_unique (n := t * 512 + i) (m := 512) (q := t) (r := i) hi (by omega)
-  have b := Nat.div_mod_unique (n := t * 512 + i) (m := 512) (q := t') (r := i') hi' (by omega)
-  exact ⟨b.1.symm.trans a.1, b.2.symm.trans a.2⟩
+  omega
 
 /-- The byte offset facts of slot `i` of frame `t`. -/
 structure SlotByte (t i k : Nat) : Prop where

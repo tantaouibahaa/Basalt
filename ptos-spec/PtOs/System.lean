@@ -218,7 +218,7 @@ theorem ttbrOk_upd {σ σ' : Sys} {ttbr : BitVec 64} {p : Nat} {P P' : Proc} (h 
       · rw [hprocs]
         exact upd_eq _ _ _
       · rw [e, hp] at hq
-        have hQ : P = Q := by injection hq
+        injection hq with hQ
         subst hQ
         rw [← hl1, ← ha] at ht
         exact ht
@@ -285,7 +285,7 @@ theorem walk_entryOk {σ : Sys} {s : State} {va : BitVec 64} {e : TlbEntry} (hg 
       intro q Q hq hQa
       have e := hg.inv.asid_inj q p Q P hq hp hQa
       rw [e, hp] at hq
-      have hQ : P = Q := by injection hq
+      injection hq with hQ
       subst hQ
       exact ue
 
@@ -308,7 +308,7 @@ theorem create_good {σ : Sys} {s : State} {p a l1 l2 : Nat} (hg : Good σ s) (p
     by_cases e : q = p
     · have hq' : upd σ.procs p (.some (Proc.empty a l1 l2)) q = .some Q := hq
       rw [e, upd_eq] at hq'
-      have hQ : Proc.empty a l1 l2 = Q := by injection hq'
+      injection hq' with hQ
       subst hQ
       refine ⟨?_, ?_, ?_, ?_⟩
       · show readDesc (writeTable (writeTable s.mem l1 (l1Init σ.K l2)) l2 (fun _ => 0))
@@ -355,7 +355,7 @@ theorem create_good {σ : Sys} {s : State} {p a l1 l2 : Nat} (hg : Good σ s) (p
       by_cases e : q = p
       · have hq' : upd σ.procs p (.some (Proc.empty a l1 l2)) q = .some Q := hq
         rw [e, upd_eq] at hq'
-        have hQ : Proc.empty a l1 l2 = Q := by injection hq'
+        injection hq' with hQ
         subst hQ
         exact absurd hQa.symm ha'
       · have hq' : upd σ.procs p (.some (Proc.empty a l1 l2)) q = .some Q := hq
@@ -364,9 +364,11 @@ theorem create_good {σ : Sys} {s : State} {p a l1 l2 : Nat} (hg : Good σ s) (p
 
 theorem pages_none_of_l3 {σ : Sys} {p : Nat} {P : Proc} {j k : Nat} (ok : ProcOk σ p P) (h : P.l3 j = .none) :
     P.pages j k = .none := by
-  rcases opt_cases (P.pages j k) with hn | ⟨⟨f, r⟩, hs⟩
-  · exact hn
-  · obtain ⟨t, ht⟩ := ok.page_tbl j k f r hs
+  cases hs : P.pages j k with
+  | none => rfl
+  | some fr =>
+    obtain ⟨f, r⟩ := fr
+    obtain ⟨t, ht⟩ := ok.page_tbl j k f r hs
     rw [h] at ht
     cases ht
 
@@ -412,7 +414,7 @@ theorem allocL3_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j t : Nat} (hg
         by_cases ej : j' = j
         · have h' : upd P.l3 j (.some t) j' = .some t' := ht'
           rw [ej, upd_eq] at h'
-          have et : t = t' := by injection h'
+          injection h' with et
           subst et
           have e1 := readDesc_writeSlot (writeTable s.mem t (fun _ => 0)) (l3TableDesc t) ok.l2_lt pre.idx pre.lt hk
           rw [if_neg (fun (h : t = P.l2 ∧ k = j) => l2t h.1.symm), readDesc_writeTable _ _ pre.lt hk,

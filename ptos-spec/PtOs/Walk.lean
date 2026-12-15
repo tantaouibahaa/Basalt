@@ -282,21 +282,25 @@ theorem walk_user_l1 {K : KernelTables} {mem : BitVec 64 → BitVec 8} {va : Bit
   rw [walkLevel_table (level := 1) (idxBits := 9) hidx hd tb.b0 rfl tb.b1, tb.addr, tb.b59, tb.b60, tb.b61, tb.b62] at h
   have hj := idx_lt (va.toNat >>> 21)
   have hd2 := hsm.l2 _ hj
-  rcases opt_cases (l3 ((va.toNat >>> 21) % 2 ^ 9)) with hl3 | ⟨t, hl3⟩
-  · rw [hl3] at hd2
+  cases hl3 : l3 ((va.toNat >>> 21) % 2 ^ 9) with
+  | none =>
+    rw [hl3] at hd2
     rw [walkLevel_invalid (level := 2) (idxBits := 9) rfl hd2 (bit_zero_desc 0)] at h
     exact (fault_ne_ok h).elim
-  · rw [hl3, l2DescOf_some] at hd2
+  | some t =>
+    rw [hl3, l2DescOf_some] at hd2
     have tb2 := l3TableDesc_bits (hb.l3_lt _ t hl3)
     rw [walkLevel_table (level := 2) (idxBits := 9) rfl hd2 tb2.b0 rfl tb2.b1, tb2.addr, tb2.b59, tb2.b60, tb2.b61,
       tb2.b62] at h
     have hk := idx_lt (va.toNat >>> 12)
     have hd3 := hsm.l3 _ t hl3 _ hk
-    rcases opt_cases (pages ((va.toNat >>> 21) % 2 ^ 9) ((va.toNat >>> 12) % 2 ^ 9)) with hpg | ⟨fp, hpg⟩
-    · rw [hpg] at hd3
+    cases hpg : pages ((va.toNat >>> 21) % 2 ^ 9) ((va.toNat >>> 12) % 2 ^ 9) with
+    | none =>
+      rw [hpg] at hd3
       rw [walkLevel_invalid (level := 3) (idxBits := 9) rfl hd3 (bit_zero_desc 0)] at h
       exact (fault_ne_ok h).elim
-    · obtain ⟨f, pm⟩ := fp
+    | some fp =>
+      obtain ⟨f, pm⟩ := fp
       obtain ⟨w, x⟩ := pm
       rw [hpg, pteOf_some] at hd3
       have hf := hb.page_lt _ _ f ⟨w, x⟩ hpg

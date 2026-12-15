@@ -53,7 +53,7 @@ theorem lookup_user {σ : Sys} {s : State} {p : Nat} {P : Proc} {va : BitVec 64}
     rw [hv] at c
     exact c
   | cached e' hm hmatch =>
-    have hee : e' = e := by injection he
+    injection he with hee
     subst hee
     have hm2 := band_eq_true (hmatch : ((!e'.nG || e'.asid == s.asid) && e'.coversVA va) = true)
     have hcov : e'.coversVA va = true := hm2.2
@@ -84,7 +84,7 @@ theorem lookup_kernel {σ : Sys} {s : State} {va : BitVec 64} {r : WalkResult} {
     rw [hv] at c
     exact c
   | cached e' hm hmatch =>
-    have hee : e' = e := by injection he
+    injection he with hee
     subst hee
     have hm2 := band_eq_true (hmatch : ((!e'.nG || e'.asid == s.asid) && e'.coversVA va) = true)
     have hcov : e'.coversVA va = true := hm2.2
@@ -131,7 +131,7 @@ theorem translated_entry {s : State} {r : WalkResult} {acc : AccType} {va pa : B
     rw [translateUsing_ok hM] at h
     by_cases hp : permits e s.PSTATE.EL acc (bit s.sys.SCTLR_EL1 19) = true
     · rw [if_pos hp] at h
-      have hpa : e.outAddr va = pa := by injection h
+      injection h with hpa
       exact ⟨e, rfl, hp, hpa.symm⟩
     · rw [if_neg hp] at h
       cases h

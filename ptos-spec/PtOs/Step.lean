@@ -89,7 +89,7 @@ theorem writeBytesSplit_confined {tr : Translator} {A : BitVec 64 → Prop}
   induction n with
   | zero =>
     intro mem m' va v h x hx
-    have hm : mem = m' := by injection h
+    injection h with hm
     rw [hm] at hx
     exact absurd rfl hx
   | succ n ih =>
@@ -158,13 +158,14 @@ theorem memWrite_in {tr : Translator} {F : Nat → Prop} (htr : WritesTo tr F) {
     {bytes k v : Nat} {force : Bool} (hk : bytes * k = 4096) (hb : 0 < bytes) (h : memWrite tr s va bytes v force = .ok s') :
     s'.sys = s.sys ∧ s'.tlb = s.tlb ∧ s'.PSTATE = s.PSTATE ∧ ∀ x, ¬s'.mem x = s.mem x → F (x.toNat / 4096) := by
   unfold memWrite at h
-  rcases opt_cases (alignFault s va bytes force .WRITE) with ha | ⟨e, ha⟩
-  · rw [ha] at h
+  cases ha : alignFault s va bytes force .WRITE with
+  | none =>
+    rw [ha] at h
     by_cases hal : (va.toNat % bytes == 0) = true
     · rw [if_pos hal] at h
       rcases tr_cases (tr .WRITE va) with ⟨pa, dev, hw⟩ | ⟨f, hw⟩
       · rw [hw] at h
-        have hs : { s with mem := writeLE s.mem pa v bytes } = s' := by injection h
+        injection h with hs
         subst hs
         exact ⟨rfl, rfl, rfl, writeLE_in htr hw hk hb (Nat.eq_of_beq_eq_true _ _ hal)⟩
       · rw [hw] at h
@@ -172,7 +173,7 @@ theorem memWrite_in {tr : Translator} {F : Nat → Prop} (htr : WritesTo tr F) {
     · rw [if_neg hal] at h
       rcases res_cases (writeBytesSplit tr s.mem va v bytes) with ⟨m, hm⟩ | ⟨e, hm⟩
       · rw [hm] at h
-        have hs : { s with mem := m } = s' := by injection h
+        injection h with hs
         subst hs
         refine ⟨rfl, rfl, rfl, ?_⟩
         refine writeBytesSplit_confined (A := fun x => F (x.toNat / 4096)) ?_ bytes s.mem m va v hm
@@ -183,7 +184,8 @@ theorem memWrite_in {tr : Translator} {F : Nat → Prop} (htr : WritesTo tr F) {
         exact hf
       · rw [hm] at h
         cases h
-  · rw [ha] at h
+  | some e =>
+    rw [ha] at h
     cases h
 
 /-- With `p` loaded at EL0, every write translation of an allowed
