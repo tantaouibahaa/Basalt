@@ -1,5 +1,5 @@
 //! Conversion of an export file (`EXPORT.md`) into the formal syntax of
-//! `selfcheck/Selfcheck/Syntax.lean` and `Typing.lean`, as Basalt source.
+//! `selfcheck/Selfcheck/Syntax.lean` and `Decls.lean`, as Basalt source.
 //!
 //! The output defines, in a namespace of the caller's choice,
 //!
@@ -10,7 +10,9 @@
 //! ```
 //!
 //! so the table sharing of the export survives. Constant names become
-//! numbers, in order of first appearance; universe parameters become their
+//! numbers: the well-known names ([`WELL_KNOWN`]) have fixed numbers, the
+//! others are numbered from [`FIRST_FREE`] in order of first appearance;
+//! an inductive type `T`'s recursor is `T.rec`. Universe parameters become their
 //! position in the declaration's parameter list (EXPORT.md §4.2). Binder
 //! names and binder infos are dropped (they are irrelevant to checking).
 //!

@@ -1,57 +1,86 @@
 # selfcheck: Basalt's type theory in Basalt
 
-This directory is the first milestone of self-verification (PHASE2.md,
-"Self-verification (MetaCoq-style)", milestone 2b). It contains:
+This directory is self-verification milestone 2b (PHASE2.md,
+"Self-verification (MetaCoq-style)"): the core type theory (first
+milestone) and inductive types, projections and quotients (second). It
+contains:
 
 - `Selfcheck/Syntax.lean`: universe levels and de Bruijn terms, mirroring
   the export format (EXPORT.md §3–§4), with lifting, instantiation and
   universe instantiation.
-- `Selfcheck/Typing.lean`: environments, local contexts, and the typing
-  judgment `HasType` and definitional equality `IsDefEq` as mutually
-  inductive relations; declarations (`AX`/`DEF`/`THM`/`OPQ`), what replay
-  checks for each (`DeclOK`), and replaying a list of them (`Replays`).
+- `Selfcheck/Typing.lean`: environments (constants with their kind:
+  axiom, definition, theorem, opaque, inductive type, constructor,
+  recursor with its iota rules, quotient constant), local contexts, and
+  the typing judgment `HasType` and definitional equality `IsDefEq` as
+  mutually inductive relations.
+- `Selfcheck/Decls.lean`: declarations (`AX`/`DEF`/`THM`/`OPQ`/`IND`/`QUOT`),
+  the admission checks for inductive blocks and the recursors they
+  generate, `QUOT`, what replay checks for each declaration (`DeclOK`) and
+  replaying a list of them (`Replays`).
 - `Selfcheck/Checker.lean`: a reference checker, an executable function
   over these terms (inference, weak head normalization and definitional
-  equality with fuel, then declarations).
-- `Selfcheck/Sound.lean`: the proof that the reference checker is sound
-  against the judgment.
+  equality with fuel, then declarations, inductive blocks and `QUOT`).
+- `Selfcheck/Lemmas.lean`, `Selfcheck/SoundCore.lean`, `Selfcheck/Sound.lean`:
+  the proof that the reference checker is sound against the judgment
+  (helper lemmas; one level of inference, `whnf` and `isDefEq`;
+  declarations).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/selfcheck.rs`: the formalization round trips through both kernels,
   and the reference checker, *evaluated inside Basalt by `decide`*, agrees
   with `checker2` on a corpus.
-- `corpus/`: Basalt files for the corpus (core features only).
+- `corpus/`: Basalt files for the corpus (core features only; inductive
+  types come from `checker2`'s cases and the Prelude).
 
 Everything here is checked by Basalt's kernel and, after export, by
 `export::replay` and `checker2`, with the standard axioms only
-(`propext`, `Quot.sound`; no `sorry`, no new axioms).
+(`propext`, `Quot.sound`, `Classical.choice`; no `sorry`, no new
+axioms).
 
 ## What is proved
 
 ```lean
-theorem Selfcheck.checkDecls_sound (n : Nat) (env : Env) (ds : List Decl) :
-    checkDecls n env ds = true → Replays env ds (addDecls env ds)
+theorem Selfcheck.checkDecls_sound (n : Nat) (env : Env) (ds : List Decl) (env' : Env) :
+    checkDecls n env ds = .some env' → Replays env ds env'
+
+theorem Selfcheck.checkDecls_valid {n : Nat} {env : Env} {ds : List Decl} :
+    accepts n env ds = true → Replays env ds ((checkDecls n env ds).getD .nil)
 ```
 
 If the reference checker, run with any fuel `n`, accepts a list of
-declarations, then replaying them from `env` is valid in the formalized
-type theory: for each declaration in turn, its name is fresh, its type is a
-type (`HasType env U [] T (sort u)`), its value has that type
-(`HasType env U [] v T`), and a theorem's type is a proposition
-(`HasType env U [] T (sort zero)`).
+declarations and builds `env'`, then replaying them from `env` is valid in
+the formalized type theory and builds `env'`: for each declaration in turn,
+`DeclOK env d env'` holds. For `AX`…`OPQ` that is: the name is fresh, the
+type is a type, the value has that type, and a theorem's type is a
+proposition. For `IND` it is `IndOK` (below), and the environment grows by
+the constants `blockEnv` generates from the block's witnesses. For `QUOT` it
+is `QuotOK`.
 
-The proof (`Sound.lean`, about 720 lines) goes one level of the checker at
-a time. The checker's three procedures are the fields of a structure
-`Fns`, and `step` builds one level from the previous one, so `Sound r`
-(everything `r` infers is a type, everything its `whnf` returns is
-definitionally equal, everything its `isDefEq` accepts is definitionally
-equal) is preserved by `step`. The proof uses no metatheory of the
-judgment (no weakening, substitution lemma, subject reduction or
-confluence): every step the checker takes is an instance of a rule.
+`Replays` is relational (`DeclOK env d env'`) because what an inductive
+block adds depends on witnesses (the types' indices, each constructor's
+parameter and field telescope, which fields are recursive) that the
+checker finds by reduction: the recursor is a *function* of those
+witnesses (`BlockD.recType`, `BlockD.ruleOf`), and `IndOK` states that the
+witnesses describe the declared block. The checker computes the witnesses
+and calls the same functions, so "the recursor the checker generates is
+the one the rules require" holds by construction; what is proved is that
+the witnesses it finds satisfy `IndOK`.
 
-On the corpus, the test proves the checker's verdict by `decide` and then
-derives, for each accepted file, `Replays .nil decls (addDecls .nil decls)`
-as a Basalt theorem, which both kernels re-check.
+The proof goes one level of the checker at a time. The checker's three
+procedures are the fields of a structure `Fns`, and `step` builds one level
+from the previous one, so `Sound r` (everything `r` infers is a type,
+everything its `whnf` returns is definitionally equal, everything its
+`isDefEq` accepts is definitionally equal) is preserved by `step`
+(`fns_sound`). The declaration checks are then proved against `Sound`
+(`checkInd_sound`, `checkQuot_sound`, `checkDecl_sound`). The proof uses no
+metatheory of the judgment (no weakening, substitution lemma, subject
+reduction or confluence): every step the checker takes is an instance of a
+rule.
+
+On the corpus, the test proves `accepts F .nil decls = true` (or
+`firstReject F .nil decls 0 = .some k`) by `decide` and then derives, for
+each accepted file, `Replays .nil decls (...)` as a Basalt theorem, which
+both kernels re-check.
 
 ## The rules
 
@@ -68,6 +97,8 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `lam` | `A : sort u → b : B` under `A` `→ lam A b : pi A B` | §6 `Lam` |
 | `pi` | `A : sort u → B : sort v` under `A` `→ pi A B : sort (imax u v)` | §3, §6 `Pi` |
 | `letE` | `T : sort u → v : T → b : B` under `x : T := v` `→ letE T v b : B[v]` | §6 `Let` |
+| `lit` | `Nat` has the standard shape `→ lit n : Nat` | §6, §9 |
+| `proj` | `e : S ps`, `S` a structure (one type, one constructor, no indices), the field's type from the constructor's type with earlier fields replaced by projections; if `S ps` is a proposition, the field and every earlier field a later type depends on are propositions | §6 `Proj` |
 | `conv` | `e : A → A ≡ B → e : B` | §6 |
 
 `IsDefEq env U Γ a b`:
@@ -84,6 +115,61 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `delta` | definitions and theorems unfold, with the level count matching | §5, §7 |
 | `eta` | `f : pi A B → lam A (app (lift f) (bvar 0)) ≡ f` | §8 step 7 |
 | `proofIrrel` | `p : sort 0 → h : p → h' : p → h ≡ h'` | §8 step 2 |
+| `proj` | congruence | §8 step 5 |
+| `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching; **typed when the inductive may be a proposition** | §7 |
+| `projIota` | `proj S i (c ps fields) ≡ fields[i]`; typed when `S` may be a proposition | §7 |
+| `structEta` | `t : S ps`, `S` structure-like (not recursive) `→ t ≡ S.mk ps (proj S 0 t) …` | §8 steps 9, 10 |
+| `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only) | §9, EXPORT.md §7.2 |
+| `quotLift`, `quotInd` | `Quot.lift f h (Quot.mk r a) ≡ f a`, `Quot.ind h (Quot.mk r a) ≡ h a`, once `QUOT` is declared | §10a |
+
+K-like reduction needs no rule: the major premise is a proof, equal to the
+constructor by `proofIrrel`. Unit-like types are `structEta` with no
+fields.
+
+### Inductive blocks (`Decls.lean`)
+
+`IndOK env L np ts b` (DESIGN.md §10), for an `IND` line with `L`
+universe parameters, `np` parameters and types `ts`, and witnesses `b`:
+
+- `input`: the witnesses describe exactly the declared types and
+  constructors; the block is nonempty, and has `np` parameters;
+- `fresh`: every type, constructor and recursor name is new and distinct;
+- each type is a type and is `Π params, Π indices, Sort level` up to
+  definitional equality, with the block's parameters and level (one level
+  for the whole block);
+- each constructor (checked with the block's types as axioms):
+  - is a type;
+  - is syntactically `Π params', Π fields, I params idx`, with `params'`
+    definitionally equal to the block's parameters;
+  - the result is applied to the parameter variables and the right number
+    of indices, and the indices do not mention the block;
+  - every occurrence of a block type is applied to the block's levels and
+    parameters (Lean's `check_uniform_ind_occs`);
+  - each field is typed, has a sort `≤` the block's level unless the block
+    is `Prop`, and up to definitional equality either does not mention the
+    block or is `Π ys, I_t params idx` with `ys` and `idx` free of it
+    (strict positivity, mutual blocks included);
+- the generated constants: each type (`induct`, with its kind data), each
+  constructor (`ctor`), each recursor (`recursor` with `RecInfo`: counts,
+  K flag, whether the type may be a proposition, and one iota rule per
+  constructor). The recursor's type and rules are the functions
+  `BlockD.recType`/`BlockD.ruleOf` of the witnesses, following EXPORT.md
+  §7.1: large elimination (`BlockD.large`: not `Prop`, or no constructor
+  or one constructor whose fields are all propositions or appear in its
+  result indices) gives the motive universe as an extra first level; the
+  K flag is `Prop`, one type, one constructor, no fields;
+- defense in depth (`GenOK`): in the final environment each recursor type
+  is a type, and each iota rule's left-hand side and reduct have a common
+  type.
+
+Mutual blocks are covered. Nested inductive types (DESIGN.md §10 "Nested
+inductives") are not: an occurrence of the block inside another
+inductive's arguments fails positivity, so the checker rejects them (and
+the converter does not read the `nested-inductive` feature).
+
+`QuotOK env` (§10a): `Eq` has Lean's shape (EXPORT.md §8.2), the four
+names are fresh, and the four types (`quotType`, …, written out in
+`Decls.lean`) are types.
 
 Declarations (`DeclOK`, DESIGN.md §5 "Per-declaration checks"): fresh name,
 type is a type, value has the type, theorem types are propositions.
@@ -92,9 +178,21 @@ Opaque constants and axioms are never unfolded; theorems are.
 ### Choices in the presentation
 
 - **Conversion is untyped, as in MetaCoq**, except where the kernel itself
-  needs types (function eta, proof irrelevance). Beta, zeta and delta hold
-  for any terms; the kernel's `whnf` reduces without looking at types
-  either. Lean4lean instead uses a typed `IsDefEq Γ a b A`.
+  needs types (function eta, proof irrelevance, structure eta) and for
+  iota and projection reduction on types that may be propositions. Beta,
+  zeta and delta hold for any terms; the kernel's `whnf` reduces without
+  looking at types either. Lean4lean instead uses a typed
+  `IsDefEq Γ a b A`.
+- **Why iota on propositions is typed.** Untyped iota together with proof
+  irrelevance and congruence is inconsistent: `Or.inl h ≡ Or.inr h'` (two
+  proofs of `a ∨ b`), so `Or.rec (fun _ => Nat) (fun _ => 0) (fun _ => 1)`
+  applied to either gives `0 ≡ 1`, although that motive is ill-typed (`Or`
+  eliminates only into `Prop`). The same holds for `Exists.rec` and for
+  projections out of propositional structures. So `iota` requires the
+  redex to have a type when the recursor's inductive may be a proposition
+  (`RecInfo.prop`: its level is not never-zero), and `projIota` when the
+  structure may be one. The reference checker infers that type before
+  reducing.
 - **`conv` has no premise that the new type is a type.** MetaCoq and
   lean4lean require `B : sort u`. The kernel never checks that the result
   of `whnf` on a type is a type: it relies on subject reduction (for
@@ -115,19 +213,29 @@ form:
 - type inference is the kernel's checking mode (there is no infer-only
   mode: every type it infers must come with a derivation);
 - `whnf` does beta, zeta, zeta-delta and delta, unfolding definitions
-  eagerly (no reducibility hints, no lazy delta, no caches);
+  eagerly (no reducibility hints, no lazy delta, no caches), iota (with a
+  Nat literal, K-like and structure-eta major premise turned into a
+  constructor application first), projections of constructor
+  applications, and `Quot.lift`/`Quot.ind` on `Quot.mk`;
 - `isDefEq` tries alpha-equality, then compares weak head normal forms
-  structurally (sorts by level equivalence, binders, application
-  congruence, constants with equivalent levels), then function eta, then
-  proof irrelevance;
-- level equivalence is a sound but incomplete test (`Level.equiv`: a
-  simplification that resolves `imax` with a never-zero or always-zero
-  second argument and pushes `succ` through `max`, then a structural
-  `≥` test both ways), not the kernel's complete procedure (DESIGN.md §3);
+  structurally (sorts by level equivalence, binders, application and
+  projection congruence, constants with equivalent levels, a Nat literal
+  against its constructor form), then function eta, proof irrelevance,
+  structure eta both ways and unit-like types;
+- level equivalence and `≤` are sound but incomplete tests
+  (`Level.equiv`, `Level.geq`: a simplification that resolves `imax` with
+  a never-zero or always-zero second argument and pushes `succ` through
+  `max`, then a structural `≥` test), not the kernel's complete procedure
+  (DESIGN.md §3);
+- inductive blocks: the types' telescopes by `whnf` (`peel`), then each
+  constructor split syntactically, its fields classified after `whnf`
+  (`classify`, `recShape`), then the generated constants and `GenOK`;
+- Nat operations are **not accelerated**: `Nat.add` on literals reduces by
+  unfolding, one `Nat.rec` step per unit;
 - fuel bounds the recursion depth; running out only makes it answer no.
 
-Completeness is not proved, and is not true in general (the level test
-is incomplete). The corpus measures it.
+Completeness is not proved, and is not true in general (the level test is
+incomplete). The corpus measures it.
 
 ## Running it on exports
 
@@ -141,46 +249,58 @@ cargo run --release -p basalt-selfcheck --bin selfcheck-convert -- FILE.pexp Ns 
 ```lean
 import Selfcheck.Sound
 import Out
-theorem ok : Selfcheck.checkDecls 1000000 .nil Ns.decls = true := by decide
-theorem valid : Selfcheck.Replays .nil Ns.decls (Selfcheck.addDecls .nil Ns.decls) :=
-  Selfcheck.checkDecls_sound 1000000 .nil Ns.decls ok
+theorem ok : Selfcheck.accepts 1000000 .nil Ns.decls = true := by decide
+theorem valid : Selfcheck.Replays .nil Ns.decls
+    (Option.getD (Selfcheck.checkDecls 1000000 .nil Ns.decls) .nil) :=
+  Selfcheck.checkDecls_valid ok
 ```
 
 The converter (`selfcheck::convert`) is the reader of the reference
 checker: it checks the lexical and ordering rules of EXPORT.md §2–§6 and
 duplicate universe parameters, so a malformed file is rejected at the line
-`checker2` rejects, and it stops at the first line it does not support. It
-is **trusted to translate faithfully**: a bug there would make the corpus
-comparison meaningless, though not unsound.
+`checker2` rejects, and it stops at the first line it does not support
+(string literals, the `nested-inductive` feature). It numbers the
+well-known names (`Nat`, `Nat.zero`, `Nat.succ`, `Eq`, `Eq.refl`, the
+quotient constants, `Bool`, the Nat operations; `Selfcheck.WK`) with fixed
+numbers, which the shape checks refer to, and names the recursor of `T`
+`T.rec`. It is **trusted to translate faithfully**: a bug there would make
+the corpus comparison meaningless, though not unsound.
 
 ## Corpus results
 
-The corpus is `corpus/*.lean` (elaborated without the Prelude) and
-`checker2/tests/cases/*.export`. For every file `checker2` decides, the
-test compares the verdicts (ACCEPT, or REJECT at the same line, as
-EXPORT.md §9.1 defines agreement), with the reference checker's verdict
-proved in Basalt by `decide` and re-checked by both kernels:
+The corpus is `corpus/*.lean` (elaborated without the Prelude),
+`checker2/tests/cases/*.export`, and, with `SELFCHECK_HEAVY=1`, the whole
+Prelude (`stdlib/Prelude.lean`, exported). For every file `checker2`
+decides, the test compares the verdicts (ACCEPT, or REJECT at the same
+line, as EXPORT.md §9.1 defines agreement), with the reference checker's
+verdict proved in Basalt by `decide` and re-checked by both kernels:
 
-- 36 files agree: `corpus/Core.lean` (29 declarations: polymorphism,
-  Church numerals multiplied by evaluation, `let`, proof irrelevance, eta,
-  `imax`/`max` universes, impredicativity), 4 accepted `checker2` cases,
-  and 31 rejected ones (malformed files, a duplicate universe parameter, a
-  redeclaration, loose bound variables, `Type : Type`, an undeclared
-  universe parameter, a Nat literal before `Nat`);
-- 75 files use inductive types or quotients, which the formalization does
-  not cover yet: for those, the declarations before the first `IND`/`QUOT`
-  line are checked and accepted;
-- 6 are `UNSUPPORTED` for `checker2` (string literals, unknown features).
+- 83 files agree in full (84 with the Prelude), none is checked only up to
+  a prefix any more: 23 accepted (`corpus/Core.lean`, Church numerals,
+  `Eq` symmetry and transitivity, mutual `Even`/`Odd` and `Tree`/`Forest`,
+  indexed and reflexive families, `Acc`, `Vec`, `Prod` projections,
+  `Subtype` eta, quotients, recursor shapes, universe constraints on
+  fields, the worked example, …) and 60 rejected (malformed files, bad
+  positivity, non-uniform parameters, wrong constructor results, universe
+  violations, mutual blocks with mismatched levels or parameters, nested
+  inductives without the feature, `QUOT` without or with a wrong `Eq`,
+  `Quot.lift` misuse, large elimination of propositions, redeclarations, …);
+- the Prelude (412 declarations) is accepted in full; it takes about 100 s,
+  so it runs only with `SELFCHECK_HEAVY=1`;
+- 28 files are not compared because they need Nat acceleration
+  (`nat_arith`, `nat_accel_*`, `nat_wrong_*`, `whnf_cache_*`,
+  `hint_abbrev_first`: literals up to 10^30, out of reach of unary
+  reduction; `nat_arith`'s `300 + 200` already exceeds the kernel's
+  recursion limit when it re-checks the `decide` proof);
+- 6 are `UNSUPPORTED` for `checker2` (string literals, nested inductives
+  with the feature, unknown features).
 
 There are no disagreements.
 
-**Performance.** Evaluation by `decide` goes through the elaborator's
-`whnf` and then both kernels; all of it takes about a second for the
-whole corpus, so the limit is not reached at this size. The checker
-re-infers types inside definitional equality (proof irrelevance and eta
-need derivations), unfolds definitions eagerly and has no caches of its
-own (the kernel's `whnf` cache gives some sharing for closed terms), so
-larger developments will be much slower than `checker2`.
+**Performance.** The default corpus run takes about 20 s. The checker
+re-infers types inside definitional equality (proof irrelevance, eta,
+typed iota need derivations), unfolds definitions eagerly and has no
+caches of its own, so it is far slower than `checker2`.
 
 ## What is not proved
 
@@ -200,14 +320,14 @@ larger developments will be much slower than `checker2`.
 
 ## Not formalized yet
 
-- inductive types, constructors and recursors (iota reduction), the
-  admission checks for inductive blocks (positivity, universe constraints,
-  elimination level), mutual and nested inductives (DESIGN.md §10);
-- projections and structure eta, unit-like types, K-like reduction
-  (DESIGN.md §6 `Proj`, §7, §8 steps 9–10);
-- Nat literals and their acceleration, string literals (DESIGN.md §9,
-  §9a, §9b);
-- quotients (DESIGN.md §10a);
+- **Nat acceleration** (DESIGN.md §9a): the sixteen operations evaluated
+  on literals. The plan is not a new rule but a theorem: when the
+  environment's `Nat.add` (etc.) is the reference body and `Nat.rec` is
+  the generated one, `Nat.add (lit a) (lit b) ≡ lit (a + b)` is derivable
+  from delta, beta, iota and `litSucc`, by induction; the checker could
+  then use Basalt's own arithmetic. Not done; 28 corpus files wait on it.
+- **String literals** (§9b).
+- **Nested inductive types** (§10): rejected.
 - the axiom report (which axioms a file uses; EXPORT.md §8.2);
 - reducibility hints (they cannot change a verdict).
 
@@ -223,8 +343,14 @@ and `<;>`/`first` combinators. Things worth knowing:
 - After `rw [h] at h'` where `h'` is a `match` on the rewritten term, the
   `match` (compiled to a recursor application) is not reduced until
   `dsimp only at h'`.
-- The Prelude has no `List.Mem`, `List.get?`, `Nat.max` or decidable
-  equality on `Option`, so the formalization defines what it needs
-  (`nth?`, `nmax`, Boolean `rejectsAt`).
+- `List.Mem`, `List.get?`, `Nat.max` and `DecidableEq (Option α)` were
+  missing from the Prelude; this milestone adds them (with
+  `List.mem_of_get?`, `List.get?_map`, `Nat.le_max_left`/`right`,
+  `Nat.max_le`), and the formalization uses them instead of local copies.
+- A structure field or constructor named `rec` clashes with the generated
+  recursor `.rec`; a structure field shadows a parameter of the same name
+  in later fields.
+- `fun` binders passed to `List.map` and similar often need type
+  annotations for field notation on them to elaborate.
 - As in Lean, a `match` inside a `match` arm must be parenthesized, or it
   takes the following arms.
