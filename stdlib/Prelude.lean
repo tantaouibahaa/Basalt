@@ -1119,6 +1119,35 @@ theorem max_eq_right {n m : Nat} (h : n ≤ m) : max n m = m := if_pos h
 
 theorem max_eq_left {n m : Nat} (h : ¬n ≤ m) : max n m = n := if_neg h
 
+/-- The smaller of two numbers. -/
+def min (n m : Nat) : Nat := if n ≤ m then n else m
+
+theorem min_eq_left {n m : Nat} (h : n ≤ m) : min n m = n := if_pos h
+
+theorem min_eq_right {n m : Nat} (h : ¬n ≤ m) : min n m = m := if_neg h
+
+theorem zero_min (n : Nat) : min 0 n = 0 := min_eq_left (zero_le n)
+
+theorem min_zero (n : Nat) : min n 0 = 0 :=
+  Decidable.byCases (p := n ≤ 0)
+    (fun h => Eq.trans (min_eq_left h) (eq_zero_of_le_zero_aux h rfl))
+    (fun h => min_eq_right h)
+
+theorem succ_min_succ (n m : Nat) : min (succ n) (succ m) = succ (min n m) :=
+  Decidable.byCases (p := n ≤ m)
+    (fun h => Eq.trans (min_eq_left (succ_le_succ h)) (congrArg succ (Eq.symm (min_eq_left h))))
+    (fun h => Eq.trans (min_eq_right (fun h' => h (le_of_succ_le_succ h'))) (congrArg succ (Eq.symm (min_eq_right h))))
+
+theorem min_le_left (n m : Nat) : min n m ≤ n :=
+  Decidable.byCases (p := n ≤ m)
+    (fun h => Eq.subst (motive := fun x => x ≤ n) (Eq.symm (min_eq_left h)) (le_refl n))
+    (fun h => Eq.subst (motive := fun x => x ≤ n) (Eq.symm (min_eq_right h)) (le_trans (le_succ m) (lt_of_not_le h)))
+
+theorem min_le_right (n m : Nat) : min n m ≤ m :=
+  Decidable.byCases (p := n ≤ m)
+    (fun h => Eq.subst (motive := fun x => x ≤ m) (Eq.symm (min_eq_left h)) h)
+    (fun h => Eq.subst (motive := fun x => x ≤ m) (Eq.symm (min_eq_right h)) (le_refl m))
+
 end Nat
 
 /-! ## Well-founded recursion
@@ -1405,6 +1434,354 @@ theorem get?_map {α : Type u} {β : Type v} (f : α → β) :
   | nil, _ => rfl
   | cons _ _, 0 => rfl
   | cons _ as, n + 1 => get?_map f as n
+
+/-! ### Folds, filters, prefixes, zips and searches
+
+Defined as in Lean core (`Init/Prelude.lean`, `Init/Data/List/Basic.lean`),
+with Lean's names for the lemmas; membership is `Mem a l` (there is no
+`∈` notation). -/
+
+/-- `foldl f init [a, b, c] = f (f (f init a) b) c`. -/
+def foldl {α : Type u} {β : Type v} (f : α → β → α) : (init : α) → List β → α
+  | a, nil => a
+  | a, cons b l => foldl f (f a b) l
+
+/-- `foldr f init [a, b, c] = f a (f b (f c init))`. -/
+def foldr {α : Type u} {β : Type v} (f : α → β → β) (init : β) : List α → β
+  | nil => init
+  | cons a l => f a (foldr f init l)
+
+/-- The elements of a list that satisfy `p`, in order. -/
+def filter {α : Type u} (p : α → Bool) : List α → List α
+  | nil => nil
+  | cons a as => match p a with
+    | true => cons a (filter p as)
+    | false => filter p as
+
+/-- The first `n` elements (all of them if there are fewer). -/
+def take {α : Type u} : Nat → List α → List α
+  | 0, _ => nil
+  | _ + 1, nil => nil
+  | n + 1, cons a as => cons a (take n as)
+
+/-- The list without its first `n` elements. -/
+def drop {α : Type u} : Nat → List α → List α
+  | 0, as => as
+  | _ + 1, nil => nil
+  | n + 1, cons _ as => drop n as
+
+/-- `f` applied to the elements at the same position, up to the shorter
+length. -/
+def zipWith {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) : List α → List β → List γ
+  | cons x xs, cons y ys => cons (f x y) (zipWith f xs ys)
+  | _, _ => nil
+
+/-- The pairs of elements at the same position, up to the shorter length. -/
+def zip {α : Type u} {β : Type v} : List α → List β → List (α × β) := zipWith Prod.mk
+
+/-- Does some element satisfy `p`? -/
+def any {α : Type u} : List α → (α → Bool) → Bool
+  | nil, _ => false
+  | cons h t, p => p h || any t p
+
+/-- Do all elements satisfy `p`? -/
+def all {α : Type u} : List α → (α → Bool) → Bool
+  | nil, _ => true
+  | cons h t, p => p h && all t p
+
+/-- The first element satisfying `p`, if any. -/
+def find? {α : Type u} (p : α → Bool) : List α → Option α
+  | nil => .none
+  | cons a as => match p a with
+    | true => .some a
+    | false => find? p as
+
+/-! #### Membership -/
+
+theorem not_mem_nil {α : Type u} (a : α) : ¬Mem a nil :=
+  fun h => Mem.rec (motive := fun l _ => l = nil → False) (fun _ e => cons_ne_nil e) (fun _ _ _ _ e => cons_ne_nil e) h rfl
+
+theorem mem_cons {α : Type u} {a b : α} {l : List α} : Mem a (cons b l) ↔ a = b ∨ Mem a l :=
+  ⟨fun h => Mem.rec (motive := fun l' _ => l' = cons b l → a = b ∨ Mem a l)
+      (fun _ e => Or.inl (cons.inj e).1)
+      (fun _ _ h' _ e => Or.inr (Eq.subst (motive := fun t => Mem a t) (cons.inj e).2 h')) h rfl,
+   fun h => Or.elim h (fun e => Eq.subst (motive := fun t => Mem a (cons t l)) e (Mem.head l)) (fun h' => Mem.tail b h')⟩
+
+theorem mem_cons_self {α : Type u} (a : α) (l : List α) : Mem a (cons a l) := Mem.head l
+
+/-! #### Folds -/
+
+theorem foldl_nil {α : Type u} {β : Type v} (f : α → β → α) (b : α) : foldl f b nil = b := rfl
+
+theorem foldl_cons {α : Type u} {β : Type v} (f : α → β → α) (b : α) (a : β) (l : List β) :
+    foldl f b (cons a l) = foldl f (f b a) l := rfl
+
+theorem foldr_nil {α : Type u} {β : Type v} (f : α → β → β) (b : β) : foldr f b nil = b := rfl
+
+theorem foldr_cons {α : Type u} {β : Type v} (f : α → β → β) (b : β) (a : α) (l : List α) :
+    foldr f b (cons a l) = f a (foldr f b l) := rfl
+
+theorem foldl_append {α : Type u} {β : Type v} (f : β → α → β) :
+    (b : β) → (l l' : List α) → foldl f b (l ++ l') = foldl f (foldl f b l) l'
+  | _, nil, _ => rfl
+  | b, cons a l, l' => foldl_append f (f b a) l l'
+
+theorem foldr_append {α : Type u} {β : Type v} (f : α → β → β) (b : β) :
+    (l l' : List α) → foldr f b (l ++ l') = foldr f (foldr f b l') l
+  | nil, _ => rfl
+  | cons a l, l' => congrArg (f a) (foldr_append f b l l')
+
+/-! #### `filter` -/
+
+theorem filter_nil {α : Type u} (p : α → Bool) : filter p nil = nil := rfl
+
+theorem filter_cons_of_pos {α : Type u} {p : α → Bool} {a : α} {l : List α} (pa : p a = true) :
+    filter p (cons a l) = cons a (filter p l) :=
+  Eq.subst (motive := fun b => (match b with | true => cons a (filter p l) | false => filter p l) = cons a (filter p l))
+    (Eq.symm pa) rfl
+
+theorem filter_cons_of_neg {α : Type u} {p : α → Bool} {a : α} {l : List α} (pa : ¬p a = true) :
+    filter p (cons a l) = filter p l :=
+  Bool.rec (motive := fun b => p a = b → filter p (cons a l) = filter p l)
+    (fun e => Eq.subst (motive := fun b => (match b with | true => cons a (filter p l) | false => filter p l) = filter p l)
+      (Eq.symm e) rfl)
+    (fun e => absurd e pa) (p a) rfl
+
+theorem filter_cons {α : Type u} (x : α) (xs : List α) (p : α → Bool) :
+    filter p (cons x xs) = if p x = true then cons x (filter p xs) else filter p xs :=
+  Decidable.byCases (p := p x = true)
+    (fun h => Eq.trans (filter_cons_of_pos h) (Eq.symm (if_pos h)))
+    (fun h => Eq.trans (filter_cons_of_neg h) (Eq.symm (if_neg h)))
+
+theorem filter_append {α : Type u} (p : α → Bool) :
+    (l l' : List α) → filter p (l ++ l') = filter p l ++ filter p l'
+  | nil, _ => rfl
+  | cons a l, l' =>
+    Decidable.byCases (p := p a = true)
+      (fun h => Eq.trans (filter_cons_of_pos h)
+        (Eq.trans (congrArg (cons a) (filter_append p l l'))
+          (congrArg (· ++ filter p l') (Eq.symm (filter_cons_of_pos h)))))
+      (fun h => Eq.trans (filter_cons_of_neg h)
+        (Eq.trans (filter_append p l l')
+          (congrArg (· ++ filter p l') (Eq.symm (filter_cons_of_neg h)))))
+
+theorem length_filter_le {α : Type u} (p : α → Bool) : (l : List α) → (filter p l).length ≤ l.length
+  | nil => Nat.le_refl 0
+  | cons a l =>
+    Decidable.byCases (p := p a = true)
+      (fun h => Eq.subst (motive := fun t => length t ≤ l.length + 1) (Eq.symm (filter_cons_of_pos h))
+        (Nat.succ_le_succ (length_filter_le p l)))
+      (fun h => Eq.subst (motive := fun t => length t ≤ l.length + 1) (Eq.symm (filter_cons_of_neg h))
+        (Nat.le_trans (length_filter_le p l) (Nat.le_succ l.length)))
+
+theorem mem_filter {α : Type u} {p : α → Bool} {x : α} : {as : List α} → (Mem x (filter p as) ↔ Mem x as ∧ p x = true)
+  | nil => ⟨fun h => absurd h (not_mem_nil x), fun h => absurd h.1 (not_mem_nil x)⟩
+  | cons a l =>
+    Decidable.byCases (p := p a = true)
+      (fun pa =>
+        let e := congrArg (Mem x) (filter_cons_of_pos (l := l) pa)
+        ⟨fun h => Or.elim (Iff.mp mem_cons (Eq.mp e h))
+            (fun hx => ⟨Iff.mpr mem_cons (Or.inl hx), Eq.subst (motive := fun t => p t = true) (Eq.symm hx) pa⟩)
+            (fun h' => ⟨Mem.tail a ((mem_filter (as := l)).mp h').1, ((mem_filter (as := l)).mp h').2⟩),
+         fun h => Eq.mpr e (Or.elim (Iff.mp mem_cons h.1)
+            (fun hx => Iff.mpr mem_cons (Or.inl hx))
+            (fun h' => Mem.tail a ((mem_filter (as := l)).mpr ⟨h', h.2⟩)))⟩)
+      (fun pa =>
+        let e := congrArg (Mem x) (filter_cons_of_neg (l := l) pa)
+        ⟨fun h => ⟨Mem.tail a ((mem_filter (as := l)).mp (Eq.mp e h)).1, ((mem_filter (as := l)).mp (Eq.mp e h)).2⟩,
+         fun h => Eq.mpr e (Or.elim (Iff.mp mem_cons h.1)
+            (fun hx => absurd (Eq.subst (motive := fun t => p t = true) hx h.2) pa)
+            (fun h' => (mem_filter (as := l)).mpr ⟨h', h.2⟩))⟩)
+
+/-! #### `take` and `drop` -/
+
+theorem take_nil {α : Type u} : (i : Nat) → take i (nil : List α) = nil
+  | 0 => rfl
+  | _ + 1 => rfl
+
+theorem take_zero {α : Type u} (l : List α) : take 0 l = nil := rfl
+
+theorem take_succ_cons {α : Type u} (a : α) (as : List α) (i : Nat) : take (i + 1) (cons a as) = cons a (take i as) := rfl
+
+theorem drop_nil {α : Type u} : (i : Nat) → drop i (nil : List α) = nil
+  | 0 => rfl
+  | _ + 1 => rfl
+
+theorem drop_zero {α : Type u} (l : List α) : drop 0 l = l := rfl
+
+theorem drop_succ_cons {α : Type u} (a : α) (l : List α) (n : Nat) : drop (n + 1) (cons a l) = drop n l := rfl
+
+theorem take_append_drop {α : Type u} : (n : Nat) → (l : List α) → take n l ++ drop n l = l
+  | 0, _ => rfl
+  | _ + 1, nil => rfl
+  | n + 1, cons a l => congrArg (cons a) (take_append_drop n l)
+
+theorem length_take {α : Type u} : (i : Nat) → (l : List α) → (take i l).length = Nat.min i l.length
+  | 0, l => Eq.symm (Nat.zero_min l.length)
+  | i + 1, nil => Eq.symm (Nat.min_zero (i + 1))
+  | i + 1, cons _ l => Eq.trans (congrArg Nat.succ (length_take i l)) (Eq.symm (Nat.succ_min_succ i l.length))
+
+theorem length_drop {α : Type u} : (i : Nat) → (l : List α) → (drop i l).length = l.length - i
+  | 0, _ => rfl
+  | _ + 1, nil => Eq.symm (Nat.sub_eq_zero_of_le (Nat.zero_le _))
+  | i + 1, cons _ l => Eq.trans (length_drop i l) (Eq.symm (Nat.succ_sub_succ l.length i))
+
+/-! #### `zipWith` and `zip` -/
+
+theorem zipWith_nil_left {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) (l : List β) :
+    zipWith f nil l = nil := rfl
+
+theorem zipWith_nil_right {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) : (l : List α) →
+    zipWith f l nil = nil
+  | nil => rfl
+  | cons _ _ => rfl
+
+theorem zipWith_cons_cons {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) (a : α) (as : List α)
+    (b : β) (bs : List β) : zipWith f (cons a as) (cons b bs) = cons (f a b) (zipWith f as bs) := rfl
+
+theorem length_zipWith {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) :
+    (l₁ : List α) → (l₂ : List β) → (zipWith f l₁ l₂).length = Nat.min l₁.length l₂.length
+  | nil, l₂ => Eq.symm (Nat.zero_min l₂.length)
+  | cons _ l₁, nil => Eq.symm (Nat.min_zero (l₁.length + 1))
+  | cons _ l₁, cons _ l₂ =>
+    Eq.trans (congrArg Nat.succ (length_zipWith f l₁ l₂)) (Eq.symm (Nat.succ_min_succ l₁.length l₂.length))
+
+theorem zip_nil_left {α : Type u} {β : Type v} (l : List β) : zip (nil : List α) l = nil := rfl
+
+theorem zip_nil_right {α : Type u} {β : Type v} (l : List α) : zip l (nil : List β) = nil :=
+  zipWith_nil_right Prod.mk l
+
+theorem zip_cons_cons {α : Type u} {β : Type v} (a : α) (as : List α) (b : β) (bs : List β) :
+    zip (cons a as) (cons b bs) = cons (a, b) (zip as bs) := rfl
+
+theorem length_zip {α : Type u} {β : Type v} (l₁ : List α) (l₂ : List β) :
+    (zip l₁ l₂).length = Nat.min l₁.length l₂.length :=
+  length_zipWith Prod.mk l₁ l₂
+
+/-! #### `reverse` -/
+
+theorem reverse_nil {α : Type u} : reverse (nil : List α) = nil := rfl
+
+theorem reverseAux_eq {α : Type u} : (as bs : List α) → reverseAux as bs = reverse as ++ bs
+  | nil, _ => rfl
+  | cons a as, bs =>
+    Eq.trans (reverseAux_eq as (cons a bs))
+      (Eq.trans (Eq.symm (append_assoc (reverse as) (cons a nil) bs))
+        (congrArg (· ++ bs) (Eq.symm (reverseAux_eq as (cons a nil)))))
+
+theorem reverse_cons {α : Type u} (a : α) (as : List α) : reverse (cons a as) = reverse as ++ cons a nil :=
+  reverseAux_eq as (cons a nil)
+
+theorem reverse_append {α : Type u} : (as bs : List α) → reverse (as ++ bs) = reverse bs ++ reverse as
+  | nil, bs => Eq.symm (append_nil (reverse bs))
+  | cons a as, bs =>
+    Eq.trans (reverse_cons a (as ++ bs))
+      (Eq.trans (congrArg (· ++ cons a nil) (reverse_append as bs))
+        (Eq.trans (append_assoc (reverse bs) (reverse as) (cons a nil))
+          (congrArg (reverse bs ++ ·) (Eq.symm (reverse_cons a as)))))
+
+theorem reverse_reverse {α : Type u} : (as : List α) → reverse (reverse as) = as
+  | nil => rfl
+  | cons a as =>
+    Eq.trans (congrArg reverse (reverse_cons a as))
+      (Eq.trans (reverse_append (reverse as) (cons a nil))
+        (congrArg (cons a) (reverse_reverse as)))
+
+theorem length_reverse {α : Type u} : (as : List α) → (reverse as).length = as.length
+  | nil => rfl
+  | cons a as =>
+    Eq.trans (congrArg length (reverse_cons a as))
+      (Eq.trans (length_append (reverse as) (cons a nil)) (congrArg Nat.succ (length_reverse as)))
+
+/-! #### `any` and `all` -/
+
+theorem any_nil {α : Type u} (p : α → Bool) : any nil p = false := rfl
+
+theorem any_cons {α : Type u} (p : α → Bool) (a : α) (l : List α) : any (cons a l) p = (p a || any l p) := rfl
+
+theorem all_nil {α : Type u} (p : α → Bool) : all nil p = true := rfl
+
+theorem all_cons {α : Type u} (p : α → Bool) (a : α) (l : List α) : all (cons a l) p = (p a && all l p) := rfl
+
+theorem all_eq_true {α : Type u} {p : α → Bool} : {l : List α} → (all l p = true ↔ ∀ x, Mem x l → p x = true)
+  | nil => ⟨fun _ x h => absurd h (not_mem_nil x), fun _ => rfl⟩
+  | cons a l =>
+    Bool.rec (motive := fun b => p a = b → (all (cons a l) p = true ↔ ∀ x, Mem x (cons a l) → p x = true))
+      (fun e =>
+        let c : all (cons a l) p = false := congrArg (· && all l p) e
+        ⟨fun h => absurd (Eq.trans (Eq.symm h) c) Bool.true_ne_false,
+         fun h => absurd (Eq.trans (Eq.symm (h a (Mem.head l))) e) Bool.true_ne_false⟩)
+      (fun e =>
+        let c : all (cons a l) p = all l p := congrArg (· && all l p) e
+        ⟨fun h x hx => Or.elim (Iff.mp mem_cons hx)
+            (fun hxa => Eq.trans (congrArg p hxa) e)
+            (fun h' => (all_eq_true (l := l)).mp (Eq.trans (Eq.symm c) h) x h'),
+         fun h => Eq.trans c ((all_eq_true (l := l)).mpr (fun x hx => h x (Mem.tail a hx)))⟩)
+      (p a) rfl
+
+theorem any_eq_true {α : Type u} {p : α → Bool} : {l : List α} → (any l p = true ↔ ∃ x, Mem x l ∧ p x = true)
+  | nil => ⟨fun h => absurd h Bool.false_ne_true, fun ⟨x, hx, _⟩ => absurd hx (not_mem_nil x)⟩
+  | cons a l =>
+    Bool.rec (motive := fun b => p a = b → (any (cons a l) p = true ↔ ∃ x, Mem x (cons a l) ∧ p x = true))
+      (fun e =>
+        let c : any (cons a l) p = any l p := congrArg (· || any l p) e
+        ⟨fun h => Exists.elim ((any_eq_true (l := l)).mp (Eq.trans (Eq.symm c) h))
+            (fun x hx => ⟨x, Mem.tail a hx.1, hx.2⟩),
+         fun ⟨x, hx, px⟩ => Eq.trans c ((any_eq_true (l := l)).mpr
+            (Or.elim (Iff.mp mem_cons hx)
+              (fun hxa => absurd (Eq.trans (Eq.symm px) (Eq.trans (congrArg p hxa) e)) Bool.true_ne_false)
+              (fun h' => ⟨x, h', px⟩)))⟩)
+      (fun e => ⟨fun _ => ⟨a, Mem.head l, e⟩, fun _ => congrArg (· || any l p) e⟩)
+      (p a) rfl
+
+/-! #### `find?` -/
+
+theorem find?_nil {α : Type u} (p : α → Bool) : find? p nil = .none := rfl
+
+theorem find?_cons_of_pos {α : Type u} {p : α → Bool} {a : α} (l : List α) (h : p a = true) :
+    find? p (cons a l) = .some a :=
+  Eq.subst (motive := fun b => ((match b with | true => Option.some a | false => find? p l) : Option α) = Option.some a)
+    (Eq.symm h) rfl
+
+theorem find?_cons_of_neg {α : Type u} {p : α → Bool} {a : α} (l : List α) (h : ¬p a = true) :
+    find? p (cons a l) = find? p l :=
+  Bool.rec (motive := fun b => p a = b → find? p (cons a l) = find? p l)
+    (fun e => Eq.subst (motive := fun b => ((match b with | true => Option.some a | false => find? p l) : Option α) = find? p l)
+      (Eq.symm e) rfl)
+    (fun e => absurd e h) (p a) rfl
+
+theorem find?_some {α : Type u} {p : α → Bool} {a : α} : {l : List α} → find? p l = .some a → p a = true
+  | nil, h => absurd h Option.none_ne_some
+  | cons b l, h =>
+    Decidable.byCases (p := p b = true)
+      (fun pb => Eq.subst (motive := fun t => p t = true)
+        (Option.some.inj (Eq.trans (Eq.symm (find?_cons_of_pos l pb)) h)) pb)
+      (fun pb => find?_some (l := l) (Eq.trans (Eq.symm (find?_cons_of_neg l pb)) h))
+
+theorem mem_of_find?_eq_some {α : Type u} {p : α → Bool} {a : α} : {l : List α} → find? p l = .some a → Mem a l
+  | nil, h => absurd h Option.none_ne_some
+  | cons b l, h =>
+    Decidable.byCases (p := p b = true)
+      (fun pb => Eq.subst (motive := fun t => Mem t (cons b l))
+        (Option.some.inj (Eq.trans (Eq.symm (find?_cons_of_pos l pb)) h)) (Mem.head l))
+      (fun pb => Mem.tail b (mem_of_find?_eq_some (l := l) (Eq.trans (Eq.symm (find?_cons_of_neg l pb)) h)))
+
+attribute [simp] foldl_nil foldl_cons foldr_nil foldr_cons foldl_append foldr_append filter_nil filter_cons_of_pos
+  filter_cons_of_neg filter_append mem_filter take_nil take_zero take_succ_cons drop_nil drop_zero drop_succ_cons
+  take_append_drop length_take length_drop zipWith_nil_left zipWith_nil_right zipWith_cons_cons length_zipWith
+  zip_nil_left zip_nil_right zip_cons_cons length_zip reverse_nil reverse_append reverse_reverse length_reverse
+  any_nil any_cons all_nil all_cons all_eq_true any_eq_true find?_nil find?_cons_of_pos find?_cons_of_neg
+
+example : filter (fun n => Nat.ble 2 n) [1, 2, 3] = [2, 3] := rfl
+example : take 2 [1, 2, 3] = [1, 2] := rfl
+example : drop 2 [1, 2, 3] = [3] := rfl
+example : zip [1, 2, 3] [true, false] = [(1, true), (2, false)] := rfl
+example : foldr (· + ·) 0 [1, 2, 3] = 6 := rfl
+example : foldl (· + ·) 0 [1, 2, 3] = 6 := rfl
+example : reverse [1, 2, 3] = [3, 2, 1] := rfl
+example : all [1, 2, 3] (fun n => Nat.ble 1 n) = true := rfl
+example : any [1, 2, 3] (fun n => Nat.beq n 4) = false := rfl
+example : find? (fun n => Nat.ble 2 n) [1, 2, 3] = .some 2 := rfl
 
 example : [1, 2] ++ [3] = [1, 2, 3] := rfl
 example : length [1, 2, 3] = 3 := rfl

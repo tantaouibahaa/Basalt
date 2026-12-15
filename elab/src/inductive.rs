@@ -566,7 +566,8 @@ fn elab_structure_core(
                 None,
                 e.span,
             )?;
-            el.ctx.aliases.push((pf, v));
+            let base = el.meta.num_locals();
+            el.ctx.aliases.push((pf, v, base));
         }
         field_locals.push(x);
         field_names.push(fname.clone());

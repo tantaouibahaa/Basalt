@@ -995,7 +995,40 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     /// `rfl`: close `a = b` (`Eq.refl`), `a ↔ b` (`Iff.refl`) or `a ≤ b`
     /// on Nat (`Nat.le.refl`) when both sides are definitionally equal.
+    ///
+    /// The proof chosen is checked with the kernel's limits
+    /// (`TacM::kernel_precheck`): an evaluation too deep for the kernel
+    /// fails here rather than in the declaration's kernel check.
     pub fn rfl(&mut self, g: MVarId, tr: elab::Transparency) -> EResult<()> {
+        let target = self.goal_type(g)?;
+        let target = self.instantiate(&target);
+        let s0 = self.save();
+        self.rfl_core(g, tr)?;
+        let pf = self.instantiate(&Expr::mvar(g));
+        let Err(e) = self.in_goal(g, |tm| tm.kernel_precheck(&pf, &target, "The rfl tactic")) else {
+            return Ok(());
+        };
+        // Too deep for the kernel: the target with the subterms that mention
+        // locals only where it does not matter closed may not be.
+        let closed = if tr != elab::Transparency::Reducible && target.has_fvar() && !elab::util::has_expr_mvar(&target) {
+            self.in_goal(g, |tm| Ok(tm.close_consts(&target)))?
+        } else {
+            None
+        };
+        self.restore(&s0);
+        if let Some(t2) = closed
+            && self.rfl_on(g, &t2, tr).is_ok()
+        {
+            let pf2 = self.instantiate(&Expr::mvar(g));
+            if self.in_goal(g, |tm| tm.kernel_precheck(&pf2, &t2, "The rfl tactic")).is_ok() {
+                return Ok(());
+            }
+            self.restore(&s0);
+        }
+        Err(e)
+    }
+
+    fn rfl_core(&mut self, g: MVarId, tr: elab::Transparency) -> EResult<()> {
         let target = self.goal_type(g)?;
         let target = self.instantiate(&target);
         let trips = elab::depth::trips();

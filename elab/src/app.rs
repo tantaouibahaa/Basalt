@@ -158,6 +158,15 @@ impl<'a> Elab<'a> {
         r
     }
 
+    /// The value of the alias `name` (`nm` as a kernel name), unless a local
+    /// of that name introduced after it shadows it.
+    pub(crate) fn visible_alias(&self, name: &str, nm: &Name) -> Option<Expr> {
+        let (_, e, base) = self.ctx.aliases.iter().rev().find(|(n, _, _)| n == name)?;
+        let lctx = self.meta.lctx();
+        let shadowed = lctx.decls().iter().skip(*base).any(|d| d.name == *nm);
+        (!shadowed).then(|| e.clone())
+    }
+
     fn resolve_ident_core(
         &mut self,
         name: &syntax::Name,
@@ -169,10 +178,10 @@ impl<'a> Elab<'a> {
             return Err(ElabError::new(span, "empty identifier"));
         };
         if first != "_root_" {
-            if let Some((_, e)) = self.ctx.aliases.iter().rev().find(|(n, _)| n == first) {
-                return Ok((e.clone(), fields_of(&parts[1..], span)));
-            }
             let nm = Name::anon().str(first);
+            if let Some(e) = self.visible_alias(first, &nm) {
+                return Ok((e, fields_of(&parts[1..], span)));
+            }
             if let Some(d) = self.meta.lctx().decls().iter().rev().find(|d| d.name == nm) {
                 return Ok((d.to_expr(), fields_of(&parts[1..], span)));
             }
@@ -348,6 +357,7 @@ impl<'a> Elab<'a> {
         let mut named = Some(named);
         for (i, f) in fields.iter().enumerate() {
             let last = i + 1 == n;
+            e = self.consume_implicits(e, f.span())?;
             let r = self.resolve_field(&e, f)?;
             let (a, na, exp) = if last {
                 (args.take().unwrap_or_default(), named.take().unwrap_or_default(), expected)
@@ -364,6 +374,33 @@ impl<'a> Elab<'a> {
                 }
                 FieldRes::Fn(fe, pos, this) => self.elab_app_args(fe, a, na, exp, false, Some((pos, this)), span)?,
             };
+        }
+        Ok(e)
+    }
+
+    /// `e` applied to fresh metavariables for the leading implicit and
+    /// instance-implicit arguments of its type, as Lean does before field
+    /// notation: `mem_filter.mp h` with `mem_filter : ∀ {x l}, … ↔ …`.
+    fn consume_implicits(&mut self, e: Expr, span: Span) -> EResult<Expr> {
+        let mut e = e;
+        let ty = self.infer(&e, span)?;
+        let mut ty = self.instantiate(&ty);
+        for _ in 0..256 {
+            let w = self.meta.whnf_core(&ty);
+            let ExprKind::Pi(_, bi, d, b) = w.kind() else { break };
+            let v = match bi {
+                BinderInfo::Implicit | BinderInfo::StrictImplicit => {
+                    self.new_mvar(d.clone(), MVarKind::Natural, Origin::ImplicitArg, span)
+                }
+                BinderInfo::InstImplicit => {
+                    let m = self.new_mvar(d.clone(), MVarKind::Synthetic, Origin::Instance, span);
+                    self.inst_problems.push(InstProblem { mvar: m.as_mvar().expect("mvar"), span });
+                    m
+                }
+                BinderInfo::Default => break,
+            };
+            e = Expr::app(e, v.clone());
+            ty = b.instantiate1(&v);
         }
         Ok(e)
     }

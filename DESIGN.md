@@ -275,6 +275,17 @@ limit, not a verdict: export replay maps it to `RESOURCE` (EXPORT.md §9.1).
   the term unreduced, inference and unification fail with a resource error,
   and everything aborts back to the outermost call; a command that fails
   after that gets a `resource limit` error. `decide` reports it as such.
+  The budget is five times the kernel's, so an evaluation can succeed in
+  the elaborator and still be too deep for the kernel. The tactics that
+  prove by evaluation (`decide`, `rfl`, and so `trivial` and `rw`'s
+  closing `rfl`) therefore check their proof with the kernel, with the
+  kernel's limits, before using it (`tactic/src/decide.rs`,
+  `kernel_precheck`), and report a kernel resource error at the tactic,
+  naming the limit, instead of letting the declaration be rejected with
+  `DeepRecursion` afterwards. Only resource errors are reported there; the
+  declaration's own kernel check is unchanged, so this changes error
+  messages, not what is accepted. The term `rfl` is not pre-checked (it
+  is plain unification), and is still rejected by the kernel.
   The elaborator (not the kernels, §9a) also evaluates accelerated `Nat`
   operations whose arguments mention locals but reduce to numerals. Putting
   such arguments in whnf can be deep where unfolding the operation was not

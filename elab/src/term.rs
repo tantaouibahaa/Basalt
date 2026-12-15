@@ -70,7 +70,11 @@ pub(crate) struct Postponed {
 /// The syntactic context a postponed term must be resumed in.
 #[derive(Clone, Default)]
 pub(crate) struct SynCtx {
-    pub aliases: Vec<(String, Expr)>,
+    /// Pattern variables and other names standing for terms: `(name,
+    /// value, base)`. A local of the same name introduced after the alias
+    /// (at a position `≥ base` of the local context, e.g. by a binder in a
+    /// `match` arm) shadows it.
+    pub aliases: Vec<(String, Expr, usize)>,
     pub syn_aliases: Vec<SynAlias>,
     pub cdots: Vec<(Span, Expr)>,
 }
@@ -775,9 +779,89 @@ impl<'a> Elab<'a> {
             Some(e) => e.clone(),
             None => self.fresh_type(),
         };
+        if self.ctx.aliases.is_empty() {
+            let m = self.new_mvar(ty, MVarKind::SyntheticOpaque, Origin::Tactic, span);
+            self.tactic_problems.push(TacticProblem { mvar: m.as_mvar().expect("mvar"), tactics: tacs.clone(), span });
+            return m;
+        }
+        // Pattern variables are aliases (`matcher.rs`), resolved by the
+        // term elaborator but not by the tactics, which only see the goal's
+        // local context. Give the goal a context in which they are locals,
+        // as in Lean: the local an alias stands for is renamed to it, or,
+        // when the alias is not a local or the local's own name is still
+        // in use, a `let` binds it.
+        let saved = self.meta.lctx_arc();
+        let lets = self.alias_locals();
         let m = self.new_mvar(ty, MVarKind::SyntheticOpaque, Origin::Tactic, span);
         self.tactic_problems.push(TacticProblem { mvar: m.as_mvar().expect("mvar"), tactics: tacs.clone(), span });
-        m
+        let r = if lets.is_empty() { Ok(m.clone()) } else { self.meta.mk_lambda_fvars(&lets, &m) };
+        self.meta.lctx = saved;
+        r.unwrap_or(m)
+    }
+
+    /// Put the visible pattern-variable aliases into the local context (see
+    /// `elab_by`). Returns the `let`-bound locals pushed.
+    fn alias_locals(&mut self) -> Vec<Expr> {
+        // The visible aliases: the last one of each name.
+        let mut vis: Vec<(Name, Expr)> = Vec::new();
+        for (s, _, _) in self.ctx.aliases.clone().iter().rev() {
+            let n = Name::from(s.as_str());
+            if vis.iter().any(|(m, _)| *m == n) {
+                continue;
+            }
+            // Shadowed by a later local: nothing to do for this name.
+            let Some(e) = self.visible_alias(s, &n) else { continue };
+            vis.push((n, self.instantiate(&e)));
+        }
+        vis.reverse();
+        let lctx = self.meta.lctx_arc();
+        let in_scope = |e: &Expr| {
+            let mut ok = true;
+            e.for_each(&mut |s, _| {
+                if let Some(x) = s.as_fvar()
+                    && !lctx.contains(x)
+                {
+                    ok = false;
+                }
+                ok
+            });
+            ok
+        };
+        vis.retain(|(_, e)| in_scope(e));
+        let names: Vec<Name> = vis.iter().map(|(n, _)| n.clone()).collect();
+        // Can `name` (of the local `x`) be written to mean `x` here?
+        let accessible = |x: kernel::FVarId, name: &Name| {
+            !name.to_string().contains('✝')
+                && !names.contains(name)
+                && lctx.decls().iter().rev().find(|d| d.name == *name).is_some_and(|d| d.fvar == x)
+        };
+        let mut new = (*lctx).clone();
+        // An alias hides the locals of the same name (aliases are resolved
+        // first), unless it stands for them.
+        for d in lctx.decls() {
+            if vis.iter().any(|(n, e)| *n == d.name && e.as_fvar() != Some(d.fvar)) {
+                new.set_name(d.fvar, Name::from(format!("{}✝", d.name).as_str()));
+            }
+        }
+        let mut renamed = Vec::new();
+        let mut pending = Vec::new();
+        for (n, e) in vis {
+            match e.as_fvar().and_then(|x| lctx.get(x)) {
+                Some(d) if d.name == n => {}
+                Some(d) if !renamed.contains(&d.fvar) && !accessible(d.fvar, &d.name) => {
+                    new.set_name(d.fvar, n);
+                    renamed.push(d.fvar);
+                }
+                _ => pending.push((n, e)),
+            }
+        }
+        self.meta.lctx = Arc::new(new);
+        let mut lets = Vec::new();
+        for (n, e) in pending {
+            let Ok(ty) = self.meta.infer_type(&e) else { continue };
+            lets.push(self.meta.push_let(n, ty, e));
+        }
+        lets
     }
 
     /// Wait for the expected type: a synthetic-opaque metavariable stands

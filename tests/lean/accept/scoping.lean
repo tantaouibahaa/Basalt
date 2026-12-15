@@ -61,3 +61,9 @@ theorem protected_demo : Nat.add 1 2 = 3 := rfl
 theorem shadowT (shadowT b : Nat) (h : shadowT = b) : shadowT = b := (h : shadowT = b)
 def shadowD (shadowD : Nat) : Nat := shadowD + 1
 example : shadowD 2 = 3 := rfl
+
+-- A binder inside a `match` arm shadows a pattern variable of the same name.
+def shadowPat : Nat → Nat → Nat
+  | a => fun a => a
+
+example : shadowPat 1 2 = 2 := rfl

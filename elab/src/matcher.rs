@@ -555,7 +555,8 @@ impl<'a> Elab<'a> {
             let row = rows.swap_remove(0);
             used[row.alt] = true;
             let n = self.ctx.aliases.len();
-            self.ctx.aliases.extend(row.aliases.iter().cloned());
+            let base = self.meta.num_locals();
+            self.ctx.aliases.extend(row.aliases.iter().map(|(a, e)| (a.clone(), e.clone(), base)));
             let r = self.elab_term_recover(row.rhs, Some(&goal));
             self.ctx.aliases.truncate(n);
             return Ok(r);

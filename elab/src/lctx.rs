@@ -68,6 +68,14 @@ impl LocalContext {
         }
     }
 
+    /// Change the user name of `id` (a display and lookup name only: the
+    /// local itself, its type and value, are unchanged).
+    pub fn set_name(&mut self, id: FVarId, name: Name) {
+        if let Some(&i) = self.index.get(&id) {
+            self.decls[i].name = name;
+        }
+    }
+
     /// Drop every declaration after the first `len`.
     pub fn truncate(&mut self, len: usize) {
         while self.decls.len() > len {

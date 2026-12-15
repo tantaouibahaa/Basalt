@@ -293,7 +293,10 @@ impl<'e, 'a> TacM<'e, 'a> {
             self.span = saved;
             res?;
         }
-        // `rw` tries `rfl` (with reducible transparency) afterwards.
+        // `rw` tries `rfl` with reducible transparency afterwards, as Lean's
+        // `rw` does (`try (with_reducible rfl)`). Not more: `i + 0 = i`
+        // needs `Nat.add` unfolded, so Lean's `rw` leaves it open too
+        // (`tests/lean/tactics/reject/rw_rfl.lean`).
         if variant != "rewrite"
             && let Ok(g) = self.main_goal()
         {
