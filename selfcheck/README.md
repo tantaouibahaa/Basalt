@@ -380,7 +380,7 @@ decides, the test compares the verdicts (ACCEPT, or REJECT at the same
 line, as EXPORT.md §9.1 defines agreement), with the reference checker's
 verdict proved in Basalt by `decide` and re-checked by both kernels:
 
-- by default, 91 files agree in full, none is checked only up to a
+- by default, 92 files agree in full, none is checked only up to a
   prefix: the 83 of the previous milestone (23 accepted: `corpus/Core.lean`,
   Church numerals, `Eq` symmetry and transitivity, mutual `Even`/`Odd` and
   `Tree`/`Forest`, indexed and reflexive families, `Acc`, `Vec`, `Prod`
@@ -390,27 +390,34 @@ verdict proved in Basalt by `decide` and re-checked by both kernels:
   results, universe violations, mutual blocks with mismatched levels or
   parameters, nested inductives without the feature, `QUOT` without or
   with a wrong `Eq`, `Quot.lift` misuse, large elimination of
-  propositions, redeclarations, …) and 8 that need acceleration:
+  propositions, redeclarations, …), `nat_arith` (a user addition, so
+  `300 + 200` is unary: it passes since the checker compares a literal
+  with a `Nat.succ` chain in a loop, see `litDefEq`, instead of one nested
+  `isDefEq` call per layer, which exceeded the kernel's recursion limit
+  when it re-checked the `decide` proof) and 8 that need acceleration:
   `nat_accel_big` (every operation on literals up to 10^30, accepted),
   four of the sixteen `nat_wrong_*` (a wrong fact on big numbers for
-  `add`, `mod`, `gcd`, `xor`, rejected at that line), and the gate cases `nat_accel_fake_add` (a
+  `add`, `mod`, `gcd`, `xor`, rejected at that line), and the gate cases
+  `nat_accel_fake_add` (a
   `Nat.add` that is not the reference), `nat_accel_opaque_add`,
   `nat_accel_dep_not_reference` (a reference body over a non-reference
   dependency), all rejected where `checker2` rejects them;
 - with `SELFCHECK_HEAVY=1`, the other twelve `nat_wrong_*` (under a
   second each) and `nat_accel_bool_swapped`, `nat_accel_symbolic`,
-  `whnf_cache_shared_states` and `whnf_cache_wrong` also agree (108 files
-  with the Prelude) (10 to 30 s each: the
+  `whnf_cache_shared_states` and `whnf_cache_wrong` also agree (109 files
+  with the Prelude; these four take 10 to 30 s each: the
   checker has no `whnf` cache, so `whnf_cache_*`'s shared states and
   `nat_accel_symbolic`'s chain of 60 symbolic additions are re-reduced
   many times, and `nat_accel_bool_swapped` evaluates `Nat.mod` by
   unfolding because the gate is off), and the Prelude (413
   declarations) is accepted in full in about 100 s;
-- 4 files are out of reach and counted, not compared (`BLOCKED` in the
-  test, with the reason): `nat_arith` and `nat_accel_user_add` (a user
-  addition that is not the reference body, so `300 + 200` is unary; the
-  reference checker evaluates it by `decide`, but the kernel's re-check of
-  that proof exceeds its recursion limit, see "Basalt findings"),
+- 3 files are out of reach and counted, not compared (`BLOCKED` in the
+  test, with the reason): `nat_accel_user_add` (its `300 + 200` passes,
+  but `Nat.mul 30 20` over a user `Nat.add` that recurses on its first
+  argument nests 20 reductions of a major premise, each inside the
+  previous one, and the kernel's re-check of the `decide` proof exceeds
+  its recursion limit: with `Nat.mul 30 10` it passes, with `30 15` it
+  does not; see "Basalt findings"),
   `hint_abbrev_first` (needs lazy delta: the checker unfolds `Nat.land x
   c`, with `x` a variable, into a 2^64-step loop before the abbreviation
   that would expose the same term on both sides), and
@@ -489,9 +496,11 @@ and `<;>`/`first` combinators. Things worth knowing:
   -- checker recursion depth exceeds 4000
   ```
 
-  This is what blocks `nat_arith` and `nat_accel_user_add`: the reference
-  checker's unary `300 + 200` evaluates by `decide`, but the kernel's
-  re-check runs out of depth.
+  The reference checker meets this when its evaluation nests: a literal
+  compared with a unary `Nat.succ` chain one nested `isDefEq` call per
+  layer (`nat_arith`, fixed by comparing in a loop) or reductions of
+  major premises nested inside each other (`nat_accel_user_add`, still
+  blocked). The kernel's limit is not raised.
 - As in Lean, a `Prop` structure's data fields cannot be projected, so a
   property bundling witnesses has to take them as parameters. `0 + x = x` is not definitional (as in Lean): use
   `Nat.zero_add`.

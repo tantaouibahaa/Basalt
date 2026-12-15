@@ -943,18 +943,32 @@ theorem defEq_proj (hr : Sound env U r) {Γ : Ctx} {s s' i i' : Nat} {e e' : Exp
   rw [← Nat.eq_of_beq_eq_true _ _ h1, ← Nat.eq_of_beq_eq_true _ _ h2]
   exact IsDefEq.proj (hr.isDefEq h3)
 
-theorem litDefEq_sound (hr : Sound env U r) {Γ : Ctx} (hN : natStd env = true) (n : Nat) (e : Expr)
-    (h : litDefEq r Γ n e = true) : IsDefEq env U Γ (.lit n) e := by
-  cases n with
+theorem litDefEq_sound (hr : Sound env U r) {Γ : Ctx} (hN : natStd env = true) :
+    (n : Nat) → (e : Expr) → litDefEq r Γ n e = true → IsDefEq env U Γ (.lit n) e := by
+  intro n
+  induction n with
   | zero =>
-    unfold litDefEq at h
-    exact IsDefEq.trans (IsDefEq.litZero hN) (hr.isDefEq h)
-  | succ n =>
+    intro e h
     cases e with
+    | lit m =>
+      unfold litDefEq at h
+      rw [Nat.eq_of_beq_eq_true _ _ h]
+      exact IsDefEq.refl _
+    | _ =>
+      unfold litDefEq at h
+      exact IsDefEq.trans (IsDefEq.litZero hN) (hr.isDefEq h)
+  | succ n ih =>
+    intro e h
+    cases e with
+    | lit m =>
+      unfold litDefEq at h
+      rw [Nat.eq_of_beq_eq_true _ _ h]
+      exact IsDefEq.refl _
     | app f x =>
       unfold litDefEq at h
       obtain ⟨h1, h2⟩ := band_true h
-      exact IsDefEq.trans (IsDefEq.litSucc hN) (IsDefEq.app (IsDefEq.symm (hr.isDefEq h1)) (hr.isDefEq h2))
+      exact IsDefEq.trans (IsDefEq.litSucc hN)
+        (IsDefEq.app (IsDefEq.symm (hr.isDefEq h1)) (IsDefEq.trans (ih _ h2) (IsDefEq.symm (hr.whnf Γ x))))
     | _ => unfold litDefEq at h; cases h
 
 theorem defEq_litL (hr : Sound env U r) {Γ : Ctx} {n : Nat} {e : Expr}

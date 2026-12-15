@@ -493,11 +493,15 @@ def etaCheck (r : Fns) (Γ : Ctx) (A b f : Expr) : Bool :=
   | .none => false
 
 /-- A literal against a weak head normal form that is not one: `0` is
-`Nat.zero`, `n+1` is `Nat.succ` applied to `n` (the other side is not
-reduced again: `whnf` turns `Nat.succ` of a numeral into a literal). -/
+`Nat.zero`, `n+1` is `Nat.succ` applied to something equal to `n`. A chain
+of `Nat.succ` is peeled in a loop, one `whnf` per layer, rather than by
+recursive `isDefEq` calls: comparing `500` with a unary `300 + 200` then
+nests no deeper than one layer (the kernel re-checks these evaluations by
+`decide`, within its recursion budget, DESIGN.md §7a). -/
 def litDefEq (r : Fns) (Γ : Ctx) : Nat → Expr → Bool
+  | n, .lit m => Nat.beq n m
   | 0, e => r.isDefEq Γ (.const WK.natZero .nil) e
-  | n + 1, .app f x => r.isDefEq Γ f (.const WK.natSucc .nil) && r.isDefEq Γ (.lit n) x
+  | n + 1, .app f x => r.isDefEq Γ f (.const WK.natSucc .nil) && litDefEq r Γ n (r.whnf Γ x)
   | _ + 1, _ => false
 
 /-- Comparison of weak head normal forms. -/

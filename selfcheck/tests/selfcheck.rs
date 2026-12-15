@@ -42,19 +42,16 @@ const BLOCKED: &[(&str, &str)] = &[
          the abbreviation follows a 2^64-step loop",
     ),
     (
+        "nat_accel_user_add",
+        "`Nat.mul 30 20` over a user `Nat.add` that recurses on its first \
+         argument nests 20 reductions of a major premise; the kernel's \
+         re-check of the `decide` proof exceeds its recursion limit (10 \
+         levels pass, 15 do not)",
+    ),
+    (
         "nat_accel_matches_unfolding",
         "160 comparisons with unaccelerated copies whose unary `mod` loop is \
          exponential without a `whnf` cache: did not finish in 25 minutes",
-    ),
-    (
-        "nat_accel_user_add",
-        "unary `300 + 200` (a user `Nat.add`, not accelerated) exceeds the \
-         kernel's recursion limit when it re-checks the `decide` proof",
-    ),
-    (
-        "nat_arith",
-        "unary `300 + 200` (a user `add`) exceeds the kernel's recursion \
-         limit when it re-checks the `decide` proof",
     ),
 ];
 
@@ -386,7 +383,7 @@ fn corpus_agrees_with_checker2() {
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
-        assert!(only.is_some() || agree >= 91, "only {agree} cases compared\n{report}");
+        assert!(only.is_some() || agree >= 92, "only {agree} cases compared\n{report}");
         round_trip(&fe, "corpus theorems");
         report
     });
