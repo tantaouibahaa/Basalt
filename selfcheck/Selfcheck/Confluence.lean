@@ -897,6 +897,374 @@ theorem Dev.exists (ho : Env.Ortho env) : (e : Expr) → (L : LCtx) → ∃ (X :
       exact ⟨_, Dev.projIota hc hl he hx'⟩
     | inr hr => exact ⟨_, Dev.proj hr he⟩
 
+/-! ## The triangle -/
+
+theorem PReds.at {L : LCtx} {as as' : List Expr} (h : PReds env L as as') (i : Nat) {a a' : Expr}
+    (ha : List.get? as i = .some a) (ha' : List.get? as' i = .some a') : PRed env L a a' := by
+  obtain ⟨b, hb, p⟩ := PReds.get h i a ha
+  rw [ha'] at hb
+  cases hb
+  exact p
+
+theorem PRed.spine_eq {L : LCtx} {n c c' : Nat} {ls ls' : List Level} {args args' : List Expr}
+    (hn : List.length args = n) (hs : SpineInert env c n)
+    (h : PRed env L (Expr.apps (.const c ls) args) (Expr.apps (.const c' ls') args')) :
+    c = c' ∧ Level.Equivs ls ls' ∧ PReds env L args args' := by
+  obtain ⟨ls2, args2, e, hl, hp⟩ := PRed.spine n c ls args _ hn hs h
+  obtain ⟨e1, e2, e3⟩ := apps_const_inj e
+  rw [e1, e2, e3]
+  exact ⟨rfl, hl, hp⟩
+
+theorem Dev.spine_eq {L : LCtx} {n c c' : Nat} {ls ls' : List Level} {args args' : List Expr}
+    (hn : List.length args = n) (hs : SpineInert env c n)
+    (h : Dev env L (Expr.apps (.const c ls) args) (Expr.apps (.const c' ls') args')) :
+    c = c' ∧ ls = ls' ∧ Devs env L args args' := by
+  obtain ⟨args2, e, hd⟩ := Dev.spine n c ls args _ hn hs h
+  obtain ⟨e1, e2, e3⟩ := apps_const_inj e
+  rw [e1, e2, e3]
+  exact ⟨rfl, rfl, hd⟩
+
+/-- Takahashi's triangle: every parallel reduct of `a` reduces in one
+step to the complete development of `a`. -/
+theorem PRed.triangle (hc : Env.Closed env) (ho : Env.Ortho env) {L : LCtx} {a b : Expr} (h : PRed env L a b) :
+    ∀ (X : Expr), Dev env L a X → PRed env L b X := by
+  induction h with
+  | bvar =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => rw [h1.2]; exact PRed.bvar
+    | inr h1 => obtain ⟨v, hv, e⟩ := h1; rw [e]; exact PRed.zetaDelta hv
+  | zetaDelta hi =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => exact False.elim (h1.1 _ hi)
+    | inr h1 =>
+      obtain ⟨v, hv, e⟩ := h1
+      rw [hi] at hv
+      cases hv
+      rw [e]
+      exact PRed.refl _ _
+  | sort h =>
+    intro X hd
+    have e : X = Expr.sort _ := Dev.inv hd
+    rw [e]
+    exact PRed.sort (Level.equiv_symm h)
+  | const h =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => rw [h1.2]; exact PRed.const (Level.equivs_symm h)
+    | inr h1 =>
+      obtain ⟨ci, v, h2, h3, h4, e⟩ := h1
+      rw [e]
+      exact PRed.delta h2 h3 (by rw [← Level.equivs_length h]; exact h4) (Level.equivs_symm h)
+  | app hf ha ihf iha =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 =>
+      obtain ⟨_, f2, a2, df, da, e⟩ := h1
+      rw [e]
+      exact PRed.app (ihf _ df) (iha _ da)
+    | inr h1 =>
+      cases h1 with
+      | inl h2 =>
+        obtain ⟨A, b, b2, a2, ef, db, da, e⟩ := h2
+        rw [ef] at hf
+        rw [ef] at ihf
+        obtain ⟨A3, hA3⟩ := Dev.exists ho A _
+        obtain ⟨A', b', _, hb, ef'⟩ := PRed.inv hf
+        have r := ihf _ (Dev.lam hA3 db)
+        rw [ef'] at r
+        obtain ⟨_, b4, _, hb4, e4⟩ := PRed.inv r
+        cases e4
+        rw [e, ef']
+        exact PRed.beta hb4 (iha _ da)
+      | inr h2 =>
+        cases h2 with
+        | inl h3 =>
+          obtain ⟨c, k, ls, ls', ci, ri, rule, args, args2, cargs, cargs2, ef, ea, h4, h5, h6, h7, h8, h9, d1, d2, e⟩ := h3
+          rw [ef] at hf
+          rw [ef] at ihf
+          rw [ea] at ha
+          rw [ea] at iha
+          have s1 := Env.Ortho.spine_rec ho h4 h5
+          have s2 := (ho.ruleCtor c ci ri k rule h4 h5 h8).spine (List.length cargs)
+          obtain ⟨lsF, argsF, eF, qF, pF⟩ := PRed.spine _ c ls args _ h7 s1 hf
+          obtain ⟨lsA, argsA, eA, qA, pA⟩ := PRed.spine _ k ls' cargs _ rfl s2 ha
+          have r1 := ihf _ d1
+          have r2 := iha _ d2
+          rw [eF] at r1
+          rw [eA] at r2
+          obtain ⟨_, _, dd1⟩ := Dev.spine_eq h7 s1 d1
+          obtain ⟨_, _, dd2⟩ := Dev.spine_eq rfl s2 d2
+          rw [e, eF, eA]
+          exact PRed.iota h4 h5 (by rw [← Level.equivs_length qF]; exact h6) (by rw [← PReds.length pF]; exact h7) h8
+            (by rw [← PReds.length pA]; exact h9) r1 (by rw [← Devs.length dd1, PReds.length pF]) r2
+            (by rw [← Devs.length dd2, PReds.length pA])
+        | inr h3 =>
+          cases h3 with
+          | inl h4 =>
+            obtain ⟨ls, ls', α, r, β, g, hh, α', r', x, α2, r2, β2, g2, hh2, α3, r3, x3, hq, ef, ea, d1, d2, e⟩ := h4
+            rw [ef] at hf
+            rw [ef] at ihf
+            rw [ea] at ha
+            rw [ea] at iha
+            obtain ⟨lsF, argsF, eF, qF, pF⟩ := PRed.spine 5 _ ls _ _ rfl (Env.Ortho.spine_quotLift ho hq) hf
+            obtain ⟨lsA, argsA, eA, qA, pA⟩ := PRed.spine 3 _ ls' _ _ rfl (((ho.quot hq).2.2).spine 3) ha
+            obtain ⟨y1, y2, y3, y4, y5, eY⟩ := list_five (Eq.symm (PReds.length pF))
+            obtain ⟨z1, z2, z3, eZ⟩ := list_three (Eq.symm (PReds.length pA))
+            have q1 := ihf _ d1
+            have q2 := iha _ d2
+            rw [eF, eY] at q1
+            rw [eA, eZ] at q2
+            rw [e, eF, eY, eA, eZ]
+            exact PRed.quotLift hq q1 q2
+          | inr h4 =>
+            obtain ⟨ls, ls', α, r, β, hh, α', r', x, α2, r2, β2, hh2, α3, r3, x3, hq, ef, ea, d1, d2, e⟩ := h4
+            rw [ef] at hf
+            rw [ef] at ihf
+            rw [ea] at ha
+            rw [ea] at iha
+            obtain ⟨lsF, argsF, eF, qF, pF⟩ := PRed.spine 4 _ ls _ _ rfl (Env.Ortho.spine_quotInd ho hq) hf
+            obtain ⟨lsA, argsA, eA, qA, pA⟩ := PRed.spine 3 _ ls' _ _ rfl (((ho.quot hq).2.2).spine 3) ha
+            obtain ⟨y1, y2, y3, y4, eY⟩ := list_four (Eq.symm (PReds.length pF))
+            obtain ⟨z1, z2, z3, eZ⟩ := list_three (Eq.symm (PReds.length pA))
+            have q1 := ihf _ d1
+            have q2 := iha _ d2
+            rw [eF, eY] at q1
+            rw [eA, eZ] at q2
+            rw [e, eF, eY, eA, eZ]
+            exact PRed.quotInd hq q1 q2
+  | lam hA hb ihA ihb =>
+    intro X hd
+    obtain ⟨A2, b2, dA, db, e⟩ := Dev.inv hd
+    rw [e]
+    exact PRed.lam (ihA _ dA) (ihb _ db)
+  | pi hA hb ihA ihb =>
+    intro X hd
+    obtain ⟨A2, b2, dA, db, e⟩ := Dev.inv hd
+    rw [e]
+    exact PRed.pi (ihA _ dA) (ihb _ db)
+  | letE hT hv hb ihT ihv ihb =>
+    intro X hd
+    obtain ⟨v2, b2, dv, db, e⟩ := Dev.inv hd
+    rw [e]
+    exact PRed.zeta (ihv _ dv) (ihb _ db)
+  | lit =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => rw [h1.2]; exact PRed.lit
+    | inr h1 =>
+      cases h1 with
+      | inl h2 => obtain ⟨hn, e0, e⟩ := h2; rw [e, e0]; exact PRed.litZero hn
+      | inr h2 => obtain ⟨m, hn, e0, e⟩ := h2; rw [e, e0]; exact PRed.litSucc hn
+  | str =>
+    intro X hd
+    have e : X = strExpand _ := Dev.inv hd
+    rw [e]
+    exact PRed.strLit
+  | proj he ihe =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => obtain ⟨_, e2, de, e⟩ := h1; rw [e]; exact PRed.proj (ihe _ de)
+    | inr h1 =>
+      obtain ⟨c, np, nf, ls, args, args2, ee, hc', hl, de, hx⟩ := h1
+      rw [ee] at he
+      rw [ee] at ihe
+      have s1 := (ho.ctor c _ np nf hc').spine (List.length args)
+      obtain ⟨lsF, argsF, eF, qF, pF⟩ := PRed.spine _ c ls args _ rfl s1 he
+      have r1 := ihe _ de
+      rw [eF] at r1
+      obtain ⟨_, _, dd⟩ := Dev.spine_eq rfl s1 de
+      rw [eF]
+      exact PRed.projIota hc' (by rw [← PReds.length pF]; exact hl) r1 (by rw [← Devs.length dd, PReds.length pF]) hx
+  | beta hb ha ihb iha =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => exact False.elim (h1.1 (Or.inl ⟨_, _, rfl⟩))
+    | inr h1 =>
+      cases h1 with
+      | inl h2 =>
+        obtain ⟨A, b, b2, a2, ef, db, da, e⟩ := h2
+        cases ef
+        rw [e]
+        exact PRed.inst hc (ihb _ db) (iha _ da)
+      | inr h2 =>
+        cases h2 with
+        | inl h3 =>
+          obtain ⟨_, _, _, _, _, _, _, _, _, _, _, ef, _⟩ := h3
+          exact False.elim (apps_const_ne_lam ef.symm)
+        | inr h3 =>
+          cases h3 with
+          | inl h4 =>
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ef, _⟩ := h4
+            exact False.elim (apps_const_ne_lam ef.symm)
+          | inr h4 =>
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ef, _⟩ := h4
+            exact False.elim (apps_const_ne_lam ef.symm)
+  | zeta hv hb ihv ihb =>
+    intro X hd
+    obtain ⟨v2, b2, dv, db, e⟩ := Dev.inv hd
+    rw [e]
+    exact PRed.inst hc (ihb _ db) (ihv _ dv)
+  | delta h1 h2 h3 h4 =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h5 => exact False.elim (h5.1 ⟨_, _, h1, h2, h3⟩)
+    | inr h5 =>
+      obtain ⟨ci, v, h6, h7, _, e⟩ := h5
+      rw [h1] at h6
+      cases h6
+      rw [h2] at h7
+      cases h7
+      rw [e]
+      exact PRed.instL_equiv (Level.equivs_symm h4) _ _
+  | iota h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 ih1 ih2 =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h11 => exact False.elim (h11.1 (Or.inr (Or.inl ⟨_, _, _, rfl, _, _, _, rfl, _, _, _, h1, h2, h3, h4, h5, h6⟩)))
+    | inr h11 =>
+      cases h11 with
+      | inl h12 => obtain ⟨_, _, _, _, ef, _⟩ := h12; exact False.elim (apps_const_ne_lam ef)
+      | inr h12 =>
+        cases h12 with
+        | inl h13 =>
+          obtain ⟨c', k', lsD, lsD', ci', ri', rule', argsD, argsD2, cargsD, cargsD2, ef, ea, h1', h2', _, _, h5', _,
+            d1, d2, e⟩ := h13
+          obtain ⟨ec, el, eargs⟩ := apps_const_inj ef
+          obtain ⟨ek, el', ecargs⟩ := apps_const_inj ea
+          rw [← ec] at h1'
+          rw [h1] at h1'
+          cases h1'
+          rw [h2] at h2'
+          cases h2'
+          rw [← ek, h5] at h5'
+          cases h5'
+          rw [← ec, ← el, ← eargs] at d1
+          rw [← ek, ← el', ← ecargs] at d2
+          rw [← el] at e
+          have r1 := ih1 _ d1
+          have r2 := ih2 _ d2
+          obtain ⟨_, q1, p1⟩ := PRed.spine_eq (by rw [h8]; exact h4) (Env.Ortho.spine_rec ho h1 h2) r1
+          obtain ⟨_, q2, p2⟩ := PRed.spine_eq rfl ((ho.ruleCtor _ _ _ _ _ h1 h2 h5).spine _) r2
+          rw [e]
+          exact PRed.apps (PReds.iotaArgs _ _ p1 p2) _ _ (PRed.instL_equiv q1 _ _)
+        | inr h13 =>
+          cases h13 with
+          | inl h14 =>
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hq, ef, _⟩ := h14
+            obtain ⟨ec, _, _⟩ := apps_const_inj ef
+            rw [ec] at h1
+            exact False.elim ((ho.recQuot hq _ _ _ h1 h2).1 rfl)
+          | inr h14 =>
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hq, ef, _⟩ := h14
+            obtain ⟨ec, _, _⟩ := apps_const_inj ef
+            rw [ec] at h1
+            exact False.elim ((ho.recQuot hq _ _ _ h1 h2).2 rfl)
+  | projIota h1 h2 h3 h4 h5 ih =>
+    intro X hd
+    obtain ⟨_, _, p0⟩ := PRed.spine_eq rfl ((ho.ctor _ _ _ _ h1).spine _) h3
+    cases Dev.inv hd with
+    | inl h6 =>
+      obtain ⟨a0, ha0, _⟩ := PReds.get' p0 _ _ h5
+      exact False.elim (h6.1 ⟨_, _, _, rfl, _, _, _, h1, h2, ha0⟩)
+    | inr h6 =>
+      obtain ⟨c', np', nf', lsD, argsD, argsD2, ee, hc', hl', d1, hx⟩ := h6
+      obtain ⟨ec, el, eargs⟩ := apps_const_inj ee
+      rw [← ec, h1] at hc'
+      cases hc'
+      rw [← ec, ← el, ← eargs] at d1
+      have r1 := ih _ d1
+      obtain ⟨_, _, p1⟩ := PRed.spine_eq rfl ((ho.ctor _ _ _ _ h1).spine _) r1
+      exact PReds.at p1 _ h5 hx
+  | litZero hn =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => have h2 := h1.1; rw [hn] at h2; cases h2
+    | inr h1 =>
+      cases h1 with
+      | inl h2 => rw [h2.2.2]; exact PRed.refl _ _
+      | inr h2 => obtain ⟨m, _, e0, _⟩ := h2; exfalso; omega
+  | litSucc hn =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h1 => have h2 := h1.1; rw [hn] at h2; cases h2
+    | inr h1 =>
+      cases h1 with
+      | inl h2 => obtain ⟨_, e0, _⟩ := h2; exfalso; omega
+      | inr h2 =>
+        obtain ⟨m, _, e0, e⟩ := h2
+        rw [e, ← Nat.succ.inj e0]
+        exact PRed.refl _ _
+  | strLit =>
+    intro X hd
+    have e : X = strExpand _ := Dev.inv hd
+    rw [e]
+    exact PRed.refl _ _
+  | quotLift hq h1 h2 ih1 ih2 =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h3 => exact False.elim (h3.1 (Or.inr (Or.inr ⟨_, _, _, rfl, _, _, _, rfl, hq, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩)))
+    | inr h3 =>
+      cases h3 with
+      | inl h4 => obtain ⟨_, _, _, _, ef, _⟩ := h4; exact False.elim (apps_const_ne_lam ef)
+      | inr h4 =>
+        cases h4 with
+        | inl h5 =>
+          obtain ⟨c, _, _, _, ci, ri, _, _, _, _, _, ef, _, hf, hk, _⟩ := h5
+          obtain ⟨ec, _, _⟩ := apps_const_inj ef
+          rw [← ec] at hf
+          exact False.elim ((ho.recQuot hq _ ci ri hf hk).1 rfl)
+        | inr h5 =>
+          cases h5 with
+          | inl h6 =>
+            obtain ⟨lsD, lsD', α, r, β, g, hh, α', r', x, α2, r2, β2, g2, hh2, α3, r3, x3, _, ef, ea, d1, d2, e⟩ := h6
+            obtain ⟨_, el, eargs⟩ := apps_const_inj ef
+            obtain ⟨_, el', ecargs⟩ := apps_const_inj ea
+            rw [← el, ← eargs] at d1
+            rw [← el', ← ecargs] at d2
+            have q1 := ih1 _ d1
+            have q2 := ih2 _ d2
+            obtain ⟨_, _, p1⟩ := PRed.spine_eq rfl (Env.Ortho.spine_quotLift ho hq) q1
+            obtain ⟨_, _, p2⟩ := PRed.spine_eq rfl (((ho.quot hq).2.2).spine 3) q2
+            rw [e]
+            exact PRed.app (PReds.at p1 3 rfl rfl) (PReds.at p2 2 rfl rfl)
+          | inr h6 =>
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ef, _⟩ := h6
+            obtain ⟨ec, _, _⟩ := apps_const_inj ef
+            exact absurd ec (by decide)
+  | quotInd hq h1 h2 ih1 ih2 =>
+    intro X hd
+    cases Dev.inv hd with
+    | inl h3 => exact False.elim (h3.1 (Or.inr (Or.inr ⟨_, _, _, rfl, _, _, _, rfl, hq, rfl, rfl, Or.inr ⟨rfl, rfl⟩⟩)))
+    | inr h3 =>
+      cases h3 with
+      | inl h4 => obtain ⟨_, _, _, _, ef, _⟩ := h4; exact False.elim (apps_const_ne_lam ef)
+      | inr h4 =>
+        cases h4 with
+        | inl h5 =>
+          obtain ⟨c, _, _, _, ci, ri, _, _, _, _, _, ef, _, hf, hk, _⟩ := h5
+          obtain ⟨ec, _, _⟩ := apps_const_inj ef
+          rw [← ec] at hf
+          exact False.elim ((ho.recQuot hq _ ci ri hf hk).2 rfl)
+        | inr h5 =>
+          cases h5 with
+          | inl h6 =>
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ef, _⟩ := h6
+            obtain ⟨ec, _, _⟩ := apps_const_inj ef
+            exact absurd ec (by decide)
+          | inr h6 =>
+            obtain ⟨lsD, lsD', α, r, β, hh, α', r', x, α2, r2, β2, hh2, α3, r3, x3, _, ef, ea, d1, d2, e⟩ := h6
+            obtain ⟨_, el, eargs⟩ := apps_const_inj ef
+            obtain ⟨_, el', ecargs⟩ := apps_const_inj ea
+            rw [← el, ← eargs] at d1
+            rw [← el', ← ecargs] at d2
+            have q1 := ih1 _ d1
+            have q2 := ih2 _ d2
+            obtain ⟨_, _, p1⟩ := PRed.spine_eq rfl (Env.Ortho.spine_quotInd ho hq) q1
+            obtain ⟨_, _, p2⟩ := PRed.spine_eq rfl (((ho.quot hq).2.2).spine 3) q2
+            rw [e]
+            exact PRed.app (PReds.at p1 3 rfl rfl) (PReds.at p2 2 rfl rfl)
+
 end
 
 end Selfcheck
