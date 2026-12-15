@@ -1,7 +1,7 @@
 //! The translator on small programs: what it produces for the supported
 //! subset, and that it refuses what is outside it.
 
-use basalt_rust::translate::{Dep, LoopHint, Unit, translate_source};
+use basalt_rust::translate::{Dep, LoopHint, SysReg, Unit, translate_source};
 
 const T: Unit = Unit {
     name: "test",
@@ -20,10 +20,17 @@ const T: Unit = Unit {
     ignored_imports: &[],
     skip: &[],
     loop_hints: &[],
+    sys_regs: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
 const HINTED: Unit = Unit { loop_hints: &[LoopHint { func: "f", measure: "n - i" }], ..T };
+
+/// `T` with a measure for the `while` loop of `f`.
+const WHILE: Unit = Unit { loop_hints: &[LoopHint { func: "f", measure: "n - i.min(n)" }], ..T };
+
+/// `T` with the system register `CTR_EL0`.
+const CTR: Unit = Unit { sys_regs: &[SysReg { reg: "ctr_el0", field: "CTR_EL0" }], ..T };
 
 /// A unit `T` depends on.
 const D: Unit = Unit { name: "dep", file: "src/d.rs", namespace: "D", module: "D", ..T };
@@ -79,7 +86,7 @@ fn structs_and_mut_self() {
 
 #[test]
 fn outside_the_subset() {
-    refused("pub fn f(a: usize) -> usize { let mut x = a; while x > 0 { x -= 1; } x }", "unsupported");
+    refused("pub fn f(a: usize) -> usize { let mut x = a; while x > 0 { x -= 1; } x }", "without a measure");
     refused("pub fn f(a: usize) -> usize { a.wrapping_add(1) }", "unsupported");
     refused("#[cold] pub fn f() {}", "unsupported attribute");
     refused("#[no_mangle] pub fn f() {}", "unsupported attribute");
@@ -116,7 +123,23 @@ fn loops_need_a_measure() {
     let t = translate_source(&HINTED, src, &[], &[]).unwrap_or_else(|e| panic!("{e}"));
     assert!(t.contains("@Rust.loopDec UInt64 UInt64") && t.contains("Rust.measureOf"), "{t}");
     refused_in(&HINTED, "pub fn f(n: usize) -> usize { let i: usize = 0; loop { break 3; } }", "a label or a value");
-    refused("pub fn f(a: usize) -> usize { let mut x = a; while x > 0 { x -= 1; } x }", "unsupported");
+    refused("pub fn f(a: usize) -> usize { let mut x = a; while x > 0 { x -= 1; } x }", "without a measure");
+}
+
+#[test]
+fn while_loops() {
+    let src = "pub fn f(n: usize) -> usize { let mut i: usize = 0; while i < n { i += 2; } i }";
+    refused(src, "without a measure");
+    let t = translate_source(&WHILE, src, &[], &[]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("@Rust.loopDec UInt64 UInt64") && t.contains("Rust.measureOf"), "{t}");
+    // `while c { body }` is `loop { if !c { break; } body }`.
+    assert!(t.contains("(if (decide (i_2 < n)) = true then") && t.contains(".ok (Rust.Ctl.brk i_2)"), "{t}");
+    let t = translate_source(&WHILE, "pub fn f(n: usize) -> usize { let mut i: usize = 0; while i < n { if i == 5 { break; } i += 1; } i }", &[], &[])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("Rust.Ctl.brk"), "{t}");
+    refused_in(&WHILE, "pub fn f(n: usize) -> usize { let mut i: usize = 0; while let Some(x) = Some(i) { i = x + 1; } i }", "`while let`");
+    refused_in(&WHILE, "pub fn f(n: usize) -> usize { let mut i: usize = 0; 'a: while i < n { i += 1; } i }", "labelled");
+    refused_in(&WHILE, "pub fn f(n: usize) -> usize { let mut i: usize = 0; while n { i += 1; } i }", "bool");
 }
 
 #[test]
@@ -157,9 +180,39 @@ fn asm_primitives() {
     let u = "use core::arch::asm;\n";
     refused(&format!("{u}pub fn f(x: u64) {{ asm!(\"tlbi vae1is, {{}}\", in(reg) x); }}"), "outside `unsafe`");
     refused(&format!("{u}pub fn f() {{ unsafe {{ asm!(\"dc cvau, x0\"); }} }}"), "unsupported instruction");
-    refused(&format!("{u}pub fn f() {{ let mut x: u64 = 0; unsafe {{ asm!(\"mrs {{}}, ctr_el0\", out(reg) x); }} }}"), "in(reg)");
+    refused(&format!("{u}pub fn f() {{ unsafe {{ asm!(\"dc civac, {{}}\", in(reg) 0u64); }} }}"), "unsupported instruction");
+    let t = ok(&format!("{u}pub fn f(a: u64) {{ unsafe {{ asm!(\"dc cvau, {{}}\", in(reg) a); asm!(\"ic ialluis\"); }} }}"));
+    assert!(t.contains("[Rust.Arm.Insn.dcCvau a]") && t.contains("[Rust.Arm.Insn.icIalluis]"), "{t}");
     refused(&format!("{u}pub fn f() {{ unsafe {{ asm!(\"isb\", options(noreturn)); }} }}"), "options");
     refused(&format!("{u}pub fn f(x: u64) {{ unsafe {{ asm!(\"isb\", in(reg) x); }} }}"), "operands");
+}
+
+#[test]
+fn system_register_reads() {
+    let u = "use core::arch::asm;\n";
+    let read = "pub fn f() -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", out(reg) x, options(nomem, nostack, preserves_flags)); } x }";
+    let t = translate_source(&CTR, &format!("{u}{read}"), &[], &[]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("CTR_EL0 : UInt64") && t.contains("let x := c.CTR_EL0"), "{t}");
+    // Not a register of the unit.
+    refused(&format!("{u}{read}"), "not a system register of the unit");
+    let refused_ctr = |src: &str, msg: &str| refused_in(&CTR, &format!("{u}{src}"), msg);
+    // Only a lone `mrs` has an output or `nomem`.
+    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"isb\", \"mrs {}, ctr_el0\", out(reg) x); } x }", "lone `mrs");
+    refused_ctr("pub fn f() { unsafe { asm!(\"isb\", options(nomem)); } }", "lone `mrs");
+    refused_ctr("pub fn f(a: u64) -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", in(reg) a, out(reg) x); } x }", "lone `mrs");
+    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", inout(reg) x); } x }", "operands");
+    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", out(xreg) x); } x }", "out(reg)");
+    // The output: a `u64` local, outside loops.
+    refused_ctr(
+        "pub fn f() -> u64 { let mut x: u64 = 0; for _i in 0..2usize { unsafe { asm!(\"mrs {}, ctr_el0\", out(reg) x); } } x }",
+        "inside a loop",
+    );
+    refused_ctr("pub fn f() -> u8 { let x: u8; unsafe { asm!(\"mrs {}, ctr_el0\", out(reg) x); } x }", "without an initializer");
+    // `let x: u64;` is read only after the `asm!` sets it, and set by nothing else.
+    refused("pub fn f() -> u64 { let x: u64; x }", "before an `asm!` output sets it");
+    refused("pub fn f() -> u64 { let x: u64; x = 3; x }", "only by an `asm!` output");
+    refused("pub fn f() -> u64 { let mut x: u64; x = 3; x }", "without an initializer");
+    refused("pub fn f() -> u64 { let x; x = 3u64; x }", "without an initializer");
 }
 
 #[test]

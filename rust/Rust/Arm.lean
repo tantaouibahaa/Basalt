@@ -3,7 +3,9 @@
 
 `basalt-rust` accepts an `asm!` block only if every instruction of its
 template is one of `Insn` below, with `options(nostack, preserves_flags)`
-at most and only `in(reg)` operands. A block appends its instructions,
+at most and only `in(reg)` operands (or, alone, `mrs {}, <reg>` with one
+`out(reg)` operand, for a read-only system register whose value is a
+field of the unit's `Ctx`; it appends nothing). A block appends its instructions,
 in order, to the log `St.asm` of the translated code; nothing else
 happens in the translation. `Insn.exec` gives each instruction its
 meaning in the ARM64 model (`arm64/model/Arm64`), and the theorems below
@@ -36,6 +38,11 @@ inductive Insn where
   | tlbiVmalle1is
   /-- `msr ttbr0_el1, Xt` with `Xt = x` -/
   | msrTtbr0 (x : UInt64)
+  /-- `dc cvau, Xt` with `Xt = x`: clean the data cache line of address `x`
+  to the point of unification -/
+  | dcCvau (x : UInt64)
+  /-- `ic ialluis`: invalidate all instruction caches (inner shareable) -/
+  | icIalluis
 
 /-- The 64-bit value of a register operand. -/
 def bv (x : UInt64) : BitVec 64 := BitVec.ofNat 64 x.toNat
@@ -53,6 +60,8 @@ def Insn.exec : Insn → State → State
   | .tlbiAside1is x, s => tlbi .ASIDE1 (bv x) s
   | .tlbiVmalle1is, s => tlbi .VMALLE1 0 s
   | .msrTtbr0 x, s => { s with sys := { s.sys with TTBR0_EL1 := bv x } }
+  | .dcCvau _, s => s
+  | .icIalluis, s => s
 
 /-- A sequence of instructions, oldest first. -/
 def run : List Insn → State → State

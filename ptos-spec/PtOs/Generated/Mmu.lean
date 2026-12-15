@@ -9,9 +9,8 @@ The translation is trusted: `rust/README.md` says how and what it assumes.
 * `src/mem/frame.rs`: SHA-256 `e2698fa2b8b79218d8d90c297b6472965f331628543863c3338ee1f3b88f085b`
 
 Not translated (calling them from translated code is an error):
-* `is_mapped`: an `AT S1E1R` probe read back from `PAR_EL1` (an `asm!` output operand) between `super::irq_save`/`irq_restore`; neither is in the subset
-* `el1_executable`: `let mut shift = 30;` has the type rustc infers from its uses (`i32`), which the translator does not infer
-* `sync_icache`: cache maintenance (`mrs ctr_el0`, `dc cvau`, `ic ialluis`), which the model does not have (`ptos-spec/ASSUMPTIONS.md`, hardware assumption 3), in a `while` loop
+* `is_mapped`: an `AT S1E1R` probe read back from `PAR_EL1`: the model has no address translation instruction and `PAR_EL1` is not a fixed register; and `super::irq_save`/`irq_restore`, which are not in the subset
+* `el1_executable`: `let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it), and the subset has no signed integers
 -/
 
 import Rust.Core
@@ -31,6 +30,8 @@ structure Ctx where
   BOOT_L2 : UInt64
   /-- The address of `static mut BOOT_L3: PageTable` (`src/arch/mmu.rs:74-81`). -/
   BOOT_L3 : UInt64
+  /-- The value of `CTR_EL0` (read with `mrs`; fixed for the run). -/
+  CTR_EL0 : UInt64
   /-- The context of `PtOs.Generated.Frame` (`frame::`). -/
   frame : PtOs.Frame.Ctx
 
@@ -123,16 +124,14 @@ def SCTLR_MMU_ON (c : Ctx) : UInt64 := (((((818939904 : UInt64) ||| ((1 : UInt64
 /-- `src/arch/mmu.rs:140`: `const SCTLR_MMU_OFF`. -/
 def SCTLR_MMU_OFF (c : Ctx) : UInt64 := (818939904 : UInt64)
 
-/-! `src/arch/mmu.rs:166-176`: `is_mapped` is not translated: an `AT S1E1R` probe read back from `PAR_EL1` (an `asm!` output operand) between `super::irq_save`/`irq_restore`; neither is in the subset -/
+/-! `src/arch/mmu.rs:166-176`: `is_mapped` is not translated: an `AT S1E1R` probe read back from `PAR_EL1`: the model has no address translation instruction and `PAR_EL1` is not a fixed register; and `super::irq_save`/`irq_restore`, which are not in the subset -/
 
-/-! `src/arch/mmu.rs:182-208`: `el1_executable` is not translated: `let mut shift = 30;` has the type rustc infers from its uses (`i32`), which the translator does not infer -/
+/-! `src/arch/mmu.rs:182-208`: `el1_executable` is not translated: `let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it), and the subset has no signed integers -/
 
 /-- `src/arch/mmu.rs:211-213`: `kernel_ttbr0` (`pub fn kernel_ttbr0() -> u64`). -/
 def kernel_ttbr0 (c : Ctx) :
     Rust.Out UInt64 :=
 .ok c.BOOT_L1
-
-/-! `src/arch/mmu.rs:253-266`: `sync_icache` is not translated: cache maintenance (`mrs ctr_el0`, `dc cvau`, `ic ialluis`), which the model does not have (`ptos-spec/ASSUMPTIONS.md`, hardware assumption 3), in a `while` loop -/
 
 /-- `src/arch/mmu.rs:274`: `const USER_ASIDS`. -/
 def USER_ASIDS (c : Ctx) : UInt64 := (255 : UInt64)
@@ -209,6 +208,37 @@ def tlb_flush_page (c : Ctx) (asid : UInt8) (va : UInt64) (st : St) :
 let arg := (((Rust.u8ToU64 asid) <<< (48 : UInt64)) ||| ((va >>> (12 : UInt64)) &&& (17592186044415 : UInt64)))
 let st_1 := { st with asm := st.asm ++ [Rust.Arm.Insn.dsbIshst, Rust.Arm.Insn.tlbiVae1is arg, Rust.Arm.Insn.dsbIsh, Rust.Arm.Insn.isb] }
 .ok ((), st_1)
+
+/-- `src/arch/mmu.rs:253-266`: `sync_icache` (`pub fn sync_icache(start: usize, len: usize)`). -/
+def sync_icache (c : Ctx) (start : UInt64) (len : UInt64) (st : St) :
+    Rust.Out (Unit × St) :=
+let ctr := c.CTR_EL0
+Rust.bind (Rust.shl c.ov (4 : UInt64) ((ctr >>> (16 : UInt64)) &&& (15 : UInt64))) (fun t =>
+let line := t
+Rust.bind (Rust.sub c.ov line (1 : UInt64)) (fun t_1 =>
+let a := (start &&& (~~~t_1))
+Rust.bind (@Rust.loopDec (UInt64 × St) (Unit × St) (fun s =>
+let a_1 := s.1
+let st_1 := s.2
+Rust.measureOf (Rust.bind (Rust.add c.ov start len) (fun t_2 =>
+Rust.bind (Rust.add c.ov start len) (fun t_3 =>
+Rust.bind (Rust.sub c.ov t_2 (Rust.min a_1 t_3)) (fun t_4 =>
+.ok t_4))))) (a, st) (fun s_1 =>
+let a_2 := s_1.1
+let st_2 := s_1.2
+Rust.bind (Rust.add c.ov start len) (fun t_5 =>
+(if (decide (a_2 < t_5)) = true then
+  let st_3 := { st_2 with asm := st_2.asm ++ [Rust.Arm.Insn.dcCvau a_2] }
+  Rust.bind (Rust.add c.ov a_2 line) (fun t_6 =>
+  let a_3 := t_6
+  .ok (Rust.Ctl.next (a_3, st_3)))
+else
+  .ok (Rust.Ctl.brk (a_2, st_2)))))) (fun t_7 =>
+Rust.loopThen t_7 (fun s_2 =>
+let a_4 := s_2.1
+let st_4 := s_2.2
+let st_5 := { st_4 with asm := st_4.asm ++ [Rust.Arm.Insn.dsbIsh, Rust.Arm.Insn.icIalluis, Rust.Arm.Insn.dsbIsh, Rust.Arm.Insn.isb] }
+.ok ((), st_5)) (fun r => .ok r))))
 
 /-- `src/arch/mmu.rs:284-300`: `asid_alloc` (`fn asid_alloc() -> Option<u8>`). -/
 def asid_alloc (c : Ctx) (st : St) :

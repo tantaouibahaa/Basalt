@@ -66,7 +66,18 @@ pub struct Skip {
     pub reason: &'static str,
 }
 
-/// The measure of the `loop`s of a function: a Rust expression of type
+/// A system register translated code reads with `asm!("mrs {}, <reg>",
+/// out(reg) x)`. Only read-only registers whose value is fixed for the
+/// run (identification registers such as `CTR_EL0`) qualify: the value
+/// becomes a field of the generated `Ctx`, and the read has no effect.
+pub struct SysReg {
+    /// The register as the `asm!` template names it, e.g. `ctr_el0`.
+    pub reg: &'static str,
+    /// The field of `Ctx` holding its value, e.g. `CTR_EL0`.
+    pub field: &'static str,
+}
+
+/// The measure of the `loop`s and `while` loops of a function: a Rust expression of type
 /// `usize`/`u64` over the variables the loop assigns, which every iteration
 /// must decrease (`Rust.loopDec`).
 pub struct LoopHint {
@@ -106,6 +117,7 @@ pub struct Unit {
     pub ignored_imports: &'static [&'static str],
     pub skip: &'static [Skip],
     pub loop_hints: &'static [LoopHint],
+    pub sys_regs: &'static [SysReg],
 }
 
 /// SHA-256 of `data`, in hex.
@@ -855,12 +867,15 @@ impl<'s> Cx<'s> {
             };
             let _ = writeln!(out, "  /-- The address of `static mut {n}: {t}` ({lines}). -/\n  {} : UInt64", lean_ident(n));
         }
+        for r in self.unit.sys_regs {
+            let _ = writeln!(out, "  /-- The value of `{}` (read with `mrs`; fixed for the run). -/\n  {} : UInt64", r.reg.to_uppercase(), r.field);
+        }
         for d in &self.deps {
             let _ = writeln!(out, "  /-- The context of `{}` (`{}::`). -/\n  {} : {}.Ctx", d.module, d.alias, d.field, d.namespace);
         }
         out.push('\n');
-        if !boards.is_empty() && (!self.static_muts.is_empty() || !self.deps.is_empty()) {
-            return Err(format!("{}: boards with `static mut`s or dependencies are not supported", self.file()));
+        if !boards.is_empty() && (!self.static_muts.is_empty() || !self.deps.is_empty() || !self.unit.sys_regs.is_empty()) {
+            return Err(format!("{}: boards with `static mut`s, dependencies or system registers are not supported", self.file()));
         }
         for (b, text) in boards {
             let file = syn::parse_file(text).map_err(|e| format!("{}: {e}", b.file))?;
@@ -1428,10 +1443,22 @@ impl<'a> Fcx<'a> {
     fn local(&mut self, l: &'a syn::Local, env: Env, k: K<'a>) -> R<String> {
         let f = self.file();
         check_attrs(&l.attrs, f)?;
-        let Some(init) = &l.init else { return err(l.span(), f, "`let` without an initializer") };
         let (pat, ascribed) = match &l.pat {
             Pat::Type(pt) => (&*pt.pat, Some(self.cx.ty(&pt.ty, self.self_ty)?)),
             p => (p, None),
+        };
+        // `let x: u64;`, which only an `asm!` output may then set (rustc
+        // checks that it is set before it is read; the translator refuses
+        // a read before that and any other assignment).
+        let Some(init) = &l.init else {
+            return match (pat, &ascribed) {
+                (Pat::Ident(pi), Some(Ty::U64)) if pi.by_ref.is_none() && pi.mutability.is_none() && pi.subpat.is_none() => {
+                    let mut env = env;
+                    env.vars.push(Var { rust: pi.ident.to_string(), lean: String::new(), ty: Ty::U64 });
+                    k(self, env, Val::unit())
+                }
+                _ => err(l.span(), f, "`let` without an initializer (only `let x: u64;` set by an `asm!` output)"),
+            };
         };
         // rustc infers the type of an unsuffixed integer literal from later
         // uses (`let mut shift = 30;` may be an `i32`); the translator does
@@ -1777,6 +1804,7 @@ impl<'a> Fcx<'a> {
             Expr::Try(t) => self.try_(t, env, k),
             Expr::ForLoop(fl) => self.for_loop(fl, env, k),
             Expr::Loop(l) => self.loop_(l, env, k),
+            Expr::While(w) => self.while_(w, env, k),
             Expr::Continue(c) => {
                 if c.label.is_some() {
                     return err(c.span(), f, "labelled `continue`");
@@ -2042,6 +2070,7 @@ impl<'a> Fcx<'a> {
     fn loop_common(
         &mut self,
         body: &'a Block,
+        cond: Option<&'a Expr>,
         env: Env,
         idx: Option<(String, Ty)>,
         op: impl FnOnce(&mut Self, String, String, String, String) -> R<String>,
@@ -2064,7 +2093,26 @@ impl<'a> Fcx<'a> {
             let (t, _) = fx.loop_state(&env, &carried2);
             Ok(format!(".ok (Rust.Ctl.next {})", paren(&t)))
         });
-        let b = self.block(body, benv, Some(Ty::Unit), end)?;
+        let b = match cond {
+            None => self.block(body, benv, Some(Ty::Unit), end)?,
+            // `while c { body }` is `loop { if !c { break; } body }`.
+            Some(c) => {
+                let carried3 = carried.clone();
+                self.expr(
+                    c,
+                    benv,
+                    Some(Ty::Bool),
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                        if v.ty != Ty::Bool {
+                            return err(c.span(), fx.file(), "a `while` condition must be a `bool`");
+                        }
+                        let (t, _) = fx.loop_state(&env, &carried3);
+                        let yes = fx.block(body, env, Some(Ty::Unit), end.clone())?;
+                        Ok(format!("(if {} = true then\n{}\nelse\n  .ok (Rust.Ctl.brk {}))", v.p(), indent(&yes), paren(&t)))
+                    }),
+                )?
+            }
+        };
         let lam = format!("(fun {binder}{s} =>\n{pre}{b})");
         let call = op(self, sty, self.out_ty.clone(), init, lam)?;
         let s2 = self.fresh("s");
@@ -2110,6 +2158,7 @@ impl<'a> Fcx<'a> {
                 let (lo, hi) = (vs[0].p(), vs[1].p());
                 fx.loop_common(
                     body,
+                    None,
                     env,
                     Some((name.clone(), Ty::U64)),
                     move |_fx, sty, rty, init, lam| Ok(format!("@Rust.forRange {} {} {lo} {hi} {} {lam}", paren(&sty), paren(&rty), paren(&init))),
@@ -2126,8 +2175,26 @@ impl<'a> Fcx<'a> {
         if l.label.is_some() {
             return err(l.span(), f, "labelled loop");
         }
-        let Some(hint) = self.hint else { return err(l.span(), f, "`loop` without a measure (a `LoopHint` of the unit)") };
-        let carried = self.carried(&l.body, &env);
+        self.measured_loop(&l.body, None, l.span(), env, k)
+    }
+
+    /// `while c { body }` as `loop { if !c { break; } body }`, with the
+    /// unit's measure for the function (`Rust.loopDec`).
+    fn while_(&mut self, w: &'a syn::ExprWhile, env: Env, k: K<'a>) -> R<String> {
+        let f = self.file();
+        if w.label.is_some() {
+            return err(w.span(), f, "labelled loop");
+        }
+        if matches!(&*w.cond, Expr::Let(_)) {
+            return err(w.span(), f, "`while let`");
+        }
+        self.measured_loop(&w.body, Some(&w.cond), w.span(), env, k)
+    }
+
+    fn measured_loop(&mut self, body: &'a Block, cond: Option<&'a Expr>, span: Span, env: Env, k: K<'a>) -> R<String> {
+        let f = self.file();
+        let Some(hint) = self.hint else { return err(span, f, "a loop without a measure (a `LoopHint` of the unit)") };
+        let carried = self.carried(body, &env);
         // The measure, over the loop state.
         let ms = self.fresh("s");
         let mut menv = env.clone();
@@ -2140,7 +2207,7 @@ impl<'a> Fcx<'a> {
             Some(Ty::U64),
             Rc::new(move |fx: &mut Fcx<'a>, _env: Env, v: Val| {
                 if v.ty != Ty::U64 {
-                    return err(l.span(), fx.file(), "a loop measure is a `usize`/`u64`");
+                    return err(span, fx.file(), "a loop measure is a `usize`/`u64`");
                 }
                 Ok(format!(".ok {}", v.p()))
             }),
@@ -2148,7 +2215,8 @@ impl<'a> Fcx<'a> {
         self.out_ty = saved;
         let measure = format!("(fun {ms} =>\n{mpre}Rust.measureOf ({m}))");
         self.loop_common(
-            &l.body,
+            body,
+            cond,
             env,
             None,
             move |_fx, sty, rty, init, lam| Ok(format!("@Rust.loopDec {} {} {measure} {} {lam}", paren(&sty), paren(&rty), paren(&init))),
@@ -2169,6 +2237,9 @@ impl<'a> Fcx<'a> {
             [n] => {
                 if let Some(i) = env.find(n) {
                     let v = &env.vars[i];
+                    if v.lean.is_empty() {
+                        return err(e.span(), f, format!("`{n}` is read before an `asm!` output sets it"));
+                    }
                     return Ok(Val { t: v.lean.clone(), ty: v.ty.clone() });
                 }
                 if let Some(t) = self.cx.consts.get(n) {
@@ -2471,8 +2542,8 @@ impl<'a> Fcx<'a> {
         let f = self.file();
         let name = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         let macros = self.macros;
-        let args: &'a [Expr] = match macros.get(&span_key(m.path.span())) {
-            Some(Ok(a)) => a,
+        let (args, outs, nomem): (&'a [Expr], &'a [Expr], bool) = match macros.get(&span_key(m.path.span())) {
+            Some(Ok(a)) => (&a.args, &a.outs, a.nomem),
             Some(Err(e)) => return Err(e.clone()),
             None => return err(m.span(), f, "macro not collected"),
         };
@@ -2552,6 +2623,9 @@ impl<'a> Fcx<'a> {
                         }
                     }
                 }
+                if !outs.is_empty() || nomem {
+                    return self.asm_read(m, &lines, &args[ntempl..], outs, env, k);
+                }
                 let ops: Vec<(&'a Expr, Option<Ty>)> = args[ntempl..].iter().map(|e| (e, Some(Ty::U64))).collect();
                 let nops = ops.len();
                 let mut insns = Vec::new();
@@ -2596,6 +2670,31 @@ impl<'a> Fcx<'a> {
             }
             _ => err(m.span(), f, format!("unsupported macro `{name}!`")),
         }
+    }
+
+    /// `asm!("mrs {}, <reg>", out(reg) x, options(nomem, ...))`: a read of a
+    /// system register of the unit (`Unit::sys_regs`), whose value is the
+    /// `Ctx` field; it has no other effect. Nothing else may have an
+    /// output operand or `nomem`.
+    fn asm_read(&mut self, m: &'a syn::Macro, lines: &[String], ins: &'a [Expr], outs: &'a [Expr], env: Env, k: K<'a>) -> R<String> {
+        let f = self.file();
+        let ([line], [], [out]) = (lines, ins, outs) else {
+            return err(m.span(), f, "`asm!`: an output operand or `nomem` only on a lone `mrs {}, <register>`");
+        };
+        let Some(reg) = line.strip_prefix("mrs {}, ") else {
+            return err(m.span(), f, "`asm!`: an output operand or `nomem` only on a lone `mrs {}, <register>`");
+        };
+        let Some(sr) = self.cx.unit.sys_regs.iter().find(|r| r.reg == reg) else {
+            return err(m.span(), f, format!("`asm!`: `{reg}` is not a system register of the unit"));
+        };
+        if !env.loops.is_empty() {
+            return err(m.span(), f, "`asm!` with an output operand inside a loop");
+        }
+        let place = self.place(out, &env)?;
+        if !place.steps.is_empty() || place.ty != Ty::U64 {
+            return err(out.span(), f, "`asm!`: the output must be a local of type `u64`/`usize`");
+        }
+        self.write_place(&place, format!("c.{}", sr.field), env, k)
     }
 
     fn method_call(&mut self, m: &'a syn::ExprMethodCall, env: Env, exp: Option<Ty>, k: K<'a>) -> R<String> {
@@ -3180,6 +3279,9 @@ impl<'a> Fcx<'a> {
     /// evaluates the right-hand side first, then the place.
     fn assign(&mut self, left: &'a Expr, op: Option<&'static str>, right: &'a Expr, env: Env, k: K<'a>) -> R<String> {
         let place = self.place(left, &env)?;
+        if env.vars[place.var].lean.is_empty() {
+            return err(left.span(), self.file(), "a `let` without an initializer is set only by an `asm!` output");
+        }
         let pty = place.ty.clone();
         self.expr(
             right,
@@ -3313,8 +3415,17 @@ fn indent(s: &str) -> String {
     s.lines().map(|l| if l.is_empty() { String::new() } else { format!("  {l}") }).collect::<Vec<_>>().join("\n")
 }
 
+/// The arguments of a macro call: comma-separated expressions, or for
+/// `asm!` the template strings and `in(reg)` operands (`args`), the
+/// `out(reg)` places (`outs`) and whether `options(nomem)` is given.
+struct MacroArgs {
+    args: Vec<Expr>,
+    outs: Vec<Expr>,
+    nomem: bool,
+}
+
 /// Parsed macro arguments by macro position.
-type Macros = HashMap<(usize, usize), R<Vec<Expr>>>;
+type Macros = HashMap<(usize, usize), R<MacroArgs>>;
 
 fn span_key(s: Span) -> (usize, usize) {
     let p = s.start();
@@ -3322,14 +3433,18 @@ fn span_key(s: Span) -> (usize, usize) {
 }
 
 /// The arguments of `asm!`: its template strings (as string literal
-/// expressions), then the expressions of its `in(reg)` operands. Any other
-/// operand, and any option but `nostack` and `preserves_flags`, is refused.
-fn parse_asm(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
+/// expressions), then the expressions of its `in(reg)` operands; the
+/// places of its `out(reg)` operands; whether it has `options(nomem)`. Any
+/// other operand, and any option but `nomem`, `nostack` and
+/// `preserves_flags`, is refused.
+fn parse_asm(input: syn::parse::ParseStream) -> syn::Result<MacroArgs> {
     let mut templates = Vec::new();
     let mut operands = Vec::new();
+    let mut outs = Vec::new();
+    let mut nomem = false;
     while !input.is_empty() {
         if input.peek(syn::LitStr) {
-            if !operands.is_empty() {
+            if !operands.is_empty() || !outs.is_empty() {
                 return Err(input.error("a template string after an operand"));
             }
             let l: syn::LitStr = input.parse()?;
@@ -3345,15 +3460,31 @@ fn parse_asm(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
             operands.push(input.parse::<Expr>()?);
         } else {
             let id: syn::Ident = input.parse()?;
+            if id == "out" {
+                let content;
+                syn::parenthesized!(content in input);
+                let class: syn::Ident = content.parse()?;
+                if class != "reg" || !content.is_empty() {
+                    return Err(syn::Error::new(class.span(), "only `out(reg)` outputs"));
+                }
+                outs.push(input.parse::<Expr>()?);
+                if input.is_empty() {
+                    break;
+                }
+                let _: syn::Token![,] = input.parse()?;
+                continue;
+            }
             if id != "options" {
-                return Err(syn::Error::new(id.span(), "only `in(reg)` operands and `options(..)`"));
+                return Err(syn::Error::new(id.span(), "only `in(reg)` and `out(reg)` operands and `options(..)`"));
             }
             let content;
             syn::parenthesized!(content in input);
             let opts = Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated(&content)?;
             for o in opts {
-                if o != "nostack" && o != "preserves_flags" {
-                    return Err(syn::Error::new(o.span(), "only the options `nostack` and `preserves_flags`"));
+                if o == "nomem" {
+                    nomem = true;
+                } else if o != "nostack" && o != "preserves_flags" {
+                    return Err(syn::Error::new(o.span(), "only the options `nomem`, `nostack` and `preserves_flags`"));
                 }
             }
         }
@@ -3363,7 +3494,7 @@ fn parse_asm(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
         let _: syn::Token![,] = input.parse()?;
     }
     templates.extend(operands);
-    Ok(templates)
+    Ok(MacroArgs { args: templates, outs, nomem })
 }
 
 /// The instructions an `asm!` template may contain, as `Rust.Arm.Insn`
@@ -3377,6 +3508,8 @@ const ASM_INSNS: &[(&str, &str, bool)] = &[
     ("tlbi aside1is, {}", "Rust.Arm.Insn.tlbiAside1is", true),
     ("tlbi vmalle1is", "Rust.Arm.Insn.tlbiVmalle1is", false),
     ("msr ttbr0_el1, {}", "Rust.Arm.Insn.msrTtbr0", true),
+    ("dc cvau, {}", "Rust.Arm.Insn.dcCvau", true),
+    ("ic ialluis", "Rust.Arm.Insn.icIalluis", false),
 ];
 
 /// Parse the arguments of every macro call in a block (as comma-separated
@@ -3393,7 +3526,7 @@ fn collect_macros(b: &Block, file: &str) -> Macros {
                 m.parse_body_with(parse_asm).map_err(|e| format!("{}:{}: `asm!`: {e}", self.file, line_of(m.span())))
             } else {
                 m.parse_body_with(Punctuated::<Expr, syn::Token![,]>::parse_terminated)
-                    .map(|p| p.into_iter().collect())
+                    .map(|p| MacroArgs { args: p.into_iter().collect(), outs: Vec::new(), nomem: false })
                     .map_err(|e| format!("{}:{}: {e}", self.file, line_of(m.span())))
             };
             self.out.insert(span_key(m.path.span()), r);
