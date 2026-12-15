@@ -291,8 +291,7 @@ inductive HasType (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       HasType env U Γ (.proj S i e) T
   /-- A string literal has the types of its expansion (DESIGN.md §9b: the
   literal is an abbreviation; the kernel's rule `"s" : String` under its
-  gate is a consequence, proved for the reference checker in
-  `Selfcheck.StringSound`). -/
+  gate is not a rule here: the reference checker checks the expansion). -/
   | str {Γ : Ctx} {s : List Nat} {T : Expr} : HasType env U Γ (strExpand s) T → HasType env U Γ (.str s) T
   /-- Conversion (DESIGN.md §6: "`a : A'` with `A' ≡ A`"). -/
   | conv {Γ : Ctx} {e A B : Expr} :

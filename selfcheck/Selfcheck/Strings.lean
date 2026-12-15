@@ -7,8 +7,9 @@ once `Nat`, `Bool`, `Eq`, an accelerated `Nat.ble`, `List`,
 below (`kernel/src/string.rs`, `string_shape_ok`). The formal rules
 (`HasType.str`, `IsDefEq.strLit`) treat a literal as an abbreviation of
 its expansion; the reference checker types it as `String` under this gate
-when every code point is a Unicode scalar value, and
-`Selfcheck.StringSound` proves that the expansion then has type `String`.
+when every code point is a Unicode scalar value and it has checked that
+the expansion has type `String` (that the gate alone implies this is not
+proved).
 -/
 
 import Selfcheck.NatOps
