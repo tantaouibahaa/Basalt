@@ -11,7 +11,8 @@ live address space's, and the TLB invariant holds.
 page-table operations with its effect on memory and the TLB, a TLB fill
 (at any time), any TLBI, a `TTBR0_EL1` switch, or any other step that
 changes neither the translation registers nor the TLB nor a table frame
-(the kernel's other work, and, by `PtOs.Step`, any EL0 instruction).
+(the kernel's other work, and, by `PtOs.el0_step_kstep`, any EL0
+instruction).
 `kstep_good` proves that every step keeps `Good`.
 -/
 

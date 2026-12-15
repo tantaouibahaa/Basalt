@@ -20,7 +20,7 @@ use kernel::env::Declaration;
 use prover_arm64::vectors::{Item, VecFile, Vector};
 use std::fmt::Write as _;
 
-const MODULES: [&str; 8] = [
+const MODULES: [&str; 9] = [
     "Arm64.Bits",
     "Arm64.State",
     "Arm64.Decode",
@@ -29,6 +29,7 @@ const MODULES: [&str; 8] = [
     "Arm64.Vector",
     "Arm64.Examples",
     "Arm64.Proofs",
+    "Arm64.StepLemmas",
 ];
 
 /// A frontend with the Prelude, `stdlib/` and `arm64/model/` on the path.

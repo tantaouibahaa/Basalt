@@ -21,6 +21,23 @@ that is assumed, not proved.
 * `PtOs.kstep_good`/`steps_good` (`PtOs/System.lean`): `Good` is kept by every step of
   `KStep`, and `init_good` gives a good initial state, so
   `reachable_isolation` holds in every reachable state.
+* `PtOs.el0_step_confined` (`PtOs/El0Step.lean`): with `p` loaded at
+  EL0, one step of the ARM64 model (`stepWith`, any `AllowedTranslator`,
+  either exclusive-monitor outcome) either completes at EL0 having changed
+  memory only in frames `p` owns, no system register EL0 cannot write
+  (`TTBR0_EL1`, `TCR_EL1`, `SCTLR_EL1`, `VBAR_EL1`, `ELR/SPSR/ESR/FAR_EL1`,
+  …: only `TPIDR_EL0`, `FPCR`, `FPSR`, the EL0 timer registers and
+  `PMCR_EL0` may change), not `SP_EL1` and not the TLB; or it enters EL1
+  by the model's exception entry (`takeException`: PC, PSTATE,
+  `ELR/SPSR/ESR/FAR_EL1`) from the state before the instruction. Both are
+  `KStep.other` steps. `el0_step_kstep` covers EL0 with the kernel's
+  tables loaded too, `irq_kstep` interrupt entry. `Run` interleaves
+  `KStep`s, EL0 instructions and interrupts; `run_isolation` and
+  `run_step_confined` hold in every state a run reaches. The instruction
+  case analysis is `Arm64.Proofs.stepWith_el0`
+  (`arm64/model/Arm64/StepLemmas.lean`), with `decode_sizes` (the decoder
+  only produces accesses of 1, 2, 4 and 8 bytes; pairs are two such
+  accesses).
 * `create_inv`, `allocL3_inv`, `mapLeaf_inv`, `unmap_inv`, `destroy_inv`,
   `freeAsid_inv` (`PtOs/AddressSpace.lean`): the ownership invariants (`Inv`) are kept by
   each operation.
@@ -87,14 +104,20 @@ that is assumed, not proved.
    (`boot.rs:170-203`) sets them (`CtrlOk`); only `TTBR0_EL1` changes, by
    `set_ttbr0` with the kernel's tables or a live address space's
    (`TtbrOk`). The ASID is the 8-bit `TTBR0_EL1[55:48]` (`TCR.AS = 0`).
-10. **EL0 steps.** An EL0 instruction is a `KStep.other` step if it does
-    not change `TTBR0_EL1`, `TCR_EL1`, `SCTLR_EL1` or the TLB and writes
-    no page-table frame. The isolation theorem shows that every store it
-    can make reaches one of its own pages (not a table); that EL0 cannot
-    write those registers or issue TLBI (UNDEFINED at EL0 in the model) is
-    part of the model's semantics. `memWrite_confined` proves the store
-    half; the case analysis over all of `exec` is not yet done (see "Not
-    yet proved").
+10. **EL0 steps.** An EL0 instruction is one `stepWith` of the model,
+    proved to be a `KStep.other` (`el0_step_kstep`). That EL0 cannot write
+    the EL1 registers or issue TLBI is the model's semantics (`el0Access`,
+    `ERET`/`TLBI`/`MSR SPSel` UNDEFINED at EL0), checked against the
+    hardware only as far as the test vectors go. Instructions outside the
+    model's subset (SIMD and FP, atomics, `LDTR/STTR`, exclusive pairs,
+    `DC ZVA`, …) decode to UNDEFINED, so the theorem says nothing about
+    what they do on hardware; in particular a store by an unmodelled
+    instruction (`STP` of Q registers, `DC ZVA`, `CAS`) is assumed to go
+    through the MMU like a modelled store. A faulting instruction leaves
+    memory unchanged in the model (the Arm ARM makes the partially written
+    memory UNKNOWN).
+11. **Kernel instructions.** Code running at EL1 is not stepped through
+    the model: its effect is one of the `KStep`s (items 1 and 7).
 
 ## Hardware assumptions
 
@@ -123,8 +146,9 @@ that is assumed, not proved.
    pt-os's `IPS = 0` (32-bit) is stricter. Output-address-size faults are
    not modelled.
 7. **Interrupt and exception entry** do not change the translation
-   registers or the TLB (true in the model's `takeException`,
-   `takeInterrupt`).
+   registers or the TLB (proved of the model's `takeException` and
+   `takeInterrupt`: `exception_kstep`, `irq_kstep`; assumed of the
+   hardware as part of assumption 1).
 
 ## Findings about pt-os
 
@@ -143,14 +167,7 @@ that is assumed, not proved.
 
 ## Not yet proved
 
-* `PtOs.memWrite_confined` (`PtOs/Step.lean`) proves the memory half of
-  the single-step corollary for the model's store primitive: at EL0 with
-  `p` loaded and any allowed translator, a `memWrite` of a size dividing
-  4 KiB changes only bytes in frames `p` owns (aligned stores stay in the
-  page of the translated address, unaligned ones are split and translated
-  byte by byte) and no register. What remains is the case analysis of
-  `exec` over every instruction (each store goes through `memWrite` or,
-  for `STXR`, an aligned `writeLE`; no EL0 instruction writes
-  `TTBR0_EL1`/`TCR_EL1`/`SCTLR_EL1` or the TLB), and the fact that the
-  decoder only produces access sizes of 1, 2, 4 and 8 bytes. With it,
-  every EL0 step would be an instance of `KStep.other`.
+* The kernel's own instructions (EL1) as model steps: they are abstracted
+  by the `KStep` operations (items 1, 7 and 11).
+* Multi-core runs (each core's EL0 steps against a shared TLB invalidated
+  by broadcast `TLBI`s; hardware assumption 2).

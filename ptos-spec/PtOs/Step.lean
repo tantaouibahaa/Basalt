@@ -4,10 +4,14 @@
 The isolation theorem is about translations. A store writes bytes: an
 aligned store of `n` bytes writes `pa, …, pa + n - 1` after translating
 only `va`, and an unaligned one translates every byte (`memWrite`,
-`writeBytesSplit`). `memWrite_confined`: with address space `p` loaded at
-EL0 and any allowed translator, a store of a size dividing 4 KiB (every
-size the decoder produces: 1, 2, 4, 8 bytes) changes only bytes in frames
-that `p` owns, and no register.
+`writeBytesSplit`). `memWrite_in`: through a translator whose write
+translations land at the page offset of `va` in frames satisfying `F`
+(`WritesTo`), a store of a size dividing 4 KiB (every size the decoder
+produces: 1, 2, 4, 8 bytes, `Arm64.Proofs.decode_sizes`) changes only
+bytes in such frames, and no register; `writeLE_in` is the same for the
+aligned write of a store-exclusive. With address space `p` loaded at EL0
+every allowed translator has this property for `p`'s frames
+(`writesTo_el0`), hence `memWrite_confined`.
 -/
 
 import PtOs.Isolation

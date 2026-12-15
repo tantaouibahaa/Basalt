@@ -1,7 +1,41 @@
 /-!
 # What one EL0 instruction can change
 
-(header written at the end)
+`stepWith_el0`: from a state at EL0, one step of the model (any
+translator `tr`, either exclusive-monitor outcome) either completes with
+`Frame0 W s s'`, or takes an exception and the new state is exactly
+`takeException s e`: `execWord` discards the partial effects of a
+faulting instruction and enters the handler from the state before it.
+
+`Frame0 W s s'` says the instruction kept the exception level, `SP_EL1`,
+every system register EL0 cannot write (`el0Sys`: only `TPIDR_EL0`,
+`FPCR`, `FPSR`, the EL0 timer registers and `PMCR_EL0` may change, and
+only when `el0Access` allows it) and the TLB, and changed memory only at
+bytes satisfying `W`. The hypotheses `StoreIn tr W` and `ExclIn tr W` say
+which bytes a store of 1, 2, 4 or 8 bytes through `tr` may change; the
+pt-os proof discharges them from the isolation theorem.
+
+`exec_el0` is the case analysis of `exec`, grouped by effect, each case
+closed by a few combinators (`frame0_*`, `resOk_*`) rather than by
+unfolding the instruction:
+
+* data processing writes registers and NZCV (`frame0_wX`,
+  `frame0_wXSP`, `frame0_setNZCV`);
+* branches write the PC and X30;
+* loads write registers (`LDXR` also the exclusive monitor);
+* stores go through `memWrite` (`memWrite_frame`; pairs are two such
+  stores), `STXR` through an aligned `writeLE` at the address `tr` gives
+  for writing (`exec_stxr`);
+* `MRS`/`MSR` pass `sysGate`: an `MSR` that `el0Access` allows names an
+  EL0 register (`el0Access_write`, by evaluating the access check on each
+  key) and `sysWrite` on those keys changes only EL0 state
+  (`sysWrite_el0`); `MSR DAIFSet/DAIFClr` change PSTATE.DAIF;
+  `MSR SPSel`, `ERET` and `TLBI` are UNDEFINED at EL0;
+* `SVC`, `BRK` and `UNDEFINED` raise exceptions.
+
+`decode_sizes`: every memory instruction the decoder produces has
+`size < 4` (accesses of 1, 2, 4 or 8 bytes), by case analysis of the
+decoder's branches.
 -/
 
 import Arm64.Proofs
