@@ -204,7 +204,7 @@ so an aligned access of at most 8 bytes stays in that frame. -/
 theorem el0_isolation_offset {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : Translator} {acc : AccType}
     {va pa : BitVec 64} {dev : Bool} (hg : Good σ s) (hel : s.PSTATE.EL = .EL0) (hp : σ.procs p = .some P)
     (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr) (h : tr acc va = .ok pa dev) :
-    ∃ f, σ.owner f = .user p ∧ pa.toNat = f * 4096 + va.toNat % 2 ^ 12 := by
+    ∃ f, σ.owner f = .user p ∧ f < 2 ^ 36 ∧ pa.toNat = f * 4096 + va.toNat % 2 ^ 12 := by
   obtain ⟨r, hr, heq⟩ := htr acc va
   rw [heq] at h
   obtain ⟨e, he, hperm, hpa⟩ := translated_entry hg.ctl.mmu h
@@ -212,7 +212,7 @@ theorem el0_isolation_offset {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : T
   · rw [hel, kentry_el0 ke] at hperm
     cases hperm
   · obtain ⟨f, q, hpg, hf, hepa, _, _⟩ := ue.page
-    refine ⟨f, (hg.inv.procs p P hp).page_own _ _ f q hpg, ?_⟩
+    refine ⟨f, (hg.inv.procs p P hp).page_own _ _ f q hpg, hf, ?_⟩
     rw [hpa]
     exact outAddr_toNat va ue.level hepa hf
 

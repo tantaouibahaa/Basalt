@@ -92,8 +92,9 @@ that is assumed, not proved.
     no page-table frame. The isolation theorem shows that every store it
     can make reaches one of its own pages (not a table); that EL0 cannot
     write those registers or issue TLBI (UNDEFINED at EL0 in the model) is
-    part of the model's semantics. The general single-step corollary over
-    `exec` (all instructions) is not yet proved; see "Not yet proved".
+    part of the model's semantics. `memWrite_confined` proves the store
+    half; the case analysis over all of `exec` is not yet done (see "Not
+    yet proved").
 
 ## Hardware assumptions
 
@@ -142,9 +143,14 @@ that is assumed, not proved.
 
 ## Not yet proved
 
-* The single-step corollary over the whole instruction set
-  (`StepSpec` at EL0 writes only the running process's frames and leaves
-  `TTBR0_EL1`, `TCR_EL1`, `SCTLR_EL1` and the TLB alone), which would make
-  every EL0 step an instance of `KStep.other`. It needs a case analysis of
-  `exec` and the fact that the decoder only produces accesses of at most 8
-  bytes (so an aligned access stays in one frame).
+* `PtOs.memWrite_confined` (`PtOs/Step.lean`) proves the memory half of
+  the single-step corollary for the model's store primitive: at EL0 with
+  `p` loaded and any allowed translator, a `memWrite` of a size dividing
+  4 KiB changes only bytes in frames `p` owns (aligned stores stay in the
+  page of the translated address, unaligned ones are split and translated
+  byte by byte) and no register. What remains is the case analysis of
+  `exec` over every instruction (each store goes through `memWrite` or,
+  for `STXR`, an aligned `writeLE`; no EL0 instruction writes
+  `TTBR0_EL1`/`TCR_EL1`/`SCTLR_EL1` or the TLB), and the fact that the
+  decoder only produces access sizes of 1, 2, 4 and 8 bytes. With it,
+  every EL0 step would be an instance of `KStep.other`.
