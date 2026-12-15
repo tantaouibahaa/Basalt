@@ -1,7 +1,11 @@
 //! A small A64 disassembler for the comments of extracted code: the
 //! classes that occur in pt-os's hand-written assembly (add/sub immediate,
 //! register moves, load/store pairs and unsigned-offset loads/stores of
-//! X/W/D/Q registers, MRS/MSR, branches, `eret`, `nop`, `udf`). Anything else prints as
+//! X/W/D/Q registers, MRS/MSR, branches, `eret`, `nop`, `udf`; for the boot
+//! path also `adr`/`adrp`, logical immediates, shifted-register
+//! add/sub/orr and compares, `lsr`/`ubfx`, literal loads,
+//! register-offset stores, `b.cond`, barriers, `wfe`, `ic iallu`,
+//! `tlbi vmalle1`). Anything else prints as
 //! `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
 //! immediates), which a test cross-checks when LLVM is installed. It is
 //! commentary only: the proofs use the instruction words.
@@ -52,6 +56,30 @@ pub fn sysreg_name(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> String {
         ((3, 3, 14, 2, 0), "CNTP_TVAL_EL0"),
         ((3, 3, 14, 2, 1), "CNTP_CTL_EL0"),
         ((3, 3, 14, 2, 2), "CNTP_CVAL_EL0"),
+        ((3, 3, 14, 3, 1), "CNTV_CTL_EL0"),
+        ((3, 0, 14, 1, 0), "CNTKCTL_EL1"),
+        ((3, 0, 0, 0, 0), "MIDR_EL1"),
+        ((2, 0, 0, 2, 2), "MDSCR_EL1"),
+        ((3, 3, 9, 12, 0), "PMCR_EL0"),
+        ((3, 3, 9, 14, 0), "PMUSERENR_EL0"),
+        ((3, 4, 0, 0, 0), "VPIDR_EL2"),
+        ((3, 4, 0, 0, 5), "VMPIDR_EL2"),
+        ((3, 4, 1, 0, 0), "SCTLR_EL2"),
+        ((3, 4, 1, 1, 0), "HCR_EL2"),
+        ((3, 4, 1, 1, 1), "MDCR_EL2"),
+        ((3, 4, 1, 1, 2), "CPTR_EL2"),
+        ((3, 4, 1, 1, 3), "HSTR_EL2"),
+        ((3, 4, 2, 1, 0), "VTTBR_EL2"),
+        ((3, 4, 4, 0, 0), "SPSR_EL2"),
+        ((3, 4, 4, 0, 1), "ELR_EL2"),
+        ((3, 4, 14, 0, 3), "CNTVOFF_EL2"),
+        ((3, 4, 14, 1, 0), "CNTHCTL_EL2"),
+        ((3, 4, 14, 2, 1), "CNTHP_CTL_EL2"),
+        ((3, 6, 1, 1, 0), "SCR_EL3"),
+        ((3, 6, 1, 1, 2), "CPTR_EL3"),
+        ((3, 6, 1, 3, 1), "MDCR_EL3"),
+        ((3, 6, 4, 0, 0), "SPSR_EL3"),
+        ((3, 6, 4, 0, 1), "ELR_EL3"),
     ];
     let k = (op0, op1, crn, crm, op2);
     match known.iter().find(|(kk, _)| *kk == k) {
@@ -72,6 +100,134 @@ fn mem(base: u32, off: i64) -> String {
 fn sext(v: u32, bits: u32) -> i64 {
     let s = 64 - bits;
     ((u64::from(v) << s) as i64) >> s
+}
+
+/// `DecodeBitMasks(N, imms, immr)`'s `(wmask, tmask)` at 64 bits, or
+/// `None` for a reserved encoding.
+pub fn bit_masks(n: u32, imms: u32, immr: u32) -> Option<(u64, u64)> {
+    let v = (n << 6) | (!imms & 0x3f);
+    if v == 0 {
+        return None;
+    }
+    let len = 31 - v.leading_zeros();
+    if len < 1 {
+        return None;
+    }
+    let levels = (1u32 << len) - 1;
+    let (s, r) = (imms & levels, immr & levels);
+    if s == levels {
+        return None;
+    }
+    let esize = 1u32 << len;
+    let emask = if esize == 64 { u64::MAX } else { (1u64 << esize) - 1 };
+    let ones = |k: u32| if k >= 64 { u64::MAX } else { (1u64 << k) - 1 };
+    let welem = ones(s + 1);
+    let telem = ones(((s.wrapping_sub(r)) & levels) + 1);
+    let wm = if r == 0 { welem } else { ((welem >> r) | (welem << (esize - r))) & emask };
+    let rep = |e: u64| (0..64 / esize).fold(0u64, |a, i| a | (e << (i * esize)));
+    Some((rep(wm), rep(telem)))
+}
+
+const CONDS: [&str; 16] = ["eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"];
+
+fn shift_suffix(t: u32, amt: u32) -> String {
+    if amt == 0 && t == 0 { String::new() } else { format!(", {} #{amt}", ["lsl", "lsr", "asr", "ror"][t as usize]) }
+}
+
+/// The boot path's forms (after the others, so they never change how a
+/// word of the forms above prints).
+fn disasm_more(w: u32, pc: u64) -> Option<String> {
+    let bits = |lo: u32, len: u32| (w >> lo) & ((1u32 << len) - 1);
+    let (rd, rn) = (bits(0, 5), bits(5, 5));
+    let sf = bits(31, 1) == 1;
+    let named = [(0xd5033f9f, "dsb sy"), (0xd5033fdf, "isb"), (0xd503205f, "wfe"), (0xd508751f, "ic iallu"), (0xd508871f, "tlbi vmalle1")];
+    if let Some((_, n)) = named.iter().find(|(x, _)| *x == w) {
+        return Some((*n).to_string());
+    }
+    // ADR / ADRP.
+    if bits(24, 5) == 0b10000 {
+        let page = bits(31, 1) == 1;
+        let off = sext((bits(5, 19) << 2) | bits(29, 2), 21);
+        let target = if page {
+            (pc & !0xfff).wrapping_add((off << 12) as u64)
+        } else {
+            pc.wrapping_add(off as u64)
+        };
+        let op = if page { "adrp" } else { "adr" };
+        return Some(format!("{op} {}, 0x{target:x}", xreg(rd, true, false)));
+    }
+    // Logical (immediate), 64-bit, AND/ORR/EOR.
+    if sf && bits(23, 6) == 0b100100 && bits(29, 2) != 3 {
+        let (wm, _) = bit_masks(bits(22, 1), bits(10, 6), bits(16, 6))?;
+        let op = ["and", "orr", "eor"][bits(29, 2) as usize];
+        return Some(format!("{op} {}, {}, #0x{wm:x}", xreg(rd, true, true), xreg(rn, true, false)));
+    }
+    // UBFM, 64-bit: LSR / UBFX.
+    if sf && bits(23, 8) == 0b10100110 && bits(22, 1) == 1 {
+        let (immr, imms) = (bits(16, 6), bits(10, 6));
+        let (d, n) = (xreg(rd, true, false), xreg(rn, true, false));
+        if imms == 63 {
+            return Some(format!("lsr {d}, {n}, #{immr}"));
+        }
+        if imms >= immr {
+            return Some(format!("ubfx {d}, {n}, #{immr}, #{}", imms - immr + 1));
+        }
+        return None;
+    }
+    // ADD/SUB (shifted register), 64-bit; SUBS to XZR is CMP.
+    if sf && bits(24, 5) == 0b01011 && bits(21, 1) == 0 {
+        let (rm, t, amt) = (bits(16, 5), bits(22, 2), bits(10, 6));
+        let (sub, s) = (bits(30, 1) == 1, bits(29, 1) == 1);
+        let tail = format!("{}{}", xreg(rm, true, false), shift_suffix(t, amt));
+        if sub && s && rd == 31 {
+            return Some(format!("cmp {}, {tail}", xreg(rn, true, false)));
+        }
+        let op = match (sub, s) {
+            (false, false) => "add",
+            (false, true) => "adds",
+            (true, false) => "sub",
+            (true, true) => "subs",
+        };
+        return Some(format!("{op} {}, {}, {tail}", xreg(rd, true, false), xreg(rn, true, false)));
+    }
+    // ORR (shifted register), 64-bit, not the MOV alias.
+    if sf && bits(24, 5) == 0b01010 && bits(29, 2) == 0b01 && bits(21, 1) == 0 && rn != 31 {
+        let (rm, t, amt) = (bits(16, 5), bits(22, 2), bits(10, 6));
+        return Some(format!(
+            "orr {}, {}, {}{}",
+            xreg(rd, true, false),
+            xreg(rn, true, false),
+            xreg(rm, true, false),
+            shift_suffix(t, amt)
+        ));
+    }
+    // SUBS (immediate) to XZR: CMP.
+    if bits(23, 6) == 0b100010 && bits(29, 2) == 0b11 && rd == 31 {
+        let v = i64::from(bits(10, 12)) << (12 * bits(22, 1));
+        return Some(format!("cmp {}, {}", xreg(rn, sf, true), imm(v)));
+    }
+    // B.cond.
+    if w & 0xff000010 == 0x54000000 {
+        let target = pc.wrapping_add((sext(bits(5, 19), 19) << 2) as u64);
+        return Some(format!("b.{} 0x{target:x}", CONDS[bits(0, 4) as usize]));
+    }
+    // LDR (literal), X.
+    if w & 0xff000000 == 0x58000000 {
+        let target = pc.wrapping_add((sext(bits(5, 19), 19) << 2) as u64);
+        return Some(format!("ldr {}, 0x{target:x}", xreg(rd, true, false)));
+    }
+    // STR/LDR X (register offset), LSL #3 or no shift.
+    if bits(21, 11) & 0b11111111101 == 0b11111000001 && bits(10, 2) == 0b10 && bits(13, 3) == 0b011 {
+        let op = if bits(22, 1) == 1 { "ldr" } else { "str" };
+        let sh = if bits(12, 1) == 1 { ", lsl #3" } else { "" };
+        return Some(format!(
+            "{op} {}, [{}, {}{sh}]",
+            xreg(rd, true, false),
+            xreg(rn, true, true),
+            xreg(bits(16, 5), true, false)
+        ));
+    }
+    None
 }
 
 /// Disassemble one word at address `pc` (used for branch targets).
@@ -179,7 +335,7 @@ pub fn disasm(w: u32, pc: u64) -> String {
     if bits(21, 11) == 0b11010100001 && bits(0, 5) == 0 {
         return format!("brk #0x{:x}", bits(5, 16));
     }
-    format!(".inst 0x{w:08x}")
+    disasm_more(w, pc).unwrap_or_else(|| format!(".inst 0x{w:08x}"))
 }
 
 #[cfg(test)]
@@ -228,5 +384,31 @@ mod tests {
         }
         assert_eq!(disasm(0x94001b20, 0x40081cf0), "bl 0x40088970");
         assert_eq!(disasm(0x35000060, 0x40081ce4), "cbnz w0, 0x40081cf0");
+    }
+
+    #[test]
+    fn boot_forms() {
+        let cases: &[(u32, u64, &str)] = &[
+            (0x92401e73, 0, "and x19, x19, #0xff"),
+            (0x926ba94b, 0, "and x11, x10, #0xffffffffffe00000"),
+            (0xb2400529, 0, "orr x9, x9, #0x3"),
+            (0x8b130d29, 0, "add x9, x9, x19, lsl #3"),
+            (0xeb0a021f, 0, "cmp x16, x10"),
+            (0xaa0d0211, 0, "orr x17, x16, x13"),
+            (0xf10801ff, 0, "cmp x15, #0x200"),
+            (0xd342fe94, 0, "lsr x20, x20, #2"),
+            (0xd355754c, 0, "ubfx x12, x10, #21, #9"),
+            (0xf82c7969, 0, "str x9, [x11, x12, lsl #3]"),
+            (0xd5033f9f, 0, "dsb sy"),
+            (0xd508871f, 0, "tlbi vmalle1"),
+            (0xf00004a9, 0x4008002c, "adrp x9, 0x40117000"),
+            (0x10fffd8a, 0x40080050, "adr x10, 0x40080000"),
+            (0x54fffec3, 0x400800cc, "b.lo 0x400800a4"),
+            (0x58000e0d, 0x40080098, "ldr x13, 0x40080258"),
+            (0xd51be33f, 0, "msr CNTV_CTL_EL0, xzr"),
+        ];
+        for &(w, pc, t) in cases {
+            assert_eq!(disasm(w, pc), t, "{w:08x}");
+        }
     }
 }
