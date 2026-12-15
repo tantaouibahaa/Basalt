@@ -343,7 +343,16 @@ PR #2), which the model follows.
     memory unchanged in the model (the Arm ARM makes the partially written
     memory UNKNOWN).
 11. **Kernel instructions.** Code running at EL1 is not stepped through
-    the model: its effect is one of the `KStep`s (items 1 and 7).
+    the model: its effect is one of the `KStep`s (items 1 and 7). For the
+    Rust functions the exception paths call this is now a theorem, as far
+    as they are translated (`PtOs/El1Rust.lean`, section "The Rust code of
+    the exception paths" below): `el0_irq_leave`, `take_user_interrupt`,
+    `set_address_space`, and `irq_exit` up to its call of
+    `schedule_impl`, are runs of accepted `Steps` (`KStep.other` for their
+    instructions and the memory they write, `KStep.switchUser`/
+    `switchKernel` for `msr ttbr0_el1` with a live address space's or the
+    kernel's tables) that keep `Mmu.Rel`. What remains assumed is listed
+    there.
 
 ## Hardware assumptions
 
@@ -408,9 +417,15 @@ PR #2), which the model follows.
 * The kernel's own instructions (EL1) as model steps: they are abstracted
   by the `KStep` operations (items 1, 7 and 11), except `__pt_switch`, the
   EL0 exception paths and the EL1 vector entries and handlers, proved on
-  their bytes (sections below). The Rust functions those paths call
-  (`irq_stack_top`, `irq_dispatch`, `irq_exit`, `el0_irq_leave`,
-  `fatal_exception`, `syscall::dispatch`) are not.
+  their bytes (sections below). Of the Rust functions those paths call,
+  `irq_stack_top`, `el0_irq_leave` and `irq_exit` (but for the
+  `schedule_impl` it may call) are translated and proved to be accepted
+  steps, on their translation (`PtOs/El1Rust.lean`). Not translated:
+  `schedule_impl`, `irq_dispatch`, `fatal_exception` and
+  `syscall::dispatch` (see "The Rust code of the exception paths"). The
+  translation is not related to the compiled code, so the `Returns`
+  hypotheses of `el1_irq_round_trip` and the glue of `__pt_el0_irq` are
+  still assumed.
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 
@@ -537,7 +552,9 @@ The proofs assume:
     EL1h and the translation context as they were. So the state after
     `bl el0_irq_leave` satisfies `ResPre` and `ResumeArg`/`LeaveArg`; the
     four Rust calls and the `mov sp, x0` / `mov sp, x19` between them (words
-    44–48) are not proved.
+    44–48) are not proved on the bytes. What their Rust source does to the
+    page tables, `TTBR0` and memory is proved on its translation, see
+    below.
   * `__pt_run_user` is called per AAPCS64 by `run_user` (`x0` the frame,
     `x30` the return address, `SP` 16-aligned, EL1h).
 
@@ -664,6 +681,10 @@ The proofs assume:
   (through `__pt_switch`, proved in 2.4) as long as this thread comes back
   so. `el1_irq_round_trip` is stated in continuation style: for every
   number of steps a call takes, if it returns this way, the path goes on.
+  These are facts about the compiled calls (registers, stack, return
+  address); the translation of the Rust source (below) says what the
+  calls do to the state the isolation proof is about, not how the
+  compiled code returns, so it does not discharge them.
 * **`fatal_exception` does not return** (a Rust `-> !`); `fatal_spin`
   shows what happens if it did.
 * **Unreachable entries.** The model has no SError and no AArch32 state,
@@ -678,3 +699,117 @@ Findings: no bug. Entries 10 and 11 (FIQ and SError from EL0) run
 so they write the 800 bytes below it (the scratch slot and beyond) before
 calling `fatal_exception`; this is harmless since the path is fatal, but
 it means the fatal frame overlaps the thread's kernel stack below `KCTX`.
+
+## The Rust code of the exception paths (`PtOs/El1Rust.lean`)
+
+The Rust functions the vectors call, and those they call in turn, are
+translated by `basalt-rust` from their SHA-256-pinned sources (units
+`ptos-arch`, `ptos-percpu`, `ptos-sched`, `ptos-user`, `ptos-kernel`;
+`PtOs/Generated/{Arch,Percpu,Sched,User,Kernel}.lean`) and proved to be
+steps the isolation theorem accepts. The call graph from the vectors:
+
+| Called from | Function | Calls | Status |
+|---|---|---|---|
+| `__pt_el0_irq`, `__pt_irq_el1h` | `irq_stack_top` (`sched/percpu.rs`) | `this_cpu` | translated; pure |
+| both | `irq_dispatch` (`kernel.rs`) | `PANICKED`, `platform::dispatch_irqs` (GIC/timer/UART drivers), `on_tick`, `heartbeat`, `console::uart_irq` | not translated |
+| both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated, `schedule_impl` opaque |
+| `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
+| `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
+| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | not translated |
+| `process_main` | `set_address_space` (`sched/mod.rs`) | `load_ttbr0`, `mmu::kernel_ttbr0`, `mmu::set_ttbr0` | translated |
+
+What the proofs say (`σ` the abstract state, `s` the ARM64 state):
+
+* `irq_stack_top_ok`: with `PerCpu.id < MAX_CPUS` and the stack array
+  below `2^64`, `irq_stack_top(pcpu)` returns `IRQ_STACKS + 16 KiB ·
+  (id + 1)` and changes nothing; `irq_stack_top_panic`: it panics
+  otherwise.
+* `el0_irq_leave_ok`: `el0_irq_leave()` returns the current thread's
+  `user_interrupt` flag, clears it, and logs `msr daifset, #2; msr daif,
+  x` (the `DAIF` it found); nothing else. `el0_irq_leave_steps`: on the
+  machine that is a run of accepted `Steps` from `s`.
+* `load_ttbr0_ok`, `set_address_space_ok`: every `msr ttbr0_el1` they
+  issue is the kernel's `TTBR0` (`kernel_ttbr0_ok`, from `BOOT_L1` being
+  `σ.K.l1f`) or the argument, if the argument is `0` or a `TTBR0` the
+  isolation theorem accepts (`TtbrArg`); `ttbr0_ok` proves that
+  `AddressSpace::ttbr0` of a live address space (`Mmu.Handle`) is one.
+  `set_address_space_tcb`: the thread's saved `ttbr0` stays such a value.
+  `set_address_space_steps`: the call is a run of accepted `Steps` that
+  keeps `Mmu.Rel`, so the refinement theorems of `mmu.rs` apply after it.
+* `irq_exit_cases`, `irq_exit_quiet`: `irq_exit()` changes nothing if the
+  core's `need_resched` is clear, and is one call of `schedule_impl(true)`
+  otherwise. `irq_exit_sched`/`irq_exit_steps`: if that call is accepted
+  (`SchedOk`), so is `irq_exit()`, on the machine with `Mmu.Rel` kept.
+* `schedOk_rel`, `accepted_steps`: an accepted call (`SchedOk`: its
+  instructions are `InsOk`, it writes no byte of a `Protected` frame, it
+  leaves the frame and ASID allocators alone) is `Steps σ s σ s'` with
+  `s'` the machine after its instructions and memory writes.
+
+Assumed, beyond the translator's trusted base (`rust/README.md`, which
+now includes objects and atomics, items 11 and 12):
+
+* **Objects are not page tables.** The fields of `PerCpu` and `Tcb` the
+  translation models (`id`, `current`, `need_resched`, `ttbr0`;
+  `user_interrupt`, `ttbr0`) are state outside `St.mem`. `PERCPU` is a
+  `static` of the kernel image and `Tcb`s are on the kernel heap, neither
+  of which is a frame of the allocator's pool, so writing them is
+  `KStep.other`; this is assumed, not proved (no memory layout of
+  objects is modelled).
+* **Single core, or the accesses the `SAFETY` comments promise.** The
+  `PerCpu` of `TPIDR_EL1` is this core's (set at boot), `current` is
+  read only on its own core with IRQs masked, and atomic accesses are
+  indivisible; `Ordering` is ignored.
+* **`TPIDR_EL1`** holds a non-null, 8-aligned address (`this_cpu_ok`
+  needs it) for the whole run; `irq_stack_top_ok` needs the core's `id`
+  below `MAX_CPUS` (`PERCPU[i].id = i`).
+* **`DAIF`.** `St.daif` is what `mrs daif` reads, kept up to date by the
+  `msr daif*` the translated code issues; that it agrees with the
+  machine's `PSTATE.{D,A,I,F}` (which the vectors and `eret` also change)
+  is not proved. `Rust.Arm` proves the writes' effect on the model.
+* **`schedule_impl`** is a parameter: `irq_exit_sched` assumes its call
+  is `SchedOk`. It switches threads (`__pt_switch`, proved in 2.4), and
+  returns only when this thread is switched back in, after other
+  threads ran; it reloads `TTBR0` with `load_ttbr0(next.ttbr0)` (proved
+  accepted given `TcbTtbrOk`), reaps dead threads' stacks and takes run
+  queue locks. Proving it means translating `Arc` reference counting,
+  run queues (`VecDeque`) and the heap, and a theorem about all threads'
+  steps; it is not done.
+* **Callers of `set_address_space`** pass a live address space's `TTBR0`
+  and switch back to 0 before dropping it (its `# Safety`;
+  `process_main` and `exit_process` in `os/src/process.rs` do). The
+  proofs take `TtbrArg σ v` as a hypothesis, and `TcbTtbrOk` must be
+  re-established when `σ` destroys an address space, by that caller
+  contract.
+* **`irq_dispatch`** (not translated: an `impl FnMut` closure passed to
+  `platform::dispatch_irqs`, which reads and acknowledges the GIC and
+  programs the timer through MMIO, plus `console::uart_irq`'s ring
+  buffer and wakeups) is assumed `KStep.other`: it writes device
+  registers and kernel objects (run queues, `need_resched`, counters,
+  the console buffer), no page-table frame and no `TTBR0`, and calls
+  nothing that maps or unmaps.
+* **`fatal_exception`** (not translated: `core::fmt` through a `dyn`
+  writer) is assumed to write only the console and kernel objects and
+  never return (its type is `-> !`; `fatal_spin` covers the hardware
+  side).
+* **`syscall::dispatch`** (not translated: the `os` crate) is assumed to
+  change page tables only through `AddressSpace::map`/`unmap`/`new`/`Drop`
+  (whose refinement is proved), `TTBR0` only through `set_address_space`,
+  user frames only through the identity map of the calling process's own
+  frames (`copy_to_user`-style accesses), and to write the frame only as
+  `process_main` does (`RunArg`).
+
+Findings:
+
+* `fatal_exception` (`src/arch/vectors.rs:468-538`) ends in
+  `fatal_stop(3)` without `stop_other_cpus()`, which the panic handler
+  (`src/lib.rs:75`) calls first. After a fatal exception on one core the
+  other cores keep scheduling threads, including user code, while the
+  report is printed and the core blinks. Not an isolation break (the
+  failing core stops), but inconsistent with the panic path, and the
+  other cores' output interleaves with the report. Reported, not fixed.
+* No other bug in the translated code. `load_ttbr0` skips the write when
+  the core's cached `ttbr0` is the value asked for; that is right because
+  `mmu::set_ttbr0` is called only from `load_ttbr0`, which updates the
+  cache with it, and boot loads the kernel tables, which the initial
+  cache value 0 stands for: the cache always names what the register
+  holds.

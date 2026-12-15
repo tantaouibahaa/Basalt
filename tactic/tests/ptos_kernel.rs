@@ -26,7 +26,7 @@ const MODULES: [&str; 11] = [
     "PtOs.El1Rust",
 ];
 
-const THEOREMS: [&str; 27] = [
+const THEOREMS: [&str; 29] = [
     "Rust.Field.set_same",
     "Rust.Field.set_other",
     "Rust.Arm.daifSet_exec",
@@ -52,6 +52,8 @@ const THEOREMS: [&str; 27] = [
     "PtOs.El1Rust.ttbr0_ok",
     "PtOs.El1Rust.irq_exit_cases",
     "PtOs.El1Rust.irq_exit_quiet",
+    "PtOs.El1Rust.irq_exit_sched",
+    "PtOs.El1Rust.irq_exit_steps",
     "PtOs.El1Rust.kernel_irq_exit_cases",
     "PtOs.El1Rust.schedOk_rel",
 ];

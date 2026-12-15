@@ -562,4 +562,26 @@ theorem irq_exit_quiet {c : Sched.Ctx} {sched : Bool → Sched.St → Rust.Out (
   rw [hn]
   rfl
 
+/-- **`irq_exit()` is accepted** if the `schedule_impl(true)` it may call
+is: whatever `schedule_impl` does between this thread's switch out and
+its switch back (other threads' kernel code, which is item 11's
+assumption, and `set_address_space`, proved above), if that is an
+accepted run, so is the whole call. -/
+theorem irq_exit_sched {σ : Sys} {c : Sched.Ctx} {sched : Bool → Sched.St → Rust.Out (Unit × Sched.St)}
+    {st st' : Sched.St} {u : Unit}
+    (hs : ∀ r, sched true st = .ok ((), r) → SchedOk σ st r) (h : Sched.irq_exit c sched st = .ok (u, st')) :
+    SchedOk σ st st' := by
+  rcases irq_exit_cases h with ⟨_, hr⟩ | ⟨_, hr⟩
+  · rw [hr]
+    exact schedOk_refl σ st
+  · exact hs st' hr
+
+/-- `irq_exit()` on the machine: a run of accepted `Steps` that keeps
+`Mmu.Rel`, under the same hypothesis on `schedule_impl`. -/
+theorem irq_exit_steps {c : Sched.Ctx} {σ : Sys} {sched : Bool → Sched.St → Rust.Out (Unit × Sched.St)}
+    {st st' : Sched.St} {s : State} {u : Unit} (hr : Mmu.Rel c.mmu σ (mmuSt st) s)
+    (hs : ∀ r, sched true st = .ok ((), r) → SchedOk σ st r) (h : Sched.irq_exit c sched st = .ok (u, st')) :
+    ∃ ins, st'.asm = st.asm ++ ins ∧ Steps σ s σ (land ins s st'.mem) ∧ Mmu.Rel c.mmu σ (mmuSt st') (land ins s st'.mem) :=
+  schedOk_rel hr (irq_exit_sched hs h)
+
 end PtOs.El1Rust
