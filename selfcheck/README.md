@@ -2,7 +2,8 @@
 
 This directory is self-verification milestone 2b (PHASE2.md,
 "Self-verification (MetaCoq-style)"): the core type theory (first
-milestone) and inductive types, projections and quotients (second). It
+milestone), inductive types, projections and quotients (second), and Nat
+literal acceleration as a theorem and string literals (third). It
 contains:
 
 - `Selfcheck/Syntax.lean`: universe levels and de Bruijn terms, mirroring
@@ -17,13 +18,22 @@ contains:
   the admission checks for inductive blocks and the recursors they
   generate, `QUOT`, what replay checks for each declaration (`DeclOK`) and
   replaying a list of them (`Replays`).
+- `Selfcheck/Strings.lean`: the gate for string literals (DESIGN.md §9b):
+  the shapes `List`, `Nat.isValidChar`, `Char` and `String` must have.
+- `Selfcheck/NatOps.lean`: the sixteen accelerated Nat operations
+  (DESIGN.md §9a): their reference bodies as terms, the gate that enables
+  each one, and their evaluation on numbers (`NatOp.eval`).
 - `Selfcheck/Checker.lean`: a reference checker, an executable function
-  over these terms (inference, weak head normalization and definitional
-  equality with fuel, then declarations, inductive blocks and `QUOT`).
+  over these terms (inference, weak head normalization with Nat
+  acceleration, and definitional equality with fuel, then declarations,
+  inductive blocks and `QUOT`).
+- `Selfcheck/NatSound.lean`: acceleration is derivable: each operation,
+  evaluated on literals, is definitionally equal to its result by delta,
+  beta, iota and the literal rules (`NatOp.eval_sound`).
 - `Selfcheck/Lemmas.lean`, `Selfcheck/SoundCore.lean`, `Selfcheck/Sound.lean`:
   the proof that the reference checker is sound against the judgment
-  (helper lemmas; one level of inference, `whnf` and `isDefEq`;
-  declarations).
+  (helper lemmas; one level of inference, `whnf` (including acceleration,
+  `natStep_sound`) and `isDefEq`; declarations).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/selfcheck.rs`: the formalization round trips through both kernels,
@@ -77,6 +87,98 @@ metatheory of the judgment (no weakening, substitution lemma, subject
 reduction or confluence): every step the checker takes is an instance of a
 rule.
 
+### Nat acceleration is a theorem
+
+The judgment has no rule for big-number arithmetic: the only Nat rules are
+`lit 0 ≡ Nat.zero` and `lit (n+1) ≡ Nat.succ (lit n)`. Acceleration
+(DESIGN.md §9a) is instead proved admissible:
+
+```lean
+theorem Selfcheck.NatOp.eval_sound {op : NatOp} (h : accelOn env op = true)
+    {ns : List Nat} {v : Expr} (he : NatOp.eval op ns = .some v) :
+    IsDefEq env U Γ (Expr.apps (.const (NatOp.const op) .nil) (List.map Expr.lit ns)) v
+```
+
+`NatOp.eval` computes the sixteen operations (`add`, `pred`, `sub`, `mul`,
+`pow`, `beq`, `ble`, `mod`, `div`, `gcd`, `log2`, `land`, `lor`, `xor`,
+`shiftLeft`, `shiftRight`) on numbers with Basalt's own `Nat` functions
+(the Prelude's, which the kernel evaluates with big integers), giving a
+literal or `Bool.true`/`Bool.false`; it is defined only at the
+operation's exact arity, and for `pow`/`shiftLeft` only up to exponent
+2^24, as in the kernel. `accelOn env op` is the gate of
+`checker2/src/nat.rs` (`maybe_enable`): `Nat` has the standard shape; the
+operation and every operation its body mentions (`NatOp.closure`) are
+definitions without universe parameters whose values are *exactly* the
+reference bodies (`NatOps.lean`, written out from DESIGN.md §9a); and
+`Bool` has the standard shape when a body mentions it. It also checks
+that `Nat.rec` and `Bool.rec` have the generated recursor info and iota
+rules, which holds in every valid replay, so it changes no verdict.
+
+The proof is by induction, following the reference bodies: each body is a
+`Nat.rec` loop (on the second argument for `add`, `sub`, `mul`, `pow`; on
+a fuel argument for `mod`, `div`, `gcd`, `log2` and the bitwise
+operations), and each step is one delta, beta and iota step plus
+`litSucc`. The Prelude defines its `Nat` operations by the same loops, so
+every step of the induction closes by `rfl`: no arithmetic lemma is
+needed, and the theorem relates the formal terms to Basalt's `Nat`
+functions directly. Where the reference uses fuel (`mod`, `div`, `gcd`,
+`log2`, bitwise), the theorem is about the fuelled definition the export
+contains, not about a mathematical `mod`; the Prelude's functions are the
+same fuelled loops.
+
+The checker calls the evaluator in `whnf` (`natStep`, before any other
+reduction of an application): when the head is an enabled operation and
+every argument's weak head normal form is a numeral (`lit n`,
+`Nat.zero`, or `Nat.succ` of a numeral), the result is
+`NatOp.eval`'s; `natStep_sound` derives that from `NatOp.eval_sound`.
+`Nat.succ` of a numeral becomes a literal, but, unlike the kernel, the
+argument of `Nat.succ` is not reduced first (without a `whnf` cache that
+would make a chain `Nat.add (… (Nat.add c 1) …) 1` exponential); a
+literal is compared with `Nat.succ x` by comparing its predecessor with
+`x`.
+
+**What this says about the Rust kernels.** Nothing directly: the kernels
+are not proved to implement the reference checker (see "What is not
+proved"). What it does show is that the *design* is sound: an export
+checker that accelerates exactly these sixteen operations under this
+gate, with big integers computing what `NatOp.eval` computes, only
+concludes definitional equalities that the unaccelerated rules derive.
+So acceleration adds no theory, and a disagreement between a kernel's
+arithmetic and unfolding is a kernel bug, not a design question. The
+proof covers the gate as written in `checker2/src/nat.rs`; it does not
+check that `kernel/src/nat.rs` and `checker2/src/nat.rs` implement it, nor
+that GMP and Basalt's `Nat` agree (the corpus compares them).
+
+### String literals
+
+`Expr.str s` is the kernel's string literal (DESIGN.md §9b), a list of
+code points. The judgment treats it as an abbreviation of its expansion
+`strExpand s` = `String.mk [Char.mk c₁ (Eq.refl.{1} Bool Bool.true), …]`
+built with `List.cons.{0} Char`/`List.nil.{0} Char`: `IsDefEq.strLit`
+relates the two, and `HasType.str` gives the literal the types of its
+expansion. The kernel's rule `"s" : String` is not taken as an axiom:
+the reference checker types a literal as `String` only when the gate
+holds (`strOn`: `Nat`, `Bool`, `Eq`, an accelerated `Nat.ble`, and
+`List`, `Nat.isValidChar`, `Char`, `String` exactly as in
+`kernel/src/string.rs`), every code point is a Unicode scalar value, and
+it *checks* that the expansion has type `String` (each `Eq.refl` proves
+`Nat.isValidChar c` by evaluation). Whether the gate alone implies that
+typing is not proved, only checked per literal. `whnf` leaves a literal
+alone; iota and projections expand it first (`toCtor`, `strCtor`), and
+`isDefEq` compares two literals by their code points and a literal with
+anything else through its expansion, as the kernel does. Soundness is
+`strCtor_sound` and the `str` cases of `stepInfer_sound`,
+`toCtor_sound` and `defEqCore_sound`.
+
+The export format's `ET` has Lean 4's semantics (EXPORT.md §7.2), which
+both kernels report as `UNSUPPORTED`, so no export contains the kernel's
+literals and the converter still stops at `ET`. `tests/StringLiterals.lean`
+exercises the checker on declarations written in the formal syntax
+instead: `"hi"` equals its expansion and itself through it, `String.data
+"hi"` reduces, U+10FFFF is accepted, and `"hi" = "hj"`, a surrogate code
+point and a literal without `String` are rejected; the verdicts are
+proved by `decide` and re-checked by both kernels.
+
 On the corpus, the test proves `accepts F .nil decls = true` (or
 `firstReject F .nil decls 0 = .some k`) by `decide` and then derives, for
 each accepted file, `Replays .nil decls (...)` as a Basalt theorem, which
@@ -98,6 +200,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `pi` | `A : sort u → B : sort v` under `A` `→ pi A B : sort (imax u v)` | §3, §6 `Pi` |
 | `letE` | `T : sort u → v : T → b : B` under `x : T := v` `→ letE T v b : B[v]` | §6 `Let` |
 | `lit` | `Nat` has the standard shape `→ lit n : Nat` | §6, §9 |
+| `str` | `strExpand s : T → str s : T` | §9b |
 | `proj` | `e : S ps`, `S` a structure (one type, one constructor, no indices), the field's type from the constructor's type with earlier fields replaced by projections; if `S ps` is a proposition, the field and every earlier field a later type depends on are propositions | §6 `Proj` |
 | `conv` | `e : A → A ≡ B → e : B` | §6 |
 
@@ -119,7 +222,8 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching; **typed when the inductive may be a proposition** | §7 |
 | `projIota` | `proj S i (c ps fields) ≡ fields[i]`; typed when `S` may be a proposition | §7 |
 | `structEta` | `t : S ps`, `S` structure-like (not recursive) `→ t ≡ S.mk ps (proj S 0 t) …` | §8 steps 9, 10 |
-| `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only) | §9, EXPORT.md §7.2 |
+| `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only); acceleration (§9a) is derived from these, not a rule | §9, §9a, EXPORT.md §7.2 |
+| `strLit` | `str s ≡ strExpand s` | §9b |
 | `quotLift`, `quotInd` | `Quot.lift f h (Quot.mk r a) ≡ f a`, `Quot.ind h (Quot.mk r a) ≡ h a`, once `QUOT` is declared | §10a |
 
 K-like reduction needs no rule: the major premise is a proof, equal to the
@@ -220,7 +324,7 @@ form:
 - `isDefEq` tries alpha-equality, then compares weak head normal forms
   structurally (sorts by level equivalence, binders, application and
   projection congruence, constants with equivalent levels, a Nat literal
-  against its constructor form), then function eta, proof irrelevance,
+  against its constructor form, a string literal against its expansion), then function eta, proof irrelevance,
   structure eta both ways and unit-like types;
 - level equivalence and `≤` are sound but incomplete tests
   (`Level.equiv`, `Level.geq`: a simplification that resolves `imax` with
@@ -230,8 +334,8 @@ form:
 - inductive blocks: the types' telescopes by `whnf` (`peel`), then each
   constructor split syntactically, its fields classified after `whnf`
   (`classify`, `recShape`), then the generated constants and `GenOK`;
-- Nat operations are **not accelerated**: `Nat.add` on literals reduces by
-  unfolding, one `Nat.rec` step per unit;
+- Nat operations are accelerated (DESIGN.md §9a) under the kernel's gate,
+  by `NatOp.eval` (above); otherwise they unfold;
 - fuel bounds the recursion depth; running out only makes it answer no.
 
 Completeness is not proved, and is not true in general (the level test is
@@ -261,7 +365,8 @@ duplicate universe parameters, so a malformed file is rejected at the line
 `checker2` rejects, and it stops at the first line it does not support
 (string literals, the `nested-inductive` feature). It numbers the
 well-known names (`Nat`, `Nat.zero`, `Nat.succ`, `Eq`, `Eq.refl`, the
-quotient constants, `Bool`, the Nat operations; `Selfcheck.WK`) with fixed
+quotient constants, `Bool`, the Nat operations, `List`, `Char`, `String`
+and their constructors, `Nat.isValidChar`; `Selfcheck.WK`) with fixed
 numbers, which the shape checks refer to, and names the recursor of `T`
 `T.rec`. It is **trusted to translate faithfully**: a bug there would make
 the corpus comparison meaningless, though not unsound.
@@ -275,32 +380,64 @@ decides, the test compares the verdicts (ACCEPT, or REJECT at the same
 line, as EXPORT.md §9.1 defines agreement), with the reference checker's
 verdict proved in Basalt by `decide` and re-checked by both kernels:
 
-- 83 files agree in full (84 with the Prelude), none is checked only up to
-  a prefix any more: 23 accepted (`corpus/Core.lean`, Church numerals,
-  `Eq` symmetry and transitivity, mutual `Even`/`Odd` and `Tree`/`Forest`,
-  indexed and reflexive families, `Acc`, `Vec`, `Prod` projections,
-  `Subtype` eta, quotients, recursor shapes, universe constraints on
-  fields, the worked example, …) and 60 rejected (malformed files, bad
-  positivity, non-uniform parameters, wrong constructor results, universe
-  violations, mutual blocks with mismatched levels or parameters, nested
-  inductives without the feature, `QUOT` without or with a wrong `Eq`,
-  `Quot.lift` misuse, large elimination of propositions, redeclarations, …);
-- the Prelude (413 declarations) is accepted in full; it takes about 100 s,
-  so it runs only with `SELFCHECK_HEAVY=1`;
-- 28 files are not compared because they need Nat acceleration
-  (`nat_arith`, `nat_accel_*`, `nat_wrong_*`, `whnf_cache_*`,
-  `hint_abbrev_first`: literals up to 10^30, out of reach of unary
-  reduction; `nat_arith`'s `300 + 200` already exceeds the kernel's
-  recursion limit when it re-checks the `decide` proof);
+- by default, 92 files agree in full, none is checked only up to a
+  prefix: the 83 of the previous milestone (23 accepted: `corpus/Core.lean`,
+  Church numerals, `Eq` symmetry and transitivity, mutual `Even`/`Odd` and
+  `Tree`/`Forest`, indexed and reflexive families, `Acc`, `Vec`, `Prod`
+  projections, `Subtype` eta, quotients, recursor shapes, universe
+  constraints on fields, the worked example, …; 60 rejected: malformed
+  files, bad positivity, non-uniform parameters, wrong constructor
+  results, universe violations, mutual blocks with mismatched levels or
+  parameters, nested inductives without the feature, `QUOT` without or
+  with a wrong `Eq`, `Quot.lift` misuse, large elimination of
+  propositions, redeclarations, …), `nat_arith` (a user addition, so
+  `300 + 200` is unary: it passes since the checker compares a literal
+  with a `Nat.succ` chain in a loop, see `litDefEq`, instead of one nested
+  `isDefEq` call per layer, which exceeded the kernel's recursion limit
+  when it re-checked the `decide` proof) and 8 that need acceleration:
+  `nat_accel_big` (every operation on literals up to 10^30, accepted),
+  four of the sixteen `nat_wrong_*` (a wrong fact on big numbers for
+  `add`, `mod`, `gcd`, `xor`, rejected at that line), and the gate cases
+  `nat_accel_fake_add` (a
+  `Nat.add` that is not the reference), `nat_accel_opaque_add`,
+  `nat_accel_dep_not_reference` (a reference body over a non-reference
+  dependency), all rejected where `checker2` rejects them;
+- with `SELFCHECK_HEAVY=1`, the other twelve `nat_wrong_*` (under a
+  second each) and `nat_accel_bool_swapped`, `nat_accel_symbolic`,
+  `whnf_cache_shared_states` and `whnf_cache_wrong` also agree (109 files
+  with the Prelude; these four take 10 to 30 s each: the
+  checker has no `whnf` cache, so `whnf_cache_*`'s shared states and
+  `nat_accel_symbolic`'s chain of 60 symbolic additions are re-reduced
+  many times, and `nat_accel_bool_swapped` evaluates `Nat.mod` by
+  unfolding because the gate is off), and the Prelude (413
+  declarations) is accepted in full (about 100 s idle, 240 s on a loaded
+  machine; the whole heavy run took 11 minutes there);
+- 3 files are out of reach and counted, not compared (`BLOCKED` in the
+  test, with the reason): `nat_accel_user_add` (its `300 + 200` passes,
+  but `Nat.mul 30 20` over a user `Nat.add` that recurses on its first
+  argument nests 20 reductions of a major premise, each inside the
+  previous one, and the kernel's re-check of the `decide` proof exceeds
+  its recursion limit: with `Nat.mul 30 10` it passes, with `30 15` it
+  does not; see "Basalt findings"),
+  `hint_abbrev_first` (needs lazy delta: the checker unfolds `Nat.land x
+  c`, with `x` a variable, into a 2^64-step loop before the abbreviation
+  that would expose the same term on both sides), and
+  `nat_accel_matches_unfolding` (160 comparisons with unaccelerated
+  copies, whose unary `mod` loop is exponential without a `whnf` cache;
+  it did not finish in 25 minutes);
 - 6 are `UNSUPPORTED` for `checker2` (string literals, nested inductives
   with the feature, unknown features).
 
 There are no disagreements.
 
-**Performance.** The default corpus run takes about 20 s. The checker
-re-infers types inside definitional equality (proof irrelevance, eta,
-typed iota need derivations), unfolds definitions eagerly and has no
-caches of its own, so it is far slower than `checker2`.
+**Performance.** The default run of the selfcheck tests took 47 s of
+wall time (33 s of CPU) on a heavily loaded machine, where the
+previous milestone's 20 s was measured idle; the eight acceleration files
+are about a third of the per-file time, and `string_literals` runs in
+parallel with the corpus. The checker re-infers
+types inside definitional equality (proof irrelevance, eta, typed iota
+need derivations), unfolds definitions eagerly and has no caches of its
+own, so it is far slower than `checker2`.
 
 ## What is not proved
 
@@ -320,13 +457,6 @@ caches of its own, so it is far slower than `checker2`.
 
 ## Not formalized yet
 
-- **Nat acceleration** (DESIGN.md §9a): the sixteen operations evaluated
-  on literals. The plan is not a new rule but a theorem: when the
-  environment's `Nat.add` (etc.) is the reference body and `Nat.rec` is
-  the generated one, `Nat.add (lit a) (lit b) ≡ lit (a + b)` is derivable
-  from delta, beta, iota and `litSucc`, by induction; the checker could
-  then use Basalt's own arithmetic. Not done; 28 corpus files wait on it.
-- **String literals** (§9b).
 - **Nested inductive types** (§10): rejected.
 - the axiom report (which axioms a file uses; EXPORT.md §8.2);
 - reducibility hints (they cannot change a verdict).
@@ -354,3 +484,31 @@ and `<;>`/`first` combinators. Things worth knowing:
   annotations for field notation on them to elaborate.
 - As in Lean, a `match` inside a `match` arm must be parenthesized, or it
   takes the following arms.
+- `decide` can succeed in the elaborator and then fail in the kernel: the
+  kernel's recursion budget (4000, DESIGN.md §7a) is far below the
+  elaborator's (20000). Minimal reproduction:
+
+  ```lean
+  def addU (n : Nat) : Nat → Nat
+    | 0 => n
+    | m + 1 => Nat.succ (addU n m)
+  theorem t : addU 0 5000 = 5000 := by decide
+  -- (kernel) declaration `t` rejected: DeepRecursion: resource limit:
+  -- checker recursion depth exceeds 4000
+  ```
+
+  The reference checker meets this when its evaluation nests: a literal
+  compared with a unary `Nat.succ` chain one nested `isDefEq` call per
+  layer (`nat_arith`, fixed by comparing in a loop) or reductions of
+  major premises nested inside each other (`nat_accel_user_add`, still
+  blocked). The kernel's limit is not raised.
+- As in Lean, a `Prop` structure's data fields cannot be projected, so a
+  property bundling witnesses has to take them as parameters. `0 + x = x` is not definitional (as in Lean): use
+  `Nat.zero_add`.
+- The Prelude has no `List.filter`; `List.filter` then elaborates as field
+  notation on `List` and fails with "invalid field notation".
+- The Prelude's `Nat` operations are written as the same `Nat.rec` loops
+  as the kernel's reference bodies (DESIGN.md §9a), so equations like
+  `Nat.beq (k+1) (m+1) = Nat.beq k m` hold by `rfl`, and the kernel
+  evaluates them with big integers inside `decide`. The acceleration
+  proof relies on both.

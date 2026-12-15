@@ -18,10 +18,13 @@
 //! literals) are checked up to the first unsupported line, and
 //! `UNSUPPORTED`/`RESOURCE` verdicts of `checker2` are counted, not compared.
 //!
-//! The reference checker evaluates Nat operations by unary reduction, so the
-//! cases with big literals (listed in `NEEDS_ACCEL`) are out of reach and
+//! The reference checker accelerates Nat operations as the kernel does
+//! (DESIGN.md §9a), proved sound (`NatOp.eval_sound`). The few cases it
+//! cannot decide inside Basalt are listed in `BLOCKED`, with the reason, and
 //! counted, not compared. The Prelude (`stdlib/Prelude.lean`, exported and
-//! checked in full) runs only with `SELFCHECK_HEAVY=1`.
+//! checked in full) and the slow cases (`HEAVY_CASES`) run only with
+//! `SELFCHECK_HEAVY=1`. `SELFCHECK_ONLY=a,b` restricts the run to the cases
+//! whose names start with `a` or `b`.
 
 use elab::Frontend;
 use std::fmt::Write as _;
@@ -30,15 +33,48 @@ use std::path::{Path, PathBuf};
 /// Fuel for the reference checker (it only bounds recursion depth).
 const FUEL: u32 = 1_000_000;
 
-/// Cases whose Nat literals are far beyond unary reduction (the kernel
-/// accelerates Nat operations, DESIGN.md §9a; the reference checker does
-/// not): not compared.
-const NEEDS_ACCEL: &[&str] = &[
-    "hint_abbrev_first",
-    "nat_accel_",
-    "nat_arith",
-    "nat_wrong_",
+/// Cases whose verdict the reference checker cannot reach inside Basalt:
+/// counted, not compared.
+const BLOCKED: &[(&str, &str)] = &[
+    (
+        "hint_abbrev_first",
+        "needs lazy delta: unfolding `Nat.land x c` (`x` a variable) before \
+         the abbreviation follows a 2^64-step loop",
+    ),
+    (
+        "nat_accel_user_add",
+        "`Nat.mul 30 20` over a user `Nat.add` that recurses on its first \
+         argument nests 20 reductions of a major premise; the kernel's \
+         re-check of the `decide` proof exceeds its recursion limit (10 \
+         levels pass, 15 do not)",
+    ),
+    (
+        "nat_accel_matches_unfolding",
+        "160 comparisons with unaccelerated copies whose unary `mod` loop is \
+         exponential without a `whnf` cache: did not finish in 25 minutes",
+    ),
+];
+
+/// Cases compared only with `SELFCHECK_HEAVY=1`: the reference checker has
+/// no caches, so the first ones take 10 s or more each; the default run
+/// keeps four of the sixteen `nat_wrong_*` (`add`, `mod`, `gcd`, `xor`;
+/// `nat_accel_big` evaluates every operation).
+const HEAVY_CASES: &[&str] = &[
+    "nat_accel_bool_swapped",
+    "nat_accel_symbolic",
     "whnf_cache_",
+    "nat_wrong_beq",
+    "nat_wrong_ble",
+    "nat_wrong_div",
+    "nat_wrong_land",
+    "nat_wrong_log2",
+    "nat_wrong_lor",
+    "nat_wrong_mul",
+    "nat_wrong_pow",
+    "nat_wrong_pred",
+    "nat_wrong_shl",
+    "nat_wrong_shr",
+    "nat_wrong_sub",
 ];
 
 fn heavy_enabled() -> bool {
@@ -121,6 +157,9 @@ fn formalization_round_trip() {
             "Selfcheck.Replays",
             "Selfcheck.checkDecls",
             "Selfcheck.fns_sound",
+            "Selfcheck.NatOp.eval_sound",
+            "Selfcheck.natStep_sound",
+            "Selfcheck.strCtor_sound",
             "Selfcheck.checkDecls_sound",
             "Selfcheck.checkDecls_valid",
         ] {
@@ -249,11 +288,20 @@ fn corpus_agrees_with_checker2() {
         let (mut agree, mut prefix, mut skipped) = (0, 0, 0);
         let mut failures = Vec::new();
         let heavy = heavy_enabled();
+        let only = std::env::var("SELFCHECK_ONLY").ok();
         for (i, case) in corpus(heavy).into_iter().enumerate() {
             let stem = case.name.rsplit('/').next().unwrap_or_default();
-            if NEEDS_ACCEL.iter().any(|h| stem.starts_with(h)) {
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|o| stem.starts_with(o))) {
+                continue;
+            }
+            if let Some((_, why)) = BLOCKED.iter().find(|(b, _)| stem.starts_with(b)) {
                 skipped += 1;
-                let _ = writeln!(report, "skip {}: needs Nat acceleration", case.name);
+                let _ = writeln!(report, "skip {}: {why}", case.name);
+                continue;
+            }
+            if !heavy && only.is_none() && HEAVY_CASES.iter().any(|h| stem.starts_with(h)) {
+                skipped += 1;
+                let _ = writeln!(report, "skip {}: slow, runs with SELFCHECK_HEAVY=1", case.name);
                 continue;
             }
             let c2 = checker2::check_export_report(&case.text);
@@ -318,12 +366,15 @@ fn corpus_agrees_with_checker2() {
                 );
             } else {
                 agree += 1;
-                let _ = writeln!(
-                    report,
+                let line = format!(
                     "agree {}: {c2v:?}{stop} ({:.1}s)",
                     case.name,
                     started.elapsed().as_secs_f64()
                 );
+                if only.is_some() {
+                    eprintln!("{line}");
+                }
+                let _ = writeln!(report, "{line}");
             }
         }
         let _ = writeln!(
@@ -332,9 +383,34 @@ fn corpus_agrees_with_checker2() {
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
-        assert!(agree >= 83, "only {agree} cases compared\n{report}");
+        assert!(only.is_some() || agree >= 92, "only {agree} cases compared\n{report}");
         round_trip(&fe, "corpus theorems");
         report
     });
     println!("{report}");
+}
+
+/// String literals (DESIGN.md §9b). No export carries them (`ET` has Lean
+/// 4's semantics, which both kernels report as `UNSUPPORTED`), so the
+/// reference checker's support is exercised on declarations written in the
+/// formal syntax (`StringLiterals.lean`): the prerequisites of a corpus
+/// file, then `List`, `Nat.isValidChar`, `Char` and `String` with the
+/// kernel's shapes, then theorems about literals, accepted or rejected by
+/// `decide` and re-checked by both kernels.
+#[test]
+fn string_literals() {
+    big_stack(|| {
+        let mut fe = selfcheck_frontend();
+        let path = root().join("checker2/tests/cases/nat_accel_big.export");
+        let text = std::fs::read_to_string(path).expect("case");
+        let conv = selfcheck::convert(&text, "StrBase");
+        assert!(conv.stop.is_none(), "{:?}", conv.stop);
+        let base = conv.lean.replace("import Selfcheck.Decls\n", "");
+        let errs = errors(&base, &fe.process_source(&base));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        let src = include_str!("StringLiterals.lean");
+        let errs = errors(src, &fe.process_source(src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        round_trip(&fe, "string literals");
+    });
 }

@@ -152,10 +152,18 @@ pub const WELL_KNOWN: &[&str] = &[
     "Nat.xor",
     "Nat.shiftLeft",
     "Nat.shiftRight",
+    "List",
+    "List.nil",
+    "List.cons",
+    "Nat.isValidChar",
+    "Char",
+    "Char.mk",
+    "String",
+    "String.mk",
 ];
 
 /// The first number of an ordinary constant.
-pub const FIRST_FREE: usize = 32;
+pub const FIRST_FREE: usize = 40;
 
 struct Reader {
     /// Full name of each name-table entry (`None` for the anonymous name 0).

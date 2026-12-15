@@ -190,6 +190,7 @@ theorem recShape_sound (hr : Sound env U r) {L : Nat} {sh : Shape} {np i : Nat} 
     | lam A b => exact recShape_base h
     | letE T v b => exact recShape_base h
     | lit m => exact recShape_base h
+    | str t => exact recShape_base h
     | proj s j e => exact recShape_base h
 
 theorem classify_sound (hr : Sound env U r) {n : Nat} {sh : Shape} {np : Nat} {Γ : Ctx} {i : Nat} {F : Expr}
