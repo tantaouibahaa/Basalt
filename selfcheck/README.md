@@ -2,8 +2,8 @@
 
 This directory is self-verification milestone 2b (PHASE2.md,
 "Self-verification (MetaCoq-style)"): the core type theory (first
-milestone) and inductive types, projections and quotients (second). It
-contains:
+milestone), inductive types, projections and quotients (second), and Nat
+literal acceleration as a theorem (third). It contains:
 
 - `Selfcheck/Syntax.lean`: universe levels and de Bruijn terms, mirroring
   the export format (EXPORT.md §3–§4), with lifting, instantiation and
@@ -17,13 +17,20 @@ contains:
   the admission checks for inductive blocks and the recursors they
   generate, `QUOT`, what replay checks for each declaration (`DeclOK`) and
   replaying a list of them (`Replays`).
+- `Selfcheck/NatOps.lean`: the sixteen accelerated Nat operations
+  (DESIGN.md §9a): their reference bodies as terms, the gate that enables
+  each one, and their evaluation on numbers (`NatOp.eval`).
 - `Selfcheck/Checker.lean`: a reference checker, an executable function
-  over these terms (inference, weak head normalization and definitional
-  equality with fuel, then declarations, inductive blocks and `QUOT`).
+  over these terms (inference, weak head normalization with Nat
+  acceleration, and definitional equality with fuel, then declarations,
+  inductive blocks and `QUOT`).
+- `Selfcheck/NatSound.lean`: acceleration is derivable: each operation,
+  evaluated on literals, is definitionally equal to its result by delta,
+  beta, iota and the literal rules (`NatOp.eval_sound`).
 - `Selfcheck/Lemmas.lean`, `Selfcheck/SoundCore.lean`, `Selfcheck/Sound.lean`:
   the proof that the reference checker is sound against the judgment
-  (helper lemmas; one level of inference, `whnf` and `isDefEq`;
-  declarations).
+  (helper lemmas; one level of inference, `whnf` (including acceleration,
+  `natStep_sound`) and `isDefEq`; declarations).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/selfcheck.rs`: the formalization round trips through both kernels,
@@ -77,6 +84,68 @@ metatheory of the judgment (no weakening, substitution lemma, subject
 reduction or confluence): every step the checker takes is an instance of a
 rule.
 
+### Nat acceleration is a theorem
+
+The judgment has no rule for big-number arithmetic: the only Nat rules are
+`lit 0 ≡ Nat.zero` and `lit (n+1) ≡ Nat.succ (lit n)`. Acceleration
+(DESIGN.md §9a) is instead proved admissible:
+
+```lean
+theorem Selfcheck.NatOp.eval_sound {op : NatOp} (h : accelOn env op = true)
+    {ns : List Nat} {v : Expr} (he : NatOp.eval op ns = .some v) :
+    IsDefEq env U Γ (Expr.apps (.const (NatOp.const op) .nil) (List.map Expr.lit ns)) v
+```
+
+`NatOp.eval` computes the sixteen operations (`add`, `pred`, `sub`, `mul`,
+`pow`, `beq`, `ble`, `mod`, `div`, `gcd`, `log2`, `land`, `lor`, `xor`,
+`shiftLeft`, `shiftRight`) on numbers with Basalt's own `Nat` functions
+(the Prelude's, which the kernel evaluates with big integers), giving a
+literal or `Bool.true`/`Bool.false`; it is defined only at the
+operation's exact arity, and for `pow`/`shiftLeft` only up to exponent
+2^24, as in the kernel. `accelOn env op` is the gate of
+`checker2/src/nat.rs` (`maybe_enable`): `Nat` has the standard shape; the
+operation and every operation its body mentions (`NatOp.closure`) are
+definitions without universe parameters whose values are *exactly* the
+reference bodies (`NatOps.lean`, written out from DESIGN.md §9a); and
+`Bool` has the standard shape when a body mentions it. It also checks
+that `Nat.rec` and `Bool.rec` have the generated recursor info and iota
+rules, which holds in every valid replay, so it changes no verdict.
+
+The proof is by induction, following the reference bodies: each body is a
+`Nat.rec` loop (on the second argument for `add`, `sub`, `mul`, `pow`; on
+a fuel argument for `mod`, `div`, `gcd`, `log2` and the bitwise
+operations), and each step is one delta, beta and iota step plus
+`litSucc`. The Prelude defines its `Nat` operations by the same loops, so
+every step of the induction closes by `rfl`: no arithmetic lemma is
+needed, and the theorem relates the formal terms to Basalt's `Nat`
+functions directly. Where the reference uses fuel (`mod`, `div`, `gcd`,
+`log2`, bitwise), the theorem is about the fuelled definition the export
+contains, not about a mathematical `mod`; the Prelude's functions are the
+same fuelled loops.
+
+The checker calls the evaluator in `whnf` (`natStep`, before any other
+reduction of an application): when the head is an enabled operation and
+every argument's weak head normal form is a numeral (`lit n`,
+`Nat.zero`, or `Nat.succ` of a numeral), the result is
+`NatOp.eval`'s; `natStep_sound` derives that from `NatOp.eval_sound`.
+`Nat.succ` of a numeral becomes a literal, but, unlike the kernel, the
+argument of `Nat.succ` is not reduced first (without a `whnf` cache that
+would make a chain `Nat.add (… (Nat.add c 1) …) 1` exponential); a
+literal is compared with `Nat.succ x` by comparing its predecessor with
+`x`.
+
+**What this says about the Rust kernels.** Nothing directly: the kernels
+are not proved to implement the reference checker (see "What is not
+proved"). What it does show is that the *design* is sound: an export
+checker that accelerates exactly these sixteen operations under this
+gate, with big integers computing what `NatOp.eval` computes, only
+concludes definitional equalities that the unaccelerated rules derive.
+So acceleration adds no theory, and a disagreement between a kernel's
+arithmetic and unfolding is a kernel bug, not a design question. The
+proof covers the gate as written in `checker2/src/nat.rs`; it does not
+check that `kernel/src/nat.rs` and `checker2/src/nat.rs` implement it, nor
+that GMP and Basalt's `Nat` agree (the corpus compares them).
+
 On the corpus, the test proves `accepts F .nil decls = true` (or
 `firstReject F .nil decls 0 = .some k`) by `decide` and then derives, for
 each accepted file, `Replays .nil decls (...)` as a Basalt theorem, which
@@ -119,7 +188,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching; **typed when the inductive may be a proposition** | §7 |
 | `projIota` | `proj S i (c ps fields) ≡ fields[i]`; typed when `S` may be a proposition | §7 |
 | `structEta` | `t : S ps`, `S` structure-like (not recursive) `→ t ≡ S.mk ps (proj S 0 t) …` | §8 steps 9, 10 |
-| `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only) | §9, EXPORT.md §7.2 |
+| `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only); acceleration (§9a) is derived from these, not a rule | §9, §9a, EXPORT.md §7.2 |
 | `quotLift`, `quotInd` | `Quot.lift f h (Quot.mk r a) ≡ f a`, `Quot.ind h (Quot.mk r a) ≡ h a`, once `QUOT` is declared | §10a |
 
 K-like reduction needs no rule: the major premise is a proof, equal to the
@@ -230,8 +299,8 @@ form:
 - inductive blocks: the types' telescopes by `whnf` (`peel`), then each
   constructor split syntactically, its fields classified after `whnf`
   (`classify`, `recShape`), then the generated constants and `GenOK`;
-- Nat operations are **not accelerated**: `Nat.add` on literals reduces by
-  unfolding, one `Nat.rec` step per unit;
+- Nat operations are accelerated (DESIGN.md §9a) under the kernel's gate,
+  by `NatOp.eval` (above); otherwise they unfold;
 - fuel bounds the recursion depth; running out only makes it answer no.
 
 Completeness is not proved, and is not true in general (the level test is
@@ -320,12 +389,6 @@ caches of its own, so it is far slower than `checker2`.
 
 ## Not formalized yet
 
-- **Nat acceleration** (DESIGN.md §9a): the sixteen operations evaluated
-  on literals. The plan is not a new rule but a theorem: when the
-  environment's `Nat.add` (etc.) is the reference body and `Nat.rec` is
-  the generated one, `Nat.add (lit a) (lit b) ≡ lit (a + b)` is derivable
-  from delta, beta, iota and `litSucc`, by induction; the checker could
-  then use Basalt's own arithmetic. Not done; 28 corpus files wait on it.
 - **String literals** (§9b).
 - **Nested inductive types** (§10): rejected.
 - the axiom report (which axioms a file uses; EXPORT.md §8.2);

@@ -18,10 +18,13 @@
 //! literals) are checked up to the first unsupported line, and
 //! `UNSUPPORTED`/`RESOURCE` verdicts of `checker2` are counted, not compared.
 //!
-//! The reference checker evaluates Nat operations by unary reduction, so the
-//! cases with big literals (listed in `NEEDS_ACCEL`) are out of reach and
+//! The reference checker accelerates Nat operations as the kernel does
+//! (DESIGN.md §9a), proved sound (`NatOp.eval_sound`). The few cases it
+//! cannot decide inside Basalt are listed in `BLOCKED`, with the reason, and
 //! counted, not compared. The Prelude (`stdlib/Prelude.lean`, exported and
-//! checked in full) runs only with `SELFCHECK_HEAVY=1`.
+//! checked in full) and the slow cases (`HEAVY_CASES`) run only with
+//! `SELFCHECK_HEAVY=1`. `SELFCHECK_ONLY=a,b` restricts the run to the cases
+//! whose names start with `a` or `b`.
 
 use elab::Frontend;
 use std::fmt::Write as _;
@@ -30,14 +33,32 @@ use std::path::{Path, PathBuf};
 /// Fuel for the reference checker (it only bounds recursion depth).
 const FUEL: u32 = 1_000_000;
 
-/// Cases whose Nat literals are far beyond unary reduction (the kernel
-/// accelerates Nat operations, DESIGN.md §9a; the reference checker does
-/// not): not compared.
-const NEEDS_ACCEL: &[&str] = &[
-    "hint_abbrev_first",
-    "nat_accel_",
-    "nat_arith",
-    "nat_wrong_",
+/// Cases whose verdict the reference checker cannot reach inside Basalt:
+/// counted, not compared.
+const BLOCKED: &[(&str, &str)] = &[
+    (
+        "hint_abbrev_first",
+        "needs lazy delta: unfolding `Nat.land x c` (`x` a variable) before \
+         the abbreviation follows a 2^64-step loop",
+    ),
+    (
+        "nat_accel_user_add",
+        "unary `300 + 200` (a user `Nat.add`, not accelerated) exceeds the \
+         kernel's recursion limit when it re-checks the `decide` proof",
+    ),
+    (
+        "nat_arith",
+        "unary `300 + 200` (a user `add`) exceeds the kernel's recursion \
+         limit when it re-checks the `decide` proof",
+    ),
+];
+
+/// Cases compared only with `SELFCHECK_HEAVY=1`: the reference checker has
+/// no caches, so they take 10 s or more each.
+const HEAVY_CASES: &[&str] = &[
+    "nat_accel_bool_swapped",
+    "nat_accel_matches_unfolding",
+    "nat_accel_symbolic",
     "whnf_cache_",
 ];
 
@@ -121,6 +142,8 @@ fn formalization_round_trip() {
             "Selfcheck.Replays",
             "Selfcheck.checkDecls",
             "Selfcheck.fns_sound",
+            "Selfcheck.NatOp.eval_sound",
+            "Selfcheck.natStep_sound",
             "Selfcheck.checkDecls_sound",
             "Selfcheck.checkDecls_valid",
         ] {
@@ -249,11 +272,20 @@ fn corpus_agrees_with_checker2() {
         let (mut agree, mut prefix, mut skipped) = (0, 0, 0);
         let mut failures = Vec::new();
         let heavy = heavy_enabled();
+        let only = std::env::var("SELFCHECK_ONLY").ok();
         for (i, case) in corpus(heavy).into_iter().enumerate() {
             let stem = case.name.rsplit('/').next().unwrap_or_default();
-            if NEEDS_ACCEL.iter().any(|h| stem.starts_with(h)) {
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|o| stem.starts_with(o))) {
+                continue;
+            }
+            if let Some((_, why)) = BLOCKED.iter().find(|(b, _)| stem.starts_with(b)) {
                 skipped += 1;
-                let _ = writeln!(report, "skip {}: needs Nat acceleration", case.name);
+                let _ = writeln!(report, "skip {}: {why}", case.name);
+                continue;
+            }
+            if !heavy && only.is_none() && HEAVY_CASES.iter().any(|h| stem.starts_with(h)) {
+                skipped += 1;
+                let _ = writeln!(report, "skip {}: slow, runs with SELFCHECK_HEAVY=1", case.name);
                 continue;
             }
             let c2 = checker2::check_export_report(&case.text);
@@ -318,12 +350,15 @@ fn corpus_agrees_with_checker2() {
                 );
             } else {
                 agree += 1;
-                let _ = writeln!(
-                    report,
+                let line = format!(
                     "agree {}: {c2v:?}{stop} ({:.1}s)",
                     case.name,
                     started.elapsed().as_secs_f64()
                 );
+                if only.is_some() {
+                    eprintln!("{line}");
+                }
+                let _ = writeln!(report, "{line}");
             }
         }
         let _ = writeln!(
@@ -332,7 +367,7 @@ fn corpus_agrees_with_checker2() {
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
-        assert!(agree >= 83, "only {agree} cases compared\n{report}");
+        assert!(only.is_some() || agree >= 103, "only {agree} cases compared\n{report}");
         round_trip(&fe, "corpus theorems");
         report
     });

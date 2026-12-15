@@ -27,7 +27,7 @@ form:
   (`Level.leq`), not the kernel's complete procedure.
 -/
 
-import Selfcheck.Decls
+import Selfcheck.NatOps
 
 namespace Selfcheck
 
@@ -405,11 +405,61 @@ def whnfConst (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) : Exp
      | .none => .const c ls)
   | .none => .const c ls
 
-/-- Weak head normalization: beta, zeta, zeta-delta, delta, iota,
-projections, quotients (DESIGN.md §7). -/
+/-! ### Nat literal acceleration (DESIGN.md §9a) -/
+
+/-- The value of a numeral: a literal, `Nat.zero`, or `Nat.succ` of a
+numeral (syntactically: the argument of `Nat.succ` is not reduced, see
+`natAccel`). -/
+def numVal : Expr → Option Nat
+  | .lit n => .some n
+  | .const c .nil => if Nat.beq c WK.natZero then .some 0 else .none
+  | .app (.const c .nil) x => if Nat.beq c WK.natSucc then obind (numVal x) (fun n => .some (n + 1)) else .none
+  | _ => .none
+
+/-- The values of terms whose weak head normal forms are numerals. -/
+def numerals (r : Fns) (Γ : Ctx) : List Expr → Option (List Nat)
+  | .nil => .some .nil
+  | .cons a as => obind (numVal (r.whnf Γ a)) (fun n => obind (numerals r Γ as) (fun ns => .some (.cons n ns)))
+
+/-- Acceleration of `c args` (DESIGN.md §9a): an enabled operation
+(`accelOn`) applied to arguments whose weak head normal forms are numerals
+is evaluated (`NatOp.eval`: `pow` and `shiftLeft` only up to the exponent
+limit), and `Nat.succ` of a numeral is a literal. The arity is checked
+before the arguments are reduced.
+
+Unlike the kernel, the argument of `Nat.succ` is not reduced: this checker
+has no `whnf` cache, and reducing it would make `whnf` of a chain
+`Nat.add (… (Nat.add c 1) …) 1` exponential (each level would reduce the
+level below twice). A `Nat.succ` of a non-numeral is compared with a
+literal by `litDefEq` instead. -/
+def natAccel (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (args : List Expr) : Option Expr :=
+  if Nat.beq c WK.natSucc then
+    oguard (natStd env)
+      (match args with
+       | .cons x .nil => obind (numVal x) (fun n => .some (.lit (n + 1)))
+       | _ => .none)
+  else
+    obind (NatOp.ofConst c) (fun op =>
+      oguard (Nat.beq (List.length args) (NatOp.arity op) && accelOn env op)
+        (obind (numerals r Γ args) (NatOp.eval op)))
+
+/-- Acceleration of an application whose head is a constant without
+universe arguments. It is tried before anything else in `whnf`: the
+kernel tries it before delta (DESIGN.md §9a), and this checker unfolds
+the head of an application first. -/
+def natStep (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
+  match (Expr.spine e).1 with
+  | .const c .nil => natAccel env r Γ c (Expr.spine e).2
+  | _ => .none
+
+/-- Weak head normalization: Nat acceleration, beta, zeta, zeta-delta,
+delta, iota, projections, quotients (DESIGN.md §7, §9a). -/
 def stepWhnf (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr
   | .bvar i => whnfBVar r Γ i
-  | .app f a => whnfApp env r Γ (r.whnf Γ f) a
+  | .app f a =>
+    (match natStep env r Γ (.app f a) with
+     | .some v => v
+     | .none => whnfApp env r Γ (r.whnf Γ f) a)
   | .letE _ v b => r.whnf Γ (Expr.inst b v)
   | .const c ls => whnfConst env r Γ c ls
   | .sort l => .sort l
@@ -431,6 +481,14 @@ def etaCheck (r : Fns) (Γ : Ctx) (A b f : Expr) : Bool :=
      | _ => false)
   | .none => false
 
+/-- A literal against a weak head normal form that is not one: `0` is
+`Nat.zero`, `n+1` is `Nat.succ` applied to `n` (the other side is not
+reduced again: `whnf` turns `Nat.succ` of a numeral into a literal). -/
+def litDefEq (r : Fns) (Γ : Ctx) : Nat → Expr → Bool
+  | 0, e => r.isDefEq Γ (.const WK.natZero .nil) e
+  | n + 1, .app f x => r.isDefEq Γ f (.const WK.natSucc .nil) && r.isDefEq Γ (.lit n) x
+  | _ + 1, _ => false
+
 /-- Comparison of weak head normal forms. -/
 def defEqCore (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
   | .bvar i, .bvar j => Nat.beq i j
@@ -443,8 +501,8 @@ def defEqCore (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
   | .proj s i e, .proj s' i' e' => Nat.beq s s' && Nat.beq i i' && r.isDefEq Γ e e'
   | .lam A b, f => etaCheck r Γ A b f
   | f, .lam A b => etaCheck r Γ A b f
-  | .lit n, e => natStd env && r.isDefEq Γ (litCtor n) e
-  | e, .lit n => natStd env && r.isDefEq Γ e (litCtor n)
+  | .lit n, e => natStd env && litDefEq r Γ n e
+  | e, .lit n => natStd env && litDefEq r Γ n e
   | _, _ => false
 
 /-- Proof irrelevance: `a : p` with `p : Prop`, and `b`'s type is `p`
