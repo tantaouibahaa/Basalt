@@ -1,7 +1,9 @@
 //! The translator on small programs: what it produces for the supported
 //! subset, and that it refuses what is outside it.
 
-use basalt_rust::translate::{Dep, LoopHint, Object, Opaque, SysReg, Unit, translate_source};
+use basalt_rust::translate::{
+    Dep, ExternOpaque, LoopHint, Object, Opaque, Prim, SysReg, Unit, UnitFile, translate_files, translate_source,
+};
 
 const T: Unit = Unit {
     name: "test",
@@ -25,6 +27,12 @@ const T: Unit = Unit {
     only: &[],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
@@ -48,6 +56,38 @@ const OPQ: Unit = Unit { opaque: &[Opaque { name: "g", reason: "test" }], ..T };
 
 /// `T` translating only `f` (and `C`).
 const ONLY: Unit = Unit { only: &["f", "C"], ..T };
+
+/// A unit of two files (`src/t.rs`, `src/u.rs`) with an object `Tcb`
+/// counted by `Arc`, the kernel heap, a primitive, an opaque function of
+/// another module and the feature `on`.
+const U_FILE: UnitFile = UnitFile { file: "src/u.rs", rust_module: "crate::u" };
+const MULTI: Unit = Unit {
+    objects: &[Object { name: "Tcb", fields: &["state"] }],
+    files: &[U_FILE],
+    prims: &[Prim { path: "crate::p::ipi", lean: "Rust.sendReschedIpi", params: &["usize"], ret: "()", doc: "a test" }],
+    extern_opaque: &[ExternOpaque { path: "crate::c::sw", sig: "fn sw(a: usize) -> usize", reason: "a test" }],
+    heap: true,
+    arcs: &["Tcb"],
+    features: &["on"],
+    only: &["src/u.rs:helper", "f"],
+    ..T
+};
+const MULTI_H: &str = "use alloc::sync::Arc;\nuse alloc::vec::Vec;\nuse core::sync::atomic::{AtomicU8, Ordering};\npub struct Tcb { pub state: AtomicU8 }\n";
+
+fn multi(src: &str) -> Result<String, String> {
+    translate_files(&MULTI, &format!("{MULTI_H}{src}"), &[(&U_FILE, "pub fn helper(x: usize) -> usize { x }\n".to_string())], &[], &[])
+}
+
+fn multi_ok(src: &str) -> String {
+    multi(src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+fn multi_refused(src: &str, msg: &str) {
+    match multi(src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
 
 fn ok_in(u: &Unit, src: &str) -> String {
     translate_source(u, src, &[], &[]).unwrap_or_else(|e| panic!("{e}\n{src}"))
@@ -214,7 +254,11 @@ fn system_register_reads() {
     refused(&format!("{u}{read}"), "not a system register of the unit");
     let refused_ctr = |src: &str, msg: &str| refused_in(&CTR, &format!("{u}{src}"), msg);
     // Only a lone `mrs` has an output or `nomem`.
-    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"isb\", \"mrs {}, ctr_el0\", out(reg) x); } x }", "lone `mrs");
+    // An `isb` before the read is logged.
+    let t = translate_source(&CTR, &format!("{u}pub fn f() -> u64 {{ let x: u64; unsafe {{ asm!(\"isb\", \"mrs {{}}, ctr_el0\", out(reg) x); }} x }}"), &[], &[])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("asm := st.asm ++ [Rust.Arm.Insn.isb]") && t.contains("let x := c.CTR_EL0"), "{t}");
+    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"dsb ish\", \"mrs {}, ctr_el0\", out(reg) x); } x }", "lone `mrs");
     refused_ctr("pub fn f() { unsafe { asm!(\"isb\", options(nomem)); } }", "lone `mrs");
     refused_ctr("pub fn f(a: u64) -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", in(reg) a, out(reg) x); } x }", "lone `mrs");
     refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", inout(reg) x); } x }", "operands");
@@ -381,4 +425,68 @@ fn address_of_an_array_element() {
     let norepr = "pub const N: usize = 16;\nstruct B([[u8; N]; 4]);\nstatic mut X: B = B([[0; N]; 4]);\n";
     refused(&format!("{norepr}pub fn f(i: usize) -> usize {{ unsafe {{ core::ptr::addr_of!(X.0[i]) as usize }} }}"), "`#[repr(C)]`");
     refused(&format!("{decl}pub fn f(i: usize) -> usize {{ unsafe {{ core::ptr::addr_of!(Y.0[i]) as usize }} }}"), "not a `static mut`");
+}
+
+#[test]
+fn arcs_are_counted() {
+    // `clone` adds a reference; the clone is dropped at the end of its scope.
+    let t = multi_ok("pub fn f(t: Arc<Tcb>) -> Arc<Tcb> { let u = t.clone(); u }");
+    assert!(t.contains("Rust.Arc.clone st.Tcb_strong t") && t.contains("Rust.Arc.drop st_1.Tcb_strong st_1.heap t"), "{t}");
+    assert!(t.contains("Tcb_strong : (Rust.Field Nat)") && t.contains("heap : Rust.Heap"), "{t}");
+    // `into_raw` keeps the reference (no drop); `from_raw` takes it back.
+    let t = multi_ok("pub fn f(t: Arc<Tcb>) -> usize { Arc::into_raw(t) as usize }");
+    assert!(t.contains(".ok t") && !t.contains("Rust.Arc.drop"), "{t}");
+    let t = multi_ok("pub fn f(p: usize) -> u8 { let t = unsafe { Arc::from_raw(p as *const Tcb) }; t.state.load(Ordering::Relaxed) }");
+    assert!(t.contains("Rust.Arc.fromRaw st.Tcb_strong p") && t.contains("Rust.Arc.drop st.Tcb_strong st.heap t_1"), "{t}");
+    // An early return drops what the function still owns; a returned `Arc` is not dropped.
+    let t = multi_ok("pub fn f(t: Arc<Tcb>, b: bool) -> Option<Arc<Tcb>> { if b { return None; } Some(t) }");
+    assert!(t.contains("Rust.Arc.drop st.Tcb_strong st.heap t") && t.contains(".ok (Option.some t, st)"), "{t}");
+    // Borrows do not move.
+    let t = multi_ok("pub fn f(t: Arc<Tcb>) -> bool { Arc::ptr_eq(&t, &t) }");
+    assert!(t.contains("decide (t = t)") && t.contains("Rust.Arc.drop"), "{t}");
+    // What the translation cannot follow is refused.
+    multi_refused("pub fn f(t: Arc<Tcb>) { for _i in 0..2usize { drop(t); } }", "`t` moved inside a loop");
+    multi_refused("pub fn f(t: Arc<Tcb>) { let _ = t; }", "a pattern that drops an `Arc`");
+    multi_refused("pub fn f(t: Option<Arc<Tcb>>) { if let Some(_) = t { } }", "a pattern that drops an `Arc`");
+    multi_refused("pub fn f(t: Option<Arc<Tcb>>) -> usize { match t { Some(_) => 1, None => 0 } }", "a pattern that drops an `Arc`");
+    multi_refused("pub fn f(t: Arc<Tcb>) { let k = |x: usize| { drop(t); x }; }", "moved out of a closure");
+    multi_refused("pub fn f(t: Arc<Tcb>) { let mut a = t; for _i in 0..2usize { a = a.clone(); } }", "a loop assigns a variable holding an `Arc`");
+    // A reference to an `Arc` is not cloned through.
+    multi_refused("pub fn f(t: &Arc<Tcb>) { let u = t.clone(); }", "unknown method");
+}
+
+#[test]
+fn units_of_several_files() {
+    // A function of another file of the unit, by its path.
+    let t = multi_ok("pub fn f(t: Arc<Tcb>) -> usize { crate::u::helper(1) }");
+    assert!(t.contains("def helper (c : Ctx) (x : UInt64)") && t.contains("Rust.bind (helper c (1 : UInt64))"), "{t}");
+    // Primitives and opaque functions of other modules.
+    let t = multi_ok("pub fn f(x: usize) -> usize { crate::p::ipi(x); crate::c::sw(x) }");
+    assert!(t.contains("Rust.bind (Rust.sendReschedIpi x)"), "{t}");
+    assert!(t.contains("def f (c : Ctx) (sw : UInt64 → St → Rust.Out (UInt64 × St)) (x : UInt64)"), "{t}");
+    // `cfg`: the unit's features.
+    let t = multi_ok("pub fn f(x: usize) -> usize { #[cfg(feature = \"on\")] let y: usize = 1; #[cfg(feature = \"off\")] let y: usize = 2; x + y }");
+    assert!(t.contains("let y := (1 : UInt64)") && !t.contains("(2 : UInt64)"), "{t}");
+    multi_refused("pub fn f(x: usize) -> usize { #[cfg(windows)] let y: usize = 1; x }", "`cfg`");
+    // Lists, the library functions.
+    let t = multi_ok("pub fn f(v: Vec<usize>) -> usize { v.len() }");
+    assert!(t.contains("(v : (List UInt64))") && t.contains("Rust.len v"), "{t}");
+    let t = multi_ok("pub fn f(x: u64) -> u64 { x.saturating_sub(3) }");
+    assert!(t.contains("Rust.satSub x (3 : UInt64)"), "{t}");
+    let t = multi_ok("pub fn f(x: u8, n: usize) -> u8 { x << n }");
+    assert!(t.contains("Rust.shl8 c.ov x n"), "{t}");
+    let t = multi_ok("pub fn f() -> usize { let mut s: usize = 0; for i in (0..4usize).rev() { s += i; } s }");
+    assert!(t.contains("Rust.forRangeRev UInt64 UInt64 (0 : UInt64) (4 : UInt64)"), "{t}");
+    // A continuation shared by branches is a join point.
+    let t = multi_ok(
+        "pub fn f(t: Arc<Tcb>, b: bool) -> u8 { if b { t.state.store(1, Ordering::Relaxed); } else { t.state.store(2, Ordering::Relaxed); } \
+         let x = t.state.load(Ordering::Relaxed); let y = t.state.load(Ordering::Relaxed); x & y }",
+    );
+    assert!(t.contains("def f.j (c : Ctx) (t : UInt64)") && t.contains("f.j c t st_3"), "{t}");
+}
+
+#[test]
+fn match_guards_are_refused() {
+    refused("pub fn f(a: Option<usize>) -> usize { match a { Some(x) if x > 3 => x, _ => 0 } }", "unsupported pattern");
+    refused("pub fn f(a: usize) -> usize { match a { 0 if a > 3 => 1, _ => 0 } }", "unsupported pattern");
 }

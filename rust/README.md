@@ -13,7 +13,12 @@ so that properties of Rust code can be proved in Basalt. Its units:
   `src/arch/user.rs` (`el0_irq_leave`) and `src/kernel.rs` (`irq_exit`),
   proved to be steps of the isolation theorem in
   `ptos-spec/PtOs/El1Rust.lean` (units `ptos-arch`, `ptos-percpu`,
-  `ptos-sched`, `ptos-user`, `ptos-kernel`).
+  `ptos-sched`, `ptos-user`, `ptos-kernel`);
+- pt-os's scheduler core, `schedule_impl` with what it calls
+  (`pick_next`, `try_steal_work`, the run queue, `finish_switch`,
+  `reap`, `StackPool::release`, the timer read, ...), from six files
+  (unit `ptos-schedule`, `ptos-spec/PtOs/Generated/Schedule.lean`),
+  proved accepted in `ptos-spec/PtOs/SchedRust.lean`.
 
 ```
 basalt-rust ptos-frame --root PT_OS_CHECKOUT --out ptos-spec/PtOs/Generated/Frame.lean
@@ -39,8 +44,9 @@ work.
 - `rust/tests/ptos-src/` holds copies of those files at the pt-os
   revision named in the header (pt-os is MIT-licensed; its licence is
   copied alongside).
-- `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs` and
-  `rust/tests/ptos_kernel.rs` check three things:
+- `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs`,
+  `rust/tests/ptos_kernel.rs` and `rust/tests/ptos_schedule.rs` check
+  three things:
   - the copies have the recorded hashes;
   - translating the copies again gives the checked-in file byte for byte;
   - with `PTOS_SRC=<pt-os checkout>` set, the checkout's files have the
@@ -76,7 +82,23 @@ A unit lists, besides its file (`src/units.rs`):
 - `objects`: structs used through shared references, with the fields
   translated code may use (below);
 - `opaque`: functions of the file that are not translated but that
-  translated functions call: they become parameters (below).
+  translated functions call: they become parameters (below);
+- `files`: further files of the unit, each with its module
+  (`src/sched/runqueue.rs` is `crate::sched::runqueue`): the unit is
+  then one Lean file translated from all of them, so functions of
+  mutually dependent modules (`sched` and `sched::runqueue`) can call
+  each other; `only` names their items as `file:item`
+  (`src/sched/runqueue.rs:RunQueue::push`);
+- `features`: the cargo features on (`#[cfg(feature = ..)]` items and
+  statements whose condition is false are left out; any other `cfg` is
+  refused);
+- `prims`: functions of other modules that are named primitives of
+  `Rust/Std.lean` (`platform::send_resched_ipi` is `Rust.sendReschedIpi`);
+- `extern_opaque`: functions of other modules that are not translated,
+  with their signature: they become parameters, as `opaque` functions
+  (`arch::context::switch_context`, the assembly context switch);
+- `heap`: the unit uses the kernel heap (`Rust.Heap`, below);
+- `arcs`: the objects counted by `Arc` (below).
 
 ## The subset and its meaning
 
@@ -177,8 +199,16 @@ does not list cannot be used. A modelled field is:
   (both, the old value first); the `Ordering` `o` must be one but has no
   meaning here (trusted base item 11);
 - an `UnsafeCell<Option<Arc<U>>>` (`core::cell`, `alloc::sync`), used
-  only as `(*x.f.get()).as_ref()` (in `unsafe`): a reference to the `U`,
-  if any. `Arc`s are never cloned, taken or dropped by translated code.
+  as `(*x.f.get()).as_ref()` (in `unsafe`): a reference to the `U`, if
+  any; in a unit that counts `Arc<U>` (`arcs`) also `.take()`,
+  `.clone()` and assignment `*x.f.get() = v` (which drops the old
+  value). In other units `Arc`s are never cloned, taken or dropped;
+- in a unit of several files: an `AtomicU32`, an `UnsafeCell<usize>` (as
+  `*x.f.get()`, read and assigned, or `x.f.get()`, the field's address,
+  passed on to an opaque function), an `UnsafeCell<Option<S>>` of a
+  struct, an `IrqSpinLock<S>` of a struct (`x.f.lock_irqs_off()` gives a
+  guard through which `S`'s fields are read and assigned in place: the
+  field is `St.T_f : Rust.Field S`), or a plain struct.
 
 No operator applies to references or closures (`==` on references
 compares the values, not the addresses). The object fields are not part
@@ -200,6 +230,50 @@ St)` for `fn schedule_impl(preempting: bool)`), and so do its callers, in
 its unit and in the units depending on it (which pass on the
 dependency's `St`). A theorem about the caller holds for any function in
 that place, under what it states about it.
+
+**`Arc`** (`Unit::arcs`: `Tcb` for the scheduler). An `Arc<T>` of a
+counted object is the address of its `T`, and the strong counts are a
+field of the state, `St.T_strong : Rust.Field Nat` (`Rust/Std.lean`).
+The translator tracks ownership as rustc does: a local or parameter of a
+type holding an `Arc` (`Arc<T>`, `Option<Arc<T>>`, tuples of them) is
+moved by a use by value (a call argument, a return, a struct field,
+`Some(t)`) and only borrowed by `&t`, a method receiver or a field
+access; what is still owned is dropped at the end of its scope and at a
+`return`, as is a discarded statement value and the old
+value of an assigned place. `x.clone()` is `Rust.Arc.clone` (count + 1;
+`.panic` past `isize::MAX`, rustc's abort), a drop is `Rust.Arc.drop`
+(count - 1; at zero the object is freed: its address is appended to
+`St.heap.frees`), `Arc::into_raw(t) as usize` gives the address and
+keeps the count, `Arc::from_raw(p as *const T)` takes it back, and
+`Arc::ptr_eq` compares addresses. Each of them, on an object whose count
+is 0 (a freed object: a use after free or a double free), is `.ub`.
+Refused, because the translation could not follow the ownership: moving a
+variable declared outside a loop inside the loop, a loop assigning a
+variable that holds an `Arc`, `break`/`continue` while a variable of the
+loop body holds one, moving out of a closure, and patterns that would
+drop one (`_`, `Some(_)`, `let _ = t`).
+
+**The heap and lists** (`Unit::heap`). `Vec<T>` and `VecDeque<T>` are
+`List T` (front first): `len`, `push`/`push_back` (which may allocate:
+`Rust.Heap.grow`, a `.panic` if the allocation fails, rustc's
+`handle_alloc_error`; whether the `n`-th allocation of the run fails is
+the input `St.heap.fails`), `VecDeque::remove(i)` (`Rust.dequeRemove`),
+indexing of arrays of them, and `iter().position(f)` (`Rust.positionM`).
+`alloc::alloc::dealloc(p, layout)` logs `p` in `St.heap.frees`, and
+`Layout::from_size_align(..).unwrap()` checks rustc's conditions. The
+contents of heap blocks are the translation's values, not `St.mem`
+(trusted base item 13).
+
+**Named primitives** (`Unit::prims`) are calls the model gives a
+meaning in `Rust/Std.lean`; for pt-os, `send_resched_ipi(cpu)` (an MMIO
+write to the interrupt controller, outside the modelled memory) is
+`Rust.sendReschedIpi`, which changes nothing (item 15).
+
+**Join points.** In a unit of several files, when every branch of an
+`if`/`match` reaches the code after it with the same variables, that code
+is translated once, as a definition `f.j_n` of the variables it uses (and
+the context, the opaque functions, the value and the state) that each
+branch calls, instead of once per branch.
 
 **Raw pointers** are allowed only inside `unsafe` blocks (or `unsafe fn`;
 calling an `unsafe fn` outside `unsafe` is refused), with elements
@@ -304,7 +378,7 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 4,800 lines of Rust (`src/translate.rs`).
+   CPS plumbing. It is about 7,000 lines of Rust (`src/translate.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -356,7 +430,25 @@ function only if all of the following hold.
     page-table frame (they are in the kernel image and heap), which is
     what `ASSUMPTIONS.md` item 11 states for the isolation proof.
 12. **Opaque functions are parameters**, as imported functions (item 6):
-    `schedule_impl` is whatever the caller's theorem assumes it is.
+    `schedule_impl` is whatever the caller's theorem assumes it is, and
+    `switch_context` whatever `SwitchOk` (`PtOs/SchedRust.lean`) says.
+13. **The heap.** `Rust/Std.lean` matches `alloc`: every block the
+    allocator returns (the `Tcb`s, thread stacks, `VecDeque` buffers) is
+    in the kernel heap, disjoint from page-table and user frames and not
+    otherwise aliased, and its contents are what the translation keeps
+    as values (lists, object fields), not bytes of `St.mem`. A dropped
+    `Arc<T>`'s last reference frees the `T`'s block only: what the `T`
+    owns (for a `Tcb`, its `name` and `start` closure) is freed with it
+    and not logged.
+14. **Locks of object fields** (`IrqSpinLock` fields: `PerCpu::rq`)
+    give the holder exclusive access, as item 5; their masking of IRQs is
+    not modelled (they restore `DAIF` on release, and a `DAIF` write is
+    accepted anyway).
+15. **Primitives.** `send_resched_ipi` writes only interrupt-controller
+    registers, which no translated code reads and which are not memory of
+    the model.
+16. **Timer.** `CNTPCT_EL0` is read as a context value, as `CTR_EL0`
+    and `TPIDR_EL1` (fixed for the run): theorems hold for every value.
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the
