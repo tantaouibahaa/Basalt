@@ -73,10 +73,22 @@ pub const L2_RAM: u64 = DATA + 0x2000;
 pub const L2_SB: u64 = DATA + 0x3000;
 pub const L2_TEST: u64 = DATA + 0x4000;
 pub const L3_TEST: u64 = DATA + 0x5000;
+pub const L2_SLED: u64 = DATA + 0x6000;
 pub const FRAMES: u64 = 0x4050_0000;
 pub const SANDBOX_PA: u64 = 0x4800_0000;
 /// Base of the MMU test region: L1 index 4 -> L2_TEST.
 pub const TEST_VA: u64 = 0x1_0000_0000;
+/// The probe region (`F_MODE` 2, see [`program`]): a 2 MiB block at L1
+/// index 6, EL1 read/write/execute (AP=00, UXN), filled with `brk #0` at
+/// boot. The rest of L1 index 6 and L1 index 5 are unmapped.
+pub const SLED_VA: u64 = 0x1_8000_0000;
+pub const SLED_PA: u64 = 0x4a00_0000;
+pub const SLED_LEN: u64 = 0x20_0000;
+/// Where a probe's instruction is placed: the middle of the region, so
+/// branches and literal loads within +-1 MiB land in it.
+pub const PROBE_PC: u64 = SLED_VA + 0x10_0000;
+/// `brk #0`, the filler of the probe region.
+pub const BRK0: u32 = 0xd420_0000;
 const RAM_MB: u64 = 256;
 
 // Descriptor bits (as in pt-os's mmu.rs).
@@ -138,6 +150,8 @@ pub fn table_entries() -> Vec<(u64, u64)> {
         (L2_SB, SANDBOX_PA | VALID_BLOCK | normal | ap(0b01) | PXN | UXN),
         (L2_TEST, L3_TEST | VALID_TABLE),
         (L2_TEST + 8, test_block()),
+        (L1 + 8 * 6, L2_SLED | VALID_TABLE),
+        (L2_SLED, SLED_PA | VALID_BLOCK | normal | ap(0b00) | UXN),
     ];
     for k in 2..(RAM_MB / 2) {
         t.push((L2_RAM + 8 * k, (0x4000_0000 + (k << 21)) | VALID_BLOCK | normal | ap(0b01) | PXN | UXN));
@@ -258,6 +272,11 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     // Harness code.
     org(&mut s, HARNESS);
     s.push_str("start:\n");
+    // The probe region: `brk #0` everywhere (MMU off: physical addresses).
+    movx(&mut s, "x0", SLED_PA);
+    movx(&mut s, "x1", SLED_PA + SLED_LEN);
+    movx(&mut s, "x2", BRK0 as u64);
+    s.push_str("1:  str w2, [x0], #4\n    cmp x0, x1\n    b.ne 1b\n");
     movx(&mut s, "x0", VBAR);
     s.push_str("    msr vbar_el1, x0\n");
     movx(&mut s, "x0", MAIR);
@@ -275,7 +294,9 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     s.push_str("    str x0, [x1]\n    b stubs\n\n");
 
     // h_pre
-    s.push_str("h_pre:\n");
+    // SEVL: the event register is set when the case starts, so a WFE
+    // completes at once (as in the model, which does not model it).
+    s.push_str("h_pre:\n    msr spsel, #1\n    sevl\n");
     movx(&mut s, "x9", G_CUR);
     s.push_str("    ldr x9, [x9]\n    mov sp, x9\n    msr sp_el0, x9\n");
     movx(&mut s, "x10", G_RESUME);
@@ -290,7 +311,16 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     add x1, x30, #8\n    ldr x2, [sp, #{F_PC0ADJ}]\n    add x1, x1, x2\n    str x1, [sp, #{P_PC0}]\n\
     ldr x0, [sp, #{F_ELR}]\n    msr elr_el1, x0\n    ldr x0, [sp, #{F_SPSR}]\n    msr spsr_el1, x0\n\
     ldr x0, [sp, #{F_DAIF}]\n    msr daif, x0\n    b 2f\n\
-1:  add x1, x30, #12\n    str x1, [sp, #{P_PC0}]\n    msr elr_el1, x1\n    ldr x0, [sp, #{F_SPSR}]\n    msr spsr_el1, x0\n\
+1:  cmp x0, #2\n    b.eq 3f\n    add x1, x30, #12\n    str x1, [sp, #{P_PC0}]\n    msr elr_el1, x1\n    ldr x0, [sp, #{F_SPSR}]\n    msr spsr_el1, x0\n    b 2f\n\
+3:  ldr w1, [sp, #{F_PROBE}]"
+    );
+    // A probe: its word at PROBE_PC, then `eret` there with F_SPSR (EL1t
+    // or EL1h, the case's NZCV and DAIF).
+    movx(&mut s, "x2", PROBE_PC);
+    let _ = writeln!(
+        s,
+        "    str w1, [x2]\n    dc cvau, x2\n    dsb ish\n    ic ivau, x2\n    dsb ish\n    isb\n    str x2, [sp, #{P_PC0}]\n\
+    msr elr_el1, x2\n    ldr x0, [sp, #{F_SPSR}]\n    msr spsr_el1, x0\n\
 2:  ldr x0, [sp, #{F_NZCV}]\n    msr nzcv, x0"
     );
     for r in (0..30).step_by(2) {
@@ -387,6 +417,11 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
         let q = c.frame.get(F_QREGS);
         let (t, t2) = (q & 31, (q >> 8) & 31);
         let _ = writeln!(s, "// case {i}\n    bl h_pre\n    b 9f\n    ldr x30, [sp, #240]");
+        if mode == 2 {
+            // A probe runs at PROBE_PC and always ends in an exception.
+            s.push_str("    eret\n9:\n");
+            continue;
+        }
         if mode == 1 {
             s.push_str("    eret\n");
         }

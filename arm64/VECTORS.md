@@ -271,6 +271,18 @@ oracle currently writes reserves:
 | `excl` | LDXR/LDAXR/STXR/STLXR (B/H/W/X), CLREX, LDAR/STLR; misaligned exclusives | flat | qemu |
 | `mmu` | LDR/STR/BR through pt-os's stage-1 configuration: page and block descriptors, AP, UXN/PXN, access flag, invalid entries, out-of-range VA | translated | qemu |
 | `fppair` | STP/LDP of SIMD&FP pairs, `Dt1, Dt2` and `Qt1, Qt2`, signed offset from an X register, aligned and unaligned, over the sandbox (minor 1) | flat | qemu |
+| `adr` | ADR/ADRP, offsets across the whole range | flat | qemu |
+| `hint` | every HINT encoding (NOP, YIELD, WFE, SEV, ..., unallocated hints) at EL1 and EL0; WFI at EL0 (it traps) | flat | qemu |
+| `barrier` | DSB/DMB/ISB with every CRm, CLREX, at EL1 and EL0 | flat | qemu |
+| `cache` | the DC and IC operations the decoder accepts, by set/way or on a mapped address, and DC CVAP (Armv8.2: UNDEFINED), at EL1 | flat | qemu |
+| `tlbi` | every TLBI operation the decoder accepts (VMALLE1, VAE1, ASIDE1, VAAE1, VALE1, VAALE1, and their IS forms), at EL1, and at EL0 (UNDEFINED) | flat | qemu |
+| `prfm` | PRFM (immediate, register, literal) and PRFUM, any operation and address | flat | qemu |
+| `ldnp` | STNP/LDNP (W and X) over the sandbox, aligned and unaligned | flat | qemu |
+| `sysreg2` | MRS of VBAR/SCTLR/TCR/MAIR/TTBR0_EL1; MSR then MRS of ESR_EL1 and FAR_EL1; MSR SPSel (and MRS SPSel); EL0 accesses to EL1 registers, CurrentEL, SPSel (UNDEFINED) and to NZCV/DAIF | flat | qemu |
+| `undef` | UDF and unallocated encodings inside the model's instruction groups, at EL1 and EL0 | flat | qemu |
+| `mmuldst` | every single-register and pair load/store, LDNP/STNP, LDAR/STLR and the exclusives through pt-os's stage-1 configuration (the `mmu` pages), at EL0 and EL1, aligned and misaligned | translated | qemu |
+| `branch` | B, BL, B.cond, CBZ/CBNZ, TBZ/TBNZ, BR, BLR, RET from the probe region (below) | translated | qemu |
+| `literal` | LDR (literal) W/X, LDRSW (literal), PRFM (literal) from the probe region | translated | qemu |
 
 Integer vectors carry their memory at the sandbox address
 `0x0000000800000000`, which both runners map (natively with a fixed `mmap`,
@@ -285,6 +297,29 @@ so PRE and POST list exactly those two registers as `Q` items (one, for
 generated, and every access lies in the sandbox, so no vector faults. A D
 load shows the zero-extension of the upper 64 bits. The base register is
 never SP (reserved, §6.4).
+
+The classes from `adr` on were added for the validation bar (§10) and
+are recorded by the same harness as `sysreg`, `exc`, `excl` and `mmu`
+(`arm64/src/extra.rs`), except `branch` and `literal`
+(`arm64/src/probe.rs`), whose effect depends on their own address. Those
+run from the **probe region**: a 2 MiB block at VA `0x180000000` (PA
+`0x4a000000`, EL1 read/write/execute, UXN) that the image fills with
+`brk #0` at boot. The harness writes the instruction at the middle of the
+region (`0x180100000`), performs the cache maintenance for modified code,
+and `eret`s to it at EL1t or EL1h with the case's NZCV and DAIF. The
+instruction's successor is always an exception at the *next* PC: a
+`brk #0` there means the instruction completed, and the post-state is the
+dumped registers with NZCV, DAIF, EL and SPSel from SPSR_EL1 and the PC
+from ELR_EL1 (the BRK's own effects are not part of the vector, so PRE does
+not list ELR_EL1 or SPSR_EL1); an instruction abort or PC alignment fault
+at the target is recorded as the exception it is, which the model takes
+too (§9: after a taken branch under translation the evaluator fetches at
+the target). Branch offsets are never 0, register targets are never the
+probe's own address or an executable part of the image, and immediate
+targets beyond the region fault (unmapped). Probe vectors are translated:
+PRE lists the configuration registers, the walks of the probe's address
+and of its target, and, for a literal load, the bytes it reads (the
+region's `brk #0` words or the probe word itself).
 
 `sysreg`, `exc`, `excl` and `mmu` vectors always list `EL`, `PC`, `TPIDR_EL1`
 and `VBAR_EL1` in PRE. EL1 vectors also list `SPSEL`, `DAIF`, `ELR_EL1` and
@@ -314,10 +349,25 @@ unchanged.
 * SPSR_EL1 is written only with bits defined in Armv8.0 (mask
   `0xf03003df`). Whether its RES0 bits are stored is an implementation
   choice, so vectors do not depend on it.
+* **WFI at EL1 is not tested**: nothing wakes the CPU, so QEMU halts. WFI
+  at EL0 traps (pt-os's SCTLR_EL1 has nTWI = 0) and is tested.
+* **WFE runs with the event register set.** Whether WFE completes or (at
+  EL0, with nTWE = 0) traps depends on the event register, which is not
+  part of the vector state and which the model does not have; the model
+  behaves as when it is set. The harness executes `SEVL` before every case
+  so that QEMU starts there too (and WFE at EL1 cannot halt it).
+* **HLT is not tested**: QEMU runs with semihosting, which intercepts
+  `hlt #0xf000` (the harness's own exit path); without a halting debug
+  mode HLT is UNDEFINED, as the model has it. SMC is tested (UNDEFINED
+  without EL3), HVC only from EL0 (above).
+* DC and IC are not tested at EL0: the model treats them as no-ops at any
+  EL and does not model the `SCTLR_EL1.UCI` trap (`arm64/model/README.md`).
 
 Apart from these, the checked-in vectors show no disagreement between the
 native host, QEMU and `refsim`: every integer vector replays identically on
-both runners, and refsim agrees with every vector it models.
+both runners, and refsim agrees with every vector it models (refsim is not
+run on the classes added for §10, which are checked against the model
+itself).
 
 ---
 
@@ -334,3 +384,129 @@ pseudocode. It covers every class except `mmu` and `fppair`. `check
 --native` and `check --qemu` replay a file on a runner and compare the
 results the same way. The QEMU image is deterministic, so the replayed instructions land at
 the recorded PCs.
+
+`arm64-validate check FILE...` (crate `arm64/validate`) checks files
+against the Lean model itself, by the fast path of §10 (`--kernel`: by the
+kernel); `tactic/tests/arm64_model.rs` checks a sample of every file by
+`decide`.
+
+---
+
+## 10. The validation bar: 10^5 executions per opcode
+
+PHASE2.md milestone 2.1 asks that the model match QEMU on 10^5 random
+instruction executions per opcode. This section says what an opcode is,
+how the executions are generated, recorded and checked against the Lean
+model, why the fast checker can be trusted, and what the full run found.
+
+### 10.1 Opcodes
+
+An opcode is an instruction of the Arm ARM's A64 index (one instruction
+page: `ADD (immediate)`, `LDR (register)`, `CBNZ`, ...) that the model's
+decoder (`Arm64.decode`, and `decodeFpPair` of the SIMD&FP pair
+extension) accepts. W and X forms and the addressing variants of one page
+are one opcode; WFE and WFI are opcodes of their own (WFI traps at EL0) and
+`HINT` is every other hint; every word the decoder maps to `UNDEFINED` is
+the opcode `UNDEFINED`. The inventory is `arm64/src/opcodes.rs`
+(`arm64-validate inventory` prints it): 150 opcodes, each with the decoder
+constructor it must decode to.
+
+`opcodes::classify` maps a word to its opcode. It is written from the A64
+encoding tables, so it is a second opinion on the decoder rather than a
+copy of it: the full run evaluates the Lean decoder on every distinct word
+it executes and requires the constructor to be the classifier's, and a
+test does the same on 160,000 words (every word of the checked-in vectors,
+and random words in every major encoding group).
+
+### 10.2 Generation and recording
+
+Every class of §7 is a seeded stream of random cases
+(`arm64/src/suite.rs`): random registers, flags and immediates, with edge
+values (0, all-ones, sign boundaries) favoured; aligned and unaligned
+addresses; EL0 and EL1; and the faults each class can take (alignment,
+translation, permission and access-flag faults, UNDEFINED, traps). A
+vector counts for the opcode of its last instruction.
+
+For each opcode the run takes `per_opcode` vectors from the classes that
+produce it. A first pass draws 20,000 cases of every class (from a separate
+stream) to see which opcodes it produces and how often. The classes are
+then run in a fixed order; each keeps a case if its opcode still needs
+vectors from it, its share being proportional to how often it produces the
+opcode among the classes still to run. The vectors are therefore a
+deterministic function of the seed and the target. Kept cases are recorded
+under QEMU, 1,024 per QEMU process, by the harness and the vector
+construction of `arm64-oracle gen --qemu` (integer classes too: in the
+full run every post-state comes from QEMU).
+
+The full run is not checked in. The repository has the generator seeds
+(seed 1 for every class), 500-vector samples of every class in
+`arm64/vectors/` (regenerated and replayed under QEMU by the ignored
+`qemu_replays_every_vector_and_regenerates_system_vectors` test), and the
+command that regenerates and checks everything:
+
+```
+cargo run --release -p basalt-arm64-validate --bin arm64-validate -- \
+    full --seed 1 --per-opcode 100000 --out arm64-validation
+```
+
+(or `ARM64_FULL=100000 cargo test --release -p basalt-arm64-validate
+--test validate -- full --nocapture`). It needs `qemu-system-aarch64`,
+`llvm-mc` and `llvm-objcopy`, writes `report.md` (the tables below) and the
+mismatching vectors as `.vec` files, and fails if any vector, decoder
+check, kernel check or control fails.
+
+### 10.3 Checking against the Lean model: the fast path
+
+What is checked is the model's own vector checker: the Lean term
+`Arm64.runVector v` (`runFpVector v` for `fppair`), where `v` is the vector
+as a Lean value. `decide` checks the same term in
+`tactic/tests/arm64_model.rs`, but `decide` evaluates by substitution in
+both the elaborator and the kernel, at 20–200 ms a vector, and 1.5×10^7
+vectors would take weeks. The fast path (`eval/`, crate `basalt-eval`) is
+a call-by-need evaluator for closed terms of the kernel-checked
+environment:
+
+* It interprets the environment's definitions; it contains no ARM64
+  semantics. The model is loaded from `arm64/model/` by the elaborator, and
+  every declaration goes through the kernel, exactly as for the proofs.
+* Every step is one of the kernel's reduction rules on the term the
+  environment represents: beta, zeta, delta (the stored value), iota (the
+  recursor rule's right-hand side, as stored in the kernel's
+  `RecursorVal`), projections of constructor applications, quotient
+  reduction, and the Nat-literal operations the kernel itself accelerates,
+  computed by the kernel's own `NatOp::eval` (only those whose definitions
+  the kernel matched against its reference bodies). So a result
+  `Bool.true` means `runVector v` reduces to `true` by the kernel's
+  definitional unfolding, which is what `decide` establishes. The one
+  shortcut is in K-like recursors (`Eq.rec` and the like), whose proof
+  argument is not evaluated; on closed well-typed terms that is the
+  kernel's result whenever the kernel's check succeeds.
+* A term that does not reduce to a constructor (an axiom, an `opaque`
+  constant, a `Nat.pow` too large for the kernel) is an error, not a
+  verdict. Errors fail the run.
+
+The vector term is built directly as a kernel expression
+(`arm64/validate/src/term.rs`). Its construction is checked three ways.
+On a sample the kernel type-checks it (its type must be `Bool`) and
+reduces it with `TypeChecker::whnf`, and that verdict must equal the fast
+path's: every 1,024th vector of each batch and the first four of every
+opcode in the full run, and six of every checked-in file in CI. On the
+same sample a **negative control** (the vector with one expected register
+value changed) must be rejected by both, so the checker cannot pass by
+accepting everything. And the `decide` test builds the same vectors as
+Lean source text through the elaborator, independently of `term.rs`.
+
+The evaluator and the term builder are test tooling: no proof uses them,
+and they add nothing to the trusted base. A bug in them could hide a model
+mismatch (a false "agree"); the kernel sample and the controls bound that
+risk, and every vector that the evaluator accepts is one that the kernel
+would accept by the same rules.
+
+One change to `Arm64/Vector.lean` serves the fast path: the memory
+comparison reads list elements with a direct recursion (`nthOpt`) instead
+of `length` and `getD`, which is equivalent and linear instead of
+quadratic. The `decide` test checks the changed definitions.
+
+### 10.4 Results
+
+RESULTS

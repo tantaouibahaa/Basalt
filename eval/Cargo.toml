@@ -1,0 +1,15 @@
+[package]
+name = "basalt-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A call-by-need evaluator for closed kernel terms, by the kernel's reduction rules (test tooling)."
+
+[lib]
+name = "eval"
+
+[dependencies]
+basalt-kernel.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+rustc-hash.workspace = true

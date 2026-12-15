@@ -1,0 +1,488 @@
+//! The full validation run (PHASE2.md 2.1: "the model matches QEMU on 10^5
+//! random instruction executions per opcode"); VECTORS.md §10.
+//!
+//! For every opcode of the inventory (`basalt_arm64::opcodes`), `per_opcode`
+//! vectors are drawn from the generator classes that produce it, recorded
+//! under QEMU and checked against the Lean model by the fast path. A vector
+//! counts for the opcode of its last instruction. Each class's cases come
+//! from its seeded stream (`basalt_arm64::suite`); a case is kept if its
+//! opcode still needs vectors from that class, so the run is a
+//! deterministic function of the seed and the per-opcode target.
+//!
+//! Alongside, every instruction word is decoded by the Lean decoder
+//! (evaluated) and compared with the inventory's classifier; a sample of
+//! vectors is also checked by the kernel path (the term type-checked and
+//! reduced by the kernel), which must give the same verdict; and the same
+//! sample, with one expected register value changed, must be rejected
+//! (a negative control).
+
+use crate::{check, term};
+use basalt_arm64::opcodes::{self, Opcode};
+use basalt_arm64::suite::{self, AnyCase, Stream};
+use basalt_arm64::vectors::{Item, VecFile, Vector};
+use eval::Evaluator;
+use kernel::Environment;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+/// Cases per batch (one QEMU process).
+pub const BATCH: usize = 1024;
+
+/// Settings of a run.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub seed: u64,
+    /// Vectors per opcode.
+    pub per_opcode: usize,
+    pub threads: usize,
+    /// Restrict the run to these classes (all if empty).
+    pub classes: Vec<String>,
+    /// Kernel cross-check and negative control: every `kernel_every`-th
+    /// vector of a batch, and the first `kernel_first` of every opcode.
+    pub kernel_every: usize,
+    pub kernel_first: u64,
+    /// Cases drawn per class to see which opcodes it produces.
+    pub sample_draws: usize,
+    /// Most cases drawn from one class.
+    pub max_draws: u64,
+    /// Mismatching vectors kept per opcode.
+    pub keep_mismatches: usize,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            seed: 1,
+            per_opcode: 100_000,
+            threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).max(1),
+            classes: vec![],
+            kernel_every: 1024,
+            kernel_first: 4,
+            sample_draws: 20_000,
+            max_draws: 60_000_000,
+            keep_mismatches: 50,
+        }
+    }
+}
+
+/// Per-opcode results.
+#[derive(Clone, Debug, Default)]
+pub struct OpStats {
+    pub vectors: u64,
+    pub agree: u64,
+    pub disagree: u64,
+    pub error: u64,
+    /// Evaluation time (fast path), summed over threads.
+    pub eval: Duration,
+    pub kernel_checked: u64,
+    /// Kernel verdicts that differ from the fast path's.
+    pub kernel_differs: u64,
+    pub controls: u64,
+    /// Negative controls the model wrongly accepted.
+    pub controls_accepted: u64,
+    pub by_class: BTreeMap<String, u64>,
+}
+
+/// A vector the model disagreed with (or could not evaluate).
+#[derive(Clone, Debug)]
+pub struct Mismatch {
+    pub class: String,
+    pub opcode: &'static str,
+    pub vector: Vector,
+    pub detail: String,
+}
+
+/// Results of a run.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub ops: BTreeMap<&'static str, OpStats>,
+    pub mismatches: Vec<Mismatch>,
+    /// Words where the classifier and the Lean decoder disagree.
+    pub decode_mismatches: Vec<(u32, String, String)>,
+    pub words_decoded: u64,
+    pub classes: BTreeMap<String, ClassStats>,
+    pub wall: Duration,
+    pub qemu: Duration,
+    pub shortfall: Vec<(&'static str, u64)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ClassStats {
+    pub drawn: u64,
+    pub kept: u64,
+}
+
+impl Report {
+    pub fn total_vectors(&self) -> u64 {
+        self.ops.values().map(|s| s.vectors).sum()
+    }
+    pub fn ok(&self) -> bool {
+        self.mismatches.is_empty()
+            && self.decode_mismatches.is_empty()
+            && self.shortfall.is_empty()
+            && self.ops.values().all(|s| s.kernel_differs == 0 && s.controls_accepted == 0 && s.error == 0 && s.disagree == 0)
+    }
+}
+
+struct Batch {
+    class: &'static str,
+    first: usize,
+    cases: Vec<AnyCase>,
+}
+
+/// The Lean decoder's verdict on a word: `FpPair` if `decodeFpPair`
+/// accepts it, else the constructor of `decode`.
+pub fn lean_ctor(ev: &Evaluator, w: u32) -> Result<String, String> {
+    let fp = ev.eval(&term::decode_fp_term(w)).map_err(|e| e.to_string())?;
+    let name = ev.ctor_name(&fp).ok_or("decodeFpPair: not a constructor")?;
+    if name.to_string() == "Option.some" {
+        return Ok("FpPair".into());
+    }
+    let d = ev.eval(&term::decode_term(w)).map_err(|e| e.to_string())?;
+    let name = ev.ctor_name(&d).ok_or("decode: not a constructor")?;
+    let s = name.to_string();
+    Ok(s.strip_prefix("Arm64.Instr.").unwrap_or(&s).to_string())
+}
+
+/// The vector with the expected value of one general register changed:
+/// the model must reject it. `None` if every register is unchecked.
+pub fn negative_control(v: &Vector, reserved: &[String]) -> Option<Vector> {
+    let post = v.post_state(reserved);
+    let n = (0..31).find(|&n| post.x[n].is_some() && !v.unchecked.iter().any(|(i, _)| *i == format!("X{n}")))?;
+    let bad = post.x[n]? ^ 1;
+    let mut m = v.clone();
+    m.post.retain(|i| !matches!(i, Item::X(r, _) if *r as usize == n));
+    m.post.push(Item::X(n as u8, bad));
+    m.canonicalize();
+    Some(m)
+}
+
+struct Shared<'a> {
+    cfg: &'a Config,
+    env: &'a Environment,
+    kernel_seen: HashMap<&'static str, AtomicU64>,
+    report: Mutex<Report>,
+    qemu_ns: AtomicU64,
+    done: AtomicU64,
+    failed: Mutex<Option<String>>,
+}
+
+fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
+    let ev = Evaluator::new(sh.env).expect("evaluator");
+    let reserved = basalt_arm64::record::int_reserved();
+    let mut decoded: HashMap<u32, String> = HashMap::new();
+    let mut ops: BTreeMap<&'static str, OpStats> = BTreeMap::new();
+    let mut mismatches: Vec<Mismatch> = vec![];
+    let mut kept: HashMap<&'static str, usize> = HashMap::new();
+    let mut decode_bad: Vec<(u32, String, String)> = vec![];
+    let mut words = 0u64;
+    loop {
+        let batch = match rx.lock().unwrap().recv() {
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        let t = Instant::now();
+        let vectors = match suite::record(batch.class, &batch.cases, batch.first) {
+            Ok(v) => v,
+            Err(e) => {
+                *sh.failed.lock().unwrap() = Some(e);
+                continue;
+            }
+        };
+        sh.qemu_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        for (k, v) in vectors.iter().enumerate() {
+            for (w, _) in &v.insns {
+                if decoded.contains_key(w) {
+                    continue;
+                }
+                words += 1;
+                let ours = opcodes::classify(*w).ctor;
+                let lean = lean_ctor(&ev, *w).unwrap_or_else(|e| format!("error: {e}"));
+                if lean != ours {
+                    decode_bad.push((*w, ours.to_string(), lean.clone()));
+                }
+                decoded.insert(*w, lean);
+            }
+            let op: Opcode = opcodes::classify(v.insns.last().map(|i| i.0).unwrap_or(0));
+            let st = ops.entry(op.name).or_default();
+            st.vectors += 1;
+            *st.by_class.entry(batch.class.to_string()).or_default() += 1;
+            let t = Instant::now();
+            let verdict = check::fast_verdict(&ev, v, &reserved);
+            st.eval += t.elapsed();
+            let detail = match &verdict {
+                check::Verdict::Agree => {
+                    st.agree += 1;
+                    None
+                }
+                check::Verdict::Disagree => {
+                    st.disagree += 1;
+                    Some(match check::diffs(&ev, v, &reserved) {
+                        Ok(d) => format!("differs at {}", d.join(", ")),
+                        Err(e) => format!("differs ({e})"),
+                    })
+                }
+                check::Verdict::Error(e) => {
+                    st.error += 1;
+                    Some(format!("error: {e}"))
+                }
+            };
+            if let Some(detail) = detail {
+                let n = kept.entry(op.name).or_default();
+                if *n < sh.cfg.keep_mismatches {
+                    *n += 1;
+                    mismatches.push(Mismatch { class: batch.class.into(), opcode: op.name, vector: v.clone(), detail });
+                }
+            }
+            let seen = sh.kernel_seen.get(op.name).map(|c| c.fetch_add(1, Ordering::Relaxed)).unwrap_or(u64::MAX);
+            if k % sh.cfg.kernel_every == 0 || seen < sh.cfg.kernel_first {
+                st.kernel_checked += 1;
+                if check::kernel_verdict(sh.env, v, &reserved) != verdict {
+                    st.kernel_differs += 1;
+                    mismatches.push(Mismatch {
+                        class: batch.class.into(),
+                        opcode: op.name,
+                        vector: v.clone(),
+                        detail: format!("kernel and fast path differ (fast: {verdict:?})"),
+                    });
+                }
+                if let Some(m) = negative_control(v, &reserved) {
+                    st.controls += 1;
+                    if check::fast_verdict(&ev, &m, &reserved) != check::Verdict::Disagree {
+                        st.controls_accepted += 1;
+                        mismatches.push(Mismatch {
+                            class: batch.class.into(),
+                            opcode: op.name,
+                            vector: m,
+                            detail: "negative control accepted".into(),
+                        });
+                    }
+                }
+            }
+        }
+        sh.done.fetch_add(vectors.len() as u64, Ordering::Relaxed);
+    }
+    let mut r = sh.report.lock().unwrap();
+    for (name, s) in ops {
+        let t = r.ops.entry(name).or_default();
+        t.vectors += s.vectors;
+        t.agree += s.agree;
+        t.disagree += s.disagree;
+        t.error += s.error;
+        t.eval += s.eval;
+        t.kernel_checked += s.kernel_checked;
+        t.kernel_differs += s.kernel_differs;
+        t.controls += s.controls;
+        t.controls_accepted += s.controls_accepted;
+        for (c, n) in s.by_class {
+            *t.by_class.entry(c).or_default() += n;
+        }
+    }
+    r.mismatches.extend(mismatches);
+    r.decode_mismatches.extend(decode_bad);
+    r.words_decoded += words;
+}
+
+/// Opcode counts of `draws` cases of `class` (from a stream separate from
+/// the run's).
+fn sample(class: &str, seed: u64, draws: usize) -> BTreeMap<&'static str, u64> {
+    let mut s = Stream::new(class, seed ^ 0x5341_4d50_4c45).expect("class");
+    let mut out = BTreeMap::new();
+    for _ in 0..draws {
+        *out.entry(opcodes::classify(s.next_case().last_word()).name).or_default() += 1;
+    }
+    out
+}
+
+/// Run the full validation. `progress` gets a line now and then.
+pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) -> Result<Report, String> {
+    let start = Instant::now();
+    let classes: Vec<&'static str> =
+        suite::classes().into_iter().filter(|c| cfg.classes.is_empty() || cfg.classes.iter().any(|x| x == c)).collect();
+    // Which classes produce which opcodes, and how often (per draw).
+    let mut producers: BTreeMap<&'static str, Vec<(&'static str, f64)>> = BTreeMap::new();
+    for &c in &classes {
+        for (op, n) in sample(c, cfg.seed, cfg.sample_draws) {
+            if n >= 2 {
+                producers.entry(op).or_default().push((c, n as f64 / cfg.sample_draws as f64));
+            }
+        }
+    }
+    let mut needed: BTreeMap<&'static str, u64> = producers.keys().map(|op| (*op, cfg.per_opcode as u64)).collect();
+    let sh = Shared {
+        cfg,
+        env,
+        kernel_seen: opcodes::ALL.iter().map(|o| (o.name, AtomicU64::new(0))).collect(),
+        report: Mutex::new(Report::default()),
+        qemu_ns: AtomicU64::new(0),
+        done: AtomicU64::new(0),
+        failed: Mutex::new(None),
+    };
+    let target: u64 = needed.values().sum();
+    let (tx, rx) = mpsc::sync_channel::<Batch>(cfg.threads * 2);
+    let rx = Mutex::new(rx);
+    let mut class_stats: BTreeMap<String, ClassStats> = BTreeMap::new();
+    std::thread::scope(|s| {
+        let mut handles = vec![];
+        for _ in 0..cfg.threads {
+            let (sh, rx) = (&sh, &rx);
+            handles.push(
+                std::thread::Builder::new()
+                    .stack_size(512 << 20)
+                    .spawn_scoped(s, move || worker(sh, rx))
+                    .expect("spawn worker"),
+            );
+        }
+        let mut last = Instant::now();
+        for (ci, &class) in classes.iter().enumerate() {
+            // This class's share of what is still needed, in proportion to
+            // how often it produces the opcode among the classes left.
+            let mut quota: BTreeMap<&'static str, u64> = BTreeMap::new();
+            for (op, ps) in &producers {
+                let Some(&(_, w)) = ps.iter().find(|(c, _)| *c == class) else { continue };
+                let left: f64 = ps.iter().filter(|(c, _)| classes[ci..].contains(c)).map(|(_, w)| w).sum();
+                let need = needed[op];
+                quota.insert(op, ((need as f64 * w / left).ceil() as u64).min(need));
+            }
+            let mut open: u64 = quota.values().sum();
+            let mut stream = Stream::new(class, cfg.seed).expect("class");
+            let cs = class_stats.entry(class.to_string()).or_default();
+            let mut batch = vec![];
+            let mut first = 0usize;
+            while open > 0 && cs.drawn < cfg.max_draws {
+                let c = stream.next_case();
+                cs.drawn += 1;
+                let op = opcodes::classify(c.last_word()).name;
+                let Some(q) = quota.get_mut(op) else { continue };
+                if *q == 0 {
+                    continue;
+                }
+                *q -= 1;
+                open -= 1;
+                *needed.get_mut(op).unwrap() -= 1;
+                cs.kept += 1;
+                batch.push(c);
+                if batch.len() == BATCH {
+                    let n = batch.len();
+                    if tx.send(Batch { class, first, cases: std::mem::take(&mut batch) }).is_err() {
+                        break;
+                    }
+                    first += n;
+                }
+                if last.elapsed() > Duration::from_secs(30) {
+                    last = Instant::now();
+                    let done = sh.done.load(Ordering::Relaxed);
+                    progress(format!(
+                        "{:?}: class {class} ({}/{}), {done}/{target} vectors checked",
+                        start.elapsed(),
+                        ci + 1,
+                        classes.len()
+                    ));
+                }
+            }
+            if !batch.is_empty() {
+                let _ = tx.send(Batch { class, first, cases: batch });
+            }
+            progress(format!("{:?}: class {class}: drew {}, kept {}", start.elapsed(), cs.drawn, cs.kept));
+        }
+        drop(tx);
+        for h in handles {
+            let _ = h.join();
+        }
+    });
+    if let Some(e) = sh.failed.lock().unwrap().take() {
+        return Err(e);
+    }
+    let mut r = sh.report.into_inner().unwrap();
+    r.classes = class_stats;
+    r.qemu = Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
+    r.wall = start.elapsed();
+    r.shortfall = needed.into_iter().filter(|(_, n)| *n > 0).collect();
+    for o in opcodes::ALL {
+        if !r.ops.contains_key(o.name) && cfg.classes.is_empty() {
+            r.shortfall.push((o.name, cfg.per_opcode as u64));
+        }
+    }
+    Ok(r)
+}
+
+/// The report as Markdown (the tables of VECTORS.md §10).
+pub fn render(r: &Report, cfg: &Config) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "seed {}, {} vectors per opcode, {} threads: {} vectors over {} opcodes in {:.0?} wall ({:.0?} in QEMU, summed over threads)\n",
+        cfg.seed,
+        cfg.per_opcode,
+        cfg.threads,
+        r.total_vectors(),
+        r.ops.len(),
+        r.wall,
+        r.qemu
+    );
+    let _ = writeln!(s, "| opcode | decoder | vectors | agree | mismatch | error | kernel checks | controls | eval time | classes |");
+    let _ = writeln!(s, "|---|---|---:|---:|---:|---:|---:|---:|---:|---|");
+    for o in opcodes::ALL {
+        let Some(st) = r.ops.get(o.name) else {
+            let _ = writeln!(s, "| {} | {} | 0 | | | | | | | |", o.name, o.ctor);
+            continue;
+        };
+        let classes: Vec<String> = st.by_class.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | {} | {} | {} | {}{} | {}{} | {:.1} s | {} |",
+            o.name,
+            o.ctor,
+            st.vectors,
+            st.agree,
+            st.disagree,
+            st.error,
+            st.kernel_checked,
+            if st.kernel_differs > 0 { format!(" ({} differ)", st.kernel_differs) } else { String::new() },
+            st.controls,
+            if st.controls_accepted > 0 { format!(" ({} accepted)", st.controls_accepted) } else { String::new() },
+            st.eval.as_secs_f64(),
+            classes.join(", ")
+        );
+    }
+    let _ = writeln!(s, "\n| class | drawn | kept |\n|---|---:|---:|");
+    for (c, st) in &r.classes {
+        let _ = writeln!(s, "| {c} | {} | {} |", st.drawn, st.kept);
+    }
+    let _ = writeln!(s, "\n{} distinct instruction words decoded by the Lean decoder; {} disagree with the classifier.", r.words_decoded, r.decode_mismatches.len());
+    for (w, ours, lean) in r.decode_mismatches.iter().take(50) {
+        let _ = writeln!(s, "- {w:08x}: classifier {ours}, Lean decoder {lean}");
+    }
+    let _ = writeln!(s, "\n{} mismatches kept.", r.mismatches.len());
+    for m in r.mismatches.iter().take(200) {
+        let insns: Vec<&str> = m.vector.insns.iter().map(|i| i.1.as_str()).collect();
+        let _ = writeln!(s, "- {} ({} vector {}): `{}`: {}", m.opcode, m.class, m.vector.index, insns.join("; "), m.detail);
+    }
+    if !r.shortfall.is_empty() {
+        let _ = writeln!(s, "\nShort of the target:");
+        for (op, n) in &r.shortfall {
+            let _ = writeln!(s, "- {op}: {n} missing");
+        }
+    }
+    s
+}
+
+/// The mismatching vectors, one file per class.
+pub fn mismatch_files(r: &Report) -> Vec<VecFile> {
+    let mut by: BTreeMap<&str, Vec<Vector>> = BTreeMap::new();
+    for m in &r.mismatches {
+        by.entry(m.class.as_str()).or_default().push(m.vector.clone());
+    }
+    by.into_iter()
+        .map(|(c, vectors)| VecFile {
+            source: basalt_arm64::qemu::source_tag(),
+            class: c.to_string(),
+            seed: None,
+            reserved: basalt_arm64::record::int_reserved(),
+            vectors,
+        })
+        .collect()
+}
