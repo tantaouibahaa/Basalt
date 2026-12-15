@@ -133,6 +133,16 @@ theorem pageDesc_toNat {f : Nat} (r : Perms) (hf : f < 2 ^ 36) :
 
 theorem pageLo_lt (r : Perms) : bitsVal (pageLo r) < 2 ^ 12 := bitsVal_lo_lt rfl
 
+/-- The valid bit of a page descriptor (computed with `%`: `&&&` on
+literals unfolds a bitwise loop as deep as the operands are large). -/
+theorem pageLo_valid (r : Perms) : bitsVal (pageLo r) &&& 1 = 1 := by
+  have e : (1 : Nat) = 2 ^ 1 - 1 := rfl
+  rw [e, land_mod]
+  show (2 * bitsVal [true, true, false, false, false, true, !r.write, true, true, true, true] + b2n true) % 2 = 1
+  have e2 : b2n true = 1 := rfl
+  rw [e2]
+  omega
+
 /-- `e & ADDR_MASK` of a descriptor `lo + 2^12 * (f + 2^36 * h)` is the
 frame's address. -/
 theorem table_val {c : Ctx} {e : UInt64} {lo f h : Nat} (he : e.toNat = lo + 2 ^ 12 * (f + 2 ^ 36 * h))
@@ -404,6 +414,10 @@ theorem unmap_not_protected {σ : Sys} {p : Nat} {P : Proc} {j k f y : Nat} (hi 
     rw [e2] at h1
     cases h1
 
+theorem mul_page_aligned (x : Nat) : 4096 * (x / 4096) % 4096 = 0 := by omega
+
+theorem outside_frame {x f : Nat} (h : x / 4096 ≠ f) : x < f * 4096 ∨ f * 4096 + 8 ≤ x := by omega
+
 /-- Nothing changes: the state relation still holds of the machine state
 `after [] s st`. -/
 theorem rel_same {c : Ctx} {σ : Sys} {st : St} {s : State} (hr : Rel c σ st s) :
@@ -411,5 +425,165 @@ theorem rel_same {c : Ctx} {σ : Sys} {st : St} {s : State} (hr : Rel c σ st s)
   have hs : Steps σ s σ (after [] s st) :=
     Steps.step (KStep.other (s' := after [] s st) rfl rfl rfl rfl (fun x _ => by rw [hr.mem]; rfl)) (Steps.refl _ _)
   exact ⟨hs, ⟨steps_good hr.good hs, rfl, hr.pool, hr.coupled⟩⟩
+
+/-! ## `AddressSpace::unmap` -/
+
+/-- What `unmap_refines` concludes about a call `self.unmap(va)` that
+returned `b`, leaving `self'` and `st'`. -/
+def UnmapPost (c : Ctx) (σ : Sys) (st : St) (s : State) (va : UInt64) (p : Nat) (P : Proc) (b : Bool)
+    (self' : AddressSpace) (st' : St) : Prop :=
+  ∃ (σ' : Sys) (P' : Proc) (ins : List Rust.Arm.Insn), st'.asm = st.asm ++ ins ∧ st'.ASIDS = st.ASIDS ∧
+    Steps σ s σ' (after ins s st') ∧ Rel c σ' st' (after ins s st') ∧ Handle σ' p P' self' ∧
+    (b = false → σ' = σ ∧ ins = [] ∧ (InWin va.toNat → P.pages (vaJ va.toNat) (vaK va.toNat) = .none)) ∧
+    (b = true → InWin va.toNat ∧ ∃ (f : Nat) (r : Perms) (x : UInt64),
+      UnmapPre σ p P (vaJ va.toNat) (vaK va.toNat) f r ∧ σ' = σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f ∧
+      ins = [.dsbIshst, .tlbiVae1is x, .dsbIsh, .isb] ∧
+      Rust.Arm.bv x = tlbiVal P.asid (pageNum (vaJ va.toNat) (vaK va.toNat)))
+
+theorem unmapPost_none {c : Ctx} {σ : Sys} {st : St} {s : State} {self : AddressSpace} {va : UInt64} {p : Nat} {P : Proc}
+    (hr : Rel c σ st s) (hh : Handle σ p P self) (hpg : InWin va.toNat → P.pages (vaJ va.toNat) (vaK va.toNat) = .none) :
+    UnmapPost c σ st s va p P false self st := by
+  obtain ⟨hs, hr'⟩ := rel_same hr
+  refine ⟨σ, P, [], (List.append_nil _).symm, rfl, hs, hr', hh, fun _ => ⟨rfl, rfl, hpg⟩, fun e => ?_⟩
+  cases e
+
+/-- `AddressSpace::unmap` (`mmu.rs:489-504`) refines `Sys.unmap` and
+`KStep.unmap`: if it returns `true`, the page `(vaJ va, vaK va)` was
+mapped to some frame `f`, the model takes the step `unmap` (descriptor
+cleared, `TLBI VAE1` of exactly the model's `tlbiVal` of the page and
+ASID), and the frame goes back to the allocator; if it returns `false`,
+nothing changes and the page was not mapped. -/
+theorem unmap_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St} {s : State}
+    {self self' : AddressSpace} {va : UInt64} {b : Bool} {p : Nat} {P : Proc}
+    (hr : Rel c σ st s) (hh : Handle σ p P self) (h : AddressSpace.unmap c self va st = .ok (b, self', st')) :
+    UnmapPost c σ st s va p P b self' st' := by
+  have ok := hr.good.inv.procs p P hh.live
+  have hsm := hr.good.smem p P hh.live
+  rw [hr.mem] at hsm
+  unfold AddressSpace.unmap at h
+  obtain ⟨t0, ht0, h1⟩ := Rust.bind_eq_ok h
+  have hva1 := pageAlign_val (va := va) ht0
+  have hj : vaJ (va &&& ~~~t0).toNat = vaJ va.toNat := by rw [hva1, vaJ_align]
+  have hk : vaK (va &&& ~~~t0).toNat = vaK va.toNat := by rw [hva1, vaK_align]
+  have hwin : InWin (va &&& ~~~t0).toNat ↔ InWin va.toNat := by rw [hva1]; exact inWin_align
+  obtain ⟨x1, hx1, h2⟩ := Rust.bind_eq_ok h1
+  obtain ⟨r1, st1⟩ := x1
+  obtain ⟨hst1, hcase⟩ := pte_read hsm hh.l1 ok.l2_lt ok.l3_lt hx1
+  rw [hj, hk] at hcase
+  rw [hst1] at h2
+  rcases hcase with ⟨hw, hr1⟩ | ⟨hw, hl3, hr1⟩ | ⟨hw, t, a, hl3, hr1, ha⟩
+  · rw [hr1] at h2
+    have e := Rust.ok_inj h2
+    have eb : false = b := congrArg (fun x : Bool × AddressSpace × St => x.1) e
+    have es : self = self' := congrArg (fun x : Bool × AddressSpace × St => x.2.1) e
+    have est : st = st' := congrArg (fun x : Bool × AddressSpace × St => x.2.2) e
+    subst eb
+    subst es
+    subst est
+    exact unmapPost_none hr hh (fun hw' => absurd (hwin.mpr hw') hw)
+  · rw [hr1] at h2
+    have e := Rust.ok_inj h2
+    have eb : false = b := congrArg (fun x : Bool × AddressSpace × St => x.1) e
+    have es : self = self' := congrArg (fun x : Bool × AddressSpace × St => x.2.1) e
+    have est : st = st' := congrArg (fun x : Bool × AddressSpace × St => x.2.2) e
+    subst eb
+    subst es
+    subst est
+    exact unmapPost_none hr hh (fun _ => pages_none_of_l3 ok hl3)
+  · rw [hr1] at h2
+    obtain ⟨v, hv, h3⟩ := Rust.bind_eq_ok h2
+    have hd := (readUsize_desc hv).1
+    rw [ha, hsm.l3 _ t hl3 _ (vaK_lt _)] at hd
+    have hvn := toNat_of_bv hd
+    cases hpg : P.pages (vaJ va.toNat) (vaK va.toNat) with
+    | none =>
+      rw [hpg] at hvn
+      have hv0 : v = 0 := u64_eq hvn
+      subst hv0
+      have e := Rust.ok_inj h3
+      have eb : false = b := congrArg (fun x : Bool × AddressSpace × St => x.1) e
+      have es : self = self' := congrArg (fun x : Bool × AddressSpace × St => x.2.1) e
+      have est : st = st' := congrArg (fun x : Bool × AddressSpace × St => x.2.2) e
+      subst eb
+      subst es
+      subst est
+      exact unmapPost_none hr hh (fun _ => hpg)
+    | some fr =>
+      obtain ⟨f, r⟩ := fr
+      have hf36 := ok.page_lt _ _ f r hpg
+      rw [hpg, pteOf_some, pageDesc_toNat r hf36] at hvn
+      have hne : ¬((v &&& (1 : UInt64)) = 0) := fun e => by
+        have e2 := congrArg UInt64.toNat e
+        rw [valid_val hvn (pageLo_lt r), pageLo_valid] at e2
+        cases e2
+      rw [decide_eq_false hne, if_neg (fun e => by cases e)] at h3
+      obtain ⟨m, hm, h4⟩ := Rust.bind_eq_ok h3
+      obtain ⟨t3, ht3, h5⟩ := Rust.bind_eq_ok h4
+      have e3 := Rust.ok_inj ht3
+      have em : t3.2.mem = m := (congrArg (fun x : Unit × St => x.2.mem) e3).symm
+      have epool : t3.2.POOL = st.POOL := (congrArg (fun x : Unit × St => x.2.POOL) e3).symm
+      have easids : t3.2.ASIDS = st.ASIDS := (congrArg (fun x : Unit × St => x.2.ASIDS) e3).symm
+      have easm : t3.2.asm = st.asm ++ [.dsbIshst, .tlbiVae1is (((Rust.u8ToU64 self.asid) <<< (48 : UInt64)) |||
+          (((va &&& ~~~t0) >>> (12 : UInt64)) &&& (17592186044415 : UInt64))), .dsbIsh, .isb] :=
+        (congrArg (fun x : Unit × St => x.2.asm) e3).symm
+      obtain ⟨t4, ht4, h6⟩ := Rust.bind_eq_ok h5
+      obtain ⟨u4, fs4⟩ := t4
+      have hp3 : Frame.PoolInv c.frame ({ POOL := t3.2.POOL, mem := t3.2.mem } : Frame.St).POOL := by
+        show Frame.PoolInv c.frame t3.2.POOL
+        rw [epool]
+        exact hr.pool
+      obtain ⟨fpost, fmem, r4, htry⟩ := free_frame_spec hc hp3 ht4
+      obtain ⟨t5, _, h7⟩ := Rust.bind_eq_ok h6
+      have e7 := Rust.ok_inj h7
+      have eb : true = b := congrArg (fun x : Bool × AddressSpace × St => x.1) e7
+      have es : ({ self with pages := t5 } : AddressSpace) = self' := congrArg (fun x : Bool × AddressSpace × St => x.2.1) e7
+      have est : ({ t3.2 with POOL := fs4.POOL, mem := fs4.mem } : St) = st' :=
+        congrArg (fun x : Bool × AddressSpace × St => x.2.2) e7
+      subst eb
+      subst es
+      subst est
+      -- The model's step.
+      have hpa : (v &&& ADDR_MASK c).toNat = f * 4096 := table_val hvn (pageLo_lt r) hf36
+      have hown : σ.owner f = .user p := ok.page_own _ _ f r hpg
+      have pre : UnmapPre σ p P (vaJ va.toNat) (vaK va.toNat) f r := ⟨hh.live, hpg⟩
+      have hwm : armMem m = writeSlot s.mem t (vaK va.toNat) 0 := by
+        rw [hr.mem]
+        exact writeUsize_slot hm ha (vaK_lt _)
+      have hw1 : InWin (va &&& ~~~t0).toNat := hw
+      have hal : (va &&& ~~~t0).toNat % 4096 = 0 := by rw [hva1]; exact mul_page_aligned _
+      have harg := flushArg_val (asid := self.asid) hw1 hal
+      rw [hj, hk, hh.asid] at harg
+      obtain ⟨X, hX⟩ : ∃ X : UInt64, X = (((Rust.u8ToU64 self.asid) <<< (48 : UInt64)) |||
+          (((va &&& ~~~t0) >>> (12 : UInt64)) &&& (17592186044415 : UInt64))) := ⟨_, rfl⟩
+      rw [← hX] at easm harg
+      have hsteps : Steps σ s (σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f)
+          (after [.dsbIshst, .tlbiVae1is X, .dsbIsh, .isb] s ({ t3.2 with POOL := fs4.POOL, mem := fs4.mem } : St)) := by
+        refine Steps.step (KStep.unmap pre hl3) (Steps.step (KStep.other (s' := after [.dsbIshst, .tlbiVae1is X, .dsbIsh, .isb] s
+          ({ t3.2 with POOL := fs4.POOL, mem := fs4.mem } : St)) rfl rfl rfl ?_ ?_) (Steps.refl _ _))
+        · show (tlbi .VAE1 (Rust.Arm.bv X) s).tlb = _
+          rw [harg]
+          rfl
+        · intro x hx
+          have hne' := unmap_not_protected hr.good.inv hown hx
+          show armMem fs4.mem x = writeSlot s.mem t (vaK va.toNat) 0 x
+          rw [← hwm]
+          unfold armMem
+          rw [fmem x.toNat (by rw [hpa]; exact outside_frame hne'), em]
+      refine ⟨σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f, P.setPage (vaJ va.toNat) (vaK va.toNat) .none, _, easm, easids,
+        hsteps, ⟨steps_good hr.good hsteps, rfl, Frame.FreePost.inv hp3 fpost, ?_⟩, ⟨upd_eq _ _ _, hh.l1, hh.asid⟩,
+        (fun e => by cases e), fun _ => ⟨hwin.mp hw, f, r, _, pre, rfl, rfl, harg⟩⟩
+      -- The allocator and the model still agree.
+      have hcp : Frame.Coupled c.frame ({ POOL := t3.2.POOL, mem := t3.2.mem } : Frame.St).POOL
+          (σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f) := by
+        show Frame.Coupled c.frame t3.2.POOL _
+        rw [epool]
+        refine Frame.coupled_model hr.coupled (fun y hy hy' => ?_)
+        by_cases e : y = f
+        · rw [e] at hy'
+          exact absurd (upd_eq _ _ _) hy'
+        · have e2 : (σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f).owner y = σ.owner y := upd_ne _ _ e
+          rw [e2] at hy'
+          exact absurd hy hy'
+      exact Frame.free_coupled hc hp3 hcp htry (by rw [hpa, Nat.mul_div_left _ (by decide)]; exact upd_eq _ _ _)
 
 end PtOs.Mmu
