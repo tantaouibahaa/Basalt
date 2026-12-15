@@ -509,17 +509,23 @@ theorem unmap_inv {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (hi 
       rw [ex, hfo] at hx
       exact e (belongs_unique (belongs_self_user p) hx).symm
 
-/-! ### Destroying an address space (`Drop for AddressSpace`) -/
+/-! ### Destroying an address space (`Drop for AddressSpace`)
 
-def Sys.destroy (σ : Sys) (p : Nat) (P : Proc) : Sys :=
+`Drop` frees every frame of the address space and then the ASID
+(`asid_free`, which flushes the ASID first). The two are separate steps
+here: between them the ASID stays allocated but belongs to no live
+address space. -/
+
+def Sys.destroy (σ : Sys) (p : Nat) : Sys :=
   { σ with procs := upd σ.procs p .none,
-           owner := fun x => if (σ.owner x).belongs p = true then .free else σ.owner x,
-           asidUsed := upd σ.asidUsed P.asid false }
+           owner := fun x => if (σ.owner x).belongs p = true then .free else σ.owner x }
 
-theorem destroy_inv {σ : Sys} {p : Nat} {P : Proc} (hi : Inv σ) (hp : σ.procs p = .some P) :
-    Inv (σ.destroy p P) := by
-  have hown : ∀ x, ¬(σ.owner x).belongs p = true → (σ.destroy p P).owner x = σ.owner x := fun x hx => if_neg hx
-  have live : ∀ (q : Nat) (Q : Proc), (σ.destroy p P).procs q = .some Q → q ≠ p ∧ σ.procs q = .some Q := by
+def Sys.freeAsid (σ : Sys) (a : Nat) : Sys := { σ with asidUsed := upd σ.asidUsed a false }
+
+theorem destroy_inv {σ : Sys} {p : Nat} (hi : Inv σ) :
+    Inv (σ.destroy p) := by
+  have hown : ∀ x, ¬(σ.owner x).belongs p = true → (σ.destroy p).owner x = σ.owner x := fun x hx => if_neg hx
+  have live : ∀ (q : Nat) (Q : Proc), (σ.destroy p).procs q = .some Q → q ≠ p ∧ σ.procs q = .some Q := by
     intro q Q hq
     by_cases e : q = p
     · have h : upd σ.procs p .none q = .some Q := hq
@@ -538,9 +544,14 @@ theorem destroy_inv {σ : Sys} {p : Nat} {P : Proc} (hi : Inv σ) (hp : σ.procs
       apply hown
       intro h
       exact e (belongs_unique hx h)
-    · have : Q.asid ≠ P.asid := fun h => e (hi.asid_inj q p Q P hq' hp h)
-      exact upd_ne _ _ this
+    · rfl
   · intro q q' Q Q' hq hq' hae
     exact hi.asid_inj q q' Q Q' (live q Q hq).2 (live q' Q' hq').2 hae
+
+theorem freeAsid_inv {σ : Sys} {a : Nat} (hi : Inv σ) (hfree : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → P.asid ≠ a) :
+    Inv (σ.freeAsid a) := by
+  refine ⟨hi.kernel, hi.kl1_own, hi.kl2_own, ?_, hi.asid_inj⟩
+  intro q Q hq
+  exact (hi.procs q Q hq).mono (σ' := σ.freeAsid a) (fun _ _ => rfl) (upd_ne _ _ (hfree q Q hq))
 
 end PtOs
