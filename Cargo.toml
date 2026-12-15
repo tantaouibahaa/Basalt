@@ -13,6 +13,7 @@ members = [
     "arm64",
     "ptos-spec",
     "difftest",
+    "rust",
 ]
 
 [workspace.package]

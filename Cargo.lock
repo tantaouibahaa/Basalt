@@ -81,6 +81,16 @@ name = "basalt-ptos-spec"
 version = "0.0.1"
 
 [[package]]
+name = "basalt-rust"
+version = "0.0.1"
+dependencies = [
+ "basalt-arm64",
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "basalt-sexp"
 version = "0.0.1"
 dependencies = [
