@@ -40,6 +40,11 @@ interrupts arrive, as long as pt-os flushes the TLB the way it does.
   writes corrupt its free list, and refuses double frees
   (`ptos-spec/PtOs/FrameRuns.lean`: `alloc_fresh`). The translation is
   trusted (`rust/README.md`).
+- pt-os's `AddressSpace::map` and `unmap`, translated from `mmu.rs` with
+  their loops, raw page-table stores and TLB maintenance `asm!`, refine
+  the model's page-table steps: the tables in memory, read through the
+  ARM64 walk, agree with the model before and after each call
+  (`ptos-spec/PtOs/MmuRefine.lean`: `map_refines`, `unmap_refines`).
 - pt-os's real boot page tables and control-register values, transcribed
   from the Rust source with file and line references, are checked against
   the model.
@@ -68,7 +73,7 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 | `stdlib/` | Prelude (with `Option`, `List`, `Char`, `String`, `Sigma`, `Monad`, `Id`), `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
 | `arm64/` | ARM64 test oracle (native and QEMU runners, test vectors, a reference simulator) and the semantic model in `arm64/model/`. |
 | `ptos-spec/` | The pt-os specification and proofs. |
-| `rust/` | `basalt-rust`: translates a small subset of safe Rust into Basalt definitions (trusted; `rust/README.md`). Used for pt-os's frame allocator. |
+| `rust/` | `basalt-rust`: translates a small subset of safe Rust into Basalt definitions (trusted; `rust/README.md`). Used for pt-os's frame allocator and page tables. |
 | `sexp/` | The s-expression input format used during bootstrapping. |
 
 Soundness design:

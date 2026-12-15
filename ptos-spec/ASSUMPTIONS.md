@@ -61,6 +61,26 @@ PR #2), which the model follows.
   the same frame twice while it is live, and refuses double and bad
   frees; its results meet the operations' frame preconditions (item 2
   below, which also lists what remains assumed).
+* `PtOs.Mmu.map_refines`, `unmap_refines` (`PtOs/MmuRefine.lean`): pt-os's
+  `AddressSpace::map` and `AddressSpace::unmap`, translated from
+  `src/arch/mmu.rs` by `basalt-rust` (`PtOs/Generated/Mmu.lean`), refine
+  the model. For a call that returns, from a state related to `σ` by
+  `Rel` (the model's `Good σ s` with the machine's memory being the Rust
+  byte memory, the allocator's invariant, and every frame free in the
+  allocator free in `σ`) and a handle of a live address space, the call
+  is a run of `KStep`s ending in a state related to the new `σ'`:
+  `allocL3` (when `pte` creates the L3 table) then `mapLeaf` for `map`,
+  `unmap` (descriptor cleared, `TLBI VAE1` of the page and ASID issued
+  through `asm!`, frame back in the allocator) for `unmap`. The model's
+  preconditions (`AllocL3Pre`, `MapLeafPre`, `UnmapPre`) are derived
+  from the concrete state; the descriptor `map` stores is `pageDesc` and
+  the TLBI operand `unmap` computes is `tlbiVal`, for every frame and
+  address. Failures map nothing: `AlreadyMapped` only if the model has the
+  page, `WriteExec` only for W+X, `BadAddress` only outside the window or
+  unaligned, and `unmap` returns `false` only for an unmapped page. Since
+  `Good` holds before and after (`steps_good`), the tables in memory,
+  read through the ARM64 walk, agree with the model's mappings before and
+  after each call. What this rests on is item 2 below.
 * `PtOs.Concrete`: pt-os's boot tables for both boards, `TCR`,
   `SCTLR_MMU_ON` and the descriptor expressions satisfy the hypotheses
   (by evaluation).
@@ -79,7 +99,11 @@ PR #2), which the model follows.
    until the final store; `unmap` clears the PTE before its `TLBI`, and a
    fill between the two caches nothing for that page (the walk faults), a
    fill before is removed by the `TLBI`. The interleaving is argued here,
-   not proved.
+   not proved. For `map` and `unmap` the decomposition itself is proved on
+   the translation (`map_refines`: `allocL3`, the zeroing of the leaf
+   frame as `KStep.other`, `mapLeaf`; `unmap_refines`: `unmap`, then the
+   free as `KStep.other`); that nothing runs in between (interrupts,
+   other cores) is the lock assumption.
 2. **The frame allocator** (`src/mem/frame.rs`) is translated from its
    Rust source and proved to give the operations what they require.
    `basalt-rust` translates `frame.rs` (SHA-256-pinned, with the board
@@ -129,14 +153,37 @@ PR #2), which the model follows.
      - raw pointers are valid when non-null and aligned (the identity
        map);
      - each call is atomic under `IrqSpinLock` (single core, or the
-       lock's serialization, as hardware assumption 4);
+       lock's serialization, as hardware assumption 4), and each
+       `AddressSpace` call under its process's `Mm` lock;
+     - for `mmu.rs`, the meaning of its `asm!` instructions
+       (`rust/Rust/Arm.lean`): the assembler's encoding of each template,
+       `TLBI ...IS` as the model's local `tlbi` (hardware assumption 2),
+       `DSB`/`ISB` as no-ops (hardware assumption 3);
      - `init` runs once at boot, and what boot passes it (the kernel image
        ends at a non-zero address below 2^48).
-   * **The glue in `mmu.rs` is not translated.** That each frame the
-     model's operations take is one `alloc_frame` just returned, and that
-     `unmap`/`Drop` release a frame in the model before calling
-     `free_frame` on it (the hypothesis of `free_coupled`), is read off
-     the code (`mmu.rs:383-388, 444, 467, 501, 540-546`), not proved.
+   * **The glue in `mmu.rs`: proved for `map` and `unmap`, read off the
+     code for `new` and `Drop`.** `basalt-rust` translates all of
+     `mmu.rs` except `is_mapped`, `el1_executable` and `sync_icache`
+     (unit `ptos-mmu`, `PtOs/Generated/Mmu.lean`, SHA-256-pinned, calls to
+     `frame.rs` going to its translation). On that translation:
+     - `map_refines` proves that the frames `map` (`mmu.rs:444, 467`)
+       gives `allocL3` and `mapLeaf` are the ones `alloc_frame` just
+       returned, and derives `AllocL3Pre` and `MapLeafPre`
+       (`allocL3Pre_of_alloc`, `mapLeafPre_of_alloc`), that the new L3
+       table is zero (`alloc_frame_zero`) and that the allocator's
+       coupling with the model is kept;
+     - `unmap_refines` proves that `unmap` (`mmu.rs:501`) releases the
+       frame in the model before `free_frame` (`free_coupled`'s
+       hypothesis) and that the `TLBI` precedes the free.
+
+     Still read off the code, not proved: `AddressSpace::new`
+     (`mmu.rs:383-388`, `createPre_of_allocs` with the frames it
+     allocates; translated, `AddressSpace.new`) and `Drop`
+     (`mmu.rs:540-546`; translated, `AddressSpace.drop`), and the ASID
+     functions (item 3). Also not proved: that boot establishes `Rel`
+     (the theorems assume it holds at the call), and that `map`/`unmap`
+     do not panic (`map`'s `self.pages += 1` panics on overflow in debug
+     builds; the theorems are about calls that return).
    * **No use after free.** A frame is freed only by its owner and after
      its last use. The bitmap cannot see this.
    * **The free counter.** `free -= 1` and `free += 1` are not proved
@@ -163,17 +210,23 @@ PR #2), which the model follows.
 5. **`sbrk` and `map_region`** (`os/src/mm.rs:138-155`, `249-284`) are
    sequences of `map`/`unmap` (with rollback); they are covered as such
    sequences of `KStep`s, not modelled as functions. `map` is `allocL3`
-   (when the L2 entry is invalid) followed by `mapLeaf`.
+   (when the L2 entry is invalid) followed by `mapLeaf` (proved on the
+   translation, `map_refines`).
 6. **Descriptor values.** The model writes descriptors as
    `mkDesc lo addr hi` (bit lists plus the address field). The Rust code
    writes `pa | FLAGS`. `PtOs.Concrete.rust_desc_*` checks they are equal
-   for sample frames; that `|` of disjoint bit ranges is `+` for every
-   frame is the (standard) bitwise fact assumed in general. The same holds
-   for the TLBI operand `asid << 48 | (va >> 12) & (2^44 - 1)`, modelled
-   as `tlbiVal asid n = n + 2^48 * asid` with `n = pageNum j k`.
+   for sample frames. For `map` and `unmap` it is proved for every frame
+   below 2^36 and all permissions other than W+X on the translation
+   (`PtOs.Mmu.pageEntry_val`: `pa | FLAGS` is `pageDesc`; `table_val`,
+   `tableEntry_val`: the L3 table descriptor `l3 | VALID_TABLE` and the
+   `& ADDR_MASK` that reads it back), and so is the TLBI operand
+   `asid << 48 | (va >> 12) & (2^44 - 1)` = `tlbiVal asid (pageNum j k)`
+   (`flushArg_val`). Elsewhere (`new`, boot) it is checked on samples.
 7. **Stores.** `write_volatile` of a `u64` is an aligned 8-byte store
-   (`writeSlot`); zeroing a new frame (`frame.rs:138`) and copying
-   `BOOT_L1` (`mmu.rs:390-399`) are one `writeTable`. Only the page-table
+   (`writeSlot`; proved of the translation's byte memory,
+   `PtOs.MmuBits.writeUsize_slot`, and `readUsize_desc` for loads);
+   zeroing a new frame (`frame.rs:138`; proved, `alloc_frame_table`) and
+   copying `BOOT_L1` (`mmu.rs:390-399`; not proved) are one `writeTable`. Only the page-table
    writes of the operations, and arbitrary writes to frames that are not
    page tables (`KStep.other`), are allowed: the kernel is assumed never to
    write a page-table frame except through these operations (Rust memory
