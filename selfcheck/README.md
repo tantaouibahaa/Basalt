@@ -380,32 +380,56 @@ decides, the test compares the verdicts (ACCEPT, or REJECT at the same
 line, as EXPORT.md §9.1 defines agreement), with the reference checker's
 verdict proved in Basalt by `decide` and re-checked by both kernels:
 
-- 83 files agree in full (84 with the Prelude), none is checked only up to
-  a prefix any more: 23 accepted (`corpus/Core.lean`, Church numerals,
-  `Eq` symmetry and transitivity, mutual `Even`/`Odd` and `Tree`/`Forest`,
-  indexed and reflexive families, `Acc`, `Vec`, `Prod` projections,
-  `Subtype` eta, quotients, recursor shapes, universe constraints on
-  fields, the worked example, …) and 60 rejected (malformed files, bad
-  positivity, non-uniform parameters, wrong constructor results, universe
-  violations, mutual blocks with mismatched levels or parameters, nested
-  inductives without the feature, `QUOT` without or with a wrong `Eq`,
-  `Quot.lift` misuse, large elimination of propositions, redeclarations, …);
-- the Prelude (413 declarations) is accepted in full; it takes about 100 s,
-  so it runs only with `SELFCHECK_HEAVY=1`;
-- 28 files are not compared because they need Nat acceleration
-  (`nat_arith`, `nat_accel_*`, `nat_wrong_*`, `whnf_cache_*`,
-  `hint_abbrev_first`: literals up to 10^30, out of reach of unary
-  reduction; `nat_arith`'s `300 + 200` already exceeds the kernel's
-  recursion limit when it re-checks the `decide` proof);
+- by default, 91 files agree in full, none is checked only up to a
+  prefix: the 83 of the previous milestone (23 accepted: `corpus/Core.lean`,
+  Church numerals, `Eq` symmetry and transitivity, mutual `Even`/`Odd` and
+  `Tree`/`Forest`, indexed and reflexive families, `Acc`, `Vec`, `Prod`
+  projections, `Subtype` eta, quotients, recursor shapes, universe
+  constraints on fields, the worked example, …; 60 rejected: malformed
+  files, bad positivity, non-uniform parameters, wrong constructor
+  results, universe violations, mutual blocks with mismatched levels or
+  parameters, nested inductives without the feature, `QUOT` without or
+  with a wrong `Eq`, `Quot.lift` misuse, large elimination of
+  propositions, redeclarations, …) and 8 that need acceleration:
+  `nat_accel_big` (every operation on literals up to 10^30, accepted),
+  four of the sixteen `nat_wrong_*` (a wrong fact on big numbers for
+  `add`, `mod`, `gcd`, `xor`, rejected at that line), and the gate cases `nat_accel_fake_add` (a
+  `Nat.add` that is not the reference), `nat_accel_opaque_add`,
+  `nat_accel_dep_not_reference` (a reference body over a non-reference
+  dependency), all rejected where `checker2` rejects them;
+- with `SELFCHECK_HEAVY=1`, the other twelve `nat_wrong_*` (under a
+  second each) and `nat_accel_bool_swapped`, `nat_accel_symbolic`,
+  `whnf_cache_shared_states` and `whnf_cache_wrong` also agree (108 files
+  with the Prelude) (10 to 30 s each: the
+  checker has no `whnf` cache, so `whnf_cache_*`'s shared states and
+  `nat_accel_symbolic`'s chain of 60 symbolic additions are re-reduced
+  many times, and `nat_accel_bool_swapped` evaluates `Nat.mod` by
+  unfolding because the gate is off), and the Prelude (413
+  declarations) is accepted in full in about 100 s;
+- 4 files are out of reach and counted, not compared (`BLOCKED` in the
+  test, with the reason): `nat_arith` and `nat_accel_user_add` (a user
+  addition that is not the reference body, so `300 + 200` is unary; the
+  reference checker evaluates it by `decide`, but the kernel's re-check of
+  that proof exceeds its recursion limit, see "Basalt findings"),
+  `hint_abbrev_first` (needs lazy delta: the checker unfolds `Nat.land x
+  c`, with `x` a variable, into a 2^64-step loop before the abbreviation
+  that would expose the same term on both sides), and
+  `nat_accel_matches_unfolding` (160 comparisons with unaccelerated
+  copies, whose unary `mod` loop is exponential without a `whnf` cache;
+  it did not finish in 25 minutes);
 - 6 are `UNSUPPORTED` for `checker2` (string literals, nested inductives
   with the feature, unknown features).
 
 There are no disagreements.
 
-**Performance.** The default corpus run takes about 20 s. The checker
-re-infers types inside definitional equality (proof irrelevance, eta,
-typed iota need derivations), unfolds definitions eagerly and has no
-caches of its own, so it is far slower than `checker2`.
+**Performance.** The default run of the selfcheck tests took 47 s of
+wall time (33 s of CPU) on a heavily loaded machine, where the
+previous milestone's 20 s was measured idle; the eight acceleration files
+are about a third of the per-file time, and `string_literals` runs in
+parallel with the corpus. The checker re-infers
+types inside definitional equality (proof irrelevance, eta, typed iota
+need derivations), unfolds definitions eagerly and has no caches of its
+own, so it is far slower than `checker2`.
 
 ## What is not proved
 
@@ -452,3 +476,29 @@ and `<;>`/`first` combinators. Things worth knowing:
   annotations for field notation on them to elaborate.
 - As in Lean, a `match` inside a `match` arm must be parenthesized, or it
   takes the following arms.
+- `decide` can succeed in the elaborator and then fail in the kernel: the
+  kernel's recursion budget (4000, DESIGN.md §7a) is far below the
+  elaborator's (20000). Minimal reproduction:
+
+  ```lean
+  def addU (n : Nat) : Nat → Nat
+    | 0 => n
+    | m + 1 => Nat.succ (addU n m)
+  theorem t : addU 0 5000 = 5000 := by decide
+  -- (kernel) declaration `t` rejected: DeepRecursion: resource limit:
+  -- checker recursion depth exceeds 4000
+  ```
+
+  This is what blocks `nat_arith` and `nat_accel_user_add`: the reference
+  checker's unary `300 + 200` evaluates by `decide`, but the kernel's
+  re-check runs out of depth.
+- As in Lean, a `Prop` structure's data fields cannot be projected, so a
+  property bundling witnesses has to take them as parameters. `0 + x = x` is not definitional (as in Lean): use
+  `Nat.zero_add`.
+- The Prelude has no `List.filter`; `List.filter` then elaborates as field
+  notation on `List` and fails with "invalid field notation".
+- The Prelude's `Nat` operations are written as the same `Nat.rec` loops
+  as the kernel's reference bodies (DESIGN.md §9a), so equations like
+  `Nat.beq (k+1) (m+1) = Nat.beq k m` hold by `rfl`, and the kernel
+  evaluates them with big integers inside `decide`. The acceleration
+  proof relies on both.

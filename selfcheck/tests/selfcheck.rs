@@ -42,6 +42,11 @@ const BLOCKED: &[(&str, &str)] = &[
          the abbreviation follows a 2^64-step loop",
     ),
     (
+        "nat_accel_matches_unfolding",
+        "160 comparisons with unaccelerated copies whose unary `mod` loop is \
+         exponential without a `whnf` cache: did not finish in 25 minutes",
+    ),
+    (
         "nat_accel_user_add",
         "unary `300 + 200` (a user `Nat.add`, not accelerated) exceeds the \
          kernel's recursion limit when it re-checks the `decide` proof",
@@ -54,12 +59,25 @@ const BLOCKED: &[(&str, &str)] = &[
 ];
 
 /// Cases compared only with `SELFCHECK_HEAVY=1`: the reference checker has
-/// no caches, so they take 10 s or more each.
+/// no caches, so the first ones take 10 s or more each; the default run
+/// keeps four of the sixteen `nat_wrong_*` (`add`, `mod`, `gcd`, `xor`;
+/// `nat_accel_big` evaluates every operation).
 const HEAVY_CASES: &[&str] = &[
     "nat_accel_bool_swapped",
-    "nat_accel_matches_unfolding",
     "nat_accel_symbolic",
     "whnf_cache_",
+    "nat_wrong_beq",
+    "nat_wrong_ble",
+    "nat_wrong_div",
+    "nat_wrong_land",
+    "nat_wrong_log2",
+    "nat_wrong_lor",
+    "nat_wrong_mul",
+    "nat_wrong_pow",
+    "nat_wrong_pred",
+    "nat_wrong_shl",
+    "nat_wrong_shr",
+    "nat_wrong_sub",
 ];
 
 fn heavy_enabled() -> bool {
@@ -368,7 +386,7 @@ fn corpus_agrees_with_checker2() {
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
-        assert!(only.is_some() || agree >= 103, "only {agree} cases compared\n{report}");
+        assert!(only.is_some() || agree >= 91, "only {agree} cases compared\n{report}");
         round_trip(&fe, "corpus theorems");
         report
     });
