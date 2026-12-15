@@ -626,7 +626,10 @@ impl<'s> Parser<'s> {
             }
             "by" => {
                 self.bump();
+                let saved = self.by_comma_stop;
+                self.by_comma_stop = self.comma_item_depth.filter(|d| *d == self.bracket_depth);
                 let seq = self.parse_tactic_block();
+                self.by_comma_stop = saved;
                 let span = self.span_from(start);
                 (Term::new(TermKind::By(seq), span), LEAD_PREC)
             }
@@ -1326,12 +1329,15 @@ impl<'s> Parser<'s> {
             if p.at(close) {
                 return;
             }
+            let saved = p.comma_item_depth;
+            p.comma_item_depth = Some(p.bracket_depth);
             loop {
                 items.push(p.parse_term());
                 if !p.eat(",") {
                     break;
                 }
             }
+            p.comma_item_depth = saved;
         });
         items
     }

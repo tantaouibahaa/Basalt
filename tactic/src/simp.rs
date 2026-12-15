@@ -1298,10 +1298,37 @@ impl<'e, 'a> TacM<'e, 'a> {
                 cur = ng;
             }
             Some(hs) => {
-                for h in crate::raw::names(hs)?.into_iter().flatten() {
-                    let Some(gq) = cur else { break };
-                    let d = self.find_hyp(gq, &kname(&h))?;
-                    let (ng, p) = self.simp_hyp(gq, d.fvar, &cfg)?;
+                // `at h₁ h₂ ⊢` or `at *` (every hypothesis, then the goal).
+                let wildcard = hs.iter().any(|t| crate::raw::leaf(t) == Some("*"));
+                let goal = wildcard || hs.iter().any(|t| crate::raw::leaf(t) == Some("⊢"));
+                if wildcard {
+                    for d in self.hyps(g)? {
+                        let Some(gq) = cur else { break };
+                        if d.is_let() || !self.goal_lctx(gq)?.contains(d.fvar) {
+                            continue;
+                        }
+                        let s = self.save();
+                        match self.simp_hyp(gq, d.fvar, &cfg) {
+                            Ok((ng, p)) => {
+                                progress |= p;
+                                cur = ng;
+                            }
+                            Err(_) => self.restore(&s),
+                        }
+                    }
+                } else {
+                    let named: Vec<syntax::TokenTree> =
+                        hs.iter().filter(|t| crate::raw::leaf(t) != Some("⊢")).cloned().collect();
+                    for h in crate::raw::names(&named)?.into_iter().flatten() {
+                        let Some(gq) = cur else { break };
+                        let d = self.find_hyp(gq, &kname(&h))?;
+                        let (ng, p) = self.simp_hyp(gq, d.fvar, &cfg)?;
+                        progress |= p;
+                        cur = ng;
+                    }
+                }
+                if goal && let Some(gq) = cur {
+                    let (ng, p) = self.simp_target(gq, &cfg)?;
                     progress |= p;
                     cur = ng;
                 }

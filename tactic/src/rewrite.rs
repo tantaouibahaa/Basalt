@@ -3,7 +3,9 @@
 //! For a rule `h : ∀ xs, l = r` the arguments `xs` become metavariables;
 //! `kabstract` finds the instances of `l` in the target (pre-order, left
 //! to right, up to instances-transparency defeq; the first match fixes the
-//! metavariables, later ones must match the instantiated pattern) and
+//! metavariables, later ones must match the instantiated pattern; if no
+//! subterm matches and the pattern has metavariables, the candidates with
+//! the pattern's head are compared again with default transparency) and
 //! replaces them by a bound variable, giving the motive `fun x => e[x]`.
 //! The new goal is `e[r]` and the old one is closed by
 //! `Eq.mpr (congrArg motive h) ?new`. For a hypothesis the new hypothesis is
@@ -54,6 +56,12 @@ impl<'e, 'a> TacM<'e, 'a> {
     }
 
     pub fn kabstract_count(&mut self, e: &Expr, p: &Expr) -> EResult<(Expr, usize)> {
+        self.kabstract_count_tr(e, p, Transparency::Instances)
+    }
+
+    /// [`Self::kabstract_count`] with candidates compared at transparency
+    /// `tr`.
+    pub fn kabstract_count_tr(&mut self, e: &Expr, p: &Expr, tr: Transparency) -> EResult<(Expr, usize)> {
         if let Some(x) = p.as_fvar() {
             let n = if e.has_fvar_id(x) { 1 } else { 0 };
             return Ok((e.abstract_fvars(&[x]), n));
@@ -61,11 +69,12 @@ impl<'e, 'a> TacM<'e, 'a> {
         let ph = p.get_app_fn().clone();
         let pn = p.get_app_num_args();
         let mut count = 0;
-        let r = self.kabs(e, p, &ph, pn, 0, &mut count)?;
+        let r = self.kabs(e, p, &ph, pn, 0, &mut count, tr)?;
         Ok((r, count))
     }
 
-    fn kabs(&mut self, e: &Expr, p: &Expr, ph: &Expr, pn: usize, off: u32, count: &mut usize) -> EResult<Expr> {
+    #[allow(clippy::too_many_arguments)]
+    fn kabs(&mut self, e: &Expr, p: &Expr, ph: &Expr, pn: usize, off: u32, count: &mut usize, tr: Transparency) -> EResult<Expr> {
         if !e.has_loose_bvars() && e.get_app_num_args() == pn && same_head(e.get_app_fn(), ph) {
             // A candidate matches now or not at all: a constraint stuck on
             // a pending instance (`2 ^ ?n =?= 4096` while `?n`'s type is
@@ -73,7 +82,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             let ok = self
                 .el
                 .meta
-                .with_transparency(Transparency::Instances, |m| {
+                .with_transparency(tr, |m| {
                     let saved = m.config.postpone;
                     m.config.postpone = false;
                     let r = m.is_def_eq(e, p);
@@ -88,27 +97,27 @@ impl<'e, 'a> TacM<'e, 'a> {
         }
         Ok(match e.kind() {
             ExprKind::App(f, a) => {
-                let f2 = self.kabs(f, p, ph, pn, off, count)?;
-                let a2 = self.kabs(a, p, ph, pn, off, count)?;
+                let f2 = self.kabs(f, p, ph, pn, off, count, tr)?;
+                let a2 = self.kabs(a, p, ph, pn, off, count, tr)?;
                 Expr::app(f2, a2)
             }
             ExprKind::Lam(n, bi, t, b) => {
-                let t2 = self.kabs(t, p, ph, pn, off, count)?;
-                let b2 = self.kabs(b, p, ph, pn, off + 1, count)?;
+                let t2 = self.kabs(t, p, ph, pn, off, count, tr)?;
+                let b2 = self.kabs(b, p, ph, pn, off + 1, count, tr)?;
                 Expr::lam(n.clone(), *bi, t2, b2)
             }
             ExprKind::Pi(n, bi, t, b) => {
-                let t2 = self.kabs(t, p, ph, pn, off, count)?;
-                let b2 = self.kabs(b, p, ph, pn, off + 1, count)?;
+                let t2 = self.kabs(t, p, ph, pn, off, count, tr)?;
+                let b2 = self.kabs(b, p, ph, pn, off + 1, count, tr)?;
                 Expr::pi(n.clone(), *bi, t2, b2)
             }
             ExprKind::Let(n, t, v, b) => {
-                let t2 = self.kabs(t, p, ph, pn, off, count)?;
-                let v2 = self.kabs(v, p, ph, pn, off, count)?;
-                let b2 = self.kabs(b, p, ph, pn, off + 1, count)?;
+                let t2 = self.kabs(t, p, ph, pn, off, count, tr)?;
+                let v2 = self.kabs(v, p, ph, pn, off, count, tr)?;
+                let b2 = self.kabs(b, p, ph, pn, off + 1, count, tr)?;
                 Expr::let_(n.clone(), t2, v2, b2)
             }
-            ExprKind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.kabs(x, p, ph, pn, off, count)?),
+            ExprKind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.kabs(x, p, ph, pn, off, count, tr)?),
             _ => e.clone(),
         })
     }
@@ -171,7 +180,19 @@ impl<'e, 'a> TacM<'e, 'a> {
         }
         let (abst, n) = {
             let e = self.instantiate(e);
-            self.kabstract_count(&e, &lhs)?
+            let (abst, n) = self.kabstract_count(&e, &lhs)?;
+            if n == 0 && lhs.has_mvar() {
+                // Not found up to instances: the rule's arguments may be
+                // determined only by unfolding. `if_pos rfl` has the pattern
+                // `ite (?a = ?a) …`, and matching it with
+                // `ite ((!false) = true) …` needs `!false ≡ true`, which
+                // unfolds `not`. Where the instances-transparency search
+                // finds nothing (an error otherwise), the same-head
+                // candidates are compared with default transparency.
+                self.kabstract_count_tr(&e, &lhs, Transparency::Default)?
+            } else {
+                (abst, n)
+            }
         };
         if n == 0 {
             let (pl, pe) = (self.el.pp(&lhs), self.el.pp(e));

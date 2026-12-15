@@ -95,6 +95,12 @@ impl<'s> Parser<'s> {
             )
     }
 
+    /// At a `,` that ends the enclosing `by` block (`⟨by cases e, x⟩`: the
+    /// `,` separates the anonymous constructor's arguments).
+    pub(crate) fn at_by_comma_stop(&mut self) -> bool {
+        self.by_comma_stop == Some(self.bracket_depth) && self.at(",")
+    }
+
     fn tactic_ended(&mut self) -> bool {
         let t = self.peek();
         self.is_stopped(t)
@@ -351,7 +357,13 @@ impl<'s> Parser<'s> {
             }
             "obtain" => {
                 self.bump();
+                // Patterns that are not terms (`⟨h | h, x⟩`, `⟨-, x⟩`) go
+                // to the raw form, which parses `rcases` patterns.
+                let d = self.diag_count();
                 let pat = self.parse_term();
+                if self.diag_count() > d {
+                    return None;
+                }
                 let ty = if self.eat(":") {
                     Some(self.parse_term())
                 } else {
@@ -482,7 +494,7 @@ impl<'s> Parser<'s> {
             }
             target_hyps.push(hyp);
             targets.push(self.parse_term());
-            if !self.eat(",") {
+            if self.at_by_comma_stop() || !self.eat(",") {
                 break;
             }
         }
@@ -661,6 +673,7 @@ impl<'s> Parser<'s> {
                 || self.tok_is(n, "<;>")
                 || self.tok_is(n, "then")
                 || self.tok_is(n, "else")
+                || self.at_by_comma_stop()
             {
                 break;
             }
