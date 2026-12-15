@@ -167,6 +167,19 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
   occurs only where it does not matter (`(PAGE_SIZE c - 1).toNat`, with
   `PAGE_SIZE` ignoring `c`), the `decide`, `rfl` and `cases` tactics close
   the proposition first and evaluate it; the term `rfl` does not.
+- **The elaborator evaluates more than the kernels.** Its reduction
+  evaluates a `Nat` operation whenever the arguments reduce to numerals,
+  closed or not (`Nat.ble 0x40080000 (q b).pc` with `q b := ⟨0x40080004,
+  b⟩`), as Lean's kernel does in `whnf`. The kernels don't (`DESIGN.md`
+  §9a): they check such a proof by unary reduction, which is fine for
+  small numerals and out of reach for addresses, so the term
+  `example (b : Bool) : Nat.ble 0x40080000 (q b).pc = true := rfl`
+  elaborates but is not accepted. (Lean 4 behaves the same way here: its
+  kernel evaluates open applications in `whnf` but not when comparing
+  terms, and times out on that example.) The tactics prefer a proof the
+  kernels can check: when `decide`, `rfl` or `cases` needed such an
+  evaluation, they first try the proposition with its irrelevant locals
+  closed, as above.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.

@@ -231,6 +231,15 @@ impl<'s> Parser<'s> {
                 }
                 CommandKind::Variable(binders)
             }
+            (TokenKind::Keyword, "include" | "omit") => {
+                self.bump();
+                let names = self.ident_run();
+                if names.is_empty() {
+                    let t = self.peek();
+                    self.error_expected(t.span, &format!("expected identifier after '{kw}'"), &["identifier"]);
+                }
+                if kw == "include" { CommandKind::Include(names) } else { CommandKind::Omit(names) }
+            }
             (TokenKind::Keyword, "open") => {
                 self.bump();
                 self.parse_open()

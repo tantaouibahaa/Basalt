@@ -115,11 +115,17 @@ pub struct Meta<'a> {
     pub reducibility: Reducibility,
     /// Universe parameters in scope (of the declaration being elaborated).
     pub lparams: Vec<Name>,
-    pub(crate) infer_cache: FxHashMap<Expr, Expr>,
-    pub(crate) whnf_cache: FxHashMap<(Transparency, Expr), Expr>,
+    /// The caches also record whether the result was computed with the
+    /// evaluation of open Nat applications (`depth::open_nat_evals`), so
+    /// that a cache hit counts it again.
+    pub(crate) infer_cache: FxHashMap<Expr, (Expr, bool)>,
+    pub(crate) whnf_cache: FxHashMap<(Transparency, Expr), (Expr, bool)>,
     /// Verdicts of `def_eq` on pairs without metavariables (see
     /// `defeq.rs`).
-    pub(crate) defeq_cache: FxHashMap<(Transparency, Expr, Expr), bool>,
+    pub(crate) defeq_cache: FxHashMap<(Transparency, Expr, Expr), (bool, bool)>,
+    /// Open Nat applications whose evaluation ran out of its budget
+    /// (`whnf.rs`, `reduce_nat`; `depth::enter_open_nat`): not tried again.
+    pub(crate) open_nat_failed: rustc_hash::FxHashSet<(Transparency, Expr)>,
 }
 
 impl<'a> Meta<'a> {
@@ -134,6 +140,7 @@ impl<'a> Meta<'a> {
             infer_cache: FxHashMap::default(),
             whnf_cache: FxHashMap::default(),
             defeq_cache: FxHashMap::default(),
+            open_nat_failed: Default::default(),
         }
     }
 
@@ -153,6 +160,7 @@ impl<'a> Meta<'a> {
         self.infer_cache.clear();
         self.whnf_cache.clear();
         self.defeq_cache.clear();
+        self.open_nat_failed.clear();
     }
 
     /// Set a reducibility attribute (and drop the caches).

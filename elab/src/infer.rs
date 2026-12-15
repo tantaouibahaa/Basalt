@@ -14,11 +14,16 @@ impl<'a> Meta<'a> {
             return Err(MetaError::LooseBVar(e.clone()));
         }
         let cacheable = !e.has_mvar();
-        if cacheable && let Some(t) = self.infer_cache.get(e) {
+        if cacheable && let Some((t, open)) = self.infer_cache.get(e) {
+            if *open {
+                crate::depth::count_open_nat_eval();
+            }
             return Ok(t.clone());
         }
         let Some(_guard) = crate::depth::enter() else { return Err(MetaError::DeepRecursion) };
         let trips = crate::depth::trips();
+        let soft = crate::depth::soft_trips();
+        let evals = crate::depth::open_nat_evals();
         let r = match e.kind() {
             ExprKind::BVar(_) => return Err(MetaError::LooseBVar(e.clone())),
             ExprKind::FVar(id) => self.lctx.get(*id).ok_or(MetaError::UnknownFVar(*id))?.ty.clone(),
@@ -56,8 +61,8 @@ impl<'a> Meta<'a> {
             ExprKind::Lit(Literal::Str(_)) => return Err(MetaError::InvalidLiteral(e.clone())),
             ExprKind::Proj(s, i, x) => self.infer_proj(e, s, *i, x)?,
         };
-        if cacheable && crate::depth::trips() == trips {
-            self.infer_cache.insert(e.clone(), r.clone());
+        if cacheable && crate::depth::trips() == trips && crate::depth::soft_trips() == soft {
+            self.infer_cache.insert(e.clone(), (r.clone(), crate::depth::open_nat_evals() != evals));
         }
         Ok(r)
     }

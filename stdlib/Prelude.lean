@@ -66,6 +66,8 @@ def Eq.mp {α β : Sort u} (h : α = β) (a : α) : β :=
 inductive True : Prop where
   | intro : True
 
+theorem trivial : True := True.intro
+
 inductive False : Prop
 
 def False.elim {C : Sort u} (h : False) : C := False.rec (motive := fun _ => C) h

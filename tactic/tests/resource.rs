@@ -23,9 +23,11 @@ theorem t4 (n : Nat) : (n % 1 + (Ctx.virt false).RAM_START.toNat) % 4096 = 0 := 
 
 /// The same numerals under a local that does not matter (`Ctx.virt ov`
 /// ignores `ov` in the field read): `decide` and the `rfl` tactic close the
-/// proposition first (`tactic/src/decide.rs`) and evaluate it with big
-/// integers. The term `rfl` is plain unification and still runs into the
-/// budget (as the kernel would on that term).
+/// proposition (`tactic/src/decide.rs`) and evaluate it with big integers.
+/// The term `rfl` is plain unification: the elaborator evaluates the open
+/// `%` with big integers too (`elab/src/whnf.rs`, `reduce_nat`), but both
+/// kernels evaluate only closed applications (DESIGN.md §9a), and
+/// re-checking that term runs into the kernel's recursion limit.
 const IRRELEVANT_FVAR: &str = "import UInt
 structure Ctx where
   ov : Bool
@@ -73,10 +75,15 @@ fn irrelevant_free_variables_are_closed_by_decide_and_rfl() {
         for line in [6, 8] {
             assert!(!errs.iter().any(|e| e.starts_with(&format!("{line}:"))), "line {line}: {errs:#?}");
         }
+        // Pins the kernels' side of §9a: the elaborator accepts the term,
+        // the kernel does not get through the unary evaluation.
         for line in [7, 9] {
             let at = format!("{line}:");
-            assert!(errs.iter().any(|e| e.starts_with(&at) && e.contains("type mismatch")), "line {line}: {errs:#?}");
-            assert!(errs.iter().any(|e| e.starts_with(&at) && e.contains(&limit)), "line {line}: {errs:#?}");
+            assert!(
+                errs.iter().any(|e| e.starts_with(&at) && e.contains("(kernel)") && e.contains("DeepRecursion")),
+                "line {line}: {errs:#?}"
+            );
+            assert!(!errs.iter().any(|e| e.starts_with(&at) && e.contains(&limit)), "line {line}: {errs:#?}");
         }
         for (t, ok) in [("t1", true), ("t2", false), ("t3", true), ("t4", false)] {
             assert_eq!(fe.env.get(&kernel::Name::from(t)).is_some(), ok, "{t}");
@@ -105,9 +112,11 @@ theorem c2 (b : Bool) : (b, 200).2 % 7 = 4 := by decide
 fn a_smaller_budget_is_respected_and_can_be_raised_again() {
     big_stack(|| {
         let mut fe = with_stdlib();
-        // Term-mode `rfl`: unary evaluation under the free variable `b`
-        // (`decide` would close `(b, 200).2` to `200` first).
-        let src = "theorem c2 (b : Bool) : (b, 200).2 % 7 = 4 := rfl\n";
+        let def = "def cnt : Nat → Nat\n  | 0 => 0\n  | n + 1 => cnt n + 1\n";
+        assert!(render_errors(def, &fe.process_source(def)).is_empty());
+        // Term-mode `rfl`: `cnt 300` is 300 nested unfoldings (under the
+        // free variable `b`, which does not matter).
+        let src = "theorem c2 (b : Bool) : cnt (b, 300).2 % 7 = 6 := rfl\n";
         elab::depth::set_max_rec_depth(100);
         let errs = render_errors(src, &fe.process_source(src));
         elab::depth::set_max_rec_depth(elab::depth::DEFAULT_MAX_REC_DEPTH);

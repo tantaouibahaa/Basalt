@@ -9,7 +9,8 @@
 //! `whnf`: `whnf_core` plus δ-unfolding of the head constant as allowed by
 //! the current `Transparency`, plus big-integer evaluation of the Nat
 //! operations the kernel accelerates (`Nat.succ` on numerals and the
-//! operations listed in `Extensions::nat_ops`).
+//! operations listed in `Extensions::nat_ops`) on arguments whose weak head
+//! normal forms are numerals, closed or not (`reduce_nat`).
 //!
 //! Both give up (return the term as far as it was reduced) once the
 //! recursion budget of `depth.rs` is exhausted.
@@ -125,11 +126,16 @@ impl<'a> Meta<'a> {
         }
         let cacheable = !e.has_mvar();
         let key = (self.config.transparency, e.clone());
-        if cacheable && let Some(r) = self.whnf_cache.get(&key) {
+        if cacheable && let Some((r, open)) = self.whnf_cache.get(&key) {
+            if *open {
+                depth::count_open_nat_eval();
+            }
             return r.clone();
         }
         let Some(_guard) = depth::enter() else { return e.clone() };
         let trips = depth::trips();
+        let soft = depth::soft_trips();
+        let evals = depth::open_nat_evals();
         let mut t = e.clone();
         let r = loop {
             let t1 = self.whnf_core(&t);
@@ -145,8 +151,8 @@ impl<'a> Meta<'a> {
             }
         };
         // A result computed after a refusal may be incomplete: don't cache it.
-        if cacheable && depth::trips() == trips {
-            self.whnf_cache.insert(key, r.clone());
+        if cacheable && depth::trips() == trips && depth::soft_trips() == soft {
+            self.whnf_cache.insert(key, (r.clone(), depth::open_nat_evals() != evals));
         }
         r
     }
@@ -229,11 +235,20 @@ impl<'a> Meta<'a> {
 
     /// Evaluate `Nat.succ n` and accelerated binary operations on numerals.
     ///
-    /// As in Lean's kernel (`reduce_nat` returns nothing on terms with free
-    /// variables), only closed arguments are evaluated: an argument with an
-    /// opaque local (or an unassigned metavariable) cannot reduce to a
-    /// numeral, and trying anyway unfolds it, e.g. `y + 1000000` to
-    /// `succ (y + 999999)`, recursing once per unit of the literal.
+    /// The arguments are put in weak head normal form and the operation is
+    /// evaluated if they are numerals, as in Lean 4's kernel `whnf`. They
+    /// need not be closed: `Nat.ble 0x40080000 (q b).pc`, with
+    /// `q b := ⟨0x40080004, b⟩`, evaluates to `true` although `b` is a
+    /// local. (Lean's elaborator, `Meta.reduceNat?`, and both of Basalt's
+    /// kernels, DESIGN.md §9a, evaluate only closed applications; this
+    /// elaborator used to as well, and then unfolded `Nat.ble` in unary.)
+    ///
+    /// An argument that mentions a local need not reduce to a numeral, and
+    /// reducing it can be deep where unfolding the operation was not
+    /// (`va - 274877906944`, `y * 1000000`). So applications with locals or
+    /// metavariables are evaluated under the budget of
+    /// `depth::enter_open_nat` ([`Self::open_nat`]); when it runs out the
+    /// application is left to ordinary unfolding.
     pub(crate) fn reduce_nat(&mut self, e: &Expr) -> Option<Expr> {
         if !self.nat_enabled() || !e.is_app() {
             return None;
@@ -250,16 +265,40 @@ impl<'a> Meta<'a> {
         {
             return None;
         }
-        if (e.has_fvar() || e.has_mvar()) && !self.nat_closed(e, 0) {
+        let eval = |m: &mut Self| {
+            let Some(op) = op else {
+                let a = m.whnf_numeral(&args[0])?;
+                return Some(Expr::nat_lit(a + BigUint::one()));
+            };
+            let a = m.whnf_numeral(&args[0])?;
+            let b = if op.arity() == 2 { m.whnf_numeral(&args[1])? } else { BigUint::zero() };
+            op.eval_expr(&a, &b)
+        };
+        if (e.has_fvar() || e.has_mvar()) && !self.nat_closed(e, 0) { self.open_nat(e, eval) } else { eval(self) }
+    }
+
+    /// `f`, which puts arguments of the open application `e` in weak head
+    /// normal form, under the budget of `depth::enter_open_nat`. `None` if
+    /// the budget refuses or runs out; then `e` is not tried again.
+    pub(crate) fn open_nat<T>(&mut self, e: &Expr, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let key = (self.config.transparency, e.clone());
+        if self.open_nat_failed.contains(&key) {
             return None;
         }
-        let Some(op) = op else {
-            let a = self.whnf_numeral(&args[0])?;
-            return Some(Expr::nat_lit(a + BigUint::one()));
-        };
-        let a = self.whnf_numeral(&args[0])?;
-        let b = if op.arity() == 2 { self.whnf_numeral(&args[1])? } else { BigUint::zero() };
-        op.eval_expr(&a, &b)
+        let guard = depth::enter_open_nat()?;
+        let r = f(self);
+        let failed = depth::open_nat_aborting();
+        drop(guard);
+        if failed {
+            if !e.has_mvar() {
+                self.open_nat_failed.insert(key);
+            }
+            return None;
+        }
+        if r.is_some() {
+            depth::count_open_nat_eval();
+        }
+        r
     }
 
     /// Does `e` mention only let-bound locals and assigned metavariables

@@ -283,6 +283,27 @@ impl Frontend {
                     }
                 }
             }
+            CommandKind::Include(ns) | CommandKind::Omit(ns) => {
+                let include = matches!(c.kind, CommandKind::Include(_));
+                let declared: Vec<Name> =
+                    self.st.scope().variables.iter().flat_map(|b| b.names.iter().map(kname)).collect();
+                for n in ns {
+                    let k = kname(n);
+                    if !declared.contains(&k) {
+                        let kw = if include { "include" } else { "omit" };
+                        self.error(span, format!("invalid '{kw}', variable '{k}' has not been declared in the current scope"));
+                        continue;
+                    }
+                    let sc = self.st.scope_mut();
+                    sc.included.retain(|x| *x != k);
+                    sc.omitted.retain(|x| *x != k);
+                    if include {
+                        sc.included.push(k);
+                    } else {
+                        sc.omitted.push(k);
+                    }
+                }
+            }
             CommandKind::Open(ns) => {
                 for n in ns {
                     let k = kname(n);
@@ -1104,6 +1125,21 @@ pub(crate) fn used_variables(el: &mut Elab, vars: &[Expr], es: &[&Expr]) -> Vec<
         let e = el.instantiate(e);
         used.extend(collect_fvars(&e));
     }
+    // `include x`: the last section variable named `x`, with what its type
+    // mentions (below).
+    let (included, omitted) = (el.st.scope().included.clone(), el.st.scope().omitted.clone());
+    let name_of = |el: &Elab, v: &Expr| v.as_fvar().and_then(|id| el.meta.lctx().get(id).map(|d| d.name.clone()));
+    let mut seen: Vec<Name> = Vec::new();
+    for v in vars.iter().rev() {
+        if let Some(n) = name_of(el, v)
+            && !seen.contains(&n)
+        {
+            if included.contains(&n) {
+                used.insert(v.as_fvar().expect("local"));
+            }
+            seen.push(n);
+        }
+    }
     for v in vars.iter().rev() {
         let id = v.as_fvar().expect("local");
         if used.contains(&id) {
@@ -1123,7 +1159,7 @@ pub(crate) fn used_variables(el: &mut Elab, vars: &[Expr], es: &[&Expr]) -> Vec<
             let Some(d) = el.meta.lctx().get(id).cloned() else {
                 continue;
             };
-            if d.bi != BinderInfo::InstImplicit {
+            if d.bi != BinderInfo::InstImplicit || omitted.contains(&d.name) {
                 continue;
             }
             let ty = el.instantiate(&d.ty);

@@ -484,8 +484,18 @@ impl<'e, 'a> TacM<'e, 'a> {
             return self.subst_core(g, h, false).map(Some);
         }
         // Constructor applications.
+        let evals = elab::depth::open_nat_evals();
         let ca = self.in_lctx(lctx.clone(), |tm| Ok(tm.ctor_app(&a)))?;
         let cb = self.in_lctx(lctx.clone(), |tm| Ok(tm.ctor_app(&b)))?;
+        // Found with arithmetic on terms with locals, which the kernels
+        // would redo in unary (DESIGN.md §9a): close the sides first, if
+        // possible (see below).
+        if elab::depth::open_nat_evals() != evals
+            && let Some(t2) = self.in_lctx(lctx.clone(), |tm| Ok(tm.close_consts(&ty)))?
+        {
+            let (h2, g2) = self.replace_hyp(g, h, t2, Expr::fvar(h))?;
+            return self.unify_eq(g2, h2);
+        }
         if let (Some((c1, _, _)), Some((c2, _, _))) = (&ca, &cb) {
             if c1.cval.name != c2.cval.name {
                 let pf = self.in_lctx(lctx.clone(), |tm| tm.discriminate(&Expr::fvar(h), &a, &b))?;
@@ -506,8 +516,15 @@ impl<'e, 'a> TacM<'e, 'a> {
             return Ok(open);
         }
         // Literals.
+        let evals = elab::depth::open_nat_evals();
         let na = self.in_lctx(lctx.clone(), |tm| Ok(tm.el.meta.whnf(&a)))?;
         let nb = self.in_lctx(lctx.clone(), |tm| Ok(tm.el.meta.whnf(&b)))?;
+        if elab::depth::open_nat_evals() != evals
+            && let Some(t2) = self.in_lctx(lctx.clone(), |tm| Ok(tm.close_consts(&ty)))?
+        {
+            let (h2, g2) = self.replace_hyp(g, h, t2, Expr::fvar(h))?;
+            return self.unify_eq(g2, h2);
+        }
         if let (Some(x), Some(y)) = (lit(&na), lit(&nb))
             && x != y
         {
