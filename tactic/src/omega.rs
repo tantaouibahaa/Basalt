@@ -217,6 +217,9 @@ impl<'e, 'a> TacM<'e, 'a> {
             let body = r?;
             Ok(Expr::apps(c0("Decidable.by_contra"), [target.clone(), inst, body]))
         })?;
+        let pf = self.instantiate(&pf);
+        let env = self.el.env();
+        let pf = crate::canon::uncanon(&pf, &|n| env.get(n).map(|c| c.lparams().len()));
         self.assign(g, pf);
         Ok(())
     }

@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::accepts;
+use common::{accepts, big_stack, render_errors, round_trip, with_prelude};
 
 // ------------------------------------------------------- big literals
 
@@ -60,4 +60,36 @@ fn rw_closing_rfl_is_reducible() {
          def Q (n : Nat) : Prop := if loop n 0 = 0 then True else 1 = 1\n\
          theorem t (a : Nat) (h : a = 10000000) (hq : Q 10000000) : Q a := by\n  rw [h]\n  assumption"
     ));
+}
+
+// ------------------------------------------------------------- omega
+
+/// Elaborate `src` after the Prelude and round trip the result through the
+/// export format and `checker2`.
+fn checks_independently(src: &str) {
+    let src = src.to_string();
+    big_stack(move || {
+        let mut fe = with_prelude();
+        let msgs = fe.process_source(&src);
+        let errs = render_errors(&src, &msgs);
+        assert!(errs.is_empty(), "unexpected errors:\n{}", errs.join("\n"));
+        round_trip(&fe, "omega certificates");
+    })
+}
+
+/// `word_inj` (`ptos-spec`): cheap to elaborate, but its certificate used to
+/// exhaust checker2's work budget. Lemmas are stated with `+`/`≤` and the
+/// certificate used `Nat.add`/`Nat.le`; checker2 related `a + 0` to
+/// `Nat.add a 0` by unfolding `Nat.add` on the literal first and exploring
+/// a failing path exponential in the coefficient (512). Certificates are
+/// now written in the class forms, so the lemma types match syntactically.
+#[test]
+fn omega_certificates_are_cheap_for_checker2() {
+    checks_independently(
+        "theorem w1 {t i t2 i2 : Nat} (hi : i < 512) (hi2 : i2 < 512) (h : t2 * 512 + i2 = t * 512 + i) : i2 = i := by omega\n\
+         theorem w2 {t i t2 i2 : Nat} (hi : i < 512) (hi2 : i2 < 512) (h : t2 * 512 + i2 = t * 512 + i) : t2 = t := by omega\n\
+         theorem w3 {t i t2 i2 : Nat} (hi : i < 512) (hi2 : i2 < 512) (h : t2 * 512 + i2 = t * 512 + i) :\n    \
+           i2 = i ∧ t2 = t := by\n  constructor <;> omega\n\
+         theorem w4 (x y : Nat) (h : x * 4096 + 7 ≤ y * 4096) : x < y := by omega",
+    );
 }

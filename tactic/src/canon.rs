@@ -119,3 +119,104 @@ fn canon_args(e: &Expr) -> Expr {
     }
     Expr::apps(f.clone(), args.iter().map(canon))
 }
+
+/// The inverse of [`canon`] on the arithmetic of the decision procedures:
+/// `Nat.add a b` becomes `@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat)
+/// a b`, `Nat.le a b` becomes `@LE.le Nat instLENat a b`, and so on (partial
+/// applications are eta-expanded). Certificates built over the primitive
+/// forms apply lemmas stated with the classes; writing them back in the
+/// class forms makes those applications match syntactically, so a checker
+/// never has to relate `a + 0` to `Nat.add a 0` by unfolding (where its
+/// lazy delta may unfold `Nat.add` on a literal first and explore a
+/// failing path exponential in the literal). `level_count` gives the number
+/// of universe parameters of a constant, `None` if it is not declared (the
+/// primitive is then kept).
+pub fn uncanon(e: &Expr, level_count: &dyn Fn(&Name) -> Option<usize>) -> Expr {
+    let z = kernel::Level::zero;
+    let cnst = |n: &str| -> Option<Expr> {
+        let n = Name::from_dotted(n);
+        let k = level_count(&n)?;
+        Some(Expr::cnst(n, vec![z(); k]))
+    };
+    let nat = prim("Nat");
+    // The class form of each primitive: a function of its two arguments.
+    let class_form = |p: &str| -> Option<Box<dyn Fn(Expr, Expr) -> Expr>> {
+        if let Some((proj, hinst, base, _)) = HOPS.iter().find(|(.., q)| *q == p) {
+            let (proj, hinst, base) = (cnst(proj)?, cnst(hinst)?, cnst(base)?);
+            let inst = if p == "Nat.pow" {
+                Expr::apps(hinst, [nat.clone(), nat.clone(), base])
+            } else {
+                Expr::apps(hinst, [nat.clone(), base])
+            };
+            let head = Expr::apps(proj, [nat.clone(), nat.clone(), nat.clone(), inst]);
+            return Some(Box::new(move |a, b| Expr::apps(head.clone(), [a, b])));
+        }
+        let (proj, inst, _) = OPS.iter().find(|(proj, _, q)| *q == p && (proj.starts_with("LE.") || proj.starts_with("LT.")))?;
+        let head = Expr::apps(cnst(proj)?, [nat.clone(), cnst(inst)?]);
+        Some(Box::new(move |a, b| Expr::apps(head.clone(), [a, b])))
+    };
+    const PRIMS: [&str; 8] = ["Nat.add", "Nat.sub", "Nat.mul", "Nat.div", "Nat.mod", "Nat.pow", "Nat.le", "Nat.lt"];
+    type Form = Box<dyn Fn(Expr, Expr) -> Expr>;
+    let forms: Vec<(&str, Form)> = PRIMS.iter().filter_map(|p| Some((*p, class_form(p)?))).collect();
+    // Certificates share subterms heavily: one memo (by node) for the
+    // whole traversal. The result of a node does not depend on the binders
+    // above it.
+    struct Un<'a> {
+        forms: &'a [(&'a str, Form)],
+        memo: std::collections::HashMap<usize, Expr>,
+    }
+    impl Un<'_> {
+        fn go(&mut self, e: &Expr) -> Expr {
+            let shared = e.is_shared();
+            if shared && let Some(r) = self.memo.get(&e.ptr_id()) {
+                return r.clone();
+            }
+            let r = self.node(e);
+            if shared {
+                self.memo.insert(e.ptr_id(), r.clone());
+            }
+            r
+        }
+        fn node(&mut self, e: &Expr) -> Expr {
+            match e.kind() {
+                ExprKind::App(..) | ExprKind::Const(..) => {
+                    let (f, args) = e.get_app_fn_args();
+                    let form = match f.kind() {
+                        ExprKind::Const(c, ls) if ls.is_empty() && args.len() <= 2 => {
+                            let c = c.to_string();
+                            self.forms.iter().position(|(p, _)| *p == c)
+                        }
+                        _ => None,
+                    };
+                    let Some(k) = form else {
+                        let ExprKind::App(a, b) = e.kind() else { return e.clone() };
+                        let (a2, b2) = (self.go(a), self.go(b));
+                        return if a2.ptr_eq(a) && b2.ptr_eq(b) { e.clone() } else { Expr::app(a2, b2) };
+                    };
+                    let args: Vec<Expr> = args.iter().map(|a| self.go(a)).collect();
+                    let form = &self.forms[k].1;
+                    let lam = |n: &str, body: Expr| Expr::lam(Name::from(n), kernel::BinderInfo::Default, prim("Nat"), body);
+                    match args.len() {
+                        2 => form(args[0].clone(), args[1].clone()),
+                        1 => lam("b", form(args[0].lift_loose_bvars(0, 1), Expr::bvar(0))),
+                        _ => lam("a", lam("b", form(Expr::bvar(1), Expr::bvar(0)))),
+                    }
+                }
+                ExprKind::Lam(n, bi, t, b) | ExprKind::Pi(n, bi, t, b) => {
+                    let (t2, b2) = (self.go(t), self.go(b));
+                    if t2.ptr_eq(t) && b2.ptr_eq(b) {
+                        e.clone()
+                    } else if e.is_lambda() {
+                        Expr::lam(n.clone(), *bi, t2, b2)
+                    } else {
+                        Expr::pi(n.clone(), *bi, t2, b2)
+                    }
+                }
+                ExprKind::Let(n, t, v, b) => Expr::let_(n.clone(), self.go(t), self.go(v), self.go(b)),
+                ExprKind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.go(x)),
+                _ => e.clone(),
+            }
+        }
+    }
+    Un { forms: &forms, memo: Default::default() }.go(e)
+}
