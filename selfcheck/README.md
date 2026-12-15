@@ -40,7 +40,7 @@ type (`HasType env U [] T (sort u)`), its value has that type
 (`HasType env U [] v T`), and a theorem's type is a proposition
 (`HasType env U [] T (sort zero)`).
 
-The proof (`Sound.lean`, about 600 lines) goes one level of the checker at
+The proof (`Sound.lean`, about 720 lines) goes one level of the checker at
 a time. The checker's three procedures are the fields of a structure
 `Fns`, and `step` builds one level from the previous one, so `Sound r`
 (everything `r` infers is a type, everything its `whnf` returns is
