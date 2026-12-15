@@ -503,9 +503,11 @@ risk, and every vector that the evaluator accepts is one that the kernel
 would accept by the same rules.
 
 One change to `Arm64/Vector.lean` serves the fast path: the memory
-comparison reads list elements with a direct recursion (`nthOpt`) instead
-of `length` and `getD`, which is equivalent and linear instead of
-quadratic. The `decide` test checks the changed definitions.
+comparison walks each `MEM` item's bytes once, instead of looking every
+byte up again in the item lists, which is linear instead of quadratic in
+the item size. Because the `MEM` items of one list do not overlap (§3),
+it compares exactly the same bytes with the same expected values. The
+`decide` test checks the changed definitions.
 
 ### 10.4 Results
 
