@@ -116,7 +116,10 @@ impl<'a> Meta<'a> {
                 break v;
             }
             match self.unfold_definition(&t1) {
-                Some(t2) => t = t2,
+                Some(t2) => match self.unfold_offset(&t1) {
+                    Some(r) => break r,
+                    None => t = t2,
+                },
                 None => break t1,
             }
         };
@@ -203,6 +206,12 @@ impl<'a> Meta<'a> {
     }
 
     /// Evaluate `Nat.succ n` and accelerated binary operations on numerals.
+    ///
+    /// As in Lean's kernel (`reduce_nat` returns nothing on terms with free
+    /// variables), only closed arguments are evaluated: an argument with an
+    /// opaque local (or an unassigned metavariable) cannot reduce to a
+    /// numeral, and trying anyway unfolds it, e.g. `y + 1000000` to
+    /// `succ (y + 999999)`, recursing once per unit of the literal.
     pub(crate) fn reduce_nat(&mut self, e: &Expr) -> Option<Expr> {
         if !self.nat_enabled() || !e.is_app() {
             return None;
@@ -212,17 +221,48 @@ impl<'a> Meta<'a> {
         if !ls.is_empty() {
             return None;
         }
-        if *n == names::nat_succ() && args.len() == 1 {
-            let a = self.whnf_numeral(&args[0])?;
-            return Some(Expr::nat_lit(a + BigUint::one()));
-        }
-        let op = NatOp::from_name(n)?;
-        if !self.env.extensions().nat_op(op) || args.len() != op.arity() {
+        let is_succ = *n == names::nat_succ() && args.len() == 1;
+        let op = if is_succ { None } else { Some(NatOp::from_name(n)?) };
+        if let Some(op) = op
+            && (!self.env.extensions().nat_op(op) || args.len() != op.arity())
+        {
             return None;
         }
+        if (e.has_fvar() || e.has_mvar()) && !self.nat_closed(e, 0) {
+            return None;
+        }
+        let Some(op) = op else {
+            let a = self.whnf_numeral(&args[0])?;
+            return Some(Expr::nat_lit(a + BigUint::one()));
+        };
         let a = self.whnf_numeral(&args[0])?;
         let b = if op.arity() == 2 { self.whnf_numeral(&args[1])? } else { BigUint::zero() };
         op.eval_expr(&a, &b)
+    }
+
+    /// Does `e` mention only let-bound locals and assigned metavariables
+    /// (whose values are themselves closed in this sense)? Such terms may
+    /// reduce to numerals.
+    pub(crate) fn nat_closed(&mut self, e: &Expr, depth: u32) -> bool {
+        if !e.has_fvar() && !e.has_mvar() {
+            return true;
+        }
+        if depth > 16 {
+            return false;
+        }
+        let mut subs: Vec<Option<Expr>> = Vec::new();
+        e.for_each(&mut |s, _| {
+            if !s.has_fvar() && !s.has_mvar() {
+                return false;
+            }
+            match s.kind() {
+                ExprKind::FVar(x) => subs.push(self.lctx.get(*x).and_then(|d| d.value.clone())),
+                ExprKind::MVar(m) => subs.push(self.mctx.assignment(*m).cloned()),
+                _ => {}
+            }
+            true
+        });
+        subs.into_iter().all(|v| v.is_some_and(|v| self.nat_closed(&v, depth + 1)))
     }
 
     // ------------------------------------------------------------------

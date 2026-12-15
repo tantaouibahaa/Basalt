@@ -561,8 +561,32 @@ impl<'a> Meta<'a> {
     }
 
     fn unfold_step(&mut self, e: &Expr) -> Expr {
+        if let Some(r) = self.unfold_offset(e) {
+            return r;
+        }
         let u = self.unfold_definition(e).expect("delta_hint implies unfoldable");
         self.whnf_core(&u)
+    }
+
+    /// Lean's smart unfolding for `Nat.add`: `a + k` (a literal `k > 0`,
+    /// `a` not a numeral, through the instances or `Nat.add`) unfolds to
+    /// `succ (a + (k - 1))` rather than to the recursor `Nat.add` is
+    /// compiled to. The result is again an offset term, so comparing it
+    /// with another one cancels the successors arithmetically instead of
+    /// peeling them one at a time (which for a big literal recurses once
+    /// per unit). Not with metavariables in `a`, whose assignments would
+    /// see the unfolding, nor with a closed `a`, which literal arithmetic
+    /// evaluates. The caller checks that the head may be unfolded.
+    pub(crate) fn unfold_offset(&mut self, e: &Expr) -> Option<Expr> {
+        if !self.env.extensions().nat || e.get_app_fn().is_const_named(&names::nat_succ()) {
+            return None;
+        }
+        let (Some(a), k) = self.nat_offset(e)? else { return None };
+        if k == BigUint::from(0u32) || crate::util::has_expr_mvar(&a) || self.nat_closed(&a, 0) {
+            return None;
+        }
+        let rest = self.mk_offset(a, k - 1u32);
+        Some(Expr::app(Expr::cnst(names::nat_succ(), Vec::<Level>::new()), rest))
     }
 
     // ------------------------------------------------------------------
@@ -688,7 +712,8 @@ impl<'a> Meta<'a> {
     }
 
     /// `e` as `succᵏ base` (`base = None`: `e` is the numeral `k`).
-    fn nat_offset(&self, e: &Expr) -> Option<(Option<Expr>, BigUint)> {
+    fn nat_offset(&mut self, e: &Expr) -> Option<(Option<Expr>, BigUint)> {
+        let e = &self.instantiate_head(e);
         if let Some(n) = numeral(e) {
             return Some((None, n));
         }
@@ -696,9 +721,9 @@ impl<'a> Meta<'a> {
             return numeral(&l).map(|n| (None, n));
         }
         if let Some((a, b)) = crate::util::nat_hadd(e) {
-            let ExprKind::Lit(kernel::Literal::Nat(k)) = b.kind() else { return None };
+            let k = offset_literal(&self.instantiate_head(&b))?;
             let (b, j) = self.nat_offset(&a).unwrap_or((Some(a.clone()), BigUint::from(0u32)));
-            return Some((b, j + &**k));
+            return Some((b, j + k));
         }
         let (f, args) = e.get_app_fn_args();
         let (n, ls) = f.as_const()?;
@@ -710,9 +735,9 @@ impl<'a> Meta<'a> {
             return Some((b, k + 1u32));
         }
         if *n == NatOp::Add.name() && args.len() == 2 && self.add_is_reference() {
-            let ExprKind::Lit(kernel::Literal::Nat(k)) = args[1].kind() else { return None };
+            let k = offset_literal(&self.instantiate_head(&args[1]))?;
             let (b, j) = self.nat_offset(&args[0]).unwrap_or((Some(args[0].clone()), BigUint::from(0u32)));
-            return Some((b, j + &**k));
+            return Some((b, j + k));
         }
         None
     }
@@ -863,6 +888,16 @@ impl<'a> Meta<'a> {
         }
         Err(MetaError::Stuck(Vec::new()))
     }
+}
+
+/// The value of a literal `k` in an offset `a + k`: a raw literal or
+/// `OfNat.ofNat Nat k _` (as elaborated from a numeral).
+fn offset_literal(e: &Expr) -> Option<BigUint> {
+    if let ExprKind::Lit(kernel::Literal::Nat(k)) = e.kind() {
+        return Some((**k).clone());
+    }
+    let l = crate::util::nat_ofnat(e)?;
+    numeral(&l)
 }
 
 /// `e` without its last `j` arguments.
