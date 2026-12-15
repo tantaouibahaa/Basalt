@@ -1,0 +1,902 @@
+/-!
+# Confluence of parallel reduction
+
+Takahashi's method: every term has a *complete development* (`Dev env L a
+a*`, contracting every redex of `a` at once: `Dev.exists`), and every
+parallel reduct of `a` reduces to it in one step (`PRed.triangle`), so
+`PRed` has the diamond property (`PRed.diamond`) and its reflexive
+transitive closure is confluent (`PRedStar.confluent`); the equivalence
+it generates (`PConv`) is Church–Rosser (`PConv.church_rosser`).
+
+Redexes overlap only through constants, so the environment must keep
+recursors, constructors and the quotient constants from unfolding or
+being other redexes' heads (`Env.Ortho`): recursors, the quotient
+constants and the constructors iota rules fire on have no value; the
+constructors are not recursors; and once `QUOT` is declared, `Quot.lift`
+and `Quot.ind` are the quotient constants. `Replays.ortho`
+(`Ortho.lean`) proves it for replayed environments.
+
+Weakening and substitution of `PRed` need `Env.Closed` (`Replays.closed`).
+-/
+
+import Selfcheck.ParRed
+
+namespace Selfcheck
+
+/-! ## Application spines -/
+
+theorem spineAux_apps : (xs : List Expr) → (f : Expr) → (ys : List Expr) →
+    Expr.spineAux (Expr.apps f xs) ys = Expr.spineAux f (xs ++ ys) := by
+  intro xs
+  induction xs with
+  | nil => intro f ys; rfl
+  | cons x xs ih => intro f ys; exact ih (.app f x) ys
+
+theorem spine_apps_const (c : Nat) (ls : List Level) (xs : List Expr) :
+    Expr.spine (Expr.apps (.const c ls) xs) = (.const c ls, xs) := by
+  show Expr.spineAux (Expr.apps (.const c ls) xs) .nil = _
+  rw [spineAux_apps, List.append_nil]
+  rfl
+
+theorem apps_const_inj {c c' : Nat} {ls ls' : List Level} {xs xs' : List Expr}
+    (h : Expr.apps (.const c ls) xs = Expr.apps (.const c' ls') xs') : c = c' ∧ ls = ls' ∧ xs = xs' := by
+  have e := congrArg Expr.spine h
+  rw [spine_apps_const, spine_apps_const] at e
+  cases e
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem apps_const_ne_lam {c : Nat} {ls : List Level} {xs : List Expr} {A b : Expr}
+    (h : Expr.apps (.const c ls) xs = .lam A b) : False := by
+  have e := congrArg Expr.spine h
+  rw [spine_apps_const] at e
+  cases e
+
+theorem apps_snoc (f : Expr) : (xs : List Expr) → (y : Expr) →
+    Expr.apps f (xs ++ .cons y .nil) = .app (Expr.apps f xs) y := by
+  intro xs
+  induction xs generalizing f with
+  | nil => intro y; rfl
+  | cons x xs ih => intro y; exact ih (.app f x) y
+
+theorem exists_snoc {α : Type} : (n : Nat) → (xs : List α) → List.length xs = n + 1 →
+    ∃ (ys : List α) (y : α), xs = ys ++ .cons y .nil ∧ List.length ys = n := by
+  intro n
+  induction n with
+  | zero =>
+    intro xs h
+    cases xs with
+    | nil => cases h
+    | cons x xs =>
+      cases xs with
+      | nil => exact ⟨.nil, x, rfl, rfl⟩
+      | cons z zs => exact absurd (show List.length zs + 1 + 1 = 0 + 1 from h) (by omega)
+  | succ n ih =>
+    intro xs h
+    cases xs with
+    | nil => cases h
+    | cons x xs =>
+      obtain ⟨ys, y, e, hl⟩ := ih xs (Nat.succ.inj h)
+      exact ⟨.cons x ys, y, by rw [e]; rfl, by show List.length ys + 1 = n + 1; rw [hl]⟩
+
+/-! ## Orthogonality of the environment -/
+
+/-- A constant that is not a redex head: no value, not a recursor, not
+`Quot.lift`/`Quot.ind` once `QUOT` is declared. -/
+def Inert (env : Env) (c : Nat) : Prop :=
+  (∀ (ci : ConstInfo), Env.find env c = .some ci → ci.value = .none ∧ ∀ (ri : RecInfo), ci.kind ≠ .recursor ri) ∧
+  (quotOn env = true → c ≠ WK.quotLift ∧ c ≠ WK.quotInd)
+
+/-- The redexes of the environment's constants do not overlap. -/
+structure Env.Ortho (env : Env) : Prop where
+  /-- Recursors have no value. -/
+  recValue : ∀ (c : Nat) (ci : ConstInfo) (ri : RecInfo), Env.find env c = .some ci → ci.kind = .recursor ri →
+    ci.value = .none
+  /-- Once `QUOT` is declared, `Quot.lift` and `Quot.ind` are not recursors. -/
+  recQuot : quotOn env = true → ∀ (c : Nat) (ci : ConstInfo) (ri : RecInfo), Env.find env c = .some ci →
+    ci.kind = .recursor ri → c ≠ WK.quotLift ∧ c ≠ WK.quotInd
+  /-- The constructors iota rules fire on are inert. -/
+  ruleCtor : ∀ (c : Nat) (ci : ConstInfo) (ri : RecInfo) (k : Nat) (rule : RecRule), Env.find env c = .some ci →
+    ci.kind = .recursor ri → findRule ri.rules k = .some rule → Inert env k
+  /-- Constructors are inert. -/
+  ctor : ∀ (c S np nf : Nat), Env.ctorOf env c = .some (S, (np, nf)) → Inert env c
+  /-- The quotient constants have no value and are not recursors; `Quot.mk` is inert. -/
+  quot : quotOn env = true →
+    (∀ (ci : ConstInfo), Env.find env WK.quotLift = .some ci → ci.value = .none ∧ ∀ (ri : RecInfo), ci.kind ≠ .recursor ri) ∧
+    (∀ (ci : ConstInfo), Env.find env WK.quotInd = .some ci → ci.value = .none ∧ ∀ (ri : RecInfo), ci.kind ≠ .recursor ri) ∧
+    Inert env WK.quotMk
+
+/-- `c` applied to `n` arguments has no redex at the root of the spine or
+of a prefix of it. -/
+def SpineInert (env : Env) (c n : Nat) : Prop :=
+  (∀ (ci : ConstInfo), Env.find env c = .some ci → ci.value = .none) ∧
+  (∀ (ci : ConstInfo) (ri : RecInfo), Env.find env c = .some ci → ci.kind = .recursor ri →
+    n ≤ ri.nparams + ri.nmotives + ri.nminors + ri.nindices) ∧
+  (quotOn env = true → c = WK.quotLift → n ≤ 5) ∧
+  (quotOn env = true → c = WK.quotInd → n ≤ 4)
+
+section
+variable {env : Env}
+
+theorem SpineInert.pred {c n : Nat} (h : SpineInert env c (n + 1)) : SpineInert env c n :=
+  ⟨h.1, fun ci ri h1 h2 => by have := h.2.1 ci ri h1 h2; omega,
+    fun hq hc => by have := h.2.2.1 hq hc; omega, fun hq hc => by have := h.2.2.2 hq hc; omega⟩
+
+theorem Inert.spine {c : Nat} (h : Inert env c) (n : Nat) : SpineInert env c n :=
+  ⟨fun ci hc => (h.1 ci hc).1, fun ci ri hc hk => absurd hk ((h.1 ci hc).2 ri),
+    fun hq e => absurd e (h.2 hq).1, fun hq e => absurd e (h.2 hq).2⟩
+
+theorem Env.Ortho.spine_rec (ho : Env.Ortho env) {c : Nat} {ci : ConstInfo} {ri : RecInfo}
+    (h1 : Env.find env c = .some ci) (h2 : ci.kind = .recursor ri) :
+    SpineInert env c (ri.nparams + ri.nmotives + ri.nminors + ri.nindices) := by
+  refine ⟨fun ci' h => ?_, fun ci' ri' h h' => ?_, fun hq e => absurd e (ho.recQuot hq c ci ri h1 h2).1,
+    fun hq e => absurd e (ho.recQuot hq c ci ri h1 h2).2⟩
+  · rw [h1] at h; cases h; exact ho.recValue c ci ri h1 h2
+  · rw [h1] at h; cases h; rw [h2] at h'; cases h'; exact Nat.le_refl _
+
+theorem Env.Ortho.spine_quotLift (ho : Env.Ortho env) (hq : quotOn env = true) : SpineInert env WK.quotLift 5 :=
+  ⟨fun ci h => ((ho.quot hq).1 ci h).1, fun ci ri h h' => absurd h' (((ho.quot hq).1 ci h).2 ri),
+    fun _ _ => Nat.le_refl _, fun _ e => by cases e⟩
+
+theorem Env.Ortho.spine_quotInd (ho : Env.Ortho env) (hq : quotOn env = true) : SpineInert env WK.quotInd 4 :=
+  ⟨fun ci h => ((ho.quot hq).2.1 ci h).1, fun ci ri h h' => absurd h' (((ho.quot hq).2.1 ci h).2 ri),
+    fun _ e => by cases e, fun _ _ => Nat.le_refl _⟩
+
+/-! ## Inversion of parallel reduction -/
+
+/-- What `a ⇛ X` says about `X`, by the shape of `a`. -/
+def PInv (env : Env) (L : LCtx) : Expr → Expr → Prop
+  | .bvar i, X => X = .bvar i ∨ ∃ (v : Expr), List.get? L i = .some (.some v) ∧ X = Expr.liftN (i + 1) 0 v
+  | .sort l, X => ∃ (l' : Level), Level.Equiv l l' ∧ X = .sort l'
+  | .const c ls, X => (∃ (ls' : List Level), Level.Equivs ls ls' ∧ X = .const c ls') ∨
+      ∃ (ci : ConstInfo) (v : Expr) (ls' : List Level), Env.find env c = .some ci ∧ ci.value = .some v ∧
+        List.length ls = ci.lparams ∧ Level.Equivs ls ls' ∧ X = Expr.instL ls' v
+  | .app f a, X => (∃ (f' a' : Expr), PRed env L f f' ∧ PRed env L a a' ∧ X = .app f' a') ∨
+      (∃ (A b b' a' : Expr), f = .lam A b ∧ PRed env (.cons .none L) b b' ∧ PRed env L a a' ∧ X = Expr.inst b' a') ∨
+      (∃ (c k : Nat) (ls ls2 ls' ls3 : List Level) (ci : ConstInfo) (ri : RecInfo) (rule : RecRule)
+        (args args2 cargs cargs2 : List Expr),
+        f = Expr.apps (.const c ls) args ∧ a = Expr.apps (.const k ls') cargs ∧
+        Env.find env c = .some ci ∧ ci.kind = .recursor ri ∧ List.length ls = ci.lparams ∧
+        List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices ∧
+        findRule ri.rules k = .some rule ∧ List.length cargs = rule.nparams + rule.nfields ∧
+        PRed env L (Expr.apps (.const c ls) args) (Expr.apps (.const c ls2) args2) ∧
+        List.length args2 = List.length args ∧
+        PRed env L (Expr.apps (.const k ls') cargs) (Expr.apps (.const k ls3) cargs2) ∧
+        List.length cargs2 = List.length cargs ∧
+        X = Expr.apps (Expr.instL ls2 rule.rhs) (iotaArgs ri rule.nparams args2 cargs2)) ∨
+      (∃ (ls ls2 ls' ls3 : List Level) (α r β g h α' r' x α2 r2 β2 g2 h2 α3 r3 x3 : Expr),
+        quotOn env = true ∧ f = Expr.apps (.const WK.quotLift ls) [α, r, β, g, h] ∧
+        a = Expr.apps (.const WK.quotMk ls') [α', r', x] ∧
+        PRed env L (Expr.apps (.const WK.quotLift ls) [α, r, β, g, h])
+          (Expr.apps (.const WK.quotLift ls2) [α2, r2, β2, g2, h2]) ∧
+        PRed env L (Expr.apps (.const WK.quotMk ls') [α', r', x]) (Expr.apps (.const WK.quotMk ls3) [α3, r3, x3]) ∧
+        X = .app g2 x3) ∨
+      (∃ (ls ls2 ls' ls3 : List Level) (α r β h α' r' x α2 r2 β2 h2 α3 r3 x3 : Expr),
+        quotOn env = true ∧ f = Expr.apps (.const WK.quotInd ls) [α, r, β, h] ∧
+        a = Expr.apps (.const WK.quotMk ls') [α', r', x] ∧
+        PRed env L (Expr.apps (.const WK.quotInd ls) [α, r, β, h])
+          (Expr.apps (.const WK.quotInd ls2) [α2, r2, β2, h2]) ∧
+        PRed env L (Expr.apps (.const WK.quotMk ls') [α', r', x]) (Expr.apps (.const WK.quotMk ls3) [α3, r3, x3]) ∧
+        X = .app h2 x3)
+  | .lam A b, X => ∃ (A' b' : Expr), PRed env L A A' ∧ PRed env (.cons .none L) b b' ∧ X = .lam A' b'
+  | .pi A b, X => ∃ (A' b' : Expr), PRed env L A A' ∧ PRed env (.cons .none L) b b' ∧ X = .pi A' b'
+  | .letE T v b, X =>
+      (∃ (T' v' b' : Expr), PRed env L T T' ∧ PRed env L v v' ∧ PRed env (.cons .none L) b b' ∧ X = .letE T' v' b') ∨
+      ∃ (v' b' : Expr), PRed env L v v' ∧ PRed env (.cons .none L) b b' ∧ X = Expr.inst b' v'
+  | .lit n, X => X = .lit n ∨ (natStd env = true ∧ n = 0 ∧ X = .const WK.natZero .nil) ∨
+      ∃ (m : Nat), natStd env = true ∧ n = m + 1 ∧ X = .app (.const WK.natSucc .nil) (.lit m)
+  | .str s, X => X = .str s ∨ X = strExpand s
+  | .proj S i e, X => (∃ (e' : Expr), PRed env L e e' ∧ X = .proj S i e') ∨
+      ∃ (c np nf : Nat) (ls ls2 : List Level) (args args2 : List Expr),
+        e = Expr.apps (.const c ls) args ∧ Env.ctorOf env c = .some (S, (np, nf)) ∧
+        List.length args = np + nf ∧
+        PRed env L (Expr.apps (.const c ls) args) (Expr.apps (.const c ls2) args2) ∧
+        List.length args2 = List.length args ∧ List.get? args2 (np + i) = .some X
+
+theorem PRed.inv {L : LCtx} {a X : Expr} (h : PRed env L a X) : PInv env L a X := by
+  induction h with
+  | bvar => exact Or.inl rfl
+  | zetaDelta hi => exact Or.inr ⟨_, hi, rfl⟩
+  | sort h => exact ⟨_, h, rfl⟩
+  | const h => exact Or.inl ⟨_, h, rfl⟩
+  | app h1 h2 _ _ => exact Or.inl ⟨_, _, h1, h2, rfl⟩
+  | lam h1 h2 _ _ => exact ⟨_, _, h1, h2, rfl⟩
+  | pi h1 h2 _ _ => exact ⟨_, _, h1, h2, rfl⟩
+  | letE h1 h2 h3 _ _ _ => exact Or.inl ⟨_, _, _, h1, h2, h3, rfl⟩
+  | lit => exact Or.inl rfl
+  | str => exact Or.inl rfl
+  | proj h _ => exact Or.inl ⟨_, h, rfl⟩
+  | beta h1 h2 _ _ => exact Or.inr (Or.inl ⟨_, _, _, _, rfl, h1, h2, rfl⟩)
+  | zeta h1 h2 _ _ => exact Or.inr ⟨_, _, h1, h2, rfl⟩
+  | delta h1 h2 h3 h4 => exact Or.inr ⟨_, _, _, h1, h2, h3, h4, rfl⟩
+  | iota h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 _ _ =>
+    exact Or.inr (Or.inr (Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl, rfl, h1, h2, h3, h4, h5, h6, h7, h8, h9,
+      h10, rfl⟩))
+  | projIota h1 h2 h3 h4 h5 _ => exact Or.inr ⟨_, _, _, _, _, _, _, rfl, h1, h2, h3, h4, h5⟩
+  | litZero h => exact Or.inr (Or.inl ⟨h, rfl, rfl⟩)
+  | litSucc h => exact Or.inr (Or.inr ⟨_, h, rfl, rfl⟩)
+  | strLit => exact Or.inr rfl
+  | quotLift hq h1 h2 _ _ =>
+    exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hq, rfl, rfl,
+      h1, h2, rfl⟩)))
+  | quotInd hq h1 h2 _ _ =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hq, rfl, rfl,
+      h1, h2, rfl⟩)))
+
+/-- Parallel reduction of an inert spine stays an inert spine. -/
+theorem PRed.spine {L : LCtx} : (n c : Nat) → (ls : List Level) → (args : List Expr) → (X : Expr) →
+    List.length args = n → SpineInert env c n → PRed env L (Expr.apps (.const c ls) args) X →
+    ∃ (ls' : List Level) (args' : List Expr), X = Expr.apps (.const c ls') args' ∧ Level.Equivs ls ls' ∧
+      PReds env L args args' := by
+  intro n
+  induction n with
+  | zero =>
+    intro c ls args X hl hs h
+    cases args with
+    | cons _ _ => cases hl
+    | nil =>
+      cases PRed.inv h with
+      | inl h1 => obtain ⟨ls', h2, e⟩ := h1; exact ⟨ls', .nil, e, h2, PReds.nil⟩
+      | inr h1 =>
+        obtain ⟨ci, v, ls', hf, hv, _, _, _⟩ := h1
+        rw [hs.1 ci hf] at hv
+        cases hv
+  | succ n ih =>
+    intro c ls args X hl hs h
+    obtain ⟨init, y, e, hn⟩ := exists_snoc n args hl
+    rw [e, apps_snoc] at h
+    rw [e]
+    cases PRed.inv h with
+    | inl h1 =>
+      obtain ⟨f', a', hf, ha, eX⟩ := h1
+      obtain ⟨ls', init', ef, hls, hps⟩ := ih c ls init f' hn hs.pred hf
+      rw [ef] at eX
+      exact ⟨ls', init' ++ .cons a' .nil, by rw [eX, apps_snoc], hls, PReds.append hps _ _ (PReds.cons ha PReds.nil)⟩
+    | inr h1 =>
+      cases h1 with
+      | inl h2 => obtain ⟨A, b, _, _, ef, _⟩ := h2; exact absurd ef (fun e => apps_const_ne_lam e)
+      | inr h2 =>
+        cases h2 with
+        | inl h3 =>
+          obtain ⟨c2, k, ls0, ls2, ls', ls3, ci, ri, rule, args0, args2, cargs, cargs2, ef, _, hf, hk, _, hl0, _⟩ := h3
+          obtain ⟨ec, _, ea⟩ := apps_const_inj ef
+          rw [← ec] at hf
+          have := hs.2.1 ci ri hf hk
+          rw [← ea, hn] at hl0
+          exfalso; omega
+        | inr h3 =>
+          cases h3 with
+          | inl h4 =>
+            obtain ⟨ls0, _, _, _, α, r, β, g, hh, _, _, _, _, _, _, _, _, _, _, _, hq, ef, _⟩ := h4
+            obtain ⟨ec, _, ea⟩ := apps_const_inj ef
+            have := hs.2.2.1 hq ec
+            rw [ea] at hn
+            have hn' : 5 = n := hn
+            exfalso; omega
+          | inr h4 =>
+            obtain ⟨ls0, _, _, _, α, r, β, hh, _, _, _, _, _, _, _, _, _, _, hq, ef, _⟩ := h4
+            obtain ⟨ec, _, ea⟩ := apps_const_inj ef
+            have := hs.2.2.2 hq ec
+            rw [ea] at hn
+            have hn' : 4 = n := hn
+            exfalso; omega
+
+end
+
+/-! ## Complete development -/
+
+/-- `c.{ls}` unfolds. -/
+def DeltaRedex (env : Env) (c : Nat) (ls : List Level) : Prop :=
+  ∃ (ci : ConstInfo) (v : Expr), Env.find env c = .some ci ∧ ci.value = .some v ∧ List.length ls = ci.lparams
+
+/-- The recursor `c.{ls} args` fires on the constructor application `k cargs`. -/
+def IotaOK (env : Env) (c : Nat) (ls : List Level) (args : List Expr) (k : Nat) (cargs : List Expr) : Prop :=
+  ∃ (ci : ConstInfo) (ri : RecInfo) (rule : RecRule), Env.find env c = .some ci ∧ ci.kind = .recursor ri ∧
+    List.length ls = ci.lparams ∧ List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices ∧
+    findRule ri.rules k = .some rule ∧ List.length cargs = rule.nparams + rule.nfields
+
+/-- `c args` is `Quot.lift` or `Quot.ind`, applied to `Quot.mk` (`k cargs`). -/
+def QuotRedOK (env : Env) (c : Nat) (args : List Expr) (k : Nat) (cargs : List Expr) : Prop :=
+  quotOn env = true ∧ k = WK.quotMk ∧ List.length cargs = 3 ∧
+    ((c = WK.quotLift ∧ List.length args = 5) ∨ (c = WK.quotInd ∧ List.length args = 4))
+
+/-- `f a` is a beta, iota or quotient redex. -/
+def AppRedex (env : Env) (f a : Expr) : Prop :=
+  (∃ (A b : Expr), f = .lam A b) ∨
+  (∃ (c : Nat) (ls : List Level) (args : List Expr), f = Expr.apps (.const c ls) args ∧
+    ∃ (k : Nat) (ls' : List Level) (cargs : List Expr), a = Expr.apps (.const k ls') cargs ∧
+      IotaOK env c ls args k cargs) ∨
+  (∃ (c : Nat) (ls : List Level) (args : List Expr), f = Expr.apps (.const c ls) args ∧
+    ∃ (k : Nat) (ls' : List Level) (cargs : List Expr), a = Expr.apps (.const k ls') cargs ∧
+      QuotRedOK env c args k cargs)
+
+/-- The constructor application `c args` has an `i`-th field of structure `S`. -/
+def ProjOK (env : Env) (S i c : Nat) (args : List Expr) : Prop :=
+  ∃ (np nf : Nat) (x : Expr), Env.ctorOf env c = .some (S, (np, nf)) ∧ List.length args = np + nf ∧
+    List.get? args (np + i) = .some x
+
+/-- `proj S i e` is a projection redex. -/
+def ProjRedex (env : Env) (S i : Nat) (e : Expr) : Prop :=
+  ∃ (c : Nat) (ls : List Level) (args : List Expr), e = Expr.apps (.const c ls) args ∧ ProjOK env S i c args
+
+/-- The complete development `a*` of `a`: every redex of `a` contracted. -/
+inductive Dev (env : Env) : LCtx → Expr → Expr → Prop where
+  | bvar {L : LCtx} {i : Nat} : (∀ (v : Expr), List.get? L i ≠ .some (.some v)) → Dev env L (.bvar i) (.bvar i)
+  | zetaDelta {L : LCtx} {i : Nat} {v : Expr} :
+      List.get? L i = .some (.some v) → Dev env L (.bvar i) (Expr.liftN (i + 1) 0 v)
+  | sort {L : LCtx} {l : Level} : Dev env L (.sort l) (.sort l)
+  | const {L : LCtx} {c : Nat} {ls : List Level} : ¬DeltaRedex env c ls → Dev env L (.const c ls) (.const c ls)
+  | delta {L : LCtx} {c : Nat} {ls : List Level} {ci : ConstInfo} {v : Expr} :
+      Env.find env c = .some ci → ci.value = .some v → List.length ls = ci.lparams →
+      Dev env L (.const c ls) (Expr.instL ls v)
+  | app {L : LCtx} {f f' a a' : Expr} :
+      ¬AppRedex env f a → Dev env L f f' → Dev env L a a' → Dev env L (.app f a) (.app f' a')
+  | beta {L : LCtx} {A b b' a a' : Expr} :
+      Dev env (.cons .none L) b b' → Dev env L a a' → Dev env L (.app (.lam A b) a) (Expr.inst b' a')
+  | iota {L : LCtx} {c k : Nat} {ls ls' : List Level} {ci : ConstInfo} {ri : RecInfo} {rule : RecRule}
+      {args args2 cargs cargs2 : List Expr} :
+      Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
+      List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
+      findRule ri.rules k = .some rule → List.length cargs = rule.nparams + rule.nfields →
+      Dev env L (Expr.apps (.const c ls) args) (Expr.apps (.const c ls) args2) →
+      Dev env L (Expr.apps (.const k ls') cargs) (Expr.apps (.const k ls') cargs2) →
+      Dev env L (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
+        (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args2 cargs2))
+  | quotLift {L : LCtx} {ls ls' : List Level} {α r β g h α' r' x α2 r2 β2 g2 h2 α3 r3 x3 : Expr} :
+      quotOn env = true →
+      Dev env L (Expr.apps (.const WK.quotLift ls) [α, r, β, g, h])
+        (Expr.apps (.const WK.quotLift ls) [α2, r2, β2, g2, h2]) →
+      Dev env L (Expr.apps (.const WK.quotMk ls') [α', r', x]) (Expr.apps (.const WK.quotMk ls') [α3, r3, x3]) →
+      Dev env L (.app (Expr.apps (.const WK.quotLift ls) [α, r, β, g, h])
+        (Expr.apps (.const WK.quotMk ls') [α', r', x])) (.app g2 x3)
+  | quotInd {L : LCtx} {ls ls' : List Level} {α r β h α' r' x α2 r2 β2 h2 α3 r3 x3 : Expr} :
+      quotOn env = true →
+      Dev env L (Expr.apps (.const WK.quotInd ls) [α, r, β, h])
+        (Expr.apps (.const WK.quotInd ls) [α2, r2, β2, h2]) →
+      Dev env L (Expr.apps (.const WK.quotMk ls') [α', r', x]) (Expr.apps (.const WK.quotMk ls') [α3, r3, x3]) →
+      Dev env L (.app (Expr.apps (.const WK.quotInd ls) [α, r, β, h])
+        (Expr.apps (.const WK.quotMk ls') [α', r', x])) (.app h2 x3)
+  | lam {L : LCtx} {A A' b b' : Expr} :
+      Dev env L A A' → Dev env (.cons .none L) b b' → Dev env L (.lam A b) (.lam A' b')
+  | pi {L : LCtx} {A A' b b' : Expr} :
+      Dev env L A A' → Dev env (.cons .none L) b b' → Dev env L (.pi A b) (.pi A' b')
+  | letE {L : LCtx} {T v v' b b' : Expr} :
+      Dev env L v v' → Dev env (.cons .none L) b b' → Dev env L (.letE T v b) (Expr.inst b' v')
+  | lit {L : LCtx} {n : Nat} : natStd env = false → Dev env L (.lit n) (.lit n)
+  | litZero {L : LCtx} : natStd env = true → Dev env L (.lit 0) (.const WK.natZero .nil)
+  | litSucc {L : LCtx} {n : Nat} :
+      natStd env = true → Dev env L (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
+  | str {L : LCtx} {s : List Nat} : Dev env L (.str s) (strExpand s)
+  | proj {L : LCtx} {S i : Nat} {e e' : Expr} :
+      ¬ProjRedex env S i e → Dev env L e e' → Dev env L (.proj S i e) (.proj S i e')
+  | projIota {L : LCtx} {S i c np nf : Nat} {ls : List Level} {args args2 : List Expr} {x : Expr} :
+      Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
+      Dev env L (Expr.apps (.const c ls) args) (Expr.apps (.const c ls) args2) →
+      List.get? args2 (np + i) = .some x →
+      Dev env L (.proj S i (Expr.apps (.const c ls) args)) x
+
+/-- Pointwise complete development. -/
+inductive Devs (env : Env) (L : LCtx) : List Expr → List Expr → Prop where
+  | nil : Devs env L .nil .nil
+  | cons {a a' : Expr} {as as' : List Expr} : Dev env L a a' → Devs env L as as' → Devs env L (a :: as) (a' :: as')
+
+section
+variable {env : Env}
+
+theorem Devs.length {L : LCtx} {as as' : List Expr} (h : Devs env L as as') : List.length as = List.length as' := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => exact congrArg Nat.succ ih
+
+theorem Devs.get {L : LCtx} {as as' : List Expr} (h : Devs env L as as') :
+    ∀ (i : Nat) (a : Expr), List.get? as i = .some a → ∃ a', List.get? as' i = .some a' ∧ Dev env L a a' := by
+  induction h with
+  | nil => intro i a h; cases h
+  | cons ha _ ih =>
+    intro i a hi
+    cases i with
+    | zero => cases hi; exact ⟨_, rfl, ha⟩
+    | succ i => exact ih i a hi
+
+theorem Devs.get' {L : LCtx} {as as' : List Expr} (h : Devs env L as as') :
+    ∀ (i : Nat) (a' : Expr), List.get? as' i = .some a' → ∃ a, List.get? as i = .some a ∧ Dev env L a a' := by
+  induction h with
+  | nil => intro i a h; cases h
+  | cons ha _ ih =>
+    intro i a hi
+    cases i with
+    | zero => cases hi; exact ⟨_, rfl, ha⟩
+    | succ i => exact ih i a hi
+
+theorem Devs.append {L : LCtx} {as as' : List Expr} (h : Devs env L as as') :
+    (bs bs' : List Expr) → Devs env L bs bs' → Devs env L (as ++ bs) (as' ++ bs') := by
+  induction h with
+  | nil => intro bs bs' hb; exact hb
+  | cons ha _ ih => intro bs bs' hb; exact Devs.cons ha (ih bs bs' hb)
+
+/-- What `Dev a X` says about `X`, by the shape of `a`. -/
+def DevInv (env : Env) (L : LCtx) : Expr → Expr → Prop
+  | .bvar i, X => ((∀ (v : Expr), List.get? L i ≠ .some (.some v)) ∧ X = .bvar i) ∨
+      ∃ (v : Expr), List.get? L i = .some (.some v) ∧ X = Expr.liftN (i + 1) 0 v
+  | .sort l, X => X = .sort l
+  | .const c ls, X => (¬DeltaRedex env c ls ∧ X = .const c ls) ∨
+      ∃ (ci : ConstInfo) (v : Expr), Env.find env c = .some ci ∧ ci.value = .some v ∧
+        List.length ls = ci.lparams ∧ X = Expr.instL ls v
+  | .app f a, X => (¬AppRedex env f a ∧ ∃ (f' a' : Expr), Dev env L f f' ∧ Dev env L a a' ∧ X = .app f' a') ∨
+      (∃ (A b b' a' : Expr), f = .lam A b ∧ Dev env (.cons .none L) b b' ∧ Dev env L a a' ∧ X = Expr.inst b' a') ∨
+      (∃ (c k : Nat) (ls ls' : List Level) (ci : ConstInfo) (ri : RecInfo) (rule : RecRule)
+        (args args2 cargs cargs2 : List Expr),
+        f = Expr.apps (.const c ls) args ∧ a = Expr.apps (.const k ls') cargs ∧
+        Env.find env c = .some ci ∧ ci.kind = .recursor ri ∧ List.length ls = ci.lparams ∧
+        List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices ∧
+        findRule ri.rules k = .some rule ∧ List.length cargs = rule.nparams + rule.nfields ∧
+        Dev env L (Expr.apps (.const c ls) args) (Expr.apps (.const c ls) args2) ∧
+        Dev env L (Expr.apps (.const k ls') cargs) (Expr.apps (.const k ls') cargs2) ∧
+        X = Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args2 cargs2)) ∨
+      (∃ (ls ls' : List Level) (α r β g h α' r' x α2 r2 β2 g2 h2 α3 r3 x3 : Expr),
+        quotOn env = true ∧ f = Expr.apps (.const WK.quotLift ls) [α, r, β, g, h] ∧
+        a = Expr.apps (.const WK.quotMk ls') [α', r', x] ∧
+        Dev env L (Expr.apps (.const WK.quotLift ls) [α, r, β, g, h])
+          (Expr.apps (.const WK.quotLift ls) [α2, r2, β2, g2, h2]) ∧
+        Dev env L (Expr.apps (.const WK.quotMk ls') [α', r', x]) (Expr.apps (.const WK.quotMk ls') [α3, r3, x3]) ∧
+        X = .app g2 x3) ∨
+      (∃ (ls ls' : List Level) (α r β h α' r' x α2 r2 β2 h2 α3 r3 x3 : Expr),
+        quotOn env = true ∧ f = Expr.apps (.const WK.quotInd ls) [α, r, β, h] ∧
+        a = Expr.apps (.const WK.quotMk ls') [α', r', x] ∧
+        Dev env L (Expr.apps (.const WK.quotInd ls) [α, r, β, h])
+          (Expr.apps (.const WK.quotInd ls) [α2, r2, β2, h2]) ∧
+        Dev env L (Expr.apps (.const WK.quotMk ls') [α', r', x]) (Expr.apps (.const WK.quotMk ls') [α3, r3, x3]) ∧
+        X = .app h2 x3)
+  | .lam A b, X => ∃ (A' b' : Expr), Dev env L A A' ∧ Dev env (.cons .none L) b b' ∧ X = .lam A' b'
+  | .pi A b, X => ∃ (A' b' : Expr), Dev env L A A' ∧ Dev env (.cons .none L) b b' ∧ X = .pi A' b'
+  | .letE _ v b, X => ∃ (v' b' : Expr), Dev env L v v' ∧ Dev env (.cons .none L) b b' ∧ X = Expr.inst b' v'
+  | .lit n, X => (natStd env = false ∧ X = .lit n) ∨ (natStd env = true ∧ n = 0 ∧ X = .const WK.natZero .nil) ∨
+      ∃ (m : Nat), natStd env = true ∧ n = m + 1 ∧ X = .app (.const WK.natSucc .nil) (.lit m)
+  | .str s, X => X = strExpand s
+  | .proj S i e, X => (¬ProjRedex env S i e ∧ ∃ (e' : Expr), Dev env L e e' ∧ X = .proj S i e') ∨
+      ∃ (c np nf : Nat) (ls : List Level) (args args2 : List Expr),
+        e = Expr.apps (.const c ls) args ∧ Env.ctorOf env c = .some (S, (np, nf)) ∧
+        List.length args = np + nf ∧
+        Dev env L (Expr.apps (.const c ls) args) (Expr.apps (.const c ls) args2) ∧ List.get? args2 (np + i) = .some X
+
+theorem Dev.inv {L : LCtx} {a X : Expr} (h : Dev env L a X) : DevInv env L a X := by
+  induction h with
+  | bvar h => exact Or.inl ⟨h, rfl⟩
+  | zetaDelta hi => exact Or.inr ⟨_, hi, rfl⟩
+  | sort => rfl
+  | const h => exact Or.inl ⟨h, rfl⟩
+  | delta h1 h2 h3 => exact Or.inr ⟨_, _, h1, h2, h3, rfl⟩
+  | app hr h1 h2 _ _ => exact Or.inl ⟨hr, _, _, h1, h2, rfl⟩
+  | beta h1 h2 _ _ => exact Or.inr (Or.inl ⟨_, _, _, _, rfl, h1, h2, rfl⟩)
+  | iota h1 h2 h3 h4 h5 h6 h7 h8 _ _ =>
+    exact Or.inr (Or.inr (Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, rfl, rfl, h1, h2, h3, h4, h5, h6, h7, h8, rfl⟩))
+  | quotLift hq h1 h2 _ _ =>
+    exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hq, rfl, rfl,
+      h1, h2, rfl⟩)))
+  | quotInd hq h1 h2 _ _ =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hq, rfl, rfl,
+      h1, h2, rfl⟩)))
+  | lam h1 h2 _ _ => exact ⟨_, _, h1, h2, rfl⟩
+  | pi h1 h2 _ _ => exact ⟨_, _, h1, h2, rfl⟩
+  | letE h1 h2 _ _ => exact ⟨_, _, h1, h2, rfl⟩
+  | lit h => exact Or.inl ⟨h, rfl⟩
+  | litZero h => exact Or.inr (Or.inl ⟨h, rfl, rfl⟩)
+  | litSucc h => exact Or.inr (Or.inr ⟨_, h, rfl, rfl⟩)
+  | str => rfl
+  | proj hr h _ => exact Or.inl ⟨hr, _, h, rfl⟩
+  | projIota h1 h2 h3 h4 _ => exact Or.inr ⟨_, _, _, _, _, _, rfl, h1, h2, h3, h4⟩
+
+/-- The complete development of an inert spine develops the arguments. -/
+theorem Dev.spine {L : LCtx} : (n c : Nat) → (ls : List Level) → (args : List Expr) → (X : Expr) →
+    List.length args = n → SpineInert env c n → Dev env L (Expr.apps (.const c ls) args) X →
+    ∃ (args' : List Expr), X = Expr.apps (.const c ls) args' ∧ Devs env L args args' := by
+  intro n
+  induction n with
+  | zero =>
+    intro c ls args X hl hs h
+    cases args with
+    | cons _ _ => cases hl
+    | nil =>
+      cases Dev.inv h with
+      | inl h1 => exact ⟨.nil, h1.2, Devs.nil⟩
+      | inr h1 =>
+        obtain ⟨ci, v, hf, hv, _, _⟩ := h1
+        rw [hs.1 ci hf] at hv
+        cases hv
+  | succ n ih =>
+    intro c ls args X hl hs h
+    obtain ⟨init, y, e, hn⟩ := exists_snoc n args hl
+    rw [e, apps_snoc] at h
+    rw [e]
+    cases Dev.inv h with
+    | inl h1 =>
+      obtain ⟨_, f', a', hf, ha, eX⟩ := h1
+      obtain ⟨init', ef, hps⟩ := ih c ls init f' hn hs.pred hf
+      rw [ef] at eX
+      exact ⟨init' ++ .cons a' .nil, by rw [eX, apps_snoc], Devs.append hps _ _ (Devs.cons ha Devs.nil)⟩
+    | inr h1 =>
+      cases h1 with
+      | inl h2 => obtain ⟨A, b, _, _, ef, _⟩ := h2; exact absurd ef (fun e => apps_const_ne_lam e)
+      | inr h2 =>
+        cases h2 with
+        | inl h3 =>
+          obtain ⟨c2, k, ls0, ls', ci, ri, rule, args0, args2, cargs, cargs2, ef, _, hf, hk, _, hl0, _⟩ := h3
+          obtain ⟨ec, _, ea⟩ := apps_const_inj ef
+          rw [← ec] at hf
+          have := hs.2.1 ci ri hf hk
+          rw [← ea, hn] at hl0
+          exfalso; omega
+        | inr h3 =>
+          cases h3 with
+          | inl h4 =>
+            obtain ⟨ls0, _, α, r, β, g, hh, _, _, _, _, _, _, _, _, _, _, _, hq, ef, _⟩ := h4
+            obtain ⟨ec, _, ea⟩ := apps_const_inj ef
+            have := hs.2.2.1 hq ec
+            rw [ea] at hn
+            have hn' : 5 = n := hn
+            exfalso; omega
+          | inr h4 =>
+            obtain ⟨ls0, _, α, r, β, hh, _, _, _, _, _, _, _, _, _, _, hq, ef, _⟩ := h4
+            obtain ⟨ec, _, ea⟩ := apps_const_inj ef
+            have := hs.2.2.2 hq ec
+            rw [ea] at hn
+            have hn' : 4 = n := hn
+            exfalso; omega
+
+theorem spineAux_eq' : (e : Expr) → (as : List Expr) →
+    Expr.apps (Expr.spineAux e as).1 (Expr.spineAux e as).2 = Expr.apps e as := by
+  intro e
+  induction e with
+  | app f a ihf iha => intro as; exact ihf (.cons a as)
+  | _ => intro as; rfl
+
+theorem spine_eq' (e : Expr) : Expr.apps (Expr.spine e).1 (Expr.spine e).2 = e := spineAux_eq' e .nil
+
+theorem apps_const_or (e : Expr) :
+    (∃ (c : Nat) (ls : List Level) (args : List Expr), e = Expr.apps (.const c ls) args) ∨
+    ∀ (c : Nat) (ls : List Level) (args : List Expr), e ≠ Expr.apps (.const c ls) args := by
+  cases h : (Expr.spine e).1 with
+  | const c ls =>
+    left
+    have := spine_eq' e
+    rw [h] at this
+    exact ⟨c, ls, _, this.symm⟩
+  | _ =>
+    right
+    intro c ls args he
+    have e3 : (Expr.spine e).1 = (Expr.spine (Expr.apps (.const c ls) args)).1 := by rw [he]
+    rw [spine_apps_const] at e3
+    rw [h] at e3
+    cases e3
+
+theorem apps_const_dec (e : Expr) (P : Nat → List Level → List Expr → Prop)
+    (hP : ∀ (c : Nat) (ls : List Level) (args : List Expr), P c ls args ∨ ¬P c ls args) :
+    (∃ (c : Nat) (ls : List Level) (args : List Expr), e = Expr.apps (.const c ls) args ∧ P c ls args) ∨
+    ¬∃ (c : Nat) (ls : List Level) (args : List Expr), e = Expr.apps (.const c ls) args ∧ P c ls args := by
+  cases apps_const_or e with
+  | inl h =>
+    obtain ⟨c, ls, args, he⟩ := h
+    cases hP c ls args with
+    | inl hp => exact Or.inl ⟨c, ls, args, he, hp⟩
+    | inr hp =>
+      right
+      intro h2
+      obtain ⟨c', ls', args', he', hp'⟩ := h2
+      rw [he] at he'
+      obtain ⟨e1, e2, e3⟩ := apps_const_inj he'
+      rw [e1, e2, e3] at hp
+      exact hp hp'
+  | inr h =>
+    right
+    intro h2
+    obtain ⟨c', ls', args', he', _⟩ := h2
+    exact h c' ls' args' he'
+
+theorem nat_dec (a b : Nat) : a = b ∨ a ≠ b := by
+  by_cases h : a = b
+  · exact Or.inl h
+  · exact Or.inr h
+
+theorem IotaOK.dec (env : Env) (c : Nat) (ls : List Level) (args : List Expr) (k : Nat) (cargs : List Expr) :
+    IotaOK env c ls args k cargs ∨ ¬IotaOK env c ls args k cargs := by
+  cases h1 : Env.find env c with
+  | none => right; intro h; obtain ⟨ci, _, _, h', _⟩ := h; rw [h1] at h'; cases h'
+  | some ci =>
+    cases h2 : ci.kind with
+    | recursor ri =>
+      cases h5 : findRule ri.rules k with
+      | none =>
+        right; intro h; obtain ⟨ci', ri', rule, h', h2', _, _, h5', _⟩ := h
+        rw [h1] at h'; cases h'; rw [h2] at h2'; cases h2'; rw [h5] at h5'; cases h5'
+      | some rule =>
+        cases nat_dec (List.length ls) ci.lparams with
+        | inr h3 =>
+          right; intro h; obtain ⟨ci', _, _, h', _, h3', _⟩ := h
+          rw [h1] at h'; cases h'; exact h3 h3'
+        | inl h3 =>
+          cases nat_dec (List.length args) (ri.nparams + ri.nmotives + ri.nminors + ri.nindices) with
+          | inr h4 =>
+            right; intro h; obtain ⟨ci', ri', _, h', h2', _, h4', _⟩ := h
+            rw [h1] at h'; cases h'; rw [h2] at h2'; cases h2'; exact h4 h4'
+          | inl h4 =>
+            cases nat_dec (List.length cargs) (rule.nparams + rule.nfields) with
+            | inr h6 =>
+              right; intro h; obtain ⟨ci', ri', rule', h', h2', _, _, h5', h6'⟩ := h
+              rw [h1] at h'; cases h'; rw [h2] at h2'; cases h2'; rw [h5] at h5'; cases h5'; exact h6 h6'
+            | inl h6 => exact Or.inl ⟨ci, ri, rule, h1, h2, h3, h4, h5, h6⟩
+    | _ =>
+      right; intro h; obtain ⟨ci', _, _, h', h2', _⟩ := h
+      rw [h1] at h'; cases h'; rw [h2] at h2'; cases h2'
+
+theorem QuotRedOK.dec (env : Env) (c : Nat) (args : List Expr) (k : Nat) (cargs : List Expr) :
+    QuotRedOK env c args k cargs ∨ ¬QuotRedOK env c args k cargs := by
+  cases hq : quotOn env with
+  | false => right; intro h; have h' := h.1; rw [hq] at h'; cases h'
+  | true =>
+    cases nat_dec k WK.quotMk with
+    | inr hk => right; intro h; exact hk h.2.1
+    | inl hk =>
+      cases nat_dec (List.length cargs) 3 with
+      | inr hc => right; intro h; exact hc h.2.2.1
+      | inl hc =>
+        cases nat_dec c WK.quotLift with
+        | inl e1 =>
+          cases nat_dec (List.length args) 5 with
+          | inl e2 => exact Or.inl ⟨hq, hk, hc, Or.inl ⟨e1, e2⟩⟩
+          | inr e2 =>
+            right; intro h
+            cases h.2.2.2 with
+            | inl h' => exact e2 h'.2
+            | inr h' => rw [e1] at h'; exact absurd h'.1 (by decide)
+        | inr e1 =>
+          cases nat_dec c WK.quotInd with
+          | inl e3 =>
+            cases nat_dec (List.length args) 4 with
+            | inl e2 => exact Or.inl ⟨hq, hk, hc, Or.inr ⟨e3, e2⟩⟩
+            | inr e2 =>
+              right; intro h
+              cases h.2.2.2 with
+              | inl h' => exact e1 h'.1
+              | inr h' => exact e2 h'.2
+          | inr e3 =>
+            right; intro h
+            cases h.2.2.2 with
+            | inl h' => exact e1 h'.1
+            | inr h' => exact e3 h'.1
+
+theorem AppRedex.dec (env : Env) (f a : Expr) : AppRedex env f a ∨ ¬AppRedex env f a := by
+  have d1 : (∃ (A b : Expr), f = .lam A b) ∨ ¬∃ (A b : Expr), f = .lam A b := by
+    cases f with
+    | lam A b => exact Or.inl ⟨A, b, rfl⟩
+    | _ => right; intro h; obtain ⟨A, b, h⟩ := h; cases h
+  have d2 := apps_const_dec f _ (fun c ls args => apps_const_dec a _ (fun k ls' cargs => IotaOK.dec env c ls args k cargs))
+  have d3 := apps_const_dec f _ (fun c ls args => apps_const_dec a _ (fun k ls' cargs => QuotRedOK.dec env c args k cargs))
+  cases d1 with
+  | inl h => exact Or.inl (Or.inl h)
+  | inr n1 =>
+    cases d2 with
+    | inl h => exact Or.inl (Or.inr (Or.inl h))
+    | inr n2 =>
+      cases d3 with
+      | inl h => exact Or.inl (Or.inr (Or.inr h))
+      | inr n3 =>
+        right; intro h
+        cases h with
+        | inl h => exact n1 h
+        | inr h =>
+          cases h with
+          | inl h => exact n2 h
+          | inr h => exact n3 h
+
+theorem ProjOK.dec (env : Env) (S i c : Nat) (args : List Expr) : ProjOK env S i c args ∨ ¬ProjOK env S i c args := by
+  cases h1 : Env.ctorOf env c with
+  | none => right; intro h; obtain ⟨_, _, _, h', _⟩ := h; rw [h1] at h'; cases h'
+  | some p =>
+    obtain ⟨S', np, nf⟩ := p
+    cases nat_dec S' S with
+    | inr hS => right; intro h; obtain ⟨_, _, _, h', _⟩ := h; rw [h1] at h'; cases h'; exact hS rfl
+    | inl hS =>
+      cases nat_dec (List.length args) (np + nf) with
+      | inr hl =>
+        right; intro h; obtain ⟨np', nf', _, h', hl', _⟩ := h; rw [h1] at h'; cases h'; exact hl hl'
+      | inl hl =>
+        cases hx : List.get? args (np + i) with
+        | none =>
+          right; intro h; obtain ⟨np', nf', _, h', _, hx'⟩ := h; rw [h1] at h'; cases h'; rw [hx] at hx'; cases hx'
+        | some x => rw [hS] at h1; exact Or.inl ⟨np, nf, x, h1, hl, hx⟩
+
+theorem ProjRedex.dec (env : Env) (S i : Nat) (e : Expr) : ProjRedex env S i e ∨ ¬ProjRedex env S i e :=
+  apps_const_dec e _ (fun c _ args => ProjOK.dec env S i c args)
+
+theorem DeltaRedex.dec (env : Env) (c : Nat) (ls : List Level) : DeltaRedex env c ls ∨ ¬DeltaRedex env c ls := by
+  cases h1 : Env.find env c with
+  | none => right; intro h; obtain ⟨_, _, h', _⟩ := h; rw [h1] at h'; cases h'
+  | some ci =>
+    cases h2 : ci.value with
+    | none => right; intro h; obtain ⟨_, _, h', h2', _⟩ := h; rw [h1] at h'; cases h'; rw [h2] at h2'; cases h2'
+    | some v =>
+      cases nat_dec (List.length ls) ci.lparams with
+      | inl h3 => exact Or.inl ⟨ci, v, h1, h2, h3⟩
+      | inr h3 => right; intro h; obtain ⟨_, _, h', _, h3'⟩ := h; rw [h1] at h'; cases h'; exact h3 h3'
+
+theorem list_cons_of {α : Type} {xs : List α} {n : Nat} (h : List.length xs = n + 1) :
+    ∃ (a : α) (ys : List α), xs = a :: ys ∧ List.length ys = n := by
+  cases xs with
+  | nil => cases h
+  | cons a ys => exact ⟨a, ys, rfl, Nat.succ.inj h⟩
+
+theorem list_nil_of {α : Type} {xs : List α} (h : List.length xs = 0) : xs = .nil := by
+  cases xs with
+  | nil => rfl
+  | cons a ys => cases h
+
+theorem list_three {α : Type} {xs : List α} (h : List.length xs = 3) : ∃ (a b c : α), xs = [a, b, c] := by
+  obtain ⟨a, x1, e1, h1⟩ := list_cons_of h
+  obtain ⟨b, x2, e2, h2⟩ := list_cons_of h1
+  obtain ⟨c, x3, e3, h3⟩ := list_cons_of h2
+  rw [e1, e2, e3, list_nil_of h3]
+  exact ⟨a, b, c, rfl⟩
+
+theorem list_four {α : Type} {xs : List α} (h : List.length xs = 4) : ∃ (a b c d : α), xs = [a, b, c, d] := by
+  obtain ⟨a, x1, e1, h1⟩ := list_cons_of h
+  obtain ⟨b, c, d, e2⟩ := list_three h1
+  rw [e1, e2]
+  exact ⟨a, b, c, d, rfl⟩
+
+theorem list_five {α : Type} {xs : List α} (h : List.length xs = 5) : ∃ (a b c d e : α), xs = [a, b, c, d, e] := by
+  obtain ⟨a, x1, e1, h1⟩ := list_cons_of h
+  obtain ⟨b, c, d, e, e2⟩ := list_four h1
+  rw [e1, e2]
+  exact ⟨a, b, c, d, e, rfl⟩
+
+theorem Devs.cons_inv {L : LCtx} {a : Expr} {as ys : List Expr} (h : Devs env L (a :: as) ys) :
+    ∃ (b : Expr) (bs : List Expr), ys = b :: bs ∧ Dev env L a b ∧ Devs env L as bs := by
+  cases h with
+  | cons h1 h2 => exact ⟨_, _, rfl, h1, h2⟩
+
+theorem Devs.nil_inv {L : LCtx} {ys : List Expr} (h : Devs env L .nil ys) : ys = .nil := by
+  cases h
+  rfl
+
+theorem Devs.five {L : LCtx} {a1 a2 a3 a4 a5 : Expr} {ys : List Expr} (h : Devs env L [a1, a2, a3, a4, a5] ys) :
+    ∃ (b1 b2 b3 b4 b5 : Expr), ys = [b1, b2, b3, b4, b5] ∧ Dev env L a4 b4 := by
+  obtain ⟨b1, ys1, e1, _, h1⟩ := Devs.cons_inv h
+  obtain ⟨b2, ys2, e2, _, h2⟩ := Devs.cons_inv h1
+  obtain ⟨b3, ys3, e3, _, h3⟩ := Devs.cons_inv h2
+  obtain ⟨b4, ys4, e4, d4, h4⟩ := Devs.cons_inv h3
+  obtain ⟨b5, ys5, e5, _, h5⟩ := Devs.cons_inv h4
+  rw [Devs.nil_inv h5] at e5
+  rw [e1, e2, e3, e4, e5]
+  exact ⟨b1, b2, b3, b4, b5, rfl, d4⟩
+
+theorem Devs.four {L : LCtx} {a1 a2 a3 a4 : Expr} {ys : List Expr} (h : Devs env L [a1, a2, a3, a4] ys) :
+    ∃ (b1 b2 b3 b4 : Expr), ys = [b1, b2, b3, b4] := by
+  obtain ⟨b1, ys1, e1, _, h1⟩ := Devs.cons_inv h
+  obtain ⟨b2, ys2, e2, _, h2⟩ := Devs.cons_inv h1
+  obtain ⟨b3, ys3, e3, _, h3⟩ := Devs.cons_inv h2
+  obtain ⟨b4, ys4, e4, _, h4⟩ := Devs.cons_inv h3
+  rw [Devs.nil_inv h4] at e4
+  rw [e1, e2, e3, e4]
+  exact ⟨b1, b2, b3, b4, rfl⟩
+
+theorem Devs.three {L : LCtx} {a1 a2 a3 : Expr} {ys : List Expr} (h : Devs env L [a1, a2, a3] ys) :
+    ∃ (b1 b2 b3 : Expr), ys = [b1, b2, b3] := by
+  obtain ⟨b1, ys1, e1, _, h1⟩ := Devs.cons_inv h
+  obtain ⟨b2, ys2, e2, _, h2⟩ := Devs.cons_inv h1
+  obtain ⟨b3, ys3, e3, _, h3⟩ := Devs.cons_inv h2
+  rw [Devs.nil_inv h3] at e3
+  rw [e1, e2, e3]
+  exact ⟨b1, b2, b3, rfl⟩
+
+/-- Every term has a complete development. -/
+theorem Dev.exists (ho : Env.Ortho env) : (e : Expr) → (L : LCtx) → ∃ (X : Expr), Dev env L e X := by
+  intro e
+  induction e with
+  | bvar i =>
+    intro L
+    cases hv : List.get? L i with
+    | none => exact ⟨_, Dev.bvar (fun v h => by rw [hv] at h; cases h)⟩
+    | some o =>
+      cases o with
+      | none => exact ⟨_, Dev.bvar (fun v h => by rw [hv] at h; cases h)⟩
+      | some v => exact ⟨_, Dev.zetaDelta hv⟩
+  | sort l => intro L; exact ⟨_, Dev.sort⟩
+  | const c ls =>
+    intro L
+    cases DeltaRedex.dec env c ls with
+    | inl h => obtain ⟨ci, v, h1, h2, h3⟩ := h; exact ⟨_, Dev.delta h1 h2 h3⟩
+    | inr h => exact ⟨_, Dev.const h⟩
+  | app f a ihf iha =>
+    intro L
+    obtain ⟨f', hf⟩ := ihf L
+    obtain ⟨a', ha⟩ := iha L
+    cases AppRedex.dec env f a with
+    | inr hr => exact ⟨_, Dev.app hr hf ha⟩
+    | inl hr =>
+      cases hr with
+      | inl h =>
+        obtain ⟨A, b, ef⟩ := h
+        rw [ef] at hf
+        obtain ⟨A', b', _, hb, _⟩ := Dev.inv hf
+        rw [ef]
+        exact ⟨_, Dev.beta hb ha⟩
+      | inr h =>
+        cases h with
+        | inl h =>
+          obtain ⟨c, ls, args, ef, k, ls', cargs, ea, ci, ri, rule, h1, h2, h3, h4, h5, h6⟩ := h
+          rw [ef] at hf
+          rw [ea] at ha
+          obtain ⟨args2, e2, _⟩ := Dev.spine _ c ls args f' h4 (Env.Ortho.spine_rec ho h1 h2) hf
+          obtain ⟨cargs2, e3, _⟩ := Dev.spine _ k ls' cargs a' rfl ((ho.ruleCtor c ci ri k rule h1 h2 h5).spine _) ha
+          rw [e2] at hf
+          rw [e3] at ha
+          rw [ef, ea]
+          exact ⟨_, Dev.iota h1 h2 h3 h4 h5 h6 hf ha⟩
+        | inr h =>
+          obtain ⟨c, ls, args, ef, k, ls', cargs, ea, hq, hk, hl3, hc⟩ := h
+          rw [hk] at ea
+          obtain ⟨α', r', x, e5⟩ := list_three hl3
+          rw [e5] at ea
+          rw [ea] at ha
+          obtain ⟨cargs2, e3, d3⟩ := Dev.spine 3 WK.quotMk ls' _ a' rfl (((ho.quot hq).2.2).spine 3) ha
+          obtain ⟨c1, c2, c3, e6⟩ := Devs.three d3
+          rw [e3, e6] at ha
+          cases hc with
+          | inl hc =>
+            obtain ⟨ec, hl5⟩ := hc
+            obtain ⟨α, r, β, g, hh, e4⟩ := list_five hl5
+            rw [ef, ec, e4] at hf
+            obtain ⟨args2, e2, d2⟩ := Dev.spine 5 WK.quotLift ls _ f' rfl (Env.Ortho.spine_quotLift ho hq) hf
+            obtain ⟨b1, b2, b3, b4, b5, e7, _⟩ := Devs.five d2
+            rw [e2, e7] at hf
+            rw [ef, ec, e4, ea]
+            exact ⟨_, Dev.quotLift hq hf ha⟩
+          | inr hc =>
+            obtain ⟨ec, hl4⟩ := hc
+            obtain ⟨α, r, β, hh, e4⟩ := list_four hl4
+            rw [ef, ec, e4] at hf
+            obtain ⟨args2, e2, d2⟩ := Dev.spine 4 WK.quotInd ls _ f' rfl (Env.Ortho.spine_quotInd ho hq) hf
+            obtain ⟨b1, b2, b3, b4, e7⟩ := Devs.four d2
+            rw [e2, e7] at hf
+            rw [ef, ec, e4, ea]
+            exact ⟨_, Dev.quotInd hq hf ha⟩
+  | lam A b ihA ihb =>
+    intro L
+    obtain ⟨A', hA⟩ := ihA L
+    obtain ⟨b', hb⟩ := ihb (.cons .none L)
+    exact ⟨_, Dev.lam hA hb⟩
+  | pi A b ihA ihb =>
+    intro L
+    obtain ⟨A', hA⟩ := ihA L
+    obtain ⟨b', hb⟩ := ihb (.cons .none L)
+    exact ⟨_, Dev.pi hA hb⟩
+  | letE T v b _ ihv ihb =>
+    intro L
+    obtain ⟨v', hv⟩ := ihv L
+    obtain ⟨b', hb⟩ := ihb (.cons .none L)
+    exact ⟨_, Dev.letE hv hb⟩
+  | lit n =>
+    intro L
+    cases hn : natStd env with
+    | false => exact ⟨_, Dev.lit hn⟩
+    | true =>
+      cases n with
+      | zero => exact ⟨_, Dev.litZero hn⟩
+      | succ m => exact ⟨_, Dev.litSucc hn⟩
+  | str s => intro L; exact ⟨_, Dev.str⟩
+  | proj S i e ih =>
+    intro L
+    obtain ⟨e', he⟩ := ih L
+    cases ProjRedex.dec env S i e with
+    | inl hr =>
+      obtain ⟨c, ls, args, ee, np, nf, x, hc, hl, hx⟩ := hr
+      rw [ee] at he
+      obtain ⟨args2, e2, d2⟩ := Dev.spine _ c ls args e' rfl ((ho.ctor c S np nf hc).spine _) he
+      rw [e2] at he
+      obtain ⟨x', hx', _⟩ := Devs.get d2 (np + i) x hx
+      rw [ee]
+      exact ⟨_, Dev.projIota hc hl he hx'⟩
+    | inr hr => exact ⟨_, Dev.proj hr he⟩
+
+end
+
+end Selfcheck
