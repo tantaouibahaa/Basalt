@@ -246,4 +246,104 @@ def writeBytes (m : Mem) (a : UInt64) (b : UInt8) (n : UInt64) : Out Mem :=
     .ok (fun x => if a.toNat ≤ x ∧ x < a.toNat + n.toNat then b else m x)
   else .ub
 
+/-! ## Casts -/
+
+/-- `x as u64` for `x : u8`. -/
+def u8ToU64 (x : UInt8) : UInt64 := x.toUInt64
+
+/-- `x as u8` for `x : u64`/`usize`: truncation to the low 8 bits. -/
+def u64ToU8 (x : UInt64) : UInt8 := x.toUInt8
+
+/-! ## `Option` and `Result` methods -/
+
+/-- `o.ok_or(e)`. -/
+def okOr {α ε : Type} (o : Option α) (e : ε) : Result α ε :=
+  match o with
+  | .some a => .ok a
+  | .none => .err e
+
+/-- `r.ok()`. -/
+def resultOk {α ε : Type} (r : Result α ε) : Option α :=
+  match r with
+  | .ok a => .some a
+  | .err _ => .none
+
+/-- `[a0, a1, ...]`: the array of the listed elements (`d` past the end,
+which no checked index reaches). -/
+def Arr.ofList {α : Type} (d : α) : List α → Arr α
+  | [] => fun _ => d
+  | a :: l => fun i => match i with
+    | 0 => a
+    | i + 1 => Arr.ofList d l i
+
+/-! ## Raw pointers
+
+A raw pointer is its address (`UInt64`). `p.add(n)` for a pointer to
+elements of `size` bytes is undefined if the offset `size * n` exceeds
+`isize::MAX` or the address wraps around; that it stays within one
+allocation is not checked (`rust/README.md`, trusted base). -/
+
+def ptrAdd (size : Nat) (p n : UInt64) : Out UInt64 :=
+  if size * n.toNat < 2 ^ 63 then
+    (if p.toNat + size * n.toNat < UInt64.size then .ok (UInt64.ofNat (p.toNat + size * n.toNat)) else .ub)
+  else .ub
+
+/-! ## Loops
+
+A loop body returns a `Ctl`: `next s` at the end of the body or at
+`continue` (with the new values `s` of the variables the loop assigns),
+`brk s` at `break`, `ret r` at a `return` (with the function's result
+`r`). -/
+
+inductive Ctl (σ ρ : Type) where
+  | next (s : σ)
+  | brk (s : σ)
+  | ret (r : ρ)
+
+/-- At most `n` iterations from index `i`; structural on `n`. -/
+def forN {σ ρ : Type} : Nat → UInt64 → σ → (UInt64 → σ → Out (Ctl σ ρ)) → Out (Ctl σ ρ)
+  | 0, _, s, _ => .ok (.next s)
+  | n + 1, i, s, body => bind (body i s) (fun c => match c with
+    | .next s' => forN n (i + 1) s' body
+    | .brk s' => .ok (.brk s')
+    | .ret r => .ok (.ret r))
+
+/-- `for i in lo..hi { body }`: the body runs for `i = lo, lo + 1, …,
+hi - 1` (not at all if `hi ≤ lo`). The number of iterations,
+`hi - lo`, is the measure; the recursion (`forN`) is structural on it,
+so the kernel checks that the loop terminates. `i + 1` cannot wrap:
+`i < hi`. -/
+def forRange {σ ρ : Type} (lo hi : UInt64) (s : σ) (body : UInt64 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
+  forN (hi.toNat - lo.toNat) lo s body
+
+/-- At most `n` iterations of a `loop` whose measure `m` must decrease. -/
+def loopN {σ ρ : Type} (m : σ → Nat) : Nat → σ → (σ → Out (Ctl σ ρ)) → Out (Ctl σ ρ)
+  | 0, _, _ => .ub
+  | n + 1, s, body => bind (body s) (fun c => match c with
+    | .next s' => if m s' < m s then loopN m n s' body else .ub
+    | .brk s' => .ok (.brk s')
+    | .ret r => .ok (.ret r))
+
+/-- `loop { body }` with a measure `m` (a hint of the translation unit)
+that each iteration must decrease. On a run where it does, the result is
+the loop's (`m s + 1` iterations of fuel always suffice); on a run where it
+does not, the outcome is `ub`: the translation makes no claim about it. A
+proof that the outcome is not `ub` thus proves that the loop terminates. -/
+def loopDec {σ ρ : Type} (m : σ → Nat) (s : σ) (body : σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
+  loopN m (m s + 1) s body
+
+/-- A loop measure written with checked arithmetic: its value, or `0` if
+it panics (then it cannot decrease, and `loopDec` gives `ub`). -/
+def measureOf : Out UInt64 → Nat
+  | .ok n => n.toNat
+  | _ => 0
+
+/-- After a loop: `next`/`brk` continue with the loop's variables, `ret`
+returns. -/
+def loopThen {σ ρ β : Type} (c : Ctl σ ρ) (k : σ → Out β) (ret : ρ → Out β) : Out β :=
+  match c with
+  | .next s => k s
+  | .brk s => k s
+  | .ret r => ret r
+
 end Rust
