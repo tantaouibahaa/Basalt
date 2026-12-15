@@ -3603,6 +3603,7 @@ impl<'a> Fcx<'a> {
             ascribed,
             Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
                 fx.check_no_drop(&v.ty, pat.span())?;
+                fx.check_discard(pat, &v.ty)?;
                 let mut env2 = env.clone();
                 let p = fx.pattern(pat, &v.ty, &mut env2)?;
                 let yes = k(fx, env2, Val::unit())?;
@@ -3635,6 +3636,7 @@ impl<'a> Fcx<'a> {
     fn bind_pat(&mut self, pat: &Pat, v: Val, env: Env, k: K<'a>) -> R<String> {
         let f = self.file();
         self.check_no_drop(&v.ty, pat.span())?;
+        self.check_discard(pat, &v.ty)?;
         match pat {
             Pat::Wild(_) => k(self, env, Val::unit()),
             Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
@@ -4836,12 +4838,21 @@ impl<'a> Fcx<'a> {
         if !owns(ty) {
             return Ok(());
         }
-        let bad = match p {
-            Pat::Wild(_) => true,
-            Pat::TupleStruct(ts) => ts.elems.iter().any(|e| matches!(e, Pat::Wild(_))),
-            _ => false,
-        };
-        if bad { err(p.span(), self.file(), "a pattern that drops an `Arc`") } else { Ok(()) }
+        // Conservatively, any `_` in the pattern (it may stand for an `Arc`).
+        fn wild(p: &Pat) -> bool {
+            match p {
+                Pat::Wild(_) | Pat::Rest(_) => true,
+                Pat::TupleStruct(ts) => ts.elems.iter().any(wild),
+                Pat::Tuple(t) => t.elems.iter().any(wild),
+                Pat::Paren(q) => wild(&q.pat),
+                Pat::Reference(r) => wild(&r.pat),
+                Pat::Struct(s) => s.rest.is_some() || s.fields.iter().any(|f| wild(&f.pat)),
+                Pat::Or(o) => o.cases.iter().any(wild),
+                Pat::Ident(i) => i.subpat.as_ref().is_some_and(|(_, q)| wild(q)),
+                _ => false,
+            }
+        }
+        if wild(p) { err(p.span(), self.file(), "a pattern that drops an `Arc`") } else { Ok(()) }
     }
 
     /// A `match` on an integer: literal, range (`a..=b`) and constant
