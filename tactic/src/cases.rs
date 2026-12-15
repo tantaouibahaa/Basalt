@@ -184,6 +184,45 @@ impl<'e, 'a> TacM<'e, 'a> {
         self.intro1(ng, Some(name))
     }
 
+    /// `cases h : e`: a new local `x` replaces every occurrence of `e` in
+    /// the goal, with `h : e = x`. Returns `x` and the new goal.
+    pub fn generalize_term_eq(&mut self, g: MVarId, e: &Expr, name: Name, hname: Name) -> EResult<(FVarId, MVarId)> {
+        let target = self.goal_type(g)?;
+        let lctx = self.goal_lctx(g)?;
+        let ng = self.in_lctx(lctx.clone(), |tm| {
+            let ety = tm.infer(e)?;
+            let u = tm.get_level(&ety)?;
+            let abst = if let Some(x) = e.as_fvar() { target.abstract_fvars(&[x]) } else { tm.kabstract(&target, e)? };
+            // Abstracting may break typing (a term whose type mentions `e`
+            // through a hypothesis); then `e` stays in the goal and only `h`
+            // records it.
+            let motive = tm.instantiate(&Expr::lam(name.clone(), BinderInfo::Default, ety.clone(), abst.clone()));
+            let abst = if !elab::util::has_expr_mvar(&motive)
+                && let Err(elab::MetaError::Kernel(
+                    kernel::KernelError::AppTypeMismatch { .. }
+                    | kernel::KernelError::LetTypeMismatch { .. }
+                    | kernel::KernelError::TypeExpected { .. }
+                    | kernel::KernelError::FunctionExpected { .. },
+                )) = tm.el.meta.kernel_check(&motive, None)
+            {
+                target.lift_loose_bvars(0, 1)
+            } else {
+                abst
+            };
+            // `∀ x, e = x → G[x]`
+            let eq = Expr::apps(Expr::cnst(Name::from("Eq"), vec![u.clone()]), [ety.clone(), e.clone(), Expr::bvar(0)]);
+            let body = Expr::pi(hname.clone(), BinderInfo::Default, eq, abst.lift_loose_bvars(0, 1));
+            let new_ty = Expr::pi(name.clone(), BinderInfo::Default, ety.clone(), body);
+            let ng = tm.mk_goal(lctx.clone(), new_ty, tm.goal_tag(g));
+            let refl = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![u]), [ety, e.clone()]);
+            tm.assign(g, Expr::apps(Expr::mvar(ng), [e.clone(), refl]));
+            Ok(ng)
+        })?;
+        let (x, ng) = self.intro1(ng, Some(name))?;
+        let (_, ng) = self.intro1(ng, Some(hname))?;
+        Ok((x, ng))
+    }
+
     /// The core elimination; see the module docs. `names(k)` gives the
     /// user names for the fields (and, for `induction`, the induction
     /// hypotheses) of constructor `k`.
@@ -886,6 +925,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         &mut self,
         kind: InductionKind,
         targets: &[Term],
+        target_hyps: &[Option<syntax::Name>],
         generalizing: &[syntax::Name],
         alts: &[InductionAlt],
     ) -> EResult<()> {
@@ -895,7 +935,14 @@ impl<'e, 'a> TacM<'e, 'a> {
         let induction = kind == InductionKind::Induction;
         let g = self.main_goal()?;
         let t = &targets[0];
+        let hyp = target_hyps.first().cloned().flatten();
         let (x, g) = match &t.kind {
+            // `cases h : e`
+            _ if hyp.is_some() => {
+                let h = hyp.expect("hyp");
+                let e = self.elab_in(g, t, None)?;
+                self.generalize_term_eq(g, &e, Name::from("x✝"), kname(&h.dotted()))?
+            }
             TermKind::Ident { name, univs: None } if name.parts.len() == 1 && self.find_hyp(g, &kname(&name.parts[0])).is_ok() => {
                 (self.find_hyp(g, &kname(&name.parts[0]))?.fvar, g)
             }

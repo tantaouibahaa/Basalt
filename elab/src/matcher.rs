@@ -89,31 +89,51 @@ impl<'a> Elab<'a> {
     fn elab_match_core(&mut self, discrs: &[Discr], alts: &[MatchAlt], goal: Expr, span: Span) -> EResult<Expr> {
         let mut goal = goal;
         let mut vars = Vec::new();
-        let mut wrap: Vec<(Expr, Expr)> = Vec::new();
+        // Locals standing for discriminants, with their values: `(fun y => …) e`
+        // or, for `match h : e with`, `(fun y (h : e = y) => …) e rfl`.
+        let mut wrap: Vec<(Vec<Expr>, Vec<Expr>)> = Vec::new();
         for d in discrs {
-            if d.hyp.is_some() {
-                return Err(ElabError::new(d.term.span, "`match h : e with` is not supported yet"));
-            }
             let e = self.elab_term(&d.term, None)?;
             let e = self.instantiate(&e);
             let is_var = e.as_fvar().is_some_and(|x| self.meta.lctx().get(x).is_some_and(|d| !d.is_let()));
-            if is_var {
+            if is_var && d.hyp.is_none() {
                 vars.push(e);
                 continue;
             }
             let ty = self.infer(&e, d.term.span)?;
-            let y = self.meta.push_local(Name::from("x✝"), BinderInfo::Default, ty);
+            let y = self.meta.push_local(Name::from("x✝"), BinderInfo::Default, ty.clone());
             let g = self.instantiate(&goal);
             goal = g.replace(&mut |s, _| if *s == e { Some(y.clone()) } else { None });
             vars.push(y.clone());
-            wrap.push((y, e));
+            match &d.hyp {
+                // `h : e = y`: the matcher reverts it with `y` and refines
+                // it to `e = c …` in each alternative.
+                Some(h) => {
+                    let u = self.sort_level_of(&ty, d.term.span)?;
+                    let eq = Expr::apps(Expr::cnst(Name::from("Eq"), vec![u.clone()]), [ty.clone(), e.clone(), y.clone()]);
+                    let hx = self.meta.push_local(kname(h), BinderInfo::Default, eq);
+                    let refl = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![u]), [ty, e.clone()]);
+                    wrap.push((vec![y, hx], vec![e, refl]));
+                }
+                None => wrap.push((vec![y], vec![e])),
+            }
         }
         let mut body = self.match_core(vars, alts, goal, span)?;
-        for (y, e) in wrap.into_iter().rev() {
-            let lam = self.meta.mk_lambda_fvars(std::slice::from_ref(&y), &body).map_err(|err| self.merr(span, err))?;
-            body = Expr::app(lam, e);
+        for (ys, es) in wrap.into_iter().rev() {
+            let lam = self.meta.mk_lambda_fvars(&ys, &body).map_err(|err| self.merr(span, err))?;
+            body = Expr::apps(lam, es);
         }
         Ok(body)
+    }
+
+    /// The universe level `u` of a type `ty : Sort u`.
+    fn sort_level_of(&mut self, ty: &Expr, span: Span) -> EResult<Level> {
+        let s = self.infer(ty, span)?;
+        let s = self.whnf(&s);
+        match s.kind() {
+            ExprKind::Sort(u) => Ok(u.clone()),
+            _ => Err(ElabError::new(span, format!("type expected\n  {}", self.pp(ty)))),
+        }
     }
 
     /// `fun | p => e | …` and equation-style definitions: match on the

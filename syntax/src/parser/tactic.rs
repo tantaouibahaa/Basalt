@@ -471,7 +471,16 @@ impl<'s> Parser<'s> {
         let saved = self.stop_words;
         self.stop_words = &["using", "generalizing"];
         let mut targets = Vec::new();
+        let mut target_hyps = Vec::new();
         loop {
+            // `cases h : e`
+            let mut hyp = None;
+            if self.at_ident() && self.nth_is(1, ":") {
+                let h = self.bump();
+                hyp = Some(self.name_of(h));
+                self.bump();
+            }
+            target_hyps.push(hyp);
             targets.push(self.parse_term());
             if !self.eat(",") {
                 break;
@@ -532,6 +541,7 @@ impl<'s> Parser<'s> {
         Some(TacticKind::Induction {
             kind,
             targets,
+            target_hyps,
             using,
             generalizing,
             alts,

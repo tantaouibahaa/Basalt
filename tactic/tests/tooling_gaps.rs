@@ -179,3 +179,58 @@ fn by_blocks_wait_for_their_expected_type() {
          example : 3 + 0 = 3 := by rw [baz (by decide)]",
     );
 }
+
+// ------------------------------------------- `cases h : e`, `match h : e`
+
+const OPT: &str = "def f (n : Nat) : Option Nat := if n = 0 then Option.none else Option.some n\n";
+
+/// `cases h : e` generalizes `e` in the goal and records `h : e = c …` in
+/// each case (when abstracting `e` would make the goal ill-typed, `e` stays
+/// and only `h` records it).
+#[test]
+fn cases_with_equation() {
+    accepts(&format!(
+        "{OPT}\
+         theorem t1 (n : Nat) (hn : n ≠ 0) : f n ≠ Option.none := by\n  \
+           cases h : f n with\n  \
+           | none =>\n    unfold f at h\n    rw [if_neg hn] at h\n    cases h\n  \
+           | some k => intro e; cases e\n\
+         theorem t2 (n : Nat) :\n    \
+           (match f n with | Option.none => 0 | Option.some k => k) = (match f n with | Option.none => 0 | Option.some k => k) := by\n  \
+           cases h : f n\n  · rfl\n  · rfl\n\
+         theorem t3 (b : Bool) (x : Nat) : (if b then x else x) = x := by\n  cases h : b\n  · rfl\n  · rfl\n\
+         theorem t4 (o : Option Nat) (hs : ∀ k, o = Option.some k → k > 0) :\n    \
+           (match o with | Option.none => 1 | Option.some k => k) > 0 := by\n  \
+           cases h : o with\n  | none => subst h; decide\n  | some k => subst h; exact hs k rfl"
+    ));
+}
+
+/// `match h : e with` in terms and tactics: `h : e = p` in each
+/// alternative.
+#[test]
+fn match_with_equation() {
+    accepts(&format!(
+        "{OPT}\
+         def g (n : Nat) : Nat := match h : f n with\n  | Option.none => 0\n  | Option.some k => k\n\
+         example : g 5 = 5 := rfl\n\
+         theorem t1 (n : Nat) (hn : n ≠ 0) : ∃ k, f n = Option.some k := match h : f n with\n  \
+           | Option.none => by\n    unfold f at h\n    rw [if_neg hn] at h\n    cases h\n  \
+           | Option.some k => ⟨k, rfl⟩\n\
+         theorem t2 (o : Option Nat) : o = o := match h : o with\n  | Option.none => rfl\n  | Option.some _ => rfl\n\
+         theorem t3 (n : Nat) : f n = f n := by\n  match h : f n with\n  | Option.none => rfl\n  | Option.some k => rfl"
+    ));
+}
+
+/// A tactic block (or a numeral) under two abstractions, e.g. in a `match`
+/// alternative with fields on a generalized discriminant, is a delayed
+/// assignment whose pending metavariable is itself delayed-assigned: it
+/// used to stay unsolved.
+#[test]
+fn nested_delayed_assignments_expand() {
+    accepts(&format!(
+        "{OPT}\
+         theorem t0 (n : Nat) : f n = f n := match f n with\n  | Option.none => by rfl\n  | Option.some k => by rfl\n\
+         theorem t1 : ∀ x ≥ 3, ∀ y < x, y + 1 ≤ x := by omega\n\
+         example : ∀ x, x < 4 → ∀ y, y < 4 → x + y < 8 := by omega"
+    ));
+}

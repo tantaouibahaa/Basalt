@@ -956,6 +956,7 @@ impl Printer {
             TacticKind::Induction {
                 kind,
                 targets,
+                target_hyps,
                 using,
                 generalizing,
                 alts,
@@ -964,7 +965,16 @@ impl Printer {
                     InductionKind::Induction => "induction ",
                     InductionKind::Cases => "cases ",
                 });
-                self.terms_sep(targets, ", ");
+                for (i, t) in targets.iter().enumerate() {
+                    if i > 0 {
+                        self.w(", ");
+                    }
+                    if let Some(Some(h)) = target_hyps.get(i) {
+                        self.name(h);
+                        self.w(" : ");
+                    }
+                    self.term(t);
+                }
                 if let Some(u) = using {
                     self.w(" using ");
                     self.name(u);

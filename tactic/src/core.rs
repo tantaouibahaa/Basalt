@@ -128,11 +128,11 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let p = raw::term_to_rpat(pat)?;
                 self.obtain(p, ty.as_ref(), val.as_ref())
             }
-            TacticKind::Induction { kind, targets, using, generalizing, alts } => {
+            TacticKind::Induction { kind, targets, target_hyps, using, generalizing, alts } => {
                 if using.is_some() {
                     return err(span, "`using` is not supported in `induction`/`cases`");
                 }
-                self.induction_tac(*kind, targets, generalizing, alts)
+                self.induction_tac(*kind, targets, target_hyps, generalizing, alts)
             }
             TacticKind::Rewrite { variant, rules, loc } => self.rewrite_tac(variant, rules, loc.as_ref()),
             TacticKind::Simp { variant, only, args, loc, using } => {

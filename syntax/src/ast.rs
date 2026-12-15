@@ -521,6 +521,8 @@ pub enum TacticKind {
     Induction {
         kind: InductionKind,
         targets: Vec<Term>,
+        /// `cases h : e`: the name of the equation `e = c …` per target.
+        target_hyps: Vec<Option<Name>>,
         using: Option<Name>,
         generalizing: Vec<Name>,
         alts: Vec<InductionAlt>,

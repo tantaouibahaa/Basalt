@@ -446,9 +446,10 @@ impl MetaCtx {
         let plctx = self.decls.get(&da.pending)?.lctx.clone();
         let nonlet: Vec<FVarId> =
             da.fvars.iter().copied().filter(|x| plctx.get(*x).is_none_or(|d| !d.is_let())).collect();
-        if args.len() < nonlet.len() {
-            return None;
-        }
+        // (A pending metavariable that is itself delayed-assigned, from
+        // abstracting twice, e.g. a tactic block in a `match` alternative
+        // under a generalized discriminant, expands to a function of its
+        // own reverted locals: the bare `?n` case below.)
         let pv = self.inst(&Expr::mvar(da.pending), cache);
         if has_expr_mvar(&pv) {
             return None;
@@ -462,8 +463,19 @@ impl MetaCtx {
             }
         }
         let k = nonlet.len();
-        let body = v.abstract_fvars(&nonlet).instantiate_rev(&args[..k]);
-        Some(beta(&body, &args[k..]))
+        let m = args.len().min(k);
+        let mut body = v.abstract_fvars(&nonlet);
+        // Locals without an argument become binders.
+        for i in (m..k).rev() {
+            let d = plctx.get(nonlet[i])?.clone();
+            let ty = self.inst(&d.ty, cache);
+            if has_expr_mvar(&ty) {
+                return None;
+            }
+            body = Expr::lam(d.name.clone(), d.bi, ty.abstract_fvars(&nonlet[..i]), body);
+        }
+        let body = body.instantiate_rev(&args[..m]);
+        Some(beta(&body, &args[m..]))
     }
 
     /// Does `m` occur in `e`, following assignments?
