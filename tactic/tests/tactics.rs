@@ -351,6 +351,21 @@ fn omega_proves() {
     accepts("theorem t (n : Nat) (h : n > 0) : n - 1 + 1 = n := by omega");
     accepts("theorem t (a b : Nat) (h : a ≤ b) : a - b = 0 := by omega");
     accepts("theorem t (a b : Nat) : a - b + b ≥ a := by omega");
+    // Integer reasoning: rounding, equalities without unit coefficients,
+    // parity, the dark and grey shadows.
+    accepts("theorem t (x : Nat) (h : 2 * x = 1) : False := by omega");
+    accepts("theorem t (x : Nat) (h : 2 * x = 7) : False := by omega");
+    accepts("theorem t (x y : Nat) (h : 2 * x + 1 = 2 * y) : False := by omega");
+    accepts("theorem t (x y : Nat) (h : 3 * x + 5 * y = 7) : False := by omega");
+    accepts("theorem t (x y : Nat) (h : 6 * x + 4 * y = 9) : False := by omega");
+    accepts("theorem t (x y z : Nat) (h1 : x + y = 2 * z + 1) (h2 : x = y) : False := by omega");
+    accepts("theorem t (a : Nat) : (a + a) % 2 = 0 := by omega");
+    accepts("theorem t (a : Nat) : a % 2 = 0 ∨ a % 2 = 1 := by omega");
+    accepts("theorem t (a : Nat) (h : a % 4 = 3) : a % 2 = 1 := by omega");
+    accepts("theorem t (n : Nat) (h : n % 2 = 1) : (n + 1) % 2 = 0 := by omega");
+    accepts("theorem t (n : Nat) : n / 2 + n / 2 ≤ n := by omega");
+    accepts("theorem t (x : Nat) (h : 6 * x ≤ 11) (h2 : 2 ≤ x) : False := by omega");
+    accepts("theorem t (x y : Nat) (h1 : 2 ≤ 3 * x + 2 * y) (h2 : 3 * x + 2 * y ≤ 3) (h3 : x ≤ 2 * y) (h4 : 2 * y ≤ x + 1) : False := by omega");
 }
 
 #[test]
@@ -359,8 +374,9 @@ fn omega_fails_on_false_goals() {
     rejects("theorem t (x y : Nat) : x < y := by omega", "omega could not prove the goal");
     rejects("theorem t (f : Nat → Nat) : f = f := by omega", "omega");
     rejects("theorem t (a b : Nat) : a - b + b = a := by omega", "omega could not prove the goal");
-    // Integer reasoning beyond the rationals is a known gap.
-    rejects("theorem t (x : Nat) (h : 2 * x = 1) : False := by omega", "omega could not prove the goal");
+    // Satisfiable over the integers, though not over the naturals' rational relaxation tricks.
+    rejects("theorem t (x y : Nat) (h : 3 * x + 5 * y = 8) : False := by omega", "omega could not prove the goal");
+    rejects("theorem t (x : Nat) (h : 2 * x = 8) : False := by omega", "omega could not prove the goal");
 }
 
 // ---------------------------------------------------------------- soundness

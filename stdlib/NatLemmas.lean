@@ -52,8 +52,7 @@ theorem two_mul (n : Nat) : 2 * n = n + n := by omega
 
 theorem mul_two (n : Nat) : n * 2 = n + n := by omega
 
-theorem mul_left_comm (a b c : Nat) : a * (b * c) = b * (a * c) := by
-  rw [← mul_assoc, ← mul_assoc, mul_comm a b]
+-- `mul_left_comm` is in the Prelude (`ring` uses it).
 
 theorem mul_right_comm (a b c : Nat) : a * b * c = a * c * b := by
   rw [mul_assoc, mul_assoc, mul_comm b c]

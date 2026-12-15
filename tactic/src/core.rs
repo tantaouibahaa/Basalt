@@ -942,6 +942,10 @@ impl<'e, 'a> TacM<'e, 'a> {
                 self.replace_main(vec![]);
                 Ok(())
             }
+            "ring" => {
+                let g = self.main_goal()?;
+                self.ring(g, false)
+            }
             "infer_instance" => {
                 let g = self.main_goal()?;
                 let t = self.goal_type(g)?;
@@ -1334,6 +1338,10 @@ impl<'e, 'a> TacM<'e, 'a> {
                 Ok(())
             }
             "exfalso" => self.atomic("exfalso"),
+            "ring_nf" => {
+                let g = self.main_goal()?;
+                self.ring(g, true)
+            }
             "generalize" => self.generalize_tac(args),
             "fail" => err(span, format!("fail {}", raw::trees_text(args).trim())),
             "nofun" | "nomatch" => {

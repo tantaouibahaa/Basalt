@@ -1,8 +1,9 @@
-//! `omega`: linear arithmetic over `Nat`.
+//! `omega`: linear integer arithmetic over `Nat` (and `Int`, via
+//! [`crate::omega_int`]).
 //!
-//! **Approach** (a proof-producing Fourier–Motzkin procedure; Lean's
-//! `omega` uses the omega test with a reflected certificate checker, which
-//! we do not have):
+//! **Approach** (Lean's `omega` runs the omega test and checks a reflected
+//! certificate; we have no reflection, so every step produces a proof
+//! term):
 //! 1. *Preprocessing.* Leading `∀`/`→` of the goal are introduced; a goal
 //!    other than `False` is negated with `Decidable.by_contra` (the goal
 //!    must be decidable — all linear propositions are, via `Nat.decLe`
@@ -14,42 +15,48 @@
 //!    `¬(p → q)` are case-split (with `Or.elim` / `Decidable.byCases`).
 //!    Case splits are deferred until the facts without them fail.
 //! 2. *Linear forms.* Both sides are normalized ([`crate::linnorm`]); every
-//!    atom `x` also contributes the fact `0 ≤ x` (`Nat.zero_le`).
-//! 3. *Fourier–Motzkin* over the rationals, tracking for each derived row
-//!    the non-negative integer multipliers of the original facts. A row
-//!    `0 ≤ c` with `c < 0` yields multipliers `mⱼ` such that
-//!    `Σ mⱼ·Lⱼ` and `Σ mⱼ·Rⱼ` have the same atom coefficients and constants
-//!    `kL > kR`.
-//! 4. *Proof.* `Nat.mul_le_mul_left` and `Nat.add_le_add` give
-//!    `Σ mⱼ·Lⱼ ≤ Σ mⱼ·Rⱼ`; both sides are rewritten to their canonical forms
-//!    `P + kL ≤ P + kR` (`Eq.mp` with the normalizer's proofs);
-//!    `Nat.le_of_add_le_add_left` cancels the monomials of `P`; and
-//!    `Nat.not_le_of_ble_eq_false kL kR (Eq.refl false)` refutes `kL ≤ kR`
-//!    by kernel evaluation.
+//!    atom `x` also contributes the fact `0 ≤ x` (`Nat.zero_le`). Atoms
+//!    `a - b`, `a / k`, `a % k` (numeral `k > 0`) get their defining facts
+//!    (`Nat.sub_cases`, `Nat.div_mod_facts`).
+//! 3. *The integer core* ([`crate::omega_solve`]): a proof-producing
+//!    omega test — Fourier–Motzkin with multiplier tracking, Chvátal–Gomory
+//!    rounding (`Nat.le_of_mul_le_mul_add_lt`), exact elimination of
+//!    equalities (Euclid steps through `S / m`, `S % m` for equalities
+//!    without a unit coefficient), and Pugh's dark and grey shadows for
+//!    inexact eliminations. It is complete for linear arithmetic over the
+//!    integers: on a conjunction of linear facts it fails only if they have
+//!    a solution in `Nat` (or a work bound is hit). The algorithm is
+//!    documented in that module.
+//! 4. *Proof.* A case tree (`Decidable.byCases` on `Nat.le` facts) whose
+//!    leaves are linear combinations `Σ mⱼ·Lⱼ ≤ Σ mⱼ·Rⱼ`
+//!    (`Nat.mul_le_mul_left`, `Nat.add_le_add`) rewritten to canonical
+//!    forms (`Eq.mp` with the normalizer's proofs), with the common
+//!    monomials cancelled (`Nat.le_of_add_le_add_left`), and
+//!    `Nat.not_le_of_ble_eq_false kL kR (Eq.refl false)` refuting
+//!    `kL ≤ kR` by kernel evaluation.
 //!
-//! Gaps: FM is complete for the rationals only — problems needing integer
-//! reasoning (`2 * x = 1`, parity, the "dark shadow") are not proved;
-//! `-`, `/`, `%` and non-linear products are treated as atoms.
+//! The case splits of the integer core are only tried when the cheap run
+//! (rational Fourier–Motzkin with rounding and exact equality elimination,
+//! no splits) fails. Non-linear products are atoms.
 
-use crate::linnorm::{Lin, Normalizer, add, mul, nat};
+use crate::linnorm::{Lin, Normalizer, add, nat};
 use crate::tacm::{TacM, c0, err};
 use elab::EResult;
 use kernel::expr::MVarId;
 use kernel::{BinderInfo, Expr, ExprKind, Level, Name};
 use num_bigint::BigUint;
-use num_traits::{One, ToPrimitive, Zero};
+use num_traits::{One, Zero};
 
-const MAX_ROWS: usize = 4000;
 const MAX_SPLITS: usize = 64;
 
 /// A fact `l ≤ r` with its proof.
 #[derive(Clone, Debug)]
-struct Fact {
-    l: Expr,
-    r: Expr,
-    pf: Expr,
-    ll: Lin,
-    lr: Lin,
+pub(crate) struct Fact {
+    pub(crate) l: Expr,
+    pub(crate) r: Expr,
+    pub(crate) pf: Expr,
+    pub(crate) ll: Lin,
+    pub(crate) lr: Lin,
 }
 
 /// The facts of one branch, plus opaque propositions and negations.
@@ -60,14 +67,6 @@ struct Ctx {
     subs: Vec<Expr>,
     props: Vec<(Expr, Expr)>,
     nprops: Vec<(Expr, Expr)>,
-}
-
-#[derive(Clone, Debug)]
-struct Row {
-    /// Coefficients by atom: `Σ coef·x + c ≥ 0`.
-    coef: Vec<i128>,
-    c: i128,
-    mult: Vec<i128>,
 }
 
 /// Extra hypotheses of a branch, from the branch's new local.
@@ -94,16 +93,6 @@ enum SplitK {
     NotImp(Expr),
 }
 
-fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.abs(), b.abs());
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a
-}
-
 fn eq_parts(e: &Expr) -> Option<(Expr, Expr, Expr)> {
     let (f, args) = e.get_app_fn_args();
     if f.is_const_named(&Name::from("Eq")) && args.len() == 3 {
@@ -122,7 +111,7 @@ fn app2(e: &Expr, n: &str) -> Option<(Expr, Expr)> {
     }
 }
 
-fn app1(e: &Expr, n: &str) -> Option<Expr> {
+pub(crate) fn app1(e: &Expr, n: &str) -> Option<Expr> {
     let (f, args) = e.get_app_fn_args();
     if f.is_const_named(&Name::from(n)) && args.len() == 1 { Some(args[0].clone()) } else { None }
 }
@@ -135,9 +124,20 @@ fn le(a: Expr, b: Expr) -> Expr {
     Expr::apps(c0("Nat.le"), [a, b])
 }
 
-struct Omega {
-    norm: Normalizer,
+pub(crate) struct Omega {
+    pub(crate) norm: Normalizer,
     splits_done: usize,
+    /// Work done by the integer core ([`crate::omega_solve`]).
+    pub(crate) work: usize,
+    /// `(toNat a, negPart a)` atom pairs treated as one integer variable.
+    pub(crate) pairs: Vec<(usize, usize)>,
+    /// Real shadows only (no grey/dark shadow case splits).
+    pub(crate) cheap: bool,
+    /// Whether the case splits are allowed at all in this run.
+    pub(crate) full: bool,
+    /// Lambdas of the integer core whose bodies still mention their bound
+    /// hypothesis as a free variable (closed in one pass at the end).
+    pub(crate) binders: std::collections::HashMap<usize, kernel::expr::FVarId>,
 }
 
 impl<'e, 'a> TacM<'e, 'a> {
@@ -151,6 +151,10 @@ impl<'e, 'a> TacM<'e, 'a> {
             "Nat.add_le_add",
             "Nat.le_of_add_le_add_left",
             "Nat.not_le_of_ble_eq_false",
+            "Nat.le_of_ble_eq_true",
+            "Nat.le_of_mul_le_mul_add_lt",
+            "Nat.add_le_add_right",
+            "Nat.decLe",
             "Nat.add_add_add_comm",
             "Nat.right_distrib",
             "Nat.left_distrib",
@@ -173,7 +177,15 @@ impl<'e, 'a> TacM<'e, 'a> {
         let lctx = self.goal_lctx(g)?;
         let hyps = self.hyps(g)?;
         let pf = self.in_lctx(lctx, |tm| {
-            let mut st = Omega { norm: Normalizer::default(), splits_done: 0 };
+            let mut st = Omega {
+                norm: Normalizer::default(),
+                splits_done: 0,
+                work: 0,
+                pairs: Vec::new(),
+                cheap: false,
+                full: false,
+                binders: Default::default(),
+            };
             let mut pending: Vec<(Expr, Expr)> = Vec::new();
             for d in &hyps {
                 if d.is_let() {
@@ -185,7 +197,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                 }
             }
             if target.is_const_named(&Name::from("False")) {
-                return tm.omega_refute(&mut st, Ctx::default(), pending);
+                return tm.omega_refute_twice(&mut st, pending);
             }
             // by_contra
             let dty = Expr::app(c0("Decidable"), target.clone());
@@ -199,7 +211,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             let len = tm.el.meta.num_locals();
             let h = tm.el.meta.push_local(Name::from("h✝"), BinderInfo::Default, not_t.clone());
             pending.push((not_t, h.clone()));
-            let r = tm.omega_refute(&mut st, Ctx::default(), pending);
+            let r = tm.omega_refute_twice(&mut st, pending);
             let r = r.and_then(|p| tm.el.meta.mk_lambda_fvars(&[h], &p).map_err(|e| tm.el.merr(tm.span, e)));
             tm.el.meta.pop_locals_to(len);
             let body = r?;
@@ -210,7 +222,7 @@ impl<'e, 'a> TacM<'e, 'a> {
     }
 
     /// Introduce the leading `∀`/`→`/`¬` binders of the goal.
-    fn omega_intros(&mut self, g: MVarId) -> EResult<MVarId> {
+    pub(crate) fn omega_intros(&mut self, g: MVarId) -> EResult<MVarId> {
         let mut g = g;
         loop {
             let t = self.goal_type(g)?;
@@ -443,6 +455,20 @@ impl<'e, 'a> TacM<'e, 'a> {
         }
     }
 
+    /// [`Self::omega_refute`] without the integer case splits of
+    /// [`crate::omega_solve`] (cheap, and enough for most goals), then with
+    /// them.
+    fn omega_refute_twice(&mut self, st: &mut Omega, pending: Vec<(Expr, Expr)>) -> EResult<Expr> {
+        match self.omega_refute(st, Ctx::default(), pending.clone()) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                st.full = true;
+                st.splits_done = 0;
+                self.omega_refute(st, Ctx::default(), pending).map_err(|_| e)
+            }
+        }
+    }
+
     /// A proof of `False` from the facts and pending hypotheses.
     fn omega_refute(&mut self, st: &mut Omega, mut cx: Ctx, mut pending: Vec<(Expr, Expr)>) -> EResult<Expr> {
         let mut splits = Vec::new();
@@ -504,7 +530,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                 break;
             }
         }
-        if let Some(pf) = self.omega_fm(st, &cx.facts)? {
+        if let Some(pf) = self.omega_solve(st, &cx.facts)? {
             return Ok(pf);
         }
         let facts = cx;
@@ -624,186 +650,5 @@ impl<'e, 'a> TacM<'e, 'a> {
                 if lines.is_empty() { " (none)".to_string() } else { format!("\n{}", lines.join("\n")) }
             ),
         )
-    }
-
-    /// Fourier–Motzkin; on success the proof of `False`.
-    fn omega_fm(&mut self, st: &mut Omega, facts: &[Fact]) -> EResult<Option<Expr>> {
-        let natoms = st.norm.atoms.len();
-        // Facts: the given ones plus `0 ≤ x` for every atom.
-        let mut all: Vec<Fact> = facts.to_vec();
-        for (i, x) in st.norm.atoms.clone().into_iter().enumerate() {
-            let z = BigUint::zero();
-            all.push(Fact {
-                l: crate::linnorm::lit(&z),
-                r: x.clone(),
-                pf: Expr::app(c0("Nat.zero_le"), x),
-                ll: Lin { mons: vec![], k: z.clone() },
-                lr: Lin { mons: vec![(i, BigUint::one())], k: z },
-            });
-        }
-        let nf = all.len();
-        let mut rows = Vec::new();
-        for (j, f) in all.iter().enumerate() {
-            let mut coef = vec![0i128; natoms];
-            let to = |b: &BigUint| b.to_i128();
-            for (i, c) in &f.lr.mons {
-                let Some(c) = to(c) else { return Ok(None) };
-                coef[*i] += c;
-            }
-            for (i, c) in &f.ll.mons {
-                let Some(c) = to(c) else { return Ok(None) };
-                coef[*i] -= c;
-            }
-            let (Some(kr), Some(kl)) = (to(&f.lr.k), to(&f.ll.k)) else { return Ok(None) };
-            let mut mult = vec![0i128; nf];
-            mult[j] = 1;
-            rows.push(Row { coef, c: kr - kl, mult });
-        }
-        let found = fm(rows, natoms);
-        let Some(row) = found else { return Ok(None) };
-        // Build the proof.
-        let mut acc: Option<(Expr, Expr, Expr)> = None;
-        for (j, m) in row.mult.iter().enumerate() {
-            if *m == 0 {
-                continue;
-            }
-            let f = &all[j];
-            let mb = BigUint::from(*m as u128);
-            let (l, r, p) = if *m == 1 {
-                (f.l.clone(), f.r.clone(), f.pf.clone())
-            } else {
-                let k = crate::linnorm::lit(&mb);
-                (
-                    mul(k.clone(), f.l.clone()),
-                    mul(k.clone(), f.r.clone()),
-                    Expr::apps(c0("Nat.mul_le_mul_left"), [f.l.clone(), f.r.clone(), k, f.pf.clone()]),
-                )
-            };
-            acc = Some(match acc {
-                None => (l, r, p),
-                Some((sl, sr, sp)) => {
-                    let pf = Expr::apps(c0("Nat.add_le_add"), [sl.clone(), sr.clone(), l.clone(), r.clone(), sp, p]);
-                    (add(sl, l), add(sr, r), pf)
-                }
-            });
-        }
-        let Some((sl, sr, sp)) = acc else { return Ok(None) };
-        let nl = st.norm.norm(&sl);
-        let nr = st.norm.norm(&sr);
-        if nl.lin.mons != nr.lin.mons || nl.lin.k <= nr.lin.k {
-            return err(self.span, "omega: internal error (certificate mismatch)");
-        }
-        // Rewrite `sl ≤ sr` to `cl ≤ cr`.
-        let cl = nl.e.clone();
-        let cr = nr.e.clone();
-        let mut h = if nl.pf.is_none() && nr.pf.is_none() {
-            sp
-        } else {
-            let el = nl.pf.clone().unwrap_or_else(|| crate::linnorm::refl(&sl));
-            let er = nr.pf.clone().unwrap_or_else(|| crate::linnorm::refl(&sr));
-            let np = Expr::arrow(nat(), Expr::prop());
-            let f = Expr::apps(
-                Expr::cnst(Name::from("congrArg"), vec![Level::one(), Level::one()]),
-                [nat(), np, sl.clone(), cl.clone(), c0("Nat.le"), el],
-            );
-            let eq = Expr::apps(
-                Expr::cnst(Name::from("congr"), vec![Level::one(), Level::one()]),
-                [nat(), Expr::prop(), Expr::app(c0("Nat.le"), sl.clone()), Expr::app(c0("Nat.le"), cl.clone()), sr.clone(), cr.clone(), f, er],
-            );
-            Expr::apps(Expr::cnst(Name::from("Eq.mp"), vec![Level::zero()]), [le(sl.clone(), sr.clone()), le(cl.clone(), cr.clone()), eq, sp])
-        };
-        // Cancel the common monomials.
-        let mut lin_l = nl.lin.clone();
-        let mut lin_r = nr.lin.clone();
-        while let Some((i, c)) = lin_l.mons.first().cloned() {
-            let m = mul(crate::linnorm::lit(&c), st.norm.atoms[i].clone());
-            lin_l.mons.remove(0);
-            lin_r.mons.remove(0);
-            let rl = st.norm.canon(&lin_l);
-            let rr = st.norm.canon(&lin_r);
-            h = Expr::apps(c0("Nat.le_of_add_le_add_left"), [m, rl, rr, h]);
-        }
-        let kl = crate::linnorm::lit(&lin_l.k);
-        let kr = crate::linnorm::lit(&lin_r.k);
-        let refl_false = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![Level::one()]), [c0("Bool"), c0("Bool.false")]);
-        let contra = Expr::apps(c0("Nat.not_le_of_ble_eq_false"), [kl, kr, refl_false]);
-        Ok(Some(Expr::app(contra, h)))
-    }
-}
-
-/// Fourier–Motzkin elimination with multiplier tracking. Returns a row
-/// `0 ≤ c` with `c < 0` if the system is infeasible over the rationals.
-fn fm(mut rows: Vec<Row>, natoms: usize) -> Option<Row> {
-    let mut eliminated = vec![false; natoms];
-    loop {
-        for r in &rows {
-            if r.c < 0 && r.coef.iter().all(|c| *c == 0) {
-                return Some(r.clone());
-            }
-        }
-        // Choose the variable with the fewest generated rows.
-        let mut best: Option<(usize, usize)> = None;
-        for (v, done) in eliminated.iter().enumerate() {
-            if *done {
-                continue;
-            }
-            let pos = rows.iter().filter(|r| r.coef[v] > 0).count();
-            let neg = rows.iter().filter(|r| r.coef[v] < 0).count();
-            if pos == 0 && neg == 0 {
-                continue;
-            }
-            let cost = pos * neg;
-            if best.is_none_or(|(_, c)| cost < c) {
-                best = Some((v, cost));
-            }
-        }
-        let (v, _) = best?;
-        eliminated[v] = true;
-        let mut next: Vec<Row> = rows.iter().filter(|r| r.coef[v] == 0).cloned().collect();
-        let pos: Vec<&Row> = rows.iter().filter(|r| r.coef[v] > 0).collect();
-        let neg: Vec<&Row> = rows.iter().filter(|r| r.coef[v] < 0).collect();
-        for p in &pos {
-            for n in &neg {
-                let a = p.coef[v];
-                let b = -n.coef[v];
-                let comb = |x: i128, y: i128| -> Option<i128> { b.checked_mul(x)?.checked_add(a.checked_mul(y)?) };
-                let mut coef = Vec::with_capacity(natoms);
-                let mut ok = true;
-                for i in 0..natoms {
-                    match comb(p.coef[i], n.coef[i]) {
-                        Some(c) => coef.push(c),
-                        None => ok = false,
-                    }
-                }
-                let c = comb(p.c, n.c);
-                let mut mult = Vec::with_capacity(p.mult.len());
-                for i in 0..p.mult.len() {
-                    match comb(p.mult[i], n.mult[i]) {
-                        Some(c) => mult.push(c),
-                        None => ok = false,
-                    }
-                }
-                let (true, Some(c)) = (ok, c) else { continue };
-                let mut g = c;
-                for x in coef.iter().chain(mult.iter()) {
-                    g = gcd(g, *x);
-                }
-                let mut r = Row { coef, c, mult };
-                if g > 1 {
-                    for x in r.coef.iter_mut() {
-                        *x /= g;
-                    }
-                    for x in r.mult.iter_mut() {
-                        *x /= g;
-                    }
-                    r.c /= g;
-                }
-                next.push(r);
-                if next.len() > MAX_ROWS {
-                    return None;
-                }
-            }
-        }
-        rows = next;
     }
 }

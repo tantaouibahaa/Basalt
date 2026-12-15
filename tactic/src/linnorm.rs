@@ -171,11 +171,52 @@ impl Normalizer {
         mul(lit(c), self.atoms[i].clone())
     }
 
+    /// The linear form of `e`, as computed by [`Self::norm`], without the
+    /// proof.
+    pub fn lin_of(&mut self, e: &Expr) -> Lin {
+        if let Some(k) = nat_lit_value(e) {
+            return Lin { mons: vec![], k };
+        }
+        let (f, args) = e.get_app_fn_args();
+        if let Some((n, _)) = f.as_const() {
+            let ns = n.to_string();
+            if ns == "Nat.add" && args.len() == 2 {
+                let a = self.lin_of(&args[0]);
+                let b = self.lin_of(&args[1]);
+                return lin_add(&a, &b);
+            }
+            if ns == "Nat.succ" && args.len() == 1 {
+                let a = self.lin_of(&args[0]);
+                return lin_add(&a, &Lin { mons: vec![], k: BigUint::one() });
+            }
+            if ns == "Nat.mul" && args.len() == 2 {
+                let a = self.lin_of(&args[0]);
+                let b = self.lin_of(&args[1]);
+                if a.mons.is_empty() {
+                    return lin_scale(&a.k, &b);
+                }
+                if b.mons.is_empty() {
+                    return lin_scale(&b.k, &a);
+                }
+            }
+        }
+        let i = self.atom(e);
+        Lin { mons: vec![(i, BigUint::one())], k: BigUint::zero() }
+    }
+
     /// Normalize `e` (syntactically: `Nat.add`, `Nat.mul`, `Nat.succ`,
     /// numerals; everything else is an atom).
     pub fn norm(&mut self, e: &Expr) -> Normed {
         if let Some(k) = nat_lit_value(e) {
             return Normed { lin: Lin { mons: vec![], k: k.clone() }, e: lit(&k), pf: None };
+        }
+        // Already canonical: no proof needed.
+        let (f, _) = e.get_app_fn_args();
+        if f.is_const_named(&Name::from_dotted("Nat.add")) {
+            let l = self.lin_of(e);
+            if self.canon(&l) == *e {
+                return Normed { e: e.clone(), lin: l, pf: None };
+            }
         }
         let (f, args) = e.get_app_fn_args();
         if let Some((n, _)) = f.as_const() {
@@ -359,4 +400,39 @@ impl Normalizer {
             }
         }
     }
+}
+
+fn lin_add(a: &Lin, b: &Lin) -> Lin {
+    let mut mons: Vec<(usize, BigUint)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.mons.len() || j < b.mons.len() {
+        match (a.mons.get(i), b.mons.get(j)) {
+            (Some(x), Some(y)) if x.0 == y.0 => {
+                mons.push((x.0, &x.1 + &y.1));
+                i += 1;
+                j += 1;
+            }
+            (Some(x), Some(y)) if x.0 < y.0 => {
+                mons.push(x.clone());
+                i += 1;
+            }
+            (Some(x), None) => {
+                mons.push(x.clone());
+                i += 1;
+            }
+            (_, Some(y)) => {
+                mons.push(y.clone());
+                j += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    Lin { mons, k: &a.k + &b.k }
+}
+
+fn lin_scale(k: &BigUint, a: &Lin) -> Lin {
+    if k.is_zero() {
+        return Lin::default();
+    }
+    Lin { mons: a.mons.iter().map(|(i, c)| (*i, k * c)).collect(), k: k * &a.k }
 }

@@ -878,6 +878,14 @@ theorem mul_assoc (n m : Nat) : (k : Nat) → n * m * k = n * (m * k)
   | .zero => rfl
   | .succ k => Eq.trans (congrArg (fun x => x + n * m) (mul_assoc n m k)) (Eq.symm (left_distrib n (m * k) m))
 
+theorem mul_left_comm (a b c : Nat) : a * (b * c) = b * (a * c) :=
+  Eq.trans (Eq.symm (mul_assoc a b c))
+    (Eq.trans (congrArg (fun x => x * c) (mul_comm a b)) (mul_assoc b a c))
+
+theorem mul_mul_mul_comm (a b c d : Nat) : a * b * (c * d) = a * c * (b * d) :=
+  Eq.trans (mul_assoc a b (c * d))
+    (Eq.trans (congrArg (fun x => a * x) (mul_left_comm b c d)) (Eq.symm (mul_assoc a c (b * d))))
+
 theorem succ.injEq (n m : Nat) : (succ n = succ m) = (n = m) := propext ⟨succ.inj, congrArg succ⟩
 
 theorem add_one_ne_zero (n : Nat) : n + 1 ≠ 0 := succ_ne_zero n
@@ -1115,6 +1123,14 @@ theorem div_add_mod (n : Nat) : (m : Nat) → 0 < m → m * (n / m) + n % m = n
 /-- The facts `omega` uses about `n / k` and `n % k` for a literal `k`. -/
 theorem div_mod_facts (n k : Nat) (h : 0 < k) : k * (n / k) + n % k = n ∧ n % k < k :=
   ⟨div_add_mod n k h, mod_lt n h⟩
+
+/-- `omega`'s rounding step: from `g * p ≤ g * q + r` with `r < g`,
+`p ≤ q` (the integer tightening of `g * (p - q) ≤ r`). -/
+theorem le_of_mul_le_mul_add_lt {g p q r : Nat} (hr : r < g) (h : g * p ≤ g * q + r) : p ≤ q :=
+  Or.elim (Nat.lt_or_ge q p)
+    (fun hlt => False.elim (Nat.not_succ_le_self r (Nat.le_trans hr
+      (Nat.le_of_add_le_add_left (a := g * q) (Nat.le_trans (Nat.mul_le_mul_left g hlt) h)))))
+    (fun hge => hge)
 
 end Nat
 

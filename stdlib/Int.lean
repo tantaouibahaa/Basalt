@@ -867,6 +867,15 @@ theorem emod_lt_of_pos (a : Int) {b : Int} (h : 0 < b) : a % b < b := by
     rw [ofNat_eq_subNatNat n, subNatNat_lt_iff]
     omega
 
+/-- The facts `omega` uses about `a / k` and `a % k` for a numeral `k > 0`. -/
+theorem emod_ediv_facts (a : Int) (k : Nat) (h : 0 < k) :
+    a % ofNat k + ofNat k * (a / ofNat k) = a ∧ 0 ≤ a % ofNat k ∧ a % ofNat k < ofNat k := by
+  have hk : ofNat k ≠ 0 := by
+    intro e
+    have e' : k = 0 := ofNat_inj e
+    omega
+  exact ⟨emod_add_ediv a (ofNat k), emod_nonneg a hk, emod_lt_of_pos a ((ofNat_lt 0 k).2 h)⟩
+
 /-- `tmod a b + b * tdiv a b = a`. -/
 theorem tmod_add_tdiv (a b : Int) : tmod a b + b * tdiv a b = a := by
   cases a with
