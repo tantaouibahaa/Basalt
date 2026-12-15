@@ -1,6 +1,7 @@
 //! The checked-in `ptos-spec/PtOs/Generated/*.lean` (`__pt_switch`,
 //! `__pt_thread_entry`, the vector table and the EL0 entry/exit code, the
-//! boot path and the boot tables' initial contents) are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
+//! boot path and the boot tables' initial contents, the compiled
+//! `irq_stack_top` and `kernel::irq_exit`) are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
 //! that ELF is not present; `PTOS_ELF` overrides where to read it, the
 //! recorded path must still match). Its disassembly comments agree with
 //! `llvm-objdump` when LLVM is installed.
@@ -125,6 +126,39 @@ fn boot_reextracts_identically() {
     }
 }
 
+/// Compiled Rust functions the IRQ path calls (`ptos-spec/PtOs/RustCalls.lean`):
+/// mangled symbol, generated file, Lean base name, number of words.
+const RUST_CODE: [(&str, &str, &str, usize); 2] = [
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu13irq_stack_top", "IrqStackTop.lean", "irqStackTop", 13),
+    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel8irq_exit", "KernelIrqExit.lean", "kernelIrqExit", 6),
+];
+
+/// Symbols whose addresses the proofs about `RUST_CODE` name as numbers:
+/// `IRQ_STACKS` (what `adr` in `irq_stack_top` computes) and
+/// `schedule_impl` (the target of `irq_exit`'s tail call).
+const RUST_SYMBOLS: [(&str, u64); 2] = [
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu10IRQ_STACKS", 0x40120030),
+    ("_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl", 0x40089220),
+];
+
+#[test]
+fn rust_code_reextracts_identically() {
+    let (_, text) = generated();
+    let recorded = recorded_elf_path(&text).expect("header records the ELF path");
+    let Some(data) = elf_bytes(&recorded) else { return };
+    for (sym, file, base, n) in RUST_CODE {
+        let (p, text) = generated_file(file);
+        assert_eq!(recorded_elf_path(&text).as_deref(), Some(recorded.as_str()), "{file}: same ELF as PtSwitch.lean");
+        let x = extract(&data, sym).expect("extract");
+        assert!(render_lean(&x, &recorded, "PtOs", base) == text, "{} is stale (sha256 {})", p.display(), x.sha256);
+        assert_eq!(x.words.len(), n, "{sym}");
+    }
+    let elf = basalt_arm64::elf::Elf::parse(&data).expect("parse");
+    for (sym, addr) in RUST_SYMBOLS {
+        assert_eq!(elf.symbol(sym).map(|s| s.value), Some(addr), "{sym}");
+    }
+}
+
 /// Our disassembly comments of `file` against `llvm-objdump` on `sym`
 /// (which prints runs of zero words as `...`, so zero words are skipped).
 fn objdump_matches(objdump: &std::path::Path, path: &str, sym: &str, file: &str) {
@@ -172,7 +206,7 @@ fn disassembly_matches_llvm_objdump() {
         return;
     }
     objdump_matches(&objdump, &path, "__pt_switch", "PtSwitch.lean");
-    for (sym, file, _, _) in TRAP_CODE {
+    for (sym, file, _, _) in TRAP_CODE.iter().chain(RUST_CODE.iter()) {
         objdump_matches(&objdump, &path, sym, file);
     }
     for (sym, file, _, _, code) in BOOT_CODE {

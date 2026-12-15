@@ -466,10 +466,13 @@ PR #2), which the model follows.
   `schedule_impl` it may call) are translated and proved to be accepted
   steps, on their translation (`PtOs/El1Rust.lean`). Not translated:
   `schedule_impl`, `irq_dispatch`, `fatal_exception` and
-  `syscall::dispatch` (see "The Rust code of the exception paths"). The
-  translation is not related to the compiled code, so the `Returns`
-  hypotheses of `el1_irq_round_trip` and the glue of `__pt_el0_irq` are
-  still assumed.
+  `syscall::dispatch` (see "The Rust code of the exception paths").
+  `irq_stack_top` and `kernel::irq_exit` are also proved on their
+  compiled bytes and tied to their translation (`PtOs/RustCalls.lean`,
+  below), which discharges `irq_stack_top`'s `Returns` hypothesis of
+  `el1_irq_round_trip` and reduces `irq_exit`'s to `schedule_impl`'s;
+  `irq_dispatch`'s `Returns` and the glue of `__pt_el0_irq` are still
+  assumed.
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 * Boot, beyond the section "Boot path": entry at EL2 or EL3
@@ -735,7 +738,10 @@ The proofs assume:
   These are facts about the compiled calls (registers, stack, return
   address); the translation of the Rust source (below) says what the
   calls do to the state the isolation proof is about, not how the
-  compiled code returns, so it does not discharge them.
+  compiled code returns, so it does not discharge them. For
+  `irq_stack_top` and `irq_exit` the compiled code is proved directly
+  (`el1_irq_round_trip_bin`, next section): what remains assumed is
+  `irq_dispatch`'s `Returns` and `schedule_impl`'s.
 * **`fatal_exception` does not return** (a Rust `-> !`); `fatal_spin`
   shows what happens if it did.
 * **Unreachable entries.** The model has no SError and no AArch32 state,
@@ -750,6 +756,56 @@ Findings: no bug. Entries 10 and 11 (FIQ and SError from EL0) run
 so they write the 800 bytes below it (the scratch slot and beyond) before
 calling `fatal_exception`; this is harmless since the path is fatal, but
 it means the fatal frame overlaps the thread's kernel stack below `KCTX`.
+
+## The compiled Rust calls on their bytes (`PtOs/RustCalls.lean`)
+
+`irq_stack_top` (13 words at `0x4008bb50`) and `kernel::irq_exit` (6
+words at `0x40090080`) are extracted from the same pinned ELF
+(`PtOs/Generated/{IrqStackTop,KernelIrqExit}.lean`, re-checked byte for
+byte and against `llvm-objdump` by `arm64/tests/extract.rs`, which also
+checks the symbol addresses of `IRQ_STACKS`, `0x40120030`, and
+`schedule_impl`, `0x40089220`) and proved instruction by instruction:
+
+* `ist_run`: with the `PerCpu` at `x0` readable and 8-aligned and its
+  first 8 bytes (the id) below 4, the 8 instructions of `irq_stack_top`
+  return to `x30` with `x0 = IRQ_STACKS + 16 KiB · (id + 1)`, writing
+  only `x0`, `x8` and `NZCV` (`CallOut`: every other register, `SP`,
+  memory, system registers, TLB, `PSTATE` but the flags, and SIMD&FP
+  unchanged). `ist_panic`: otherwise `b.hi` goes to the
+  `panic_bounds_check` call.
+* `kx_quiet`: with the byte at `TPIDR_EL1 + 0xf1` zero, `irq_exit`
+  returns to `x30` after 4 instructions, writing only `x8`.
+  `kx_tail`: otherwise it tail-calls `schedule_impl` (`b`, so `x30` is
+  still the caller's) with `w0 = 1`.
+* `irq_stack_top_bin`, `kernel_irq_exit_bin`: the binary agrees with the
+  translation (`Percpu.irq_stack_top`, `Kernel.irq_exit`): the same
+  value is returned (`x0 = bv v`), the same branch is taken (panic, or
+  the call of `schedule_impl(true)`), and the binary writes nothing but
+  scratch registers and flags, as the translation writes no state.
+* **`el1_irq_round_trip_bin`**: `el1_irq_round_trip` with the call of
+  `irq_stack_top` run on its bytes (its `Returns` is proved, by
+  `returns_of_call`), and the IRQ stack it selects stated; the call of
+  `irq_exit` run on its bytes too, leaving as hypotheses only
+  `irq_dispatch`'s `Returns` and, when `need_resched` is set,
+  `schedule_impl`'s (entered with `x30` still `__pt_irq_el1h`'s return
+  address, so its return is `irq_exit`'s).
+
+Assumed, in addition:
+
+* **Layout of `PerCpu`.** `PerCpu` is not `repr(C)`; the offsets are read
+  off the compiled code and stated as hypotheses of the ties: `id` (a
+  `usize`) at offset 0, `need_resched` (an `AtomicBool`, byte 0 or 1) at
+  offset `0xf1`. The round trip itself only needs the id in memory below
+  4 (`hid`; `PERCPU[i].id = i` at boot).
+* **The code of `irq_exit` is mapped** when it is called (`KxCode`: the
+  6 words and the `need_resched` byte readable through the identity map
+  in the state at the call). It is a hypothesis of the continuation
+  rather than of the theorem because `irq_dispatch` (assumed) runs in
+  between; the `irq_stack_top` words and the `PerCpu` id are hypotheses
+  of the theorem (`hist`, `hp`, `hpW`).
+* The ties relate the translation's `St` to memory through those layout
+  hypotheses only; the translation keeps `PerCpu` fields as state outside
+  `St.mem` (as above).
 
 ## The Rust code of the exception paths (`PtOs/El1Rust.lean`)
 
