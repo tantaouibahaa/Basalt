@@ -102,6 +102,10 @@ PR #2), which the model follows.
      the frame it returns (zeroing it); `try_free_frame` writes only the
      first word of the frame it frees (the link), and only when it
      succeeds.
+   * `alloc_frame_not_ub`, `try_free_frame_not_ub`: no call has undefined
+     behaviour in the translation's sense: every raw access is to a
+     non-null, aligned address that does not wrap, and the free-list link
+     is read only after the head has been checked.
    * `init_inv`, `runs_inv`, `alloc_fresh`: over any sequence of calls
      after `init`, with arbitrary memory writes by the rest of the kernel
      in between, `alloc_frame` never returns a frame that an earlier call
