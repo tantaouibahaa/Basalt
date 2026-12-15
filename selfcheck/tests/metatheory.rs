@@ -1,6 +1,7 @@
 //! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
 //! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
-//! `Metatheory.lean`) elaborates and
+//! `Metatheory.lean`, `Closed.lean`, `ParRed.lean`, `Confluence.lean`,
+//! `Injectivity.lean`) elaborates and
 //! round trips through both kernels with standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
@@ -33,9 +34,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Metatheory\n";
+    let src = "import Selfcheck.Injectivity\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.Metatheory:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.Injectivity:\n{}", errs.join("\n"));
     fe
 }
 
@@ -63,6 +64,26 @@ fn metatheory_round_trip() {
                 "Selfcheck.HasType.beta_sr",
                 "Selfcheck.Replays.extends",
                 "Selfcheck.Replays.hasType",
+                "Selfcheck.HasType.closed",
+                "Selfcheck.Replays.closed",
+                "Selfcheck.Replays.closed_nil",
+                "Selfcheck.PRed.lift",
+                "Selfcheck.PRed.subst",
+                "Selfcheck.Dev.exists",
+                "Selfcheck.PRed.triangle",
+                "Selfcheck.PRed.diamond",
+                "Selfcheck.PRedStar.confluent",
+                "Selfcheck.PConv.church_rosser",
+                "Selfcheck.PConv.pi_inj",
+                "Selfcheck.PConv.sort_inj",
+                "Selfcheck.PConv.sort_ne_pi",
+                "Selfcheck.DefEqU.pconv",
+                "Selfcheck.PConv.defEqU",
+                "Selfcheck.DefEqU.pi_inj",
+                "Selfcheck.DefEqU.sort_inj",
+                "Selfcheck.DefEqU.sort_ne_pi",
+                "Selfcheck.piInj_sortInj_false",
+                "Selfcheck.HasType.beta_sr_wf",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }
