@@ -81,6 +81,41 @@ PR #2), which the model follows.
   `Good` holds before and after (`steps_good`), the tables in memory,
   read through the ARM64 walk, agree with the model's mappings before and
   after each call. What this rests on is item 2 below.
+* `PtOs.Mmu.new_refines` (`PtOs/MmuNew.lean`), `drop_refines`
+  (`PtOs/MmuDrop.lean`): `AddressSpace::new` and `Drop for AddressSpace`
+  refine the model too. `new` returning `Ok(self)` is `KStep.create` for
+  any fresh process id, with the ASID `asid_alloc` returned and the frames
+  `alloc_frame` returned (`CreatePre` derived), the copy of `BOOT_L1`
+  with entry 256 pointing at the zeroed L2 table proved byte for byte;
+  `self` is then the new address space's handle. `Err(NoAsid)` and
+  `Err(OutOfMemory)` change nothing the model sees (the frame and the
+  ASID taken are given back, the latter with its `TLBI ASIDE1IS`). A
+  `drop` of a handle whose address space is not loaded is `TLBI
+  ASIDE1IS`, `KStep.destroy`, the allocator's writes (only to frames the
+  address space owned), and `KStep.freeAsid` with its `TLBI ASIDE1IS`;
+  afterwards the L1, L2 and L3 tables and every mapped page are `Free`
+  in the allocator.
+* `PtOs.Mmu.asid_alloc_some`, `asid_alloc_none`, `asid_free_spec`
+  (`PtOs/MmuAsid.lean`): the ASID bitmap functions. `asid_alloc` returns
+  an ASID in 1..255 whose bit was clear and sets it, or `None` and changes
+  nothing; `asid_free` clears the bit and issues `TLBI ASIDE1IS` with the
+  ASID (and in debug builds panics if the bit was clear). `Rel` includes
+  `AsidsOk`: the bitmap is the model's `asidUsed` for 1..255.
+  `handle_asid_inj` (`PtOs/MmuBoot.lean`): two live handles with the same
+  ASID belong to the same process.
+* `PtOs.Mmu.map_ok`, `unmap_ok` (`PtOs/MmuSafe.lean`): under `Rel` and
+  `Handle`, `map` and `unmap` return in both build profiles (no panic, no
+  undefined behaviour), given only conditions on the frame allocator
+  (item 2, "Panics"). `pages += 1`/`pages -= 1` never overflow: `Handle`
+  ties `pages` to the number of mapped pages (`pageCount`), at most
+  `2^18` (`pageCount_le`), and `unmap` decrements only after finding a
+  mapped page.
+* `PtOs.Mmu.sync_icache_ok` (`PtOs/MmuIcache.lean`): `sync_icache`
+  returns and appends to the instruction log only cache maintenance and
+  barriers, which do nothing in the model, if `start + len + 2^17 <
+  2^64`.
+* `PtOs.Mmu.rel_boot` (`PtOs/MmuBoot.lean`): the facts about the state
+  after boot from which `Rel` holds (item 2, "Boot").
 * `PtOs.Concrete`: pt-os's boot tables for both boards, `TCR`,
   `SCTLR_MMU_ON` and the descriptor expressions satisfy the hypotheses
   (by evaluation).
@@ -102,7 +137,9 @@ PR #2), which the model follows.
    not proved. For `map` and `unmap` the decomposition itself is proved on
    the translation (`map_refines`: `allocL3`, the zeroing of the leaf
    frame as `KStep.other`, `mapLeaf`; `unmap_refines`: `unmap`, then the
-   free as `KStep.other`); that nothing runs in between (interrupts,
+   free as `KStep.other`), and so it is for `new` (`new_refines`: one
+   `create`, the allocator's and the copy's writes all landing in it) and
+   `Drop` (`drop_refines`); that nothing runs in between (interrupts,
    other cores) is the lock assumption.
 2. **The frame allocator** (`src/mem/frame.rs`) is translated from its
    Rust source and proved to give the operations what they require.
@@ -158,14 +195,19 @@ PR #2), which the model follows.
      - for `mmu.rs`, the meaning of its `asm!` instructions
        (`rust/Rust/Arm.lean`): the assembler's encoding of each template,
        `TLBI ...IS` as the model's local `tlbi` (hardware assumption 2),
-       `DSB`/`ISB` as no-ops (hardware assumption 3);
+       `DSB`/`ISB` and the cache maintenance `DC CVAU`/`IC IALLUIS` as
+       no-ops (hardware assumption 3), and `mrs {}, ctr_el0` as the
+       constant `Ctx.CTR_EL0` (a read-only identification register);
      - `init` runs once at boot, and what boot passes it (the kernel image
        ends at a non-zero address below 2^48).
-   * **The glue in `mmu.rs`: proved for `map` and `unmap`, read off the
-     code for `new` and `Drop`.** `basalt-rust` translates all of
-     `mmu.rs` except `is_mapped`, `el1_executable` and `sync_icache`
-     (unit `ptos-mmu`, `PtOs/Generated/Mmu.lean`, SHA-256-pinned, calls to
-     `frame.rs` going to its translation). On that translation:
+   * **The glue in `mmu.rs`: proved.** `basalt-rust` translates all of
+     `mmu.rs` except `is_mapped` (an `AT S1E1R` probe, which the model
+     does not have, read back from `PAR_EL1`, between
+     `irq_save`/`irq_restore`) and `el1_executable` (its `let mut shift
+     = 30;` is an `i32` by rustc's default, and the subset has no signed
+     integers). Neither is used by the operations the model has. (Unit
+     `ptos-mmu`, `PtOs/Generated/Mmu.lean`, SHA-256-pinned, calls to
+     `frame.rs` going to its translation.) On that translation:
      - `map_refines` proves that the frames `map` (`mmu.rs:444, 467`)
        gives `allocL3` and `mapLeaf` are the ones `alloc_frame` just
        returned, and derives `AllocL3Pre` and `MapLeafPre`
@@ -174,16 +216,39 @@ PR #2), which the model follows.
        coupling with the model is kept;
      - `unmap_refines` proves that `unmap` (`mmu.rs:501`) releases the
        frame in the model before `free_frame` (`free_coupled`'s
-       hypothesis) and that the `TLBI` precedes the free.
+       hypothesis) and that the `TLBI` precedes the free;
+     - `new_refines` derives `CreatePre` from `asid_alloc` and the two
+       `alloc_frame` calls (`createPre_of_allocs`, `AsidsOk`) and proves
+       the copy of `BOOT_L1` (`mmu.rs:397-400`) is `l1Init`;
+     - `drop_refines` proves that every frame `drop` frees (`mmu.rs:519-546`)
+       belonged to the address space, so is free in the model after
+       `destroy` (`free_coupled`'s hypothesis) and so cannot be a page
+       table or kernel frame the model still uses, for a `drop` that
+       returns.
 
-     Still read off the code, not proved: `AddressSpace::new`
-     (`mmu.rs:383-388`, `createPre_of_allocs` with the frames it
-     allocates; translated, `AddressSpace.new`) and `Drop`
-     (`mmu.rs:540-546`; translated, `AddressSpace.drop`), and the ASID
-     functions (item 3). Also not proved: that boot establishes `Rel`
-     (the theorems assume it holds at the call), and that `map`/`unmap`
-     do not panic (`map`'s `self.pages += 1` panics on overflow in debug
-     builds; the theorems are about calls that return).
+     `Rel` (`PtOs/MmuRefine.lean`) now also carries `OwnedLive` (every
+     frame an address space owns is allocated in the allocator), `AsidsOk`
+     and `BOOT_L1` being the model's kernel L1 frame; `Handle` carries
+     `pages` = the number of mapped pages.
+   * **Boot.** That boot establishes `Rel` is not proved from the boot
+     code. `rel_boot` derives it from: `Good σ s` (`init_good`); the
+     machine's memory being the translation's; the ASID allocator in its
+     initial state (`ASIDS.init`, as `St.init`) and no ASID used in the
+     model; `PoolInv` of the frame allocator (`init_inv` proves it of
+     what `frame::init` leaves); every frame of the pool `free` in the
+     model (the pool lies past the kernel image and boot tables, a fact
+     of the memory layout); no frame owned by an address space; and
+     `BOOT_L1`'s address being the model's kernel L1 frame.
+   * **Panics.** `map_ok` assumes, for each `alloc_frame` call `map`
+     makes (at most two), `AllocSafe` of the allocator state: the free
+     list's head, if any, is a frame handed out and free, and in debug
+     builds the free counter is not 0. Otherwise `alloc_frame` panics
+     (`alloc_frame_bad_head`, `free -= 1`). Whether every reachable
+     allocator state has these properties depends on the free list as a
+     whole (its links live in the free frames' first words, which only
+     the allocator writes if no use after free holds), which is not
+     tracked. `unmap_ok` assumes in debug builds that the free counter is
+     below `2^64 - 1`. `new` and `drop` are not proved panic-free.
    * **No use after free.** A frame is freed only by its owner and after
      its last use. The bitmap cannot see this.
    * **The free counter.** `free -= 1` and `free += 1` are not proved
@@ -196,17 +261,23 @@ PR #2), which the model follows.
    initial state's code frames are owned by the kernel (`init_good`'s
    `htext`), and `Inv.text_own` keeps them so, since the operations only
    take free frames.
-3. **The ASID allocator** (`mmu.rs:276-311`) is not modelled; `create`
-   requires an ASID in 1..255 whose bit is clear, which is what
-   `asid_alloc` returns. `asid_free` is `Sys.freeAsid` with its `TLBI
-   ASIDE1`; it requires that no live address space has the ASID.
+3. **The ASID allocator** (`mmu.rs:276-311`) is translated and proved
+   (`asid_alloc_some`, `asid_alloc_none`, `asid_free_spec`): its bitmap
+   is the model's `asidUsed` (`AsidsOk`, part of `Rel`), so `asid_alloc`
+   returns an ASID in 1..255 that no live address space has, which is
+   `create`'s requirement. `asid_free` is `Sys.freeAsid` with its `TLBI
+   ASIDE1`; `drop_refines` derives its requirement (no live address
+   space has the ASID) from `Inv.asid_inj`. The `free` counter and `next`
+   hint of `Asids` are not used by the proofs.
 4. **`Drop` order.** `Drop` frees the frames, then calls `asid_free`. The
    model separates `destroy` (frames freed, ASID still allocated) from
-   `freeAsid`. The extra `tlb_flush_asid` at the start of `Drop` is a
-   `tlbiAny` step (not needed for the proof). `destroy` requires the kernel's
-   tables to be loaded (`exit_process` calls `set_address_space(0)` before
-   dropping, `os/src/process.rs:474-478`); the proof needs only that no
-   core has the address space loaded.
+   `freeAsid`; `drop_refines` proves the translation is exactly this
+   sequence, with the extra `tlb_flush_asid` at the start of `Drop` as a
+   `tlbiAny` step (not needed for the proof). `destroy` requires the
+   kernel's tables to be loaded (`drop_refines`'s hypothesis;
+   `exit_process` calls `set_address_space(0)` before dropping,
+   `os/src/process.rs:474-478`); the proof needs only that no core has
+   the address space loaded.
 5. **`sbrk` and `map_region`** (`os/src/mm.rs:138-155`, `249-284`) are
    sequences of `map`/`unmap` (with rollback); they are covered as such
    sequences of `KStep`s, not modelled as functions. `map` is `allocL3`
@@ -221,12 +292,15 @@ PR #2), which the model follows.
    `tableEntry_val`: the L3 table descriptor `l3 | VALID_TABLE` and the
    `& ADDR_MASK` that reads it back), and so is the TLBI operand
    `asid << 48 | (va >> 12) & (2^44 - 1)` = `tlbiVal asid (pageNum j k)`
-   (`flushArg_val`). Elsewhere (`new`, boot) it is checked on samples.
+   (`flushArg_val`), and for `new`'s L1 entry `l2 | VALID_TABLE |
+   PXN_TABLE` = `userL1Desc` (`userEntry_val`). Elsewhere (boot) it is
+   checked on samples.
 7. **Stores.** `write_volatile` of a `u64` is an aligned 8-byte store
    (`writeSlot`; proved of the translation's byte memory,
    `PtOs.MmuBits.writeUsize_slot`, and `readUsize_desc` for loads);
    zeroing a new frame (`frame.rs:138`; proved, `alloc_frame_table`) and
-   copying `BOOT_L1` (`mmu.rs:390-399`; not proved) are one `writeTable`. Only the page-table
+   copying `BOOT_L1` (`mmu.rs:390-399`; proved, `new_copy_step`,
+   `copyMem_full`) are one `writeTable`. Only the page-table
    writes of the operations, and arbitrary writes to frames that are not
    page tables (`KStep.other`), are allowed: the kernel is assumed never to
    write a page-table frame except through these operations (Rust memory
@@ -288,6 +362,9 @@ PR #2), which the model follows.
 3. **No caches.** Memory is a flat function: data/instruction caches,
    coherency and the need for `DSB`/`ISB` between a table store and a walk
    are not modelled (pt-os issues them; their sufficiency is assumed).
+   So `sync_icache`'s `DC CVAU`/`IC IALLUIS` do nothing in the model:
+   that they make code written through the identity map visible to
+   instruction fetch is assumed.
 4. **Sequential consistency or locks held.** The abstract operations are
    atomic; concurrent page-table updates on other cores are assumed
    serialized (pt-os keeps each process's `Mm` in a `Mutex`,
@@ -315,6 +392,13 @@ PR #2), which the model follows.
   surface; `el1_no_user_exec` covered user-window VAs only). Now every
   kernel mapping but the code pages is PXN, and `el1_fetch_text` /
   `el1_no_user_frame_exec` prove the stronger statement.
+* `AddressSpace::new`, `Drop` and the ASID functions match the model
+  (no bug found); `pages += 1` cannot overflow (at most `2^18` pages).
+* `sync_icache(start, len)` with `start + len` within a cache line of
+  `2^64` overflows in `start + len` or `a += line`: a panic in debug
+  builds; in release builds `a` wraps and the loop may not end. Callers
+  pass identity-mapped RAM addresses (below `2^48`), so this is
+  unreachable today; noted, not fixed.
 * Fixed on the same branch: `free_frame` could not detect a double free;
   it now panics on one (item 2), so the "no double free" half of the
   allocator assumption is checked at run time instead of assumed.

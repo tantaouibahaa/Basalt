@@ -11,9 +11,12 @@ model's memory and TLB.
   live address space's tables in memory as `σ` says, the TLB invariant),
   the machine's memory is the Rust memory (`armMem`), the frame pool's
   invariant holds and every frame the pool considers free is free in `σ`
-  (`Frame.Coupled`).
+  (`Frame.Coupled`), every frame an address space owns is allocated in
+  the pool (`OwnedLive`), the ASID bitmap is the model's `asidUsed`
+  (`AsidsOk`), and `BOOT_L1` is the model's kernel L1 frame.
 * `Handle σ p P self`: the `AddressSpace` value `self` is the handle of
-  the live address space `p`, `P`: the same L1 frame and ASID.
+  the live address space `p`, `P`: the same L1 frame and ASID, and
+  `pages` is the number of pages mapped.
 * `after ins s st`: the machine state once the translated call has run:
   the `asm!` instructions it executed (`Rust.Arm.run`) on `s`, with its
   memory.
@@ -40,11 +43,16 @@ these are statements about the runs that go on.
 Each is a run of `Steps` from `s` to `after ins s st'`, so `Good` holds
 afterwards (`steps_good`): the tables read through the walk agree with
 the model's mappings before and after the call.
+
+`new` and `Drop` are in `MmuNew.lean` and `MmuDrop.lean`, the ASID
+functions in `MmuAsid.lean`, the absence of panics in `MmuSafe.lean`,
+`sync_icache` in `MmuIcache.lean` and `Rel` at boot in `MmuBoot.lean`.
 -/
 
 import PtOs.Generated.Mmu
 import PtOs.FrameRuns
 import PtOs.MmuBits
+import PtOs.MmuCount
 import Rust.Arm
 
 namespace PtOs.Mmu
@@ -54,16 +62,34 @@ open PtOs.MmuBits
 
 /-! ## The relation -/
 
+/-- Bit `id` of the ASID allocator's bitmap (`Asids::used`, `mmu.rs:276-282`). -/
+def asidBit (a : Asids) (id : Nat) : Bool := Nat.testBit (a.used (id / 64)).toNat (id % 64)
+
+/-- The ASID allocator's bitmap is the model's `asidUsed` on the user
+ASIDs 1..255. -/
+def AsidsOk (a : Asids) (σ : Sys) : Prop := ∀ id, 0 < id → id < 256 → asidBit a id = σ.asidUsed id
+
+/-- Every frame of a live address space (its tables and its pages) is
+allocated in the frame allocator: the converse of `Frame.Coupled`. -/
+def OwnedLive (c : Frame.Ctx) (pool : Frame.Pool) (σ : Sys) : Prop :=
+  ∀ x q, (σ.owner x).belongs q = true → Frame.Live c pool (x * 4096)
+
 structure Rel (c : Ctx) (σ : Sys) (st : St) (s : State) : Prop where
   good : Good σ s
   mem : s.mem = armMem st.mem
   pool : Frame.PoolInv c.frame st.POOL
   coupled : Frame.Coupled c.frame st.POOL σ
+  live : OwnedLive c.frame st.POOL σ
+  asids : AsidsOk st.ASIDS σ
+  /-- `BOOT_L1` is the kernel's L1 frame. -/
+  boot : c.BOOT_L1.toNat = σ.K.l1f * 4096
 
 structure Handle (σ : Sys) (p : Nat) (P : Proc) (self : AddressSpace) : Prop where
   live : σ.procs p = .some P
   l1 : self.l1.toNat = P.l1 * 4096
   asid : self.asid.toNat = P.asid
+  /-- `pages` counts the pages mapped (`mmu.rs:372`). -/
+  pages : self.pages.toNat = pageCount P.pages
 
 def after (ins : List Rust.Arm.Insn) (s : State) (st : St) : State := { Rust.Arm.run ins s with mem := armMem st.mem }
 
@@ -423,7 +449,7 @@ theorem rel_same {c : Ctx} {σ : Sys} {st : St} {s : State} (hr : Rel c σ st s)
     Steps σ s σ (after [] s st) ∧ Rel c σ st (after [] s st) := by
   have hs : Steps σ s σ (after [] s st) :=
     Steps.step (KStep.other (s' := after [] s st) rfl rfl rfl rfl (fun x _ => by rw [hr.mem]; rfl)) (Steps.refl _ _)
-  exact ⟨hs, ⟨steps_good hr.good hs, rfl, hr.pool, hr.coupled⟩⟩
+  exact ⟨hs, ⟨steps_good hr.good hs, rfl, hr.pool, hr.coupled, hr.live, hr.asids, hr.boot⟩⟩
 
 /-- Runs compose. -/
 theorem steps_trans {σ1 σ2 σ3 : Sys} {s1 s2 s3 : State} (h1 : Steps σ1 s1 σ2 s2) (h2 : Steps σ2 s2 σ3 s3) :
@@ -434,10 +460,76 @@ theorem steps_trans {σ1 σ2 σ3 : Sys} {s1 s2 s3 : State} (h1 : Steps σ1 s1 σ
 
 /-- Nothing the model sees changes. -/
 theorem rel_keep {c : Ctx} {σ : Sys} {st st1 : St} {s : State} (hr : Rel c σ st s) (hpool : st1.POOL = st.POOL)
-    (hmem : st1.mem = st.mem) : Steps σ s σ (after [] s st1) ∧ Rel c σ st1 (after [] s st1) := by
+    (hmem : st1.mem = st.mem) (hasids : st1.ASIDS = st.ASIDS) :
+    Steps σ s σ (after [] s st1) ∧ Rel c σ st1 (after [] s st1) := by
   have hs : Steps σ s σ (after [] s st1) :=
     Steps.step (KStep.other (s' := after [] s st1) rfl rfl rfl rfl (fun x _ => by rw [hr.mem, ← hmem]; rfl)) (Steps.refl _ _)
-  exact ⟨hs, ⟨steps_good hr.good hs, rfl, by rw [hpool]; exact hr.pool, by rw [hpool]; exact hr.coupled⟩⟩
+  exact ⟨hs, ⟨steps_good hr.good hs, rfl, by rw [hpool]; exact hr.pool, by rw [hpool]; exact hr.coupled,
+    by rw [hpool]; exact hr.live, by rw [hasids]; exact hr.asids, hr.boot⟩⟩
+
+/-- A frame `alloc_frame` hands out is `Live`, and so stays every frame
+that was: `OwnedLive` holds of a model step that gives that frame an
+owner and changes no other. -/
+theorem ownedLive_alloc {c : Frame.Ctx} {p p' : Frame.Pool} {σ σ' : Sys} {a : UInt64} {t : Nat} (hl : OwnedLive c p σ)
+    (hp : Frame.PoolInv c p) (hf : Frame.Free c p a.toNat) (hpost : Frame.AllocPost c p p' a.toNat)
+    (ha : a.toNat = t * 4096) (hσ : ∀ x, x ≠ t → σ'.owner x = σ.owner x) : OwnedLive c p' σ' := by
+  intro x q hx
+  by_cases e : x = t
+  · rw [e, ← ha]
+    exact Frame.AllocPost.live hp hf hpost
+  · rw [hσ x e] at hx
+    exact Frame.AllocPost.live_other hp hpost (hl x q hx)
+
+/-- Freeing frame `f` keeps `OwnedLive` for a model in which `f` belongs
+to no address space and no other frame gained an owner. -/
+theorem ownedLive_free {c : Frame.Ctx} {p p' : Frame.Pool} {σ σ' : Sys} {a : UInt64} {f : Nat} (hl : OwnedLive c p σ)
+    (hp : Frame.PoolInv c p) (hpost : Frame.FreePost c p p' a.toNat) (ha : a.toNat = f * 4096)
+    (hσ : ∀ x q, (σ'.owner x).belongs q = true → x ≠ f ∧ (σ.owner x).belongs q = true) : OwnedLive c p' σ' := by
+  intro x q hx
+  obtain ⟨hne, hx'⟩ := hσ x q hx
+  refine Frame.FreePost.live_other hp hpost (hl x q hx') ?_
+  rw [ha]
+  intro e
+  exact hne (by omega)
+
+theorem add_ok_eq {ov : Rust.Overflow} {a b r : UInt64} (h : Rust.add ov a b = .ok r) : r = a + b := by
+  unfold Rust.add at h
+  by_cases h1 : a.toNat + b.toNat < UInt64.size
+  · rw [if_pos h1] at h
+    exact (Rust.ok_inj h).symm
+  · rw [if_neg h1] at h
+    cases ov with
+    | panic => exact (Rust.ok_ne_panic h.symm).elim
+    | wrap => exact (Rust.ok_inj h).symm
+
+/-- The counter after `pages += 1` on a page that was not mapped. -/
+theorem pages_inc {ov : Rust.Overflow} {n r : UInt64} {pages : Nat → Nat → Option (Nat × Perms)} {j k : Nat}
+    {v : Nat × Perms} (hn : n.toNat = pageCount pages) (h : Rust.add ov n 1 = .ok r) (hj : j < 512) (hk : k < 512)
+    (hnone : pages j k = .none) : r.toNat = pageCount (upd2 pages j k (.some v)) := by
+  rw [add_ok_eq h]
+  have hc := pageCount_upd2 pages hj hk (.some v)
+  rw [hnone] at hc
+  have hle := pageCount_le pages
+  have e1 : (1 : UInt64).toNat = 1 := rfl
+  rw [Frame.u64_add (by rw [e1]; omega), e1, hn]
+  have e2 : present (.none : Option (Nat × Perms)) = 0 := rfl
+  have e3 : present (.some v) = 1 := rfl
+  rw [e2, e3] at hc
+  omega
+
+/-- The counter after `pages -= 1` on a page that was mapped. -/
+theorem pages_dec {ov : Rust.Overflow} {n r : UInt64} {pages : Nat → Nat → Option (Nat × Perms)} {j k : Nat}
+    {v : Nat × Perms} (hn : n.toNat = pageCount pages) (h : Rust.sub ov n 1 = .ok r) (hj : j < 512) (hk : k < 512)
+    (hsome : pages j k = .some v) : r.toNat = pageCount (upd2 pages j k .none) := by
+  rw [sub_ok_eq h]
+  have hc := pageCount_upd2 pages hj hk .none
+  rw [hsome] at hc
+  have e1 : (1 : UInt64).toNat = 1 := rfl
+  have e2 : present (.none : Option (Nat × Perms)) = 0 := rfl
+  have e3 : present (.some v) = 1 := rfl
+  rw [e2, e3] at hc
+  rw [Frame.u64_sub (by rw [e1, hn]; omega), e1, hn]
+  omega
 
 /-! ## Frames from the allocator -/
 
@@ -676,7 +768,7 @@ theorem pte_alloc_rel {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st1 : 
       have est : st = st1 := congrArg Prod.snd e6
       subst er
       subst est
-      obtain ⟨hs, hr'⟩ := rel_keep hr rfl rfl
+      obtain ⟨hs, hr'⟩ := rel_keep hr rfl rfl rfl
       refine ⟨rfl, rfl, σ, P, hs, hr', hh, rfl, Or.inl ⟨rfl, rfl⟩, (fun a' ea' => ⟨hw, t, hj, ?_⟩), (fun e ee => by cases ee),
         (fun ee => by cases ee)⟩
       have ea2 : a = a' := by cases ea'; rfl
@@ -698,7 +790,7 @@ theorem pte_alloc_rel {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st1 : 
         have est : ({ st with POOL := fs.POOL, mem := fs.mem } : St) = st1 := congrArg Prod.snd e5
         subst er
         subst est
-        obtain ⟨hs, hr'⟩ := rel_keep (st1 := { st with POOL := fs.POOL, mem := fs.mem }) hr (by rw [hfs]) (by rw [hfs])
+        obtain ⟨hs, hr'⟩ := rel_keep (st1 := { st with POOL := fs.POOL, mem := fs.mem }) hr (by rw [hfs]) (by rw [hfs]) rfl
         exact ⟨rfl, rfl, σ, P, hs, hr', hh, rfl, Or.inl ⟨rfl, rfl⟩, (fun a ea => by cases ea), (fun e ee => Or.inr (by cases ee; rfl)),
           (fun ee => by cases ee)⟩
       | some l3a =>
@@ -740,13 +832,15 @@ theorem pte_alloc_rel {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st1 : 
             rw [hmem]
           rw [e]
           exact Steps.step (KStep.allocL3 pre) (Steps.refl _ _)
+        have hlive2 : OwnedLive c.frame fs.POOL (σ.allocL3 p P (vaJ va.toNat) (l3a.toNat / 4096)) :=
+          ownedLive_alloc hr.live hp0 hf1 hpost1 hl3a (fun x hx => upd_ne _ _ hx)
         have hcp2 : Frame.Coupled c.frame fs.POOL (σ.allocL3 p P (vaJ va.toNat) (l3a.toNat / 4096)) :=
           coupled_take hc hp0 ht4 hcp1 (fun x hx => by
             by_cases e : x = l3a.toNat / 4096
             · exact e
             · exact absurd (upd_ne _ _ e) hx)
         refine ⟨rfl, rfl, σ.allocL3 p P (vaJ va.toNat) (l3a.toNat / 4096), P.setL3 (vaJ va.toNat) (l3a.toNat / 4096), hs,
-          ⟨steps_good hr.good hs, rfl, hp1, hcp2⟩, ⟨upd_eq _ _ _, hh.l1, hh.asid⟩, rfl,
+          ⟨steps_good hr.good hs, rfl, hp1, hcp2, hlive2, hr.asids, hr.boot⟩, ⟨upd_eq _ _ _, hh.l1, hh.asid, hh.pages⟩, rfl,
           Or.inr ⟨_, pre, rfl, rfl⟩, fun a' ea' => ⟨hw, l3a.toNat / 4096, upd_eq _ _ _, ?_⟩, (fun e ee => by cases ee),
           (fun ee => by cases ee)⟩
         have ea2 : a = a' := by cases ea'; rfl
@@ -758,7 +852,7 @@ theorem pte_alloc_rel {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st1 : 
     have est : st = st1 := congrArg Prod.snd e
     subst er
     subst est
-    obtain ⟨hs, hr'⟩ := rel_keep hr rfl rfl
+    obtain ⟨hs, hr'⟩ := rel_keep hr rfl rfl rfl
     exact ⟨rfl, rfl, σ, P, hs, hr', hh, rfl, Or.inl ⟨rfl, rfl⟩, (fun a ea => by cases ea),
       (fun e ee => Or.inl ⟨by cases ee; rfl, hw⟩), (fun ee => by cases ee)⟩
 
@@ -869,7 +963,7 @@ theorem unmap_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : 
         rw [epool]
         exact hr.pool
       obtain ⟨fpost, fmem, r4, htry⟩ := free_frame_spec hc hp3 ht4
-      obtain ⟨t5, _, h7⟩ := Rust.bind_eq_ok h6
+      obtain ⟨t5, ht5, h7⟩ := Rust.bind_eq_ok h6
       have e7 := Rust.ok_inj h7
       have eb : true = b := congrArg (fun x : Bool × AddressSpace × St => x.1) e7
       have es : ({ self with pages := t5 } : AddressSpace) = self' := congrArg (fun x : Bool × AddressSpace × St => x.2.1) e7
@@ -906,7 +1000,8 @@ theorem unmap_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : 
           unfold armMem
           rw [fmem x.toNat (by rw [hpa]; exact outside_frame hne'), em]
       refine ⟨σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f, P.setPage (vaJ va.toNat) (vaK va.toNat) .none, _, easm, easids,
-        hsteps, ⟨steps_good hr.good hsteps, rfl, Frame.FreePost.inv hp3 fpost, ?_⟩, ⟨upd_eq _ _ _, hh.l1, hh.asid⟩,
+        hsteps, ⟨steps_good hr.good hsteps, rfl, Frame.FreePost.inv hp3 fpost, ?_, ?_, ?_, hr.boot⟩,
+        ⟨upd_eq _ _ _, hh.l1, hh.asid, pages_dec hh.pages ht5 (vaJ_lt _) (vaK_lt _) hpg⟩,
         (fun e => by cases e), fun _ => ⟨hwin.mp hw, f, r, _, pre, rfl, rfl, harg⟩⟩
       -- The allocator and the model still agree.
       have hcp : Frame.Coupled c.frame ({ POOL := t3.2.POOL, mem := t3.2.mem } : Frame.St).POOL
@@ -921,6 +1016,22 @@ theorem unmap_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : 
           rw [e2] at hy'
           exact absurd hy hy'
       exact Frame.free_coupled hc hp3 hcp htry (by rw [hpa, Nat.mul_div_left _ (by decide)]; exact upd_eq _ _ _)
+      · have hl3 : OwnedLive c.frame ({ POOL := t3.2.POOL, mem := t3.2.mem } : Frame.St).POOL σ := by
+          show OwnedLive c.frame t3.2.POOL σ
+          rw [epool]
+          exact hr.live
+        refine ownedLive_free hl3 hp3 fpost hpa (fun x q hx => ?_)
+        by_cases e : x = f
+        · rw [e] at hx
+          have e2 : (σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f).owner f = .free := upd_eq _ _ _
+          rw [e2] at hx
+          cases hx
+        · have e2 : (σ.unmap p P (vaJ va.toNat) (vaK va.toNat) f).owner x = σ.owner x := upd_ne _ _ e
+          rw [e2] at hx
+          exact ⟨e, hx⟩
+      · show AsidsOk t3.2.ASIDS σ
+        rw [easids]
+        exact hr.asids
 
 /-! ## `AddressSpace::map` -/
 
@@ -1071,7 +1182,7 @@ theorem map_aligned {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St
           subst er
           subst es
           subst est
-          obtain ⟨hs2, hr2⟩ := rel_keep (st1 := { st1 with POOL := fs.POOL, mem := fs.mem }) hr1 (by rw [hfs]) (by rw [hfs])
+          obtain ⟨hs2, hr2⟩ := rel_keep (st1 := { st1 with POOL := fs.POOL, mem := fs.mem }) hr1 (by rw [hfs]) (by rw [hfs]) rfl
           exact mapPost_err hasm1 hasids1 (steps_trans hs1 hs2) hr2 hh1 hpg1 hcase1 (Or.inr (Or.inr (Or.inr rfl)))
         | some pa =>
           have hp1 : Frame.PoolInv c.frame ({ POOL := st1.POOL, mem := st1.mem } : Frame.St).POOL := hr1.pool
@@ -1083,7 +1194,7 @@ theorem map_aligned {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St
           have hp2 := Frame.AllocPost.inv hp1 hf1 hpost1
           have hpa : pa.toNat = pa.toNat / 4096 * 4096 := aligned_eq hpal
           obtain ⟨m, hm, h6⟩ := Rust.bind_eq_ok h5
-          obtain ⟨t3, _, h7⟩ := Rust.bind_eq_ok h6
+          obtain ⟨t3, ht3, h7⟩ := Rust.bind_eq_ok h6
           have hdesc := write_page perms hm ha (vaK_lt _) hpa hf36 hwx
           have e7 := Rust.ok_inj h7
           have er : Rust.Result.ok pa = r := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e7
@@ -1123,7 +1234,9 @@ theorem map_aligned {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St
               · exact absurd (upd_ne _ _ e) hx)
           refine ⟨σ1, P1, _, P1.setPage (vaJ va.toNat) (vaK va.toNat) (.some (pa.toNat / 4096, ⟨perms.write, perms.exec⟩)),
             [Rust.Arm.Insn.dsbIshst], by show st1.asm ++ _ = _; rw [hasm1], hasids1, hs,
-            ⟨steps_good hr.good hs, rfl, hp2, hcp3⟩, ⟨upd_eq _ _ _, hh1.l1, hh1.asid⟩, hpg1, hcase1,
+            ⟨steps_good hr.good hs, rfl, hp2, hcp3, ownedLive_alloc hr1.live hp1 hf1 hpost1 hpa (fun x hx => upd_ne _ _ hx),
+              hr1.asids, hr1.boot⟩,
+            ⟨upd_eq _ _ _, hh1.l1, hh1.asid, pages_inc hh1.pages ht3 (vaJ_lt _) (vaK_lt _) hpg⟩, hpg1, hcase1,
             (fun pa' ee => ⟨rfl, hw, hal, pa.toNat / 4096, ?_⟩), (fun e ee => by cases ee)⟩
           have ea : pa = pa' := by cases ee; rfl
           rw [← ea]

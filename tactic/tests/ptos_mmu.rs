@@ -11,7 +11,7 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 7] = [
+const MODULES: [&str; 13] = [
     "Rust.Core",
     "Rust.Arm",
     "PtOs.Generated.Frame",
@@ -19,9 +19,15 @@ const MODULES: [&str; 7] = [
     "PtOs.FrameRuns",
     "PtOs.MmuBits",
     "PtOs.MmuRefine",
+    "PtOs.MmuAsid",
+    "PtOs.MmuNew",
+    "PtOs.MmuDrop",
+    "PtOs.MmuSafe",
+    "PtOs.MmuIcache",
+    "PtOs.MmuBoot",
 ];
 
-const THEOREMS: [&str; 16] = [
+const THEOREMS: [&str; 31] = [
     "Rust.Arm.run_append",
     "Rust.Arm.tlbiVae1is_exec",
     "Rust.Arm.tlbiAside1is_exec",
@@ -38,6 +44,21 @@ const THEOREMS: [&str; 16] = [
     "PtOs.Mmu.unmap_refines",
     "PtOs.Mmu.map_aligned",
     "PtOs.Mmu.map_refines",
+    "PtOs.pageCount_le",
+    "PtOs.Mmu.asid_alloc_some",
+    "PtOs.Mmu.asid_alloc_none",
+    "PtOs.Mmu.asid_free_spec",
+    "PtOs.Mmu.new_refines",
+    "PtOs.Mmu.drop_refines",
+    "PtOs.Mmu.pages_inc",
+    "PtOs.Mmu.pages_dec",
+    "PtOs.Mmu.alloc_frame_ok",
+    "PtOs.Mmu.pte_ok",
+    "PtOs.Mmu.map_ok",
+    "PtOs.Mmu.unmap_ok",
+    "PtOs.Mmu.sync_icache_ok",
+    "PtOs.Mmu.rel_boot",
+    "PtOs.Mmu.handle_asid_inj",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {
