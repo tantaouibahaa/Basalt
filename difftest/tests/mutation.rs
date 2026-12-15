@@ -117,7 +117,7 @@ fn mutants_get_the_same_verdict() {
                     }
                 }
                 (Some(a), Some(b)) => {
-                    let path = std::env::temp_dir().join(format!("prover-disagree-{}.export", disagree.len()));
+                    let path = std::env::temp_dir().join(format!("basalt-disagree-{}.export", disagree.len()));
                     let _ = std::fs::write(&path, &m);
                     disagree.push(format!("{name}: kernel accept={a}, checker2 accept={b}; mutant saved to {}", path.display()));
                 }

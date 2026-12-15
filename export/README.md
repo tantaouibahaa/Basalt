@@ -1,4 +1,4 @@
-# prover-export
+# basalt-export
 
 This crate writes kernel environments in the stable textual export format and
 reads them back.

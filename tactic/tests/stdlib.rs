@@ -114,7 +114,7 @@ fn import_resolution() {
 
 /// 1000 concrete 64-bit facts (`+`, `*`, `rotateRight`, `signExtend`, the
 /// `adc` flags), each checked by `decide` (elaborator evaluation, then the
-/// kernel). Run with `cargo test --release -p prover-tactic --test stdlib
+/// kernel). Run with `cargo test --release -p basalt-tactic --test stdlib
 /// -- --ignored --nocapture`.
 #[test]
 #[ignore]

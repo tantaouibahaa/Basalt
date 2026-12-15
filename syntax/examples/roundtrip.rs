@@ -1,7 +1,7 @@
 //! Parses a file, prints it, re-parses the output and reports the first
 //! command whose tree changed.
 //!
-//! Usage: `cargo run -p prover-syntax --example roundtrip -- FILE`
+//! Usage: `cargo run -p basalt-syntax --example roundtrip -- FILE`
 
 use syntax::{parse_file, printer};
 

@@ -1,5 +1,5 @@
 [package]
-name = "prover-kernel"
+name = "basalt-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

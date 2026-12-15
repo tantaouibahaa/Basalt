@@ -21,7 +21,7 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-prover-kernel = { path = "kernel" }
+basalt-kernel = { path = "kernel" }
 num-bigint = "0.5"
 num-traits = "0.2"
 rustc-hash = "2"

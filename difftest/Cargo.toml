@@ -1,5 +1,5 @@
 [package]
-name = "prover-difftest"
+name = "basalt-difftest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 
 [dev-dependencies]
-prover-kernel.workspace = true
-prover-sexp = { path = "../sexp" }
-prover-export = { path = "../export" }
-prover-checker2 = { path = "../checker2" }
+basalt-kernel.workspace = true
+basalt-sexp = { path = "../sexp" }
+basalt-export = { path = "../export" }
+basalt-checker2 = { path = "../checker2" }

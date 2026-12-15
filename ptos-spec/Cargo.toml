@@ -1,5 +1,5 @@
 [package]
-name = "prover-ptos-spec"
+name = "basalt-ptos-spec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -9,9 +9,9 @@
 //! arm64-oracle extract --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]
 //! ```
 
-use prover_arm64::oracle::{self, Runner};
-use prover_arm64::vectors::VecFile;
-use prover_arm64::{cases, sys};
+use basalt_arm64::oracle::{self, Runner};
+use basalt_arm64::vectors::VecFile;
+use basalt_arm64::{cases, sys};
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
@@ -148,14 +148,14 @@ fn cmd_subset(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let subset = match prover_arm64::isa::parse_script_output(&text) {
+    let subset = match basalt_arm64::isa::parse_script_output(&text) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{input}: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let rendered = prover_arm64::isa::render(&subset, &source);
+    let rendered = basalt_arm64::isa::render(&subset, &source);
     match out {
         Some(p) => {
             if let Err(e) = std::fs::write(&p, rendered) {
@@ -191,15 +191,15 @@ fn cmd_extract(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let x = match prover_arm64::extract::extract(&data, &symbol) {
+    let x = match basalt_arm64::extract::extract(&data, &symbol) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("{elf}: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let base = name.unwrap_or_else(|| prover_arm64::extract::lean_base_name(&symbol));
-    let text = prover_arm64::extract::render_lean(&x, &elf, &ns, &base);
+    let base = name.unwrap_or_else(|| basalt_arm64::extract::lean_base_name(&symbol));
+    let text = basalt_arm64::extract::render_lean(&x, &elf, &ns, &base);
     match out {
         Some(p) => {
             if let Err(e) = std::fs::write(&p, &text) {

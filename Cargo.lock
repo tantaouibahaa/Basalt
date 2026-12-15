@@ -9,6 +9,105 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "basalt-agent"
+version = "0.0.1"
+
+[[package]]
+name = "basalt-arm64"
+version = "0.0.1"
+
+[[package]]
+name = "basalt-checker2"
+version = "0.0.1"
+dependencies = [
+ "num-bigint",
+]
+
+[[package]]
+name = "basalt-difftest"
+version = "0.0.1"
+dependencies = [
+ "basalt-checker2",
+ "basalt-export",
+ "basalt-kernel",
+ "basalt-sexp",
+]
+
+[[package]]
+name = "basalt-elab"
+version = "0.0.1"
+dependencies = [
+ "basalt-checker2",
+ "basalt-export",
+ "basalt-kernel",
+ "basalt-sexp",
+ "basalt-syntax",
+ "num-bigint",
+ "num-traits",
+ "rustc-hash",
+]
+
+[[package]]
+name = "basalt-export"
+version = "0.0.1"
+dependencies = [
+ "basalt-kernel",
+ "basalt-sexp",
+ "num-bigint",
+]
+
+[[package]]
+name = "basalt-kernel"
+version = "0.0.1"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "proptest",
+ "rustc-hash",
+]
+
+[[package]]
+name = "basalt-lsp"
+version = "0.0.1"
+dependencies = [
+ "basalt-elab",
+ "basalt-kernel",
+ "basalt-syntax",
+ "basalt-tactic",
+]
+
+[[package]]
+name = "basalt-ptos-spec"
+version = "0.0.1"
+
+[[package]]
+name = "basalt-sexp"
+version = "0.0.1"
+dependencies = [
+ "basalt-kernel",
+ "num-bigint",
+]
+
+[[package]]
+name = "basalt-syntax"
+version = "0.0.1"
+
+[[package]]
+name = "basalt-tactic"
+version = "0.0.1"
+dependencies = [
+ "basalt-arm64",
+ "basalt-checker2",
+ "basalt-elab",
+ "basalt-export",
+ "basalt-kernel",
+ "basalt-syntax",
+ "num-bigint",
+ "num-traits",
+ "rustc-hash",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -245,105 +344,6 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
-]
-
-[[package]]
-name = "prover-agent"
-version = "0.0.1"
-
-[[package]]
-name = "prover-arm64"
-version = "0.0.1"
-
-[[package]]
-name = "prover-checker2"
-version = "0.0.1"
-dependencies = [
- "num-bigint",
-]
-
-[[package]]
-name = "prover-difftest"
-version = "0.0.1"
-dependencies = [
- "prover-checker2",
- "prover-export",
- "prover-kernel",
- "prover-sexp",
-]
-
-[[package]]
-name = "prover-elab"
-version = "0.0.1"
-dependencies = [
- "num-bigint",
- "num-traits",
- "prover-checker2",
- "prover-export",
- "prover-kernel",
- "prover-sexp",
- "prover-syntax",
- "rustc-hash",
-]
-
-[[package]]
-name = "prover-export"
-version = "0.0.1"
-dependencies = [
- "num-bigint",
- "prover-kernel",
- "prover-sexp",
-]
-
-[[package]]
-name = "prover-kernel"
-version = "0.0.1"
-dependencies = [
- "num-bigint",
- "num-traits",
- "proptest",
- "rustc-hash",
-]
-
-[[package]]
-name = "prover-lsp"
-version = "0.0.1"
-dependencies = [
- "prover-elab",
- "prover-kernel",
- "prover-syntax",
- "prover-tactic",
-]
-
-[[package]]
-name = "prover-ptos-spec"
-version = "0.0.1"
-
-[[package]]
-name = "prover-sexp"
-version = "0.0.1"
-dependencies = [
- "num-bigint",
- "prover-kernel",
-]
-
-[[package]]
-name = "prover-syntax"
-version = "0.0.1"
-
-[[package]]
-name = "prover-tactic"
-version = "0.0.1"
-dependencies = [
- "num-bigint",
- "num-traits",
- "prover-arm64",
- "prover-checker2",
- "prover-elab",
- "prover-export",
- "prover-kernel",
- "prover-syntax",
- "rustc-hash",
 ]
 
 [[package]]

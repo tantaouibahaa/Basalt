@@ -1,5 +1,5 @@
 //! Timing of a large synthetic environment. Ignored by default; run with
-//! `cargo test -p prover-kernel --release --test perf -- --ignored --nocapture`.
+//! `cargo test -p basalt-kernel --release --test perf -- --ignored --nocapture`.
 
 use kernel::nat::NatOp;
 use kernel::{BinderInfo, Constructor, Declaration, Environment, Expr, InductiveDecl, InductiveType, Level, Name};

@@ -1,4 +1,4 @@
-//! `prover-replay [--strict] [--no-expected] FILE`: replay an export file and
+//! `basalt-replay [--strict] [--no-expected] FILE`: replay an export file and
 //! print the verdict, the axioms and any expected-mismatches. Exits 0 only
 //! on `ACCEPT`.
 
@@ -7,7 +7,7 @@
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: prover-replay [--strict] [--no-expected] FILE");
+    eprintln!("usage: basalt-replay [--strict] [--no-expected] FILE");
     ExitCode::from(2)
 }
 
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     let bytes = match std::fs::read(&file) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("prover-replay: cannot read {file}: {e}");
+            eprintln!("basalt-replay: cannot read {file}: {e}");
             return ExitCode::from(2);
         }
     };
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
     let verdict = match worker {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("prover-replay: internal error: {e}");
+            eprintln!("basalt-replay: internal error: {e}");
             return ExitCode::from(3);
         }
     };

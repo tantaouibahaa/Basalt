@@ -1,5 +1,5 @@
 [package]
-name = "prover-elab"
+name = "basalt-elab"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,13 @@ license.workspace = true
 name = "elab"
 
 [dependencies]
-prover-kernel.workspace = true
+basalt-kernel.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 rustc-hash.workspace = true
-prover-syntax = { path = "../syntax" }
+basalt-syntax = { path = "../syntax" }
 
 [dev-dependencies]
-prover-export = { path = "../export" }
-prover-sexp = { path = "../sexp" }
-prover-checker2 = { path = "../checker2" }
+basalt-export = { path = "../export" }
+basalt-sexp = { path = "../sexp" }
+basalt-checker2 = { path = "../checker2" }

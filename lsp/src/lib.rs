@@ -1,5 +1,5 @@
 //! Language server: diagnostics, hover, go-to-definition, document
-//! symbols and a goal view (`$/prover/goals`) over JSON-RPC on stdio.
+//! symbols and a goal view (`$/basalt/goals`) over JSON-RPC on stdio.
 //!
 //! * [`json`]: JSON values, parser and serializer;
 //! * [`text`]: UTF-16 positions, line maps, `file://` URIs;

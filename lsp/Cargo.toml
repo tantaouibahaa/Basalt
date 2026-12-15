@@ -1,18 +1,18 @@
 [package]
-name = "prover-lsp"
+name = "basalt-lsp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "prover_lsp"
+name = "basalt_lsp"
 
 [[bin]]
-name = "prover-lsp"
+name = "basalt-lsp"
 path = "src/main.rs"
 
 [dependencies]
-prover-kernel.workspace = true
-prover-syntax = { path = "../syntax" }
-prover-elab = { path = "../elab" }
-prover-tactic = { path = "../tactic" }
+basalt-kernel.workspace = true
+basalt-syntax = { path = "../syntax" }
+basalt-elab = { path = "../elab" }
+basalt-tactic = { path = "../tactic" }

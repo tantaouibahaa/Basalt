@@ -1,6 +1,6 @@
 //! Parses a file and prints its diagnostics and the pretty-printed tree.
 //!
-//! Usage: `cargo run -p prover-syntax --example parse -- FILE [--ast|--names]`
+//! Usage: `cargo run -p basalt-syntax --example parse -- FILE [--ast|--names]`
 
 use syntax::{LineIndex, parse_file, printer};
 

@@ -141,7 +141,7 @@ level comparison it is an opaque atom. Covered by
   cost of adding an inductive doesn't grow with the environment. **[perf]**
 
 **Performance.** `kernel/tests/perf.rs` (`#[ignore]`; run with
-`cargo test -p prover-kernel --release --test perf -- --ignored --nocapture`)
+`cargo test -p basalt-kernel --release --test perf -- --ignored --nocapture`)
 times a synthetic environment: 2000 definitions with `rfl` theorems, Nat
 arithmetic, 60 mutual blocks of 8 types × 6 constructors (8 recursive
 fields each) plus 30-field structures, then 2000 small enumerations. The

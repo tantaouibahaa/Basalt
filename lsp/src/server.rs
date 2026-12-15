@@ -29,7 +29,7 @@ use std::time::Duration;
 use syntax::Span;
 use tactic::info::{Goal, render_goals};
 
-/// Stack size of the elaboration thread (as the `prover` CLI).
+/// Stack size of the elaboration thread (as the `basalt` CLI).
 pub const WORKER_STACK: usize = 256 << 20;
 pub const DEFAULT_DEBOUNCE_MS: u64 = 200;
 
@@ -101,7 +101,7 @@ pub fn run(input: impl Read + Send + 'static, output: impl Write) -> i32 {
         }
     });
     if reader.is_err() {
-        eprintln!("prover-lsp: cannot start the reader thread");
+        eprintln!("basalt-lsp: cannot start the reader thread");
         return 1;
     }
     let (wtx, wrx) = mpsc::channel::<WorkerMsg>();
@@ -111,7 +111,7 @@ pub fn run(input: impl Read + Send + 'static, output: impl Write) -> i32 {
         .stack_size(WORKER_STACK)
         .spawn(move || worker_loop(wrx, worker_tx));
     if worker.is_err() {
-        eprintln!("prover-lsp: cannot start the elaboration thread");
+        eprintln!("basalt-lsp: cannot start the elaboration thread");
         return 1;
     }
     let mut s = Server { out: output, worker: wtx, initialized: false, shutdown: false, exit: None, docs: HashMap::new() };
@@ -119,12 +119,12 @@ pub fn run(input: impl Read + Send + 'static, output: impl Write) -> i32 {
         match ev {
             Event::Frame(Frame::Body(b)) => s.on_message(rpc::parse_message(&b)),
             Event::Frame(Frame::BadHeader(m)) => {
-                eprintln!("prover-lsp: {m}");
+                eprintln!("basalt-lsp: {m}");
                 s.send(rpc::error_response(Value::Null, code::PARSE_ERROR, &m));
             }
             Event::Frame(Frame::Eof) => break,
             Event::ReadError(e) => {
-                eprintln!("prover-lsp: read error: {e}");
+                eprintln!("basalt-lsp: read error: {e}");
                 break;
             }
             Event::Analyzed(a) => s.on_analysis(Arc::from(a)),
@@ -219,7 +219,7 @@ fn span_range(a: &Analysis, s: Span) -> Value {
 impl<W: Write> Server<W> {
     fn send(&mut self, msg: Value) {
         if let Err(e) = rpc::write_frame(&mut self.out, &msg) {
-            eprintln!("prover-lsp: write error: {e}");
+            eprintln!("basalt-lsp: write error: {e}");
             self.exit = Some(1);
         }
     }
@@ -293,12 +293,12 @@ impl<W: Write> Server<W> {
                     ("hoverProvider", Value::Bool(true)),
                     ("definitionProvider", Value::Bool(true)),
                     ("documentSymbolProvider", Value::Bool(true)),
-                    ("experimental", obj([("goalsRequest", Value::from("$/prover/goals"))])),
+                    ("experimental", obj([("goalsRequest", Value::from("$/basalt/goals"))])),
                 ]),
             ),
             (
                 "serverInfo",
-                obj([("name", Value::from("prover-lsp")), ("version", Value::from(env!("CARGO_PKG_VERSION")))]),
+                obj([("name", Value::from("basalt-lsp")), ("version", Value::from(env!("CARGO_PKG_VERSION")))]),
             ),
         ]))
     }
@@ -325,7 +325,7 @@ impl<W: Write> Server<W> {
             _ => Ok(()),
         };
         if let Err((_, m)) = r {
-            eprintln!("prover-lsp: {method}: {m}");
+            eprintln!("basalt-lsp: {method}: {m}");
         }
     }
 
@@ -422,7 +422,7 @@ impl<W: Write> Server<W> {
                 obj([
                     ("range", span_range(&a, d.span)),
                     ("severity", Value::from(d.severity)),
-                    ("source", Value::from("prover")),
+                    ("source", Value::from("basalt")),
                     ("message", Value::from(d.message.as_str())),
                 ])
             })
@@ -444,7 +444,7 @@ impl<W: Write> Server<W> {
     fn on_request(&mut self, id: Value, method: String, params: Value) {
         if !matches!(
             method.as_str(),
-            "textDocument/hover" | "textDocument/definition" | "textDocument/documentSymbol" | "$/prover/goals"
+            "textDocument/hover" | "textDocument/definition" | "textDocument/documentSymbol" | "$/basalt/goals"
         ) {
             return self.reply(id, Err((code::METHOD_NOT_FOUND, format!("method not found: {method}"))));
         }
@@ -489,7 +489,7 @@ fn answer_inner(a: &Analysis, method: &str, params: &Value) -> Result<Value, (i6
                 None => Value::Null,
             })
         }
-        "$/prover/goals" => {
+        "$/basalt/goals" => {
             let off = a.offset(position_of(params)?);
             Ok(a.goals_at(off).map_or(Value::Null, |g| goals_json(a, &g)))
         }

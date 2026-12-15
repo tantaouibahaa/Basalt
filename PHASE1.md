@@ -29,7 +29,7 @@ next, and syntax and elab can start in parallel.
 - Implement the writer and reader for `EXPORT.md`. Round trip: environment →
   text → environment, re-checked by the kernel to the same constants.
 - Golden files for the stdlib.
-- Add `prover-check --export FILE` to the CLI.
+- Add `basalt-check --export FILE` to the CLI.
 
 ## 3. checker2
 
@@ -61,7 +61,7 @@ next, and syntax and elab can start in parallel.
 
 ## 5. Elaborator, first slice (`elab/`)
 
-**Done.** Meta layer plus front end (`elab::Frontend` and the `prover` CLI). It covers:
+**Done.** Meta layer plus front end (`elab::Frontend` and the `basalt` CLI). It covers:
 - term elaboration with implicit arguments, instances and postponement;
 - the commands, including inductives and structures/classes;
 - `match` and equations compiled to recursors, and structural recursion on immediate fields;
