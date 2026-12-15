@@ -1339,6 +1339,101 @@ nat_wrong_cases!(
     wrong_div 8, wrong_gcd 9, wrong_log2 10, wrong_land 11, wrong_lor 12, wrong_xor 13, wrong_shl 14, wrong_shr 15
 );
 
+// ------------------------------------------------------------ reducibility hints
+
+/// `ap f a b := f a b`, an abbreviation of height 1 that reaches `Nat.land`
+/// only through its argument (as `HAnd.hAnd` does through an instance).
+fn ap2(b: &mut Builder) {
+    b.def_hint(
+        "ap2",
+        &[],
+        "(-> (-> Nat Nat Nat) Nat Nat Nat)",
+        "(fun ((f (-> Nat Nat Nat)) (x Nat) (y Nat)) (f x y))",
+        "A",
+    );
+}
+
+/// Abbreviations are unfolded before regular definitions of greater height.
+/// Unfolding `Nat.land x c` first, with `x` a variable, would follow its
+/// `x + c`-step loop one bit at a time; unfolding `ap2` first exposes
+/// `Nat.land` on both sides, whose arguments agree.
+fn hint_abbrev_first() -> String {
+    let mut b = Builder::new();
+    nat_ops(&mut b);
+    ap2(&mut b);
+    b.def("idn", &[], "(-> Nat Nat)", "(fun ((n Nat)) n)");
+    let c = "18446744073709547520";
+    b.thm(
+        "land_mask",
+        &[],
+        &format!("(pi ((x Nat)) (Eq.{{1}} Nat (ap2 Nat.land (idn x) {c}) (Nat.land x {c})))"),
+        &format!("(fun ((x Nat)) (Eq.refl.{{1}} Nat (Nat.land x {c})))"),
+    );
+    accept(b)
+}
+
+/// Unfolding an abbreviation first must not make different terms equal.
+fn hint_abbrev_wrong() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    eq(&mut b);
+    ap2(&mut b);
+    b.ax("f", &[], "(-> Nat Nat Nat)");
+    b.ax("g", &[], "(-> Nat Nat Nat)");
+    b.thm("ap2_f", &[], "(pi ((x Nat)) (Eq.{1} Nat (ap2 f x 1) (f x 1)))", "(fun ((x Nat)) (Eq.refl.{1} Nat (f x 1)))");
+    b.thm("ap2_g", &[], "(pi ((x Nat)) (Eq.{1} Nat (ap2 f x 1) (g x 1)))", "(fun ((x Nat)) (Eq.refl.{1} Nat (g x 1)))");
+    reject_at(b, "ap2_g")
+}
+
+/// An opaque-hinted definition is still a definition: it unfolds (last),
+/// unlike an `OPQ` constant.
+fn hint_opaque_unfolds() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    eq(&mut b);
+    b.def_hint("five", &[], "Nat", "5", "O");
+    b.def_hint("five'", &[], "Nat", "five", "A");
+    b.thm("five_eq", &[], "(Eq.{1} Nat five 5)", "(Eq.refl.{1} Nat 5)");
+    b.thm("five'_eq", &[], "(Eq.{1} Nat five' five)", "(Eq.refl.{1} Nat 5)");
+    b.thm("five_ne", &[], "(Eq.{1} Nat five' 6)", "(Eq.refl.{1} Nat 6)");
+    reject_at(b, "five_ne")
+}
+
+// ------------------------------------------------------------ evaluation with shared states
+
+/// `s0 = (1, 0)`, `s(k+1) = step s(k)` with `step s = (s.0 + s.1, s.0)`:
+/// each state is used twice by the next, through fresh copies made by beta
+/// reduction, so evaluating `s60` without caching the weak head normal
+/// forms of closed terms takes 2^60 steps.
+fn fib_states(b: &mut Builder) {
+    nat_ops(b);
+    b.ind(&[], 0, &[("P", "Type", &[("P.mk", "(-> Nat Nat P)")])]);
+    b.def("step", &[], "(-> P P)", "(fun ((s P)) (P.mk (Nat.add (proj P 0 s) (proj P 1 s)) (proj P 0 s)))");
+    b.def("s0", &[], "P", "(P.mk 1 0)");
+    for k in 0..60 {
+        b.def(&format!("s{}", k + 1), &[], "P", &format!("(step s{k})"));
+    }
+}
+
+fn whnf_cache_shared_states() -> String {
+    let mut b = Builder::new();
+    fib_states(&mut b);
+    // fib 61 and fib 60.
+    fact(&mut b, "fib61", "(proj P 0 s60)", "2504730781961");
+    fact(&mut b, "fib60", "(proj P 1 s60)", "1548008755920");
+    fact(&mut b, "fib59", "(proj P 1 s59)", "956722026041");
+    accept(b)
+}
+
+/// A cached result must not make a wrong fact hold.
+fn whnf_cache_wrong() -> String {
+    let mut b = Builder::new();
+    fib_states(&mut b);
+    fact(&mut b, "fib61", "(proj P 0 s60)", "2504730781961");
+    fact(&mut b, "fib60_wrong", "(proj P 1 s60)", "2504730781961");
+    reject_at(b, "fib60_wrong")
+}
+
 const CASES: &[Case] = &[
     ("recursor_shapes", recursor_shapes),
     ("mutual_tree_forest", mutual_tree_forest),
@@ -1411,6 +1506,11 @@ const CASES: &[Case] = &[
     ("nat_wrong_xor", wrong_xor),
     ("nat_wrong_shl", wrong_shl),
     ("nat_wrong_shr", wrong_shr),
+    ("hint_abbrev_first", hint_abbrev_first),
+    ("hint_abbrev_wrong", hint_abbrev_wrong),
+    ("hint_opaque_unfolds", hint_opaque_unfolds),
+    ("whnf_cache_shared_states", whnf_cache_shared_states),
+    ("whnf_cache_wrong", whnf_cache_wrong),
 ];
 
 #[test]

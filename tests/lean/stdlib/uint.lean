@@ -18,3 +18,13 @@ example : (0xdeadbeef : UInt32).toNat = 3735928559 := rfl
 example (x y : UInt64) : x + y = y + x := UInt64.add_comm x y
 example (x y : UInt64) : (x + y).toNat = (x.toNat + y.toNat) % 2 ^ 64 := UInt64.toNat_add x y
 example (x : UInt32) : x ^^^ x = 0 := UInt32.xor_self x
+
+-- Bitwise operations on a variable and a mask, by unfolding. Named, so that
+-- they are exported and replayed: checker2 must unfold `HAnd.hAnd` (an
+-- abbreviation) before `Nat.land`, whose loop would otherwise run on `x`.
+theorem toNat_and_not_mask (x : UInt64) : (x &&& ~~~(4095 : UInt64)).toNat = x.toNat &&& (~~~4095 : UInt64).toNat := rfl
+theorem toNat_and_not_mask' (x : UInt64) : (x &&& ~~~(4095 : UInt64)).toNat = x.toNat &&& 18446744073709547520 := rfl
+theorem toNat_or_mask (x : UInt64) : (x ||| 4095).toNat = x.toNat ||| 4095 := rfl
+theorem toNat_xor_mask (x : UInt64) : (x ^^^ 0xff00).toNat = x.toNat ^^^ 0xff00 := rfl
+theorem toNat_and_land (x y : UInt64) : (x &&& y).toNat = Nat.land x.toNat y.toNat := rfl
+theorem toNat_and_mask32 (x : UInt32) : (x &&& 0xfff).toNat = x.toNat &&& 0xfff := rfl

@@ -1,7 +1,7 @@
 //! The export-format reader and the replay driver: one pass over the lines,
 //! each declaration checked as soon as it is read (EXPORT.md §2–§10).
 
-use crate::env::{Const, Env, Kind as CK, QuotKind};
+use crate::env::{Const, Env, Hint, Kind as CK, QuotKind};
 use crate::expr::*;
 use crate::induct::{self, IndType};
 use crate::level::{self, Level};
@@ -508,11 +508,18 @@ impl Replay {
                 let lps = self.cnames(c)?;
                 let ty = self.e(c)?;
                 let value = if kind == "AX" { None } else { Some(self.e(c)?) };
-                if kind == "DEF" && !matches!(c.next()?, "R" | "A" | "O") {
-                    return malformed("bad reducibility hint");
-                }
+                let hint = if kind == "DEF" {
+                    match c.next()? {
+                        "R" => Hint::Regular,
+                        "A" => Hint::Abbrev,
+                        "O" => Hint::Opaque,
+                        _ => return malformed("bad reducibility hint"),
+                    }
+                } else {
+                    Hint::Regular
+                };
                 c.done()?;
-                self.const_decl(kind, name, lps, ty, value)
+                self.const_decl(kind, name, lps, ty, value, hint)
             }
         }
     }
@@ -524,6 +531,7 @@ impl Replay {
         lps: Vec<Name>,
         ty: Expr,
         value: Option<Expr>,
+        hint: Hint,
     ) -> Result<(), Stop> {
         let rej = |m: &str| Stop::Reject(Some(name.to_string()), m.to_string());
         if ty.has_str || value.as_ref().is_some_and(|v| v.has_str) {
@@ -562,7 +570,7 @@ impl Replay {
                         h = h.max(*height);
                     }
                 });
-                CK::Def { value, height: h + 1 }
+                CK::Def { value, height: h + 1, hint }
             }
             ("THM", Some(value)) => CK::Thm { value },
             (_, Some(value)) => CK::Opaque { value },

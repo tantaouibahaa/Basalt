@@ -15,6 +15,17 @@ pub enum QuotKind {
     Ind,
 }
 
+/// A definition's reducibility hint (EXPORT.md §5). It only orders
+/// unfolding in lazy delta (abbreviations first, opaque-hinted last, as in
+/// Lean); it never decides whether something is unfolded, so it cannot
+/// change a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    Opaque,
+    Regular,
+    Abbrev,
+}
+
 #[derive(Debug)]
 pub struct Rule {
     pub ctor: Name,
@@ -25,10 +36,11 @@ pub struct Rule {
 #[derive(Debug)]
 pub enum Kind {
     Axiom,
-    /// A definition with its (computed) unfolding height.
+    /// A definition with its (computed) unfolding height and its hint.
     Def {
         value: Expr,
         height: u32,
+        hint: Hint,
     },
     Thm {
         value: Expr,
