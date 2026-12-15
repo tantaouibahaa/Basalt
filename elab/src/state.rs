@@ -96,6 +96,7 @@ pub fn default_notations() -> FxHashMap<NotationKey, Expansion> {
         ("||", "or"),
         ("∣", "Dvd.dvd"),
         ("∈", "Membership.mem"),
+        (">>=", "Bind.bind"),
     ] {
         bin(&mut m, op, c);
     }

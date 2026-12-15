@@ -57,10 +57,10 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 | `export/` | The proof export format (`EXPORT.md`), a writer, a reader, and `basalt-replay`. |
 | `difftest/` | Differential tests: both kernels must agree on every corpus file and on thousands of mutated proofs. |
 | `syntax/` | Lean-like parser with user notation, layout, error recovery and a round-tripping printer. |
-| `elab/` | Elaborator: unification, implicit arguments, type classes, `match`, structural, course-of-values, mutual and well-founded recursion. |
+| `elab/` | Elaborator: unification, implicit arguments, type classes, `match`, structural, course-of-values, mutual and well-founded recursion, `do` notation, string literals. |
 | `tactic/` | Tactics: `intro`, `apply`, `cases`, `induction`, `rw`, `simp`, `omega` (complete for linear Nat/Int arithmetic), `decide`, `ring`, `calc`, and more. Also the `basalt` command-line tool. |
 | `lsp/` | Language server: diagnostics, hover, goal view, go-to-definition. |
-| `stdlib/` | Prelude, `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
+| `stdlib/` | Prelude (with `Option`, `List`, `Char`, `String`, `Sigma`, `Monad`, `Id`), `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
 | `arm64/` | ARM64 test oracle (native and QEMU runners, test vectors, a reference simulator) and the semantic model in `arm64/model/`. |
 | `ptos-spec/` | The pt-os specification and proofs. |
 | `sexp/` | The s-expression input format used during bootstrapping. |

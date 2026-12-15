@@ -45,6 +45,11 @@ impl<'a> Elab<'a> {
             if self.resume_postponed(true)? {
                 continue;
             }
+            match self.meta.fo_approx_one_postponed() {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(e) => return Err(self.merr(span, e)),
+            }
             match self.synth_instances_from(0, true) {
                 Ok(true) => continue,
                 Ok(false) => {}
