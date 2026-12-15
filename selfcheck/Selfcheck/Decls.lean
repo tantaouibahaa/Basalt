@@ -15,9 +15,10 @@ DESIGN.md §5, §10, §10a):
 * `QUOT`: the four quotient constants with the fixed types of EXPORT.md
   §7.3, once `Eq` has Lean's shape.
 
-Replaying produces the new environment (`DeclOK env d env'`): what an
-inductive block adds depends on the witnesses, which come from reduction,
-so it is not a function of the declaration line alone.
+Nested blocks (`Decl.nind`) are in `Nested.lean`, which also defines what
+replay checks for each declaration (`DeclOK env d env'`) and `Replays`:
+what an inductive block adds depends on the witnesses, which come from
+reduction, so it is not a function of the declaration line alone.
 -/
 
 import Selfcheck.Typing
@@ -37,13 +38,21 @@ structure IndType where
 
 /-- A declaration line: `AX`, `DEF`, `THM`, `OPQ` with name, number of
 universe parameters, type and value; `IND` with the number of universe
-parameters, of parameters, and the types of the block; `QUOT`. -/
+parameters, of parameters, and the types of the block; `QUOT`.
+
+An `IND` line in a file that starts with `FEAT nested-inductive`
+(EXPORT.md §9.3) is `nind`: the block may be nested (DESIGN.md §10,
+`Selfcheck.Nested`), and `auxRecs` are the names of its auxiliary
+recursors `T.rec_1`, `T.rec_2`, … (`T` the block's first type), as many as
+the converter numbered; the block uses the first ones. Without the feature
+an `IND` line is `ind`, and a nested occurrence fails strict positivity. -/
 inductive Decl where
   | ax (c U : Nat) (T : Expr) : Decl
   | defn (c U : Nat) (T v : Expr) : Decl
   | thm (c U : Nat) (T v : Expr) : Decl
   | opq (c U : Nat) (T v : Expr) : Decl
   | ind (L np : Nat) (types : List IndType) : Decl
+  | nind (L np : Nat) (types : List IndType) (auxRecs : List Nat) : Decl
   | quot : Decl
 
 /-! ## Inductive blocks: witnesses (DESIGN.md §10) -/
@@ -308,7 +317,7 @@ def ruleFields (b : BlockD) (L : Nat) (c : CtorD) : List Expr :=
 
 /-- The iota rule of constructor `q` (EXPORT.md §7.1). -/
 def ruleOf (b : BlockD) (L q : Nat) (c : CtorD) : RecRule :=
-  RecRule.mk c.name (List.length c.fields) (Expr.lams (prefixOf b L ++ ruleFields b L c) (ruleBody b L q c))
+  RecRule.mk c.name (List.length b.params) (List.length c.fields) (Expr.lams (prefixOf b L ++ ruleFields b L c) (ruleBody b L q c))
 
 /-- The rules of the recursor of type `dj`. -/
 def rulesFor (b : BlockD) (L dj : Nat) : Nat → List (Prod Nat CtorD) → List RecRule
@@ -569,36 +578,5 @@ structure QuotOK (env : Env) : Prop where
   fresh : freshNames env [WK.quot, WK.quotMk, WK.quotLift, WK.quotInd] = true
   types : ∀ (k : Nat) (c : Nat) (ci : ConstInfo), List.get? quotConsts k = .some (c, ci) →
     ∃ s, HasType (BlockD.pushAll env quotConsts) ci.lparams .nil ci.type (.sort s)
-
-/-! ## Replay -/
-
-/-- What replay checks for each declaration (DESIGN.md §5,
-per-declaration checks; §10; §10a) and the environment it builds. For
-`AX`…`OPQ`: the name is fresh, the type is a type, the value has the
-type, and a theorem's type is a proposition. (Distinct universe
-parameters are automatic: parameters are positions.) -/
-inductive DeclOK (env : Env) : Decl → Env → Prop where
-  | ax {c U : Nat} {T : Expr} {u : Level} :
-      Env.find env c = .none → HasType env U .nil T (.sort u) →
-      DeclOK env (.ax c U T) (.cons (c, ConstInfo.mk U T .none .ax) env)
-  | defn {c U : Nat} {T v : Expr} {u : Level} :
-      Env.find env c = .none → HasType env U .nil T (.sort u) → HasType env U .nil v T →
-      DeclOK env (.defn c U T v) (.cons (c, ConstInfo.mk U T (.some v) .defn) env)
-  | thm {c U : Nat} {T v : Expr} :
-      Env.find env c = .none → HasType env U .nil T (.sort .zero) → HasType env U .nil v T →
-      DeclOK env (.thm c U T v) (.cons (c, ConstInfo.mk U T (.some v) .thm) env)
-  | opq {c U : Nat} {T v : Expr} {u : Level} :
-      Env.find env c = .none → HasType env U .nil T (.sort u) → HasType env U .nil v T →
-      DeclOK env (.opq c U T v) (.cons (c, ConstInfo.mk U T .none .opq) env)
-  | ind {L np : Nat} {ts : List IndType} {b : BlockD} :
-      IndOK env L np ts b → DeclOK env (.ind L np ts) (BlockD.blockEnv b L env)
-  | quot : QuotOK env → DeclOK env .quot (BlockD.pushAll env quotConsts)
-
-/-- Replaying a list of declarations, in order, from `env`: every
-declaration is checked in the environment built by the ones before it. -/
-inductive Replays : Env → List Decl → Env → Prop where
-  | nil {env : Env} : Replays env .nil env
-  | cons {env env' env'' : Env} {d : Decl} {ds : List Decl} :
-      DeclOK env d env' → Replays env' ds env'' → Replays env (.cons d ds) env''
 
 end Selfcheck

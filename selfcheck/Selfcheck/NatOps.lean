@@ -24,7 +24,7 @@ body. This file has what the reference checker needs for that:
 beta, iota and the literal rules (`NatOp.eval_sound`).
 -/
 
-import Selfcheck.Decls
+import Selfcheck.Nested
 
 namespace Selfcheck
 
@@ -274,10 +274,11 @@ def lamsBody : Nat → Expr → Option Expr
   | n + 1, .lam _ b => lamsBody n b
   | _, _ => .none
 
-/-- An iota rule for constructor `c` with `nf` fields whose right-hand
-side is `nl` abstractions (any binder types) around `body`. -/
+/-- An iota rule for constructor `c` with no parameters and `nf` fields
+whose right-hand side is `nl` abstractions (any binder types) around
+`body`. -/
 def ruleIs (r : RecRule) (c nf nl : Nat) (body : Expr) : Bool :=
-  Nat.beq r.ctor c && Nat.beq r.nfields nf &&
+  Nat.beq r.ctor c && Nat.beq r.nparams 0 && Nat.beq r.nfields nf &&
     (match lamsBody nl r.rhs with
      | .some b => Expr.beq b body
      | .none => false)

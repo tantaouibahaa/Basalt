@@ -2,9 +2,9 @@
 
 This directory is self-verification milestone 2b (PHASE2.md,
 "Self-verification (MetaCoq-style)"): the core type theory (first
-milestone), inductive types, projections and quotients (second), and Nat
-literal acceleration as a theorem and string literals (third). It
-contains:
+milestone), inductive types, projections and quotients (second), Nat
+literal acceleration as a theorem and string literals (third), and nested
+inductive types (fourth). It contains:
 
 - `Selfcheck/Syntax.lean`: universe levels and de Bruijn terms, mirroring
   the export format (EXPORT.md §3–§4), with lifting, instantiation and
@@ -16,8 +16,11 @@ contains:
   mutually inductive relations.
 - `Selfcheck/Decls.lean`: declarations (`AX`/`DEF`/`THM`/`OPQ`/`IND`/`QUOT`),
   the admission checks for inductive blocks and the recursors they
-  generate, `QUOT`, what replay checks for each declaration (`DeclOK`) and
-  replaying a list of them (`Replays`).
+  generate, and `QUOT`.
+- `Selfcheck/Nested.lean`: nested inductive types: elimination
+  (`elimNested`), restoration (`restore`, `nestedEnv`), the admission rule
+  (`NestedOK`), then what replay checks for each declaration (`DeclOK`)
+  and replaying a list of them (`Replays`).
 - `Selfcheck/Strings.lean`: the gate for string literals (DESIGN.md §9b):
   the shapes `List`, `Nat.isValidChar`, `Char` and `String` must have.
 - `Selfcheck/NatOps.lean`: the sixteen accelerated Nat operations
@@ -33,14 +36,18 @@ contains:
 - `Selfcheck/Lemmas.lean`, `Selfcheck/SoundCore.lean`, `Selfcheck/Sound.lean`:
   the proof that the reference checker is sound against the judgment
   (helper lemmas; one level of inference, `whnf` (including acceleration,
-  `natStep_sound`) and `isDefEq`; declarations).
+  `natStep_sound`) and `isDefEq`; declarations, nested blocks included).
+- `Selfcheck/NestedSound.lean`: restoration preserves the iota rules
+  (`restore_iota`).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/selfcheck.rs`: the formalization round trips through both kernels,
   and the reference checker, *evaluated inside Basalt by `decide`*, agrees
   with `checker2` on a corpus.
-- `corpus/`: Basalt files for the corpus (core features only; inductive
-  types come from `checker2`'s cases and the Prelude).
+- `corpus/`: Basalt files for the corpus (core features, and nested
+  inductive types in `Nested.lean`; other inductive types come from
+  `checker2`'s cases and the Prelude); `tests/nested/`: nested export
+  cases generated with `checker2`'s test builder.
 
 Everything here is checked by Basalt's kernel and, after export, by
 `export::replay` and `checker2`, with the standard axioms only
@@ -63,8 +70,11 @@ the formalized type theory and builds `env'`: for each declaration in turn,
 `DeclOK env d env'` holds. For `AX`…`OPQ` that is: the name is fresh, the
 type is a type, the value has that type, and a theorem's type is a
 proposition. For `IND` it is `IndOK` (below), and the environment grows by
-the constants `blockEnv` generates from the block's witnesses. For `QUOT` it
-is `QuotOK`.
+the constants `blockEnv` generates from the block's witnesses. For an
+`IND` line under `FEAT nested-inductive` (`Decl.nind`) it is `IndOK` when
+the elimination finds no nested occurrence, and `NestedOK` (below)
+otherwise, with the environment growing by the restored constants
+(`nestedEnv`). For `QUOT` it is `QuotOK`.
 
 `Replays` is relational (`DeclOK env d env'`) because what an inductive
 block adds depends on witnesses (the types' indices, each constructor's
@@ -219,7 +229,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `eta` | `f : pi A B → lam A (app (lift f) (bvar 0)) ≡ f` | §8 step 7 |
 | `proofIrrel` | `p : sort 0 → h : p → h' : p → h ≡ h'` | §8 step 2 |
 | `proj` | congruence | §8 step 5 |
-| `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching; **typed when the inductive may be a proposition** | §7 |
+| `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching, `ps` the constructor's own parameters (the rule records how many: for an auxiliary recursor of a nested block they are `J`'s, not the block's); **typed when the inductive may be a proposition** | §7 |
 | `projIota` | `proj S i (c ps fields) ≡ fields[i]`; typed when `S` may be a proposition | §7 |
 | `structEta` | `t : S ps`, `S` structure-like (not recursive) `→ t ≡ S.mk ps (proj S 0 t) …` | §8 steps 9, 10 |
 | `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only); acceleration (§9a) is derived from these, not a rule | §9, §9a, EXPORT.md §7.2 |
@@ -266,10 +276,99 @@ universe parameters, `np` parameters and types `ts`, and witnesses `b`:
   is a type, and each iota rule's left-hand side and reduct have a common
   type.
 
-Mutual blocks are covered. Nested inductive types (DESIGN.md §10 "Nested
-inductives") are not: an occurrence of the block inside another
-inductive's arguments fails positivity, so the checker rejects them (and
-the converter does not read the `nested-inductive` feature).
+Mutual blocks are covered; nested blocks are next.
+
+### Nested inductive types (`Nested.lean`)
+
+Under `FEAT nested-inductive` (EXPORT.md §5.6) an `IND` line may use a
+block type inside the parameters of an inductive `J` already declared
+(`Tree.node : List Tree → Tree`). DESIGN.md §10 "Nested inductives"
+admits such a block by translating it to a mutual block and back, as
+`kernel/src/inductive/nested.rs` does (after Lean 4's
+`elim_nested_inductive`/`restore_nested`). The formalization states both
+translations as functions:
+
+- **Elimination** (`elimNested env L np ts`): a work queue over the
+  block's types. Each constructor type (after its parameters) is
+  rewritten top-down; the first occurrence on a path of `J.{ls} Ds is`
+  with `J` an inductive type of `env`, at least `J`'s parameter count of
+  arguments, and `Ds` mentioning a type of the block is replaced by
+  `aux params is` (the auxiliary types get numbers above every number in
+  the environment and the line, so they never occur in unrewritten
+  terms). `Ds` must not mention
+  the constructor's own locals, and `ls` must have `J`'s level count. An
+  auxiliary type stands for `J.{ls} Ds` with the block's parameters
+  abstracted, and is reused when the same `J.{ls} Ds` (up to
+  alpha-equivalence) is met again; the first time, every type `J'` of
+  `J`'s mutual block gets a copy `aux' : Π params, (type of J')[ls][Ds]`
+  whose constructors are `J'`'s with `J'`'s parameters instantiated by
+  `Ds` (at most 2048 auxiliary types, the kernel's `MAX_AUX`). The copies
+  join the queue, so `List (List T)` gets two levels. The result
+  (`Elim.types`) is an ordinary mutual block, original types first.
+- **Restoration** (`restore R`): `aux As is` becomes `J.{ls} Ds[As] is`,
+  `aux.c As fields` becomes `J.c.{ls} Ds[As] fields`, and the recursor of
+  the `k`-th auxiliary type is renamed `T.rec_k` (`T` the block's first
+  type; the converter numbers these names). `nestedEnv` adds the original
+  types (with the original names as their block), their constructors, and
+  every recursor of the eliminated block, auxiliary ones included, with
+  types and rules translated: an auxiliary recursor's major premise is
+  `J Ds[As]`, and its rule for `aux.c` becomes the rule for `J.c`, with
+  `J`'s parameter count (hence the parameter count in `RecRule`).
+
+`NestedOK env L np ts rs E b` is the admission rule. The judgment for a
+nested block is the mutual judgment of its elimination plus the
+restoration:
+
+- `elim`, `nested`: `E = elimNested env L np ts`, and it has auxiliary
+  types (otherwise the line is an ordinary block, `DeclOK.nindMutual`);
+- `uniform`: every occurrence of the block in the constructor types as
+  written is applied to the block's parameters (Lean's
+  `check_uniform_ind_occs`);
+- `ctorsTyped`: each constructor type as written is a type with the
+  block's types as axioms (catches an ill-typed `Ds` whose parameters
+  disappear in the copy, such as `Ph E (Nat.succ Nat)` for a `Ph` that
+  ignores them);
+- `block`: `IndOK env L np E.types b`: the eliminated block is an
+  admissible mutual block, with its own defense in depth;
+- `restored`: the user's constructor types are exactly the translation of
+  the eliminated block's original types (so elimination lost nothing);
+- `names`, `fresh`, `noAux`: there is a name for each auxiliary
+  recursor, all new names are fresh and distinct (`T.rec_1` already
+  declared, or used as a constructor name, is rejected), and no auxiliary
+  name occurs in the translated constants;
+- `gen` (`NestedGenOK`): in the final environment each translated
+  recursor type is a type, each translated iota rule's left-hand side
+  and reduct have a common type in the translated context, each user
+  constructor type is a type, and each `fun params => J Ds` is typed (the
+  kernel's defense-in-depth check after restoration).
+
+What makes the translation the right one for computation is a theorem
+(`NestedSound.lean`):
+
+```lean
+theorem Selfcheck.restore_iota (R : Restorer) ... :
+    IsDefEq env' U Γ
+      (restore R (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)))
+      (restore R (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)))
+```
+
+an iota step of the eliminated block (recursor `c`, constructor `k` with
+the block's parameters and the rule's fields), translated, is an iota
+step of the final environment, given that the final environment holds the
+translated recursor (`restoreKind`, `restoreRecInfo`) with the translated
+rule for the translated constructor (`restoreRule`), and, for a recursor
+that may be a proposition, that the translated redex is typed. When `k`
+is an auxiliary constructor, `aux.c As fields` becomes `J.c Ds[As] fields`
+with `J`'s parameter count, and the rule's reduct is unchanged up to
+translation (`restore_ctorApp`; `restorerOf_table` discharges the table
+premise for the checker's restorer). The proof is syntactic: `restore`
+commutes with application spines and universe instantiation
+(`restoreSp_instL`, from `instL_instL`, `instL_instN`, `instL_instRev`).
+
+That translation preserves *typing* is not proved as a lemma (it would
+need the substitution metatheory of the judgment, see "What is not
+proved"); the rule instead re-checks the translated constants
+(`restored`, `gen`), as the kernel does.
 
 `QuotOK env` (§10a): `Eq` has Lean's shape (EXPORT.md §8.2), the four
 names are fresh, and the four types (`quotType`, …, written out in
@@ -333,7 +432,13 @@ form:
   (DESIGN.md §3);
 - inductive blocks: the types' telescopes by `whnf` (`peel`), then each
   constructor split syntactically, its fields classified after `whnf`
-  (`classify`, `recShape`), then the generated constants and `GenOK`;
+  (`classify`, `recShape`), then the generated constants and `GenOK`
+  (`checkBlock`);
+- nested blocks (`checkNested`): `elimNested`, then the checks of
+  `NestedOK` in order (uniformity and the constructor types as written,
+  `checkBlock` on the eliminated block, the restored constructor types
+  compared syntactically with the user's, freshness, no auxiliary name
+  left, then `NestedGenOK`); `checkNested_sound`;
 - Nat operations are accelerated (DESIGN.md §9a) under the kernel's gate,
   by `NatOp.eval` (above); otherwise they unfold;
 - fuel bounds the recursion depth; running out only makes it answer no.
@@ -363,7 +468,11 @@ The converter (`selfcheck::convert`) is the reader of the reference
 checker: it checks the lexical and ordering rules of EXPORT.md §2–§6 and
 duplicate universe parameters, so a malformed file is rejected at the line
 `checker2` rejects, and it stops at the first line it does not support
-(string literals, the `nested-inductive` feature). It numbers the
+(string literals, features other than `nested-inductive`). Under
+`FEAT nested-inductive` every `IND` line becomes `Decl.nind`, with the
+numbers of the names `T.rec_1` … `T.rec_32` (`AUX_RECS`; a block with
+more auxiliary types is rejected by the reference checker, which the
+kernel would accept: a completeness limit, not a soundness one). It numbers the
 well-known names (`Nat`, `Nat.zero`, `Nat.succ`, `Eq`, `Eq.refl`, the
 quotient constants, `Bool`, the Nat operations, `List`, `Char`, `String`
 and their constructors, `Nat.isValidChar`; `Selfcheck.WK`) with fixed
@@ -457,7 +566,6 @@ own, so it is far slower than `checker2`.
 
 ## Not formalized yet
 
-- **Nested inductive types** (§10): rejected.
 - the axiom report (which axioms a file uses; EXPORT.md §8.2);
 - reducibility hints (they cannot change a verdict).
 

@@ -41,11 +41,16 @@ abbrev Ctx := List LocalDecl
 
 /-! ## Environments (DESIGN.md §5) -/
 
-/-- An iota rule (EXPORT.md §7.1): the constructor it fires on, its number
-of fields, and the closed right-hand side
-`fun params motives minors fields => minor fields ihs`. -/
+/-- An iota rule (EXPORT.md §7.1): the constructor it fires on, the
+constructor's number of parameters and of fields, and the closed right-hand
+side `fun params motives minors fields => minor fields ihs`.
+
+The constructor's parameters are the recursor's, except for the auxiliary
+recursors of a nested block (DESIGN.md §7, §10): `T.rec_1` fires on
+`List.cons (T ..) a l`, whose parameters are `List`'s. -/
 structure RecRule where
   ctor : Nat
+  nparams : Nat
   nfields : Nat
   rhs : Expr
 
@@ -212,9 +217,10 @@ def projWalk (S : Nat) (e : Expr) : Nat → Nat → Expr → Option (Prod Expr (
   | _, _, _ => .none
 
 /-- The iota reduct's arguments: the recursor's parameters, motives and
-minors, then the constructor's fields. -/
-def iotaArgs (ri : RecInfo) (args cargs : List Expr) : List Expr :=
-  ltake (ri.nparams + ri.nmotives + ri.nminors) args ++ ldrop ri.nparams cargs
+minors, then the fields of the constructor application (`cnp` is the
+constructor's number of parameters). -/
+def iotaArgs (ri : RecInfo) (cnp : Nat) (args cargs : List Expr) : List Expr :=
+  ltake (ri.nparams + ri.nmotives + ri.nminors) args ++ ldrop cnp cargs
 
 /-! ## String literals (DESIGN.md §9b) -/
 
@@ -348,9 +354,11 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       IsDefEq env U Γ e e' → IsDefEq env U Γ (.proj s i e) (.proj s i e')
   /-- Iota (DESIGN.md §7): a recursor applied to its parameters, motives,
   minors and indices and to a constructor application of `nparams +
-  nfields` arguments is the rule's right-hand side, instantiated with the
-  recursor's levels, applied to the parameters, motives and minors and to
-  the constructor's fields. The level count must match, as for delta.
+  nfields` arguments (the constructor's parameters, which are `J`'s for
+  the auxiliary recursor `T.rec_k` of a nested block) is the rule's
+  right-hand side, instantiated with the recursor's levels, applied to the
+  parameters, motives and minors and to the constructor's fields. The
+  level count must match, as for delta.
 
   When the inductive type may be a proposition, the redex must be well
   typed. Untyped iota would be inconsistent with proof irrelevance and the
@@ -363,11 +371,11 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       {args cargs : List Expr} {T : Expr} :
       Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
       List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
-      findRule ri.rules k = .some rule → List.length cargs = ri.nparams + rule.nfields →
+      findRule ri.rules k = .some rule → List.length cargs = rule.nparams + rule.nfields →
       (ri.prop = true →
         HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
       IsDefEq env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
-        (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri args cargs))
+        (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
   /-- Projection of a constructor application (DESIGN.md §7). Typed when
   the structure may be a proposition, for the reason given at `iota`. -/
   | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr} :

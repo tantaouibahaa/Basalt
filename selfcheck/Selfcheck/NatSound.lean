@@ -167,11 +167,12 @@ theorem lamsBody4 {e b : Expr} (h : lamsBody 4 e = .some b) : ∃ A B C D, e = .
   | _ => cases h
 
 theorem ruleIs_spec {r : RecRule} {c nf nl : Nat} {body : Expr} (h : ruleIs r c nf nl body = true) :
-    r.ctor = c ∧ r.nfields = nf ∧ lamsBody nl r.rhs = .some body := by
+    r.ctor = c ∧ r.nparams = 0 ∧ r.nfields = nf ∧ lamsBody nl r.rhs = .some body := by
   unfold ruleIs at h
   obtain ⟨h12, h3⟩ := band_true h
-  obtain ⟨h1, h2⟩ := band_true h12
-  refine ⟨Nat.eq_of_beq_eq_true _ _ h1, Nat.eq_of_beq_eq_true _ _ h2, ?_⟩
+  obtain ⟨h1p, h2⟩ := band_true h12
+  obtain ⟨h1, hp⟩ := band_true h1p
+  refine ⟨Nat.eq_of_beq_eq_true _ _ h1, Nat.eq_of_beq_eq_true _ _ hp, Nat.eq_of_beq_eq_true _ _ h2, ?_⟩
   cases hl : lamsBody nl r.rhs with
   | none => rw [hl] at h3; cases h3
   | some b =>
@@ -219,19 +220,20 @@ variable {env : Env} {U : Nat} {Γ : Ctx}
 
 /-- Iota for a recursor of `RecStd` shape. -/
 theorem iota_std {rc : Nat} {rules : List RecRule} {ci : ConstInfo} {ri : RecInfo} (hs : RecStd env rc rules ci ri) {k : Nat} {rule : RecRule}
-    (hk : findRule rules k = .some rule) (M z s : Expr) {cargs : List Expr} (hc : List.length cargs = rule.nfields) :
+    (hk : findRule rules k = .some rule) (M z s : Expr) {cargs : List Expr} (hnp : rule.nparams = 0)
+    (hc : List.length cargs = rule.nfields) :
     IsDefEq env U Γ (.app (Expr.apps (.const rc (.cons NatRef.one .nil)) (.cons M (.cons z (.cons s .nil))))
         (Expr.apps (.const k .nil) cargs))
       (Expr.apps (Expr.instL (.cons NatRef.one .nil) rule.rhs) (.cons M (.cons z (.cons s cargs)))) := by
   have hr : findRule ri.rules k = .some rule := by rw [hs.rules]; exact hk
-  have hargs : iotaArgs ri (.cons M (.cons z (.cons s .nil))) cargs = .cons M (.cons z (.cons s cargs)) := by
+  have hargs : iotaArgs ri rule.nparams (.cons M (.cons z (.cons s .nil))) cargs = .cons M (.cons z (.cons s cargs)) := by
     unfold iotaArgs
-    rw [hs.np, hs.nm, hs.nmin]
+    rw [hs.np, hs.nm, hs.nmin, hnp]
     rfl
   have := IsDefEq.iota (env := env) (U := U) (Γ := Γ) (ls := .cons NatRef.one .nil) (ls' := .nil)
     (args := .cons M (.cons z (.cons s .nil))) (cargs := cargs) (T := .sort .zero) hs.find hs.kind
     (by rw [hs.lparams]; rfl) (by rw [hs.np, hs.nm, hs.nmin, hs.ni]; rfl) hr
-    (by rw [hs.np, hc, Nat.zero_add]) (fun hp => by rw [hs.prop] at hp; cases hp)
+    (by rw [hnp, hc, Nat.zero_add]) (fun hp => by rw [hs.prop] at hp; cases hp)
   rw [hargs] at this
   exact this
 
@@ -283,14 +285,14 @@ theorem rule3 {rule : RecRule} {b : Expr} (h : lamsBody 3 rule.rhs = .some b) (x
 theorem natRec_zero (hN : natStd env = true) (hR : natRecStd env = true) (M z s : Expr) :
     IsDefEq env U Γ (recM M z s (.lit 0)) z := by
   obtain ⟨r0, r1, ci, ri, hs, h0, _⟩ := natRec_std hR
-  obtain ⟨hc, hnf, hb⟩ := ruleIs_spec h0
+  obtain ⟨hc, hnp, hnf, hb⟩ := ruleIs_spec h0
   have hk : findRule (.cons r0 (.cons r1 .nil)) WK.natZero = .some r0 := by
     unfold findRule
     rw [hc]
     rfl
   have e1 : IsDefEq env U Γ (recM M z s (.lit 0)) (recM M z s NatRef.zero) :=
     defeq_arg _ (IsDefEq.litZero hN)
-  have e2 := iota_std (U := U) (Γ := Γ) hs hk M z s (cargs := .nil) (by rw [hnf]; rfl)
+  have e2 := iota_std (U := U) (Γ := Γ) hs hk M z s (cargs := .nil) hnp (by rw [hnf]; rfl)
   have e3 := rule3 (env := env) (U := U) (Γ := Γ) hb M z s
   have e4 : Expr.inst (Expr.instN z 1 (Expr.instN M 2 (Expr.instL (.cons NatRef.one .nil) (.bvar 1)))) s = z :=
     Expr.inst_lift s z
@@ -300,8 +302,8 @@ theorem natRec_zero (hN : natStd env = true) (hR : natRecStd env = true) (M z s 
 theorem natRec_succ (hN : natStd env = true) (hR : natRecStd env = true) (M z s : Expr) (n : Nat) :
     IsDefEq env U Γ (recM M z s (.lit (n + 1))) (.app (.app s (.lit n)) (recM M z s (.lit n))) := by
   obtain ⟨r0, r1, ci, ri, hs, h0, h1⟩ := natRec_std hR
-  obtain ⟨hc0, _, _⟩ := ruleIs_spec h0
-  obtain ⟨hc, hnf, hb⟩ := ruleIs_spec h1
+  obtain ⟨hc0, _, _, _⟩ := ruleIs_spec h0
+  obtain ⟨hc, hnp, hnf, hb⟩ := ruleIs_spec h1
   have hk : findRule (.cons r0 (.cons r1 .nil)) WK.natSucc = .some r1 := by
     show (if Nat.beq r0.ctor WK.natSucc = true then Option.some r0
       else (if Nat.beq r1.ctor WK.natSucc = true then Option.some r1 else Option.none)) = Option.some r1
@@ -309,7 +311,7 @@ theorem natRec_succ (hN : natStd env = true) (hR : natRecStd env = true) (M z s 
     rfl
   have e1 : IsDefEq env U Γ (recM M z s (.lit (n + 1))) (recM M z s (NatRef.succ (.lit n))) :=
     defeq_arg _ (IsDefEq.litSucc hN)
-  have e2 := iota_std (U := U) (Γ := Γ) hs hk M z s (cargs := .cons (.lit n) .nil) (by rw [hnf]; rfl)
+  have e2 := iota_std (U := U) (Γ := Γ) hs hk M z s (cargs := .cons (.lit n) .nil) hnp (by rw [hnf]; rfl)
   obtain ⟨A, B, C, D, he⟩ := lamsBody4 hb
   rw [he] at e2
   have e3 := beta4 (env := env) (U := U) (Γ := Γ) (Expr.instL (.cons NatRef.one .nil) A)
@@ -338,8 +340,8 @@ theorem boolRec_lit (hR : boolRecStd env = true) (M f t : Expr) (b : Bool) :
     IsDefEq env U Γ (Expr.apps NatRef.boolRecC (.cons M (.cons f (.cons t (.cons (NatRef.boolLit b) .nil)))))
       (bsel b t f) := by
   obtain ⟨r0, r1, ci, ri, hs, h0, h1⟩ := boolRec_std hR
-  obtain ⟨hc0, hnf0, hb0⟩ := ruleIs_spec h0
-  obtain ⟨hc1, hnf1, hb1⟩ := ruleIs_spec h1
+  obtain ⟨hc0, hnp0, hnf0, hb0⟩ := ruleIs_spec h0
+  obtain ⟨hc1, hnp1, hnf1, hb1⟩ := ruleIs_spec h1
   cases b with
   | false =>
     have hk : findRule (.cons r0 (.cons r1 .nil)) WK.boolFalse = .some r0 := by
@@ -347,7 +349,7 @@ theorem boolRec_lit (hR : boolRecStd env = true) (M f t : Expr) (b : Bool) :
         else (if Nat.beq r1.ctor WK.boolFalse = true then Option.some r1 else Option.none)) = Option.some r0
       rw [hc0]
       rfl
-    have e2 := iota_std (U := U) (Γ := Γ) hs hk M f t (cargs := .nil) (by rw [hnf0]; rfl)
+    have e2 := iota_std (U := U) (Γ := Γ) hs hk M f t (cargs := .nil) hnp0 (by rw [hnf0]; rfl)
     have e3 := rule3 (env := env) (U := U) (Γ := Γ) hb0 M f t
     have e4 : Expr.inst (Expr.instN f 1 (Expr.instN M 2 (Expr.instL (.cons NatRef.one .nil) (.bvar 1)))) t = f :=
       Expr.inst_lift t f
@@ -359,7 +361,7 @@ theorem boolRec_lit (hR : boolRecStd env = true) (M f t : Expr) (b : Bool) :
         else (if Nat.beq r1.ctor WK.boolTrue = true then Option.some r1 else Option.none)) = Option.some r1
       rw [hc0, hc1]
       rfl
-    have e2 := iota_std (U := U) (Γ := Γ) hs hk M f t (cargs := .nil) (by rw [hnf1]; rfl)
+    have e2 := iota_std (U := U) (Γ := Γ) hs hk M f t (cargs := .nil) hnp1 (by rw [hnf1]; rfl)
     have e3 := rule3 (env := env) (U := U) (Γ := Γ) hb1 M f t
     have e4 : Expr.inst (Expr.instN f 1 (Expr.instN M 2 (Expr.instL (.cons NatRef.one .nil) (.bvar 0)))) t = t :=
       Expr.liftN_zero t 0
