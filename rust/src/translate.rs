@@ -1028,8 +1028,7 @@ impl<'s> Cx<'s> {
             fx.used = used.clone();
             fx.out_ty = out_ty;
             fx.hint = self.hints.get(&rust_key);
-            let mut env = Env::default();
-            env.in_unsafe = unsafe_;
+            let mut env = Env { in_unsafe: unsafe_, ..Env::default() };
             if stateful {
                 env.st = Some("st".into());
             }
