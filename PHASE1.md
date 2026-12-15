@@ -33,7 +33,7 @@ next, and syntax and elab can start in parallel.
 
 ## 3. checker2
 
-**Done.** `checker2/` (about 2,800 lines, written without reading `kernel/` or `export/`). It runs differentially against the kernel in `difftest/` on the whole corpus, on its own 89 cases and on term-level mutants of real exports. Nested inductives, string literals and Nat acceleration are reported as UNSUPPORTED or RESOURCE.
+**Done.** `checker2/` (about 2,800 lines, written without reading `kernel/` or `export/`). It runs differentially against the kernel in `difftest/` on the whole corpus, on its own 89 cases and on term-level mutants of real exports. Nested inductives, string literals and Nat acceleration are reported as UNSUPPORTED or RESOURCE. (Nested inductives were added later: EXPORT.md Changelog 9.)
 
 - A separate crate, written by someone who has not read `kernel/`: only
   `EXPORT.md` and the logic spec (DESIGN §3–10, but not the code).

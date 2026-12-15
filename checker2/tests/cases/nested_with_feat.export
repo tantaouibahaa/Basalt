@@ -1,5 +1,5 @@
 PROVER-EXPORT 1 0
-# expect: UNSUPPORTED 3
+# expect: REJECT 15
 FEAT nested-inductive
 NS 1 0 "Tree"
 LS 1 0
@@ -7,4 +7,10 @@ ES 0 1
 NS 2 1 "leaf"
 EC 1 1 0
 IND 0 0 1 1 0 1 2 1
+NS 3 0 "Bad"
+NS 4 3 "mk"
+EC 2 3 0
+EP 3 d 0 2 1
+EP 4 d 0 3 2
+IND 0 0 1 3 0 1 4 4
 END

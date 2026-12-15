@@ -174,7 +174,85 @@ fn rec_name(n: &Name) -> Name {
 }
 
 /// Check an inductive block and add its types, constructors and recursors.
+/// With `nested` (the file declares `FEAT nested-inductive`), a block with
+/// nested occurrences goes through `nested::add_nested`; every other block
+/// is checked exactly as without the feature.
+pub fn add_block(env: &mut Env, lparams: &[Name], np: usize, input: &[IndType], nested: bool) -> R<()> {
+    if nested && crate::nested::has_nested_occurrence(env, np, input) {
+        return crate::nested::add_nested(env, lparams, np, input);
+    }
+    add_inductive(env, lparams, np, input)
+}
+
+/// Check an ordinary (possibly mutual) block and add its constants.
 pub fn add_inductive(env: &mut Env, lparams: &[Name], np: usize, input: &[IndType]) -> R<()> {
+    admit(env, lparams, np, input)?;
+    let nat = cnst(Name::of("Nat"), vec![]);
+    if is_standard(lparams, np, input, "Nat", &[("Nat.zero", nat.clone()), ("Nat.succ", pi(nat.clone(), nat))]) {
+        env.nat = true;
+    }
+    let b = cnst(Name::of("Bool"), vec![]);
+    if is_standard(lparams, np, input, "Bool", &[("Bool.false", b.clone()), ("Bool.true", b)]) {
+        env.bool = true;
+    }
+    Ok(())
+}
+
+/// What admitting a block leaves for a caller that re-checks its constants
+/// after renaming them (nested blocks): the recursors' universe parameters
+/// and one iota case per constructor.
+pub(crate) struct Admitted {
+    pub rec_lparams: Vec<Name>,
+    pub cases: Vec<IotaCase>,
+}
+
+/// `rec params motives minors indices (c params fields)` in the context
+/// `[params, motives, minors, fields]` (each type valid at its own depth).
+pub(crate) struct IotaCase {
+    pub ctor: Name,
+    pub ctx: Vec<Expr>,
+    pub lhs: Expr,
+}
+
+/// The parameter types of a block, as `admit` reads them: the first `np`
+/// binders of the first type, with the spine put in whnf. The types must
+/// already be known to be well typed.
+pub(crate) fn param_types(env: &Env, lparams: &[Name], np: usize, ty: &Expr) -> R<Vec<Expr>> {
+    let mut tc = TC::new(env, lparams.to_vec());
+    let mut ty = tc.whnf(ty)?;
+    let mut out = Vec::new();
+    while out.len() < np {
+        let Kind::Pi(d, b) = &ty.kind else {
+            return fail("the type has fewer binders than the declared number of parameters");
+        };
+        out.push(d.clone());
+        tc.push(d.clone());
+        let b = b.clone();
+        ty = tc.whnf(&b)?;
+    }
+    Ok(out)
+}
+
+/// Lean's `check_uniform_ind_occs` on the constructor types of `input`.
+pub(crate) fn check_uniform(lparams: &[Name], np: usize, input: &[IndType]) -> R<()> {
+    let block = Block {
+        names: input.iter().map(|t| t.name.clone()).collect(),
+        lv: lparams.iter().map(|p| Level::Param(p.clone())).collect(),
+        np,
+        nidx: vec![],
+        input,
+    };
+    for t in input {
+        for (_, cty) in &t.ctors {
+            block.uniform(cty, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// Check a block and add its types, constructors and recursors, then
+/// re-check the recursors and iota rules (`check_iota`).
+pub(crate) fn admit(env: &mut Env, lparams: &[Name], np: usize, input: &[IndType]) -> R<Admitted> {
     if input.is_empty() {
         return fail("empty inductive block");
     }
@@ -359,17 +437,10 @@ pub fn add_inductive(env: &mut Env, lparams: &[Name], np: usize, input: &[IndTyp
         });
     }
 
-    self_check(env, &block, &rec_lparams, &built.prefix, &ctors)?;
-
-    let nat = cnst(Name::of("Nat"), vec![]);
-    if is_standard(lparams, np, input, "Nat", &[("Nat.zero", nat.clone()), ("Nat.succ", pi(nat.clone(), nat))]) {
-        env.nat = true;
-    }
-    let b = cnst(Name::of("Bool"), vec![]);
-    if is_standard(lparams, np, input, "Bool", &[("Bool.false", b.clone()), ("Bool.true", b)]) {
-        env.bool = true;
-    }
-    Ok(())
+    let cases = iota_cases(&block, &rec_lparams, &built.prefix, &ctors);
+    let recs: Vec<Name> = block.names.iter().map(rec_name).collect();
+    check_iota(env, &rec_lparams, &recs, &cases, &|e| Ok(e.clone()))?;
+    Ok(Admitted { rec_lparams, cases })
 }
 
 fn check_ctors(env: &Env, lparams: &[Name], block: &Block, param_tys: &[Expr], rl: &Level) -> R<Vec<Vec<CtorData>>> {
@@ -545,26 +616,22 @@ fn build_recursors(
     Built { recs, prefix }
 }
 
-/// Defense in depth: the recursor types are well typed, and every iota rule
-/// fires on its constructor and preserves types.
-fn self_check(env: &Env, block: &Block, rec_lparams: &[Name], prefix: &[Expr], ctors: &[Vec<CtorData>]) -> R<()> {
+/// One iota case per constructor: the recursor of its type applied to the
+/// prefix variables, the constructor's indices and the constructor applied
+/// to the parameters and fields.
+fn iota_cases(block: &Block, rec_lparams: &[Name], prefix: &[Expr], ctors: &[Vec<CtorData>]) -> Vec<IotaCase> {
     let np = block.np;
     let e0 = prefix.len();
     let rec_lv: Vec<Level> = rec_lparams.iter().map(|p| Level::Param(p.clone())).collect();
-    let mut tc = TC::new(env, rec_lparams.to_vec());
+    let mut out = Vec::new();
     for (j, cs) in ctors.iter().enumerate() {
         let rn = rec_name(&block.names[j]);
-        let rty = env.get(&rn).expect("recursor").ty.clone();
-        tc.sort_of(&rty, true)?;
         for c in cs {
             let nf = c.fields.len();
-            tc.ctx.clear();
-            for d in prefix {
-                tc.push(d.clone());
-            }
+            let mut ctx = prefix.to_vec();
             let fmap = |l: usize| if l < np { l } else { e0 + (l - np) };
             for (i, f) in c.fields.iter().enumerate() {
-                tc.push(remap(&f.ty, np + i, e0 + i, &fmap));
+                ctx.push(remap(&f.ty, np + i, e0 + i, &fmap));
             }
             let f0 = e0 + nf;
             let capp = apps(
@@ -578,15 +645,45 @@ fn self_check(env: &Env, block: &Block, rec_lparams: &[Name], prefix: &[Expr], c
                     .chain(c.ret_args[np..].iter().map(|x| remap(x, np + nf, f0, &fmap)))
                     .chain(std::iter::once(capp)),
             );
-            let expected = tc.infer(&lhs, true)?;
-            let reduct = tc.whnf_core(&lhs)?;
-            if eq(&reduct, &lhs) {
-                return fail(format!("internal: the iota rule for {} does not fire", c.name));
-            }
-            let actual = tc.infer(&reduct, true)?;
-            if !tc.defeq(&actual, &expected)? {
-                return fail(format!("internal: the iota rule for {} is not type preserving", c.name));
-            }
+            out.push(IotaCase { ctor: c.name.clone(), ctx, lhs });
+        }
+    }
+    out
+}
+
+/// Defense in depth: the recursor types `recs` are well typed, and every
+/// iota rule fires on its constructor and preserves types. `map` renames
+/// the cases into the constants of `env` (the identity, except for nested
+/// blocks, whose auxiliary constants are translated back).
+pub(crate) fn check_iota(
+    env: &Env,
+    rec_lparams: &[Name],
+    recs: &[Name],
+    cases: &[IotaCase],
+    map: &dyn Fn(&Expr) -> R<Expr>,
+) -> R<()> {
+    let mut tc = TC::new(env, rec_lparams.to_vec());
+    for rn in recs {
+        let Some(c) = env.get(rn) else {
+            return fail(format!("internal: recursor {rn} is missing"));
+        };
+        let rty = c.ty.clone();
+        tc.sort_of(&rty, true)?;
+    }
+    for case in cases {
+        tc.ctx.clear();
+        for d in &case.ctx {
+            tc.push(map(d)?);
+        }
+        let lhs = map(&case.lhs)?;
+        let expected = tc.infer(&lhs, true)?;
+        let reduct = tc.whnf_core(&lhs)?;
+        if eq(&reduct, &lhs) {
+            return fail(format!("internal: the iota rule for {} does not fire", case.ctor));
+        }
+        let actual = tc.infer(&reduct, true)?;
+        if !tc.defeq(&actual, &expected)? {
+            return fail(format!("internal: the iota rule for {} is not type preserving", case.ctor));
         }
     }
     Ok(())

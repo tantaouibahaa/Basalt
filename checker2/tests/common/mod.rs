@@ -410,11 +410,28 @@ impl Builder {
         k: bool,
         rules: &[(&str, usize, &str)],
     ) {
+        self.xrec_induct(name, lps, ty, all, &name[..name.len() - 4], counts, k, rules)
+    }
+
+    /// An `XREC` line with an explicit `induct` (for an auxiliary recursor
+    /// `T.rec_k` of a nested block, the nested type `J`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn xrec_induct(
+        &mut self,
+        name: &str,
+        lps: &[&str],
+        ty: &str,
+        all: &[&str],
+        induct: &str,
+        counts: [usize; 4],
+        k: bool,
+        rules: &[(&str, usize, &str)],
+    ) {
         let n = self.name(name);
         let l = self.lps(lps);
         let t = self.term(ty);
         let a = self.lps(all);
-        let induct = self.name(&name[..name.len() - 4]);
+        let induct = self.name(induct);
         let mut s = format!(
             "XREC {n} {l} {t} {a} {induct} {} {} {} {} {}",
             counts[0], counts[1], counts[2], counts[3], k as u8
@@ -426,6 +443,28 @@ impl Builder {
             s.push_str(&format!(" {c} {nf} {r}"));
         }
         self.lines.push(s);
+    }
+
+    /// An `XIND` line: flags are is-rec, is-reflexive, is-prop.
+    #[allow(clippy::too_many_arguments)]
+    pub fn xind(
+        &mut self,
+        name: &str,
+        lps: &[&str],
+        ty: &str,
+        nparams: usize,
+        nindices: usize,
+        all: &[&str],
+        ctors: &[&str],
+        flags: [bool; 3],
+    ) {
+        let n = self.name(name);
+        let l = self.lps(lps);
+        let t = self.term(ty);
+        let a = self.lps(all);
+        let c = self.lps(ctors);
+        let [r, x, p] = flags.map(|f| f as u8);
+        self.lines.push(format!("XIND {n} {l} {t} {nparams} {nindices} {a} {c} {r} {x} {p}"));
     }
 
     pub fn start_expected(&mut self) {

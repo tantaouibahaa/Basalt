@@ -97,6 +97,8 @@ struct Replay {
     decls: usize,
     nonstandard: Vec<String>,
     expected: Vec<(Name, Vec<Name>, XRec)>,
+    /// `FEAT nested-inductive` was declared (EXPORT.md §9.3).
+    nested: bool,
 }
 
 struct Cur<'a> {
@@ -230,6 +232,7 @@ impl Replay {
             decls: 0,
             nonstandard: vec![],
             expected: vec![],
+            nested: false,
         }
     }
 
@@ -334,7 +337,11 @@ impl Replay {
                 if !ok {
                     return malformed("bad feature word");
                 }
-                Err(Stop::Unsupported(format!("feature {w}")))
+                if w != "nested-inductive" {
+                    return Err(Stop::Unsupported(format!("feature {w}")));
+                }
+                self.nested = true;
+                Ok(())
             }
             "NS" | "NI" | "LS" | "LM" | "LI" | "LP" | "EV" | "ES" | "EC" | "EA" | "EL" | "EP" | "EZ" | "EN" | "ET"
             | "EJ" => {
@@ -496,7 +503,7 @@ impl Replay {
                     return Err(Stop::Unsupported("string literal".into()));
                 }
                 distinct(&lps).map_err(rej)?;
-                match induct::add_inductive(&mut self.env, &lps, np, &types) {
+                match induct::add_block(&mut self.env, &lps, np, &types, self.nested) {
                     Ok(()) => Ok(()),
                     Err(Error::Kernel(m)) => Err(rej(m)),
                     Err(Error::Unsupported(m)) => Err(Stop::Unsupported(m)),

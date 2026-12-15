@@ -820,8 +820,16 @@ referenced from the text it changes. The format version stays 1.0.
   whenever a block contains a constructor-field application of an outside
   constant to a block type (a syntactic over-approximation). Replay rejects a
   nested block with code `NonPositive` when the `FEAT` line is missing, as
-  §9.3 requires. `checker2/` still reports `UNSUPPORTED` for the feature.
+  §9.3 requires. (`checker2/` now implements the feature too: Changelog 9.)
 * **Changelog 8 — kernel resource limits.** The kernel now reports
   pathologically deep terms with the error code `DeepRecursion` (a
   recursion-depth budget, and universe levels nested deeper than 512) instead
   of exhausting the stack; replay maps it to `RESOURCE` (§9.1), not `REJECT`.
+* **Changelog 9 — nested inductives implemented by `checker2/`.** It
+  accepts `FEAT nested-inductive` (repeated `FEAT` lines are allowed) and
+  checks nested blocks as DESIGN.md §10 describes, with the auxiliary
+  recursors `T.rec_1`, `T.rec_2`, … (`T` the first type of the block,
+  numbered in the order the auxiliary types are created; nesting through a
+  type of a mutual block `J` creates one auxiliary type per type of `J`'s
+  block, in that block's order). Its verdicts agree with the kernel's on
+  the case files `checker2/tests/cases/{nested,lean_nested}_*.export`.
