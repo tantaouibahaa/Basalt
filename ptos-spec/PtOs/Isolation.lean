@@ -151,10 +151,11 @@ theorem kentry_el0 {e : TlbEntry} {acc : AccType} {wxn : Bool} (ke : KEntry e) :
     rw [ke.ap]
     rfl
 
-/-- The frame of an address translated by a user page entry. -/
-theorem outAddr_frame {e : TlbEntry} {f : Nat} (va : BitVec 64) (hl : e.level = 3)
-    (hpa : e.pa = BitVec.ofNat 64 (f * 4096)) (hf : f < 2 ^ 36) : (e.outAddr va).toNat / 4096 = f := by
-  have e12 : (2 : Nat) ^ 12 = 4096 := rfl
+/-- The address translated by a user page entry: the frame plus the
+page offset. -/
+theorem outAddr_toNat {e : TlbEntry} {f : Nat} (va : BitVec 64) (hl : e.level = 3)
+    (hpa : e.pa = BitVec.ofNat 64 (f * 4096)) (hf : f < 2 ^ 36) :
+    (e.outAddr va).toNat = f * 4096 + va.toNat % 2 ^ 12 := by
   have hr : va.toNat % 2 ^ 12 < 4096 := Nat.mod_lt _ (Nat.two_pow_pos 12)
   have h1 : (f + 1) * 4096 ≤ 2 ^ 36 * 4096 := Nat.mul_le_mul_right 4096 hf
   have h2 : (f + 1) * 4096 = f * 4096 + 4096 := Nat.succ_mul f 4096
@@ -169,8 +170,13 @@ theorem outAddr_frame {e : TlbEntry} {f : Nat} (va : BitVec 64) (hl : e.level = 
   rw [← hpa] at q2
   have q3 : blockBits e.level = 12 := by rw [hl]; rfl
   rw [q3, q2] at q1
-  have ho : (e.outAddr va).toNat = f * 4096 + va.toNat % 2 ^ 12 :=
-    (congrArg BitVec.toNat q1).trans (BitVec.toNat_ofNat_of_lt hsum)
+  exact (congrArg BitVec.toNat q1).trans (BitVec.toNat_ofNat_of_lt hsum)
+
+/-- The frame of an address translated by a user page entry. -/
+theorem outAddr_frame {e : TlbEntry} {f : Nat} (va : BitVec 64) (hl : e.level = 3)
+    (hpa : e.pa = BitVec.ofNat 64 (f * 4096)) (hf : f < 2 ^ 36) : (e.outAddr va).toNat / 4096 = f := by
+  have hr : va.toNat % 2 ^ 12 < 4096 := Nat.mod_lt _ (Nat.two_pow_pos 12)
+  have ho := outAddr_toNat va hl hpa hf
   have hd : (f * 4096 + va.toNat % 2 ^ 12) / 4096 = f := Nat.div_eq_of_lt_le (by omega) (by omega)
   exact (congrArg (fun x => x / 4096) ho).trans hd
 
@@ -192,6 +198,23 @@ theorem el0_isolation {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : Translat
   · obtain ⟨f, q, hpg, hf, hepa, _, _⟩ := ue.page
     rw [hpa, outAddr_frame va ue.level hepa hf]
     exact (hg.inv.procs p P hp).page_own _ _ f q hpg
+
+/-- The translated address is the page offset of `va` in a frame of `p`,
+so an aligned access of at most 8 bytes stays in that frame. -/
+theorem el0_isolation_offset {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : Translator} {acc : AccType}
+    {va pa : BitVec 64} {dev : Bool} (hg : Good σ s) (hel : s.PSTATE.EL = .EL0) (hp : σ.procs p = .some P)
+    (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr) (h : tr acc va = .ok pa dev) :
+    ∃ f, σ.owner f = .user p ∧ pa.toNat = f * 4096 + va.toNat % 2 ^ 12 := by
+  obtain ⟨r, hr, heq⟩ := htr acc va
+  rw [heq] at h
+  obtain ⟨e, he, hperm, hpa⟩ := translated_entry hg.ctl.mmu h
+  rcases (lookup_user hg hp ht hr he).1 with ke | ue
+  · rw [hel, kentry_el0 ke] at hperm
+    cases hperm
+  · obtain ⟨f, q, hpg, hf, hepa, _, _⟩ := ue.page
+    refine ⟨f, (hg.inv.procs p P hp).page_own _ _ f q hpg, ?_⟩
+    rw [hpa]
+    exact outAddr_toNat va ue.level hepa hf
 
 /-- Hence EL0 never reaches a kernel frame (the kernel image, its heap
 and stacks, `BOOT_L1`/`BOOT_L2`). -/
