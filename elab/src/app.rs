@@ -112,6 +112,27 @@ impl<'a> Elab<'a> {
         None
     }
 
+    /// The declaration that `n` would resolve to (as in
+    /// [`Elab::resolve_global`]) if it had not failed to elaborate.
+    pub fn failed_decl(&self, n: &Name) -> Option<Name> {
+        let parts = name_parts(n);
+        if parts.is_empty() || self.st.failed.is_empty() {
+            return None;
+        }
+        if parts[0] == "_root_" {
+            let c = kname_parts(&parts[1..]);
+            return self.st.failed.contains(&c).then_some(c);
+        }
+        let opens = self.st.scope().opens.iter().rev().map(|o| o.append(n));
+        let in_ns = self.namespaces.iter().map(|ns| if ns.is_anon() { n.clone() } else { ns.append(n) });
+        in_ns.chain(opens).find(|c| self.st.failed.contains(c))
+    }
+
+    /// The error for a use of `n`, a declaration that failed to elaborate.
+    pub fn failed_decl_error(&self, n: &Name, span: Span) -> ElabError {
+        ElabError::new(span, format!("unknown constant `{n}` (its declaration failed to elaborate)"))
+    }
+
     /// `c.{ls}` with the given universe levels, or fresh level
     /// metavariables.
     pub fn mk_const(&mut self, n: &Name, univs: Option<&Vec<syntax::Level>>, span: Span) -> EResult<Expr> {
@@ -188,7 +209,15 @@ impl<'a> Elab<'a> {
         }
         for k in (1..=parts.len()).rev() {
             let n = kname_parts(&parts[..k]);
-            if let Some(r) = self.resolve_global(&n) {
+            let r = self.resolve_global(&n);
+            // A failed declaration would have been found here: report it
+            // rather than trying a shorter prefix with field notation.
+            if r.is_none()
+                && let Some(c) = self.failed_decl(&n)
+            {
+                return Err(self.failed_decl_error(&c, span));
+            }
+            if let Some(r) = r {
                 let head = match r {
                     Resolved::Const(c) => self.mk_const(&c, univs, span)?,
                     Resolved::Local(e) => e,
@@ -479,6 +508,9 @@ impl<'a> Elab<'a> {
                             ));
                         };
                         return Ok(FieldRes::Fn(fe, pos, e.clone()));
+                    }
+                    if self.st.failed.contains(&cand) {
+                        return Err(self.failed_decl_error(&cand, span));
                     }
                     // A field of a parent structure: go through `toB`.
                     if let Some(si) = self.st.structures.get(&c).cloned() {

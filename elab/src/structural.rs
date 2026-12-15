@@ -613,6 +613,11 @@ impl<'a> Elab<'a> {
         };
         let brec = ind.str("brecOn");
         if !env.contains(&brec) || !env.contains(&ind.str("below")) {
+            if iv.all.len() > 1 || iv.nnested > 0 {
+                return Ok(Err(format!(
+                    "structural recursion over the mutual or nested inductive `{ind}` is not supported yet"
+                )));
+            }
             return Ok(Err(format!("`{ind}` has no `brecOn`")));
         }
         let np = iv.nparams as usize;

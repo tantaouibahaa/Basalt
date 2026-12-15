@@ -5,10 +5,12 @@
 //! certificate; we have no reflection, so every step produces a proof
 //! term):
 //! 1. *Preprocessing.* Leading `∀`/`→` of the goal are introduced; a goal
-//!    other than `False` is negated with `Decidable.by_contra` (the goal
-//!    must be decidable — all linear propositions are, via `Nat.decLe`
-//!    etc.). Every hypothesis is then classified: `a ≤ b`, `a < b`
-//!    (definitionally `a + 1 ≤ b`), `a ≥ b`, `a > b` and `a = b` become
+//!    other than `False` is negated with `Decidable.by_contra` (all linear
+//!    propositions are decidable, via `Nat.decLe` etc.); any other goal is
+//!    proved with `False.elim` from the hypotheses alone, as Lean's
+//!    `falseOrByContra` does (without its classical fallback). Every
+//!    hypothesis is then classified: `a ≤ b`, `a < b` (definitionally
+//!    `a + 1 ≤ b`), `a ≥ b`, `a > b` and `a = b` become
 //!    facts `L ≤ R` (equalities give two); `¬(a ≤ b)`, `¬(a < b)` use
 //!    `Nat.lt_of_not_le`/`Nat.le_of_not_lt`; `a ≠ b` becomes
 //!    `a < b ∨ b < a`; `∧` is split; `∨`, `→`, `↔`, `¬(p ∧ q)` and
@@ -163,6 +165,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             "Nat.add_zero",
             "Decidable.by_contra",
             "Decidable.byCases",
+            "False.elim",
         ] {
             if !self.has_const(c) {
                 return err(self.span, format!("omega: the Prelude lemma `{c}` is missing"));
@@ -212,12 +215,28 @@ impl<'e, 'a> TacM<'e, 'a> {
             if target.is_const_named(&Name::from("False")) {
                 return tm.omega_refute_twice(&mut st, pending);
             }
-            // by_contra
-            let dty = Expr::app(c0("Decidable"), target.clone());
-            let mut steps = 0;
-            let Some(inst) = tm.el.synth_instance(&dty, 0, &mut steps) else {
-                let p = tm.el.pp(&target);
-                return err(tm.span, format!("omega: the goal is not a linear arithmetic fact over Nat\n  {p}"));
+            // by_contra. As Lean's `falseOrByContra`, a goal that is not a
+            // decidable proposition (`Q`, a type) is proved by `False.elim`
+            // from the hypotheses alone (Lean falls back to classical
+            // `byContradiction` for an undecidable proposition; we keep
+            // proofs constructive and drop the negated goal instead).
+            let inst = if tm.is_prop(&target) {
+                let dty = Expr::app(c0("Decidable"), target.clone());
+                let mut steps = 0;
+                tm.el.synth_instance(&dty, 0, &mut steps)
+            } else {
+                None
+            };
+            let Some(inst) = inst else {
+                let u = tm.get_level(&target)?;
+                let pf = tm.omega_refute_twice(&mut st, pending).map_err(|mut e| {
+                    let p = tm.el.pp(&target);
+                    e.msg.push_str(&format!(
+                        "\nthe goal is not a decidable proposition, so only the hypotheses were used:\n  {p}"
+                    ));
+                    e
+                })?;
+                return Ok(Expr::apps(Expr::cnst(Name::from_dotted("False.elim"), vec![u]), [target.clone(), pf]));
             };
             let inst = tm.instantiate(&inst);
             let not_t = Expr::app(c0("Not"), target.clone());

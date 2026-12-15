@@ -1286,7 +1286,27 @@ impl<'e, 'a> TacM<'e, 'a> {
         for n in names {
             match self.el.resolve_global(&Name::from_dotted(n)) {
                 Some(elab::app::Resolved::Const(c)) => cfg.unfold.push(c),
-                _ => return err(self.span, format!("unknown constant `{n}`")),
+                // As in Lean, the declaration being defined is a local (the
+                // recursive reference), which has nothing to unfold, even
+                // when a global of the same short name exists.
+                Some(elab::app::Resolved::Local(e)) => {
+                    let full = self.el.pending_consts.iter().rev().find(|(_, x)| *x == e).map(|(m, _)| m.clone());
+                    let mut msg = format!("unfold failed: local variable `{n}` has no definition");
+                    if let Some(full) = full {
+                        msg.push_str(&format!(" (`{n}` refers to `{full}`, the declaration being defined)"));
+                    }
+                    let root = Name::from_dotted(n);
+                    if self.env().contains(&root) {
+                        msg.push_str(&format!("; write `_root_.{n}` for the global `{n}`"));
+                    }
+                    return err(self.span, msg);
+                }
+                None => {
+                    if let Some(c) = self.el.failed_decl(&Name::from_dotted(n)) {
+                        return Err(self.el.failed_decl_error(&c, self.span));
+                    }
+                    return err(self.span, format!("unknown constant `{n}`"));
+                }
             }
         }
         let mut cur = Some(g);

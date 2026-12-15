@@ -18,6 +18,14 @@
 //!    constructors, close the goal on different constructors), and the
 //!    reverted hypotheses are re-introduced with their names.
 //!
+//! **Mutual and nested types.** Their recursors have a motive per type of
+//! the block (and per nested occurrence). `cases` (and injection, no
+//! confusion, `rcases`) makes the other motives the constant `PUnit` and
+//! their minor premises `fun … => PUnit.unit`, as Lean's `casesOn` does.
+//! `induction` needs the other motives: `induction h using I.rec
+//! (motive_2 := M)` (Lean 4's form; plain `induction h` is rejected, as in
+//! Lean), with a case per minor premise of the recursor.
+//!
 //! Injection and "no confusion" are derived on the fly from the recursor
 //! (no `noConfusion` declarations needed): for `c as = c bs` the `i`-th
 //! field equation is `congrArg (fun x => I.rec … (fun fields => fieldᵢ) … x) h`,
@@ -28,7 +36,7 @@
 use crate::core::kname;
 use crate::raw::RPat;
 use crate::tacm::{TacM, c0, err, inaccessible};
-use elab::util::has_any_fvar;
+use elab::util::{const_minor, const_motive, has_any_fvar, rec_layout};
 use elab::{EResult, LocalContext};
 use kernel::env::{ConstantInfo, InductiveVal, RecursorVal};
 use kernel::expr::MVarId;
@@ -121,9 +129,12 @@ impl<'e, 'a> TacM<'e, 'a> {
     }
 
     /// `I.rec.{ls} ps motive minors…` with the minor premises computed by
-    /// `minor(k, minor_type, n_binders)`; `n_binders` is the number of
-    /// fields plus induction hypotheses of constructor `k`. Must run in
-    /// the context where `ps` and `motive` live.
+    /// `minor(k, minor_type, n_binders)` for the constructors `k` of `I`;
+    /// `n_binders` is the number of fields plus induction hypotheses of
+    /// constructor `k`. For a mutual or nested `I`, the motives of the other
+    /// types are constant (`PUnit`) and so are their minor premises, as in
+    /// Lean's `casesOn`. Must run in the context where `ps` and `motive`
+    /// live.
     pub fn mk_rec_app(
         &mut self,
         rv: &RecursorVal,
@@ -132,6 +143,36 @@ impl<'e, 'a> TacM<'e, 'a> {
         motive: &Expr,
         minor: &mut dyn FnMut(&mut Self, usize, Expr, usize) -> EResult<Expr>,
     ) -> EResult<Expr> {
+        let Some(layout) = rec_layout(rv) else { return err(self.span, "bad recursor type") };
+        let mut motives = vec![None; rv.nmotives as usize];
+        motives[layout.own] = Some(motive.clone());
+        let mut own_idx = Vec::new();
+        let mut k = 0;
+        for (j, _) in &layout.minors {
+            own_idx.push((*j == layout.own).then(|| {
+                k += 1;
+                k - 1
+            }));
+        }
+        self.mk_rec_app_multi(rv, rec_ls, ps, &motives, &mut |tm, m, mt, n| {
+            minor(tm, own_idx[m].expect("a minor premise of the major's type"), mt, n)
+        })
+    }
+
+    /// `I.rec.{ls} ps motives… minors…` for a recursor with any number of
+    /// motives: `motives[j] = None` makes motive `j` the constant `PUnit`
+    /// and its minor premises `fun … => PUnit.unit`; the other minor
+    /// premises (index `m` in the recursor) are `minor(m, minor_type,
+    /// n_binders)`.
+    pub fn mk_rec_app_multi(
+        &mut self,
+        rv: &RecursorVal,
+        rec_ls: &[Level],
+        ps: &[Expr],
+        motives: &[Option<Expr>],
+        minor: &mut dyn FnMut(&mut Self, usize, Expr, usize) -> EResult<Expr>,
+    ) -> EResult<Expr> {
+        let Some(layout) = rec_layout(rv) else { return err(self.span, "bad recursor type") };
         let mut ty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, rec_ls);
         let mut head = Expr::cnst(rv.cval.name.clone(), rec_ls.to_vec());
         for p in ps {
@@ -139,34 +180,60 @@ impl<'e, 'a> TacM<'e, 'a> {
             ty = b.instantiate1(p);
             head = Expr::app(head, p.clone());
         }
-        let ExprKind::Pi(_, _, _, b) = ty.kind() else { return err(self.span, "bad recursor type") };
-        // Count binders with an opaque motive first.
-        let mfv = self.el.meta.push_local(Name::from("motive✝"), BinderInfo::Default, Expr::prop());
-        let ty_m = b.instantiate1(&mfv);
-        let ty = b.instantiate1(motive);
-        head = Expr::app(head, motive.clone());
-        let mut tm_ = ty_m;
+        // Count binders with opaque motives first.
+        let len = self.el.meta.num_locals();
+        let mut tm_ = ty.clone();
         let mut tr = ty;
-        for k in 0..rv.nminors as usize {
-            let (ExprKind::Pi(_, _, dm, bm), ExprKind::Pi(_, _, d, b)) = (tm_.kind(), tr.kind()) else {
+        for j in 0..rv.nmotives as usize {
+            let (ExprKind::Pi(_, _, _, bm), ExprKind::Pi(_, _, d, b)) = (tm_.kind(), tr.kind()) else {
+                self.el.meta.pop_locals_to(len);
                 return err(self.span, "bad recursor type");
             };
-            let mut n = 0;
-            let mut t = dm.clone();
-            while let ExprKind::Pi(_, _, _, b2) = t.kind() {
-                n += 1;
-                t = b2.clone();
-            }
-            let mt = beta_all(d);
-            let v = minor(self, k, mt, n)?;
-            head = Expr::app(head, v.clone());
-            let (nb, nbm) = (b.instantiate1(&v), bm.instantiate1(&v));
+            let mv = match motives.get(j).cloned().flatten() {
+                Some(m) => m,
+                None => match const_motive(d) {
+                    Some(m) => m,
+                    None => {
+                        self.el.meta.pop_locals_to(len);
+                        return err(self.span, "bad recursor type");
+                    }
+                },
+            };
+            let mfv = self.el.meta.push_local(Name::from("motive✝"), BinderInfo::Default, Expr::prop());
+            let (nb, nbm) = (b.instantiate1(&mv), bm.instantiate1(&mfv));
+            head = Expr::app(head, mv);
             tr = nb;
             tm_ = nbm;
         }
-        let len = self.el.meta.num_locals();
-        self.el.meta.pop_locals_to(len.saturating_sub(1));
-        Ok(head)
+        let r = (|| {
+            for (k, (owner, _)) in layout.minors.iter().enumerate() {
+                let (ExprKind::Pi(_, _, dm, bm), ExprKind::Pi(_, _, d, b)) = (tm_.kind(), tr.kind()) else {
+                    return err(self.span, "bad recursor type");
+                };
+                let mut n = 0;
+                let mut t = dm.clone();
+                while let ExprKind::Pi(_, _, _, b2) = t.kind() {
+                    n += 1;
+                    t = b2.clone();
+                }
+                let mt = beta_all(d);
+                let v = if motives.get(*owner).is_some_and(|m| m.is_some()) {
+                    minor(self, k, mt, n)?
+                } else {
+                    match const_minor(&mt, n) {
+                        Some(v) => v,
+                        None => return err(self.span, "bad recursor type"),
+                    }
+                };
+                head = Expr::app(head, v.clone());
+                let (nb, nbm) = (b.instantiate1(&v), bm.instantiate1(&v));
+                tr = nb;
+                tm_ = nbm;
+            }
+            Ok(head)
+        })();
+        self.el.meta.pop_locals_to(len);
+        r
     }
 
     /// Generalize the term `e` in goal `g`: a new local `x` replaces every
@@ -238,6 +305,25 @@ impl<'e, 'a> TacM<'e, 'a> {
         generalizing: &[FVarId],
         names: &dyn Fn(usize) -> Vec<Option<Name>>,
     ) -> EResult<Vec<CaseGoal>> {
+        self.eliminate_with(g, major, induction, generalizing, &[], names)
+    }
+
+    /// [`Self::eliminate`] with the motives of the other types of a mutual
+    /// or nested block given (`induction h using I.rec (motive_2 := M)`, by
+    /// the recursor's motive names). Then there is a case for every minor
+    /// premise of the recursor, in its order (`names(k)` for the `k`-th),
+    /// and the cases of the other types prove their motive; otherwise
+    /// (`cases`) the other motives are constant and there is a case per
+    /// constructor of the major's type.
+    pub fn eliminate_with(
+        &mut self,
+        g: MVarId,
+        major: FVarId,
+        induction: bool,
+        generalizing: &[FVarId],
+        user_motives: &[(Name, &Term)],
+        names: &dyn Fn(usize) -> Vec<Option<Name>>,
+    ) -> EResult<Vec<CaseGoal>> {
         let lctx = self.goal_lctx(g)?;
         let target = self.goal_type(g)?;
         let Some(mdecl) = lctx.get(major).cloned() else {
@@ -252,12 +338,39 @@ impl<'e, 'a> TacM<'e, 'a> {
             let p = self.pp_g(g, &mty);
             return err(self.span, format!("`{}` is not of an inductive type\n  {} : {p}", mdecl.name, mdecl.name));
         };
-        if iv.all.len() != 1 || iv.nnested != 0 {
-            return err(self.span, format!("`{}`: mutual and nested inductive types are not supported", iv.cval.name));
-        }
         let rv = self.recursor(&iv)?;
-        if rv.nmotives != 1 {
-            return err(self.span, "unsupported recursor");
+        let Some(layout) = rec_layout(&rv) else { return err(self.span, "unsupported recursor") };
+        // The motives given by the user, by index.
+        let mut given: Vec<Option<&Term>> = vec![None; rv.nmotives as usize];
+        for (n, t) in user_motives {
+            let Some(j) = layout.motive_names.iter().position(|m| m == n) else {
+                let ms: Vec<String> = layout.motive_names.iter().map(|m| format!("`{m}`")).collect();
+                return err(t.span, format!("`{}` has no motive `{n}` (its motives: {})", rv.cval.name, ms.join(", ")));
+            };
+            if j == layout.own {
+                return err(t.span, format!("the motive `{n}` (of the major premise) is computed from the goal"));
+            }
+            given[j] = Some(*t);
+        }
+        if induction && rv.nmotives > 1 {
+            let missing: Vec<String> = (0..rv.nmotives as usize)
+                .filter(|j| *j != layout.own && given[*j].is_none())
+                .map(|j| format!("({} := …)", layout.motive_names[j]))
+                .collect();
+            if !missing.is_empty() {
+                let what = if iv.all.len() > 1 { "mutually inductive" } else { "a nested inductive type" };
+                return err(
+                    self.span,
+                    format!(
+                        "induction: `{}` is {what}: give the motives of the other types, \
+                         `induction {} using {} {}`, or use `cases`",
+                        iv.cval.name,
+                        mdecl.name,
+                        rv.cval.name,
+                        missing.join(" ")
+                    ),
+                );
+            }
         }
         let np = iv.nparams as usize;
         let ni = iv.nindices as usize;
@@ -361,12 +474,43 @@ impl<'e, 'a> TacM<'e, 'a> {
             let motive = tm.el.meta.mk_lambda_fvars(&xs, &t1).map_err(|e| tm.el.merr(tm.span, e))?;
             tm.el.meta.pop_locals_to(len);
             let rec_ls = tm.rec_levels(&iv, &rv, &ls, &motive_level)?;
-            let mut minors: Vec<(MVarId, usize)> = Vec::new();
-            let ctor_names: Vec<Name> = iv.ctors.clone();
-            let rec = tm.mk_rec_app(&rv, &rec_ls, &ps, &motive, &mut |tm, k, mt, n| {
-                let tag = Some(Name::anon().str(&elab::state::last_part(&ctor_names[k])));
+            // The other motives, elaborated against their types (in the
+            // context without the major premise and what depends on it).
+            let mut motives: Vec<Option<Expr>> = vec![None; rv.nmotives as usize];
+            motives[layout.own] = Some(motive.clone());
+            if given.iter().any(|t| t.is_some()) {
+                let mut rty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, &rec_ls);
+                for p in &ps {
+                    let ExprKind::Pi(_, _, _, b) = rty.kind() else { return err(tm.span, "bad recursor type") };
+                    rty = b.instantiate1(p);
+                }
+                let mut removed = elim.clone();
+                removed.extend(deps.iter().copied());
+                removed.extend(aux.iter().copied());
+                for (j, t) in given.iter().enumerate() {
+                    let ExprKind::Pi(_, _, d, b) = rty.kind() else { return err(tm.span, "bad recursor type") };
+                    // Motive types depend on the parameters only.
+                    let d = d.clone();
+                    rty = b.instantiate1(&Expr::sort(Level::zero()));
+                    let Some(t) = t else { continue };
+                    let e = tm.in_lctx(base_lctx.clone(), |tm| tm.elab_here(t, Some(&d)))?;
+                    let e = tm.instantiate(&e);
+                    if elab::util::has_expr_mvar(&e) || has_any_fvar(&e, &removed) {
+                        let p = tm.el.pp(&e);
+                        return err(
+                            t.span,
+                            format!("the motive `{}` must not mention the eliminated variables or contain holes\n  {p}", layout.motive_names[j]),
+                        );
+                    }
+                    motives[j] = Some(e);
+                }
+            }
+            let mut minors: Vec<(MVarId, usize, usize)> = Vec::new();
+            let minor_ctors: Vec<Name> = layout.minors.iter().map(|(_, c)| c.clone()).collect();
+            let rec = tm.mk_rec_app_multi(&rv, &rec_ls, &ps, &motives, &mut |tm, k, mt, n| {
+                let tag = Some(Name::anon().str(&elab::state::last_part(&minor_ctors[k])));
                 let m = tm.mk_goal(base_lctx.clone(), mt, tag);
-                minors.push((m, n));
+                minors.push((m, n, k));
                 Ok(Expr::mvar(m))
             })?;
             let mut v = Expr::apps(rec, idx.iter().cloned());
@@ -384,8 +528,10 @@ impl<'e, 'a> TacM<'e, 'a> {
         self.assign(g, value);
         let n_eqs = var_idx.iter().filter(|v| v.is_none()).count();
         let mut out = Vec::new();
-        for (k, (m, nb)) in minors.into_iter().enumerate() {
-            let cv = self.ctor_val(&iv.ctors[k]).expect("ctor");
+        for (k, (m, nb, mi)) in minors.into_iter().enumerate() {
+            let (owner, ctor) = layout.minors[mi].clone();
+            let own = owner == layout.own;
+            let cv = self.ctor_val(&ctor).expect("ctor");
             let nf = cv.nfields as usize;
             let user = names(k);
             // Binder names of the minor premise.
@@ -421,6 +567,8 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
             let fields: Vec<FVarId> = if induction { xs.clone() } else { xs[..nf.min(xs.len())].to_vec() };
             let mut open = Some(cg);
+            // The equations and reverted hypotheses are in the major's motive.
+            let (n_eqs, dep_names) = if own { (n_eqs, &dep_names[..]) } else { (0, &[][..]) };
             for _ in 0..n_eqs {
                 let Some(gq) = open else { break };
                 let (e, gq) = self.intro1(gq, Some(Name::from("h✝")))?;
@@ -450,7 +598,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                     }
                 }
             }
-            out.push(CaseGoal { ctor: iv.ctors[k].clone(), goal: open, fields: fs, explicit: ex });
+            out.push(CaseGoal { ctor, goal: open, fields: fs, explicit: ex });
         }
         Ok(out)
     }
@@ -1002,9 +1150,33 @@ impl<'e, 'a> TacM<'e, 'a> {
         kind: InductionKind,
         targets: &[Term],
         target_hyps: &[Option<syntax::Name>],
+        using: Option<&Term>,
         generalizing: &[syntax::Name],
         alts: &[InductionAlt],
     ) -> EResult<()> {
+        // `using r` / `using r (motive_k := M) …`: only the recursor of the
+        // major's type, with named motives (Lean's `elimTarget`).
+        let (using_name, user_motives): (Option<&syntax::Name>, Vec<(Name, &Term)>) = match using.map(|u| &u.kind) {
+            None => (None, Vec::new()),
+            Some(TermKind::Ident { name, univs: None }) => (Some(name), Vec::new()),
+            Some(TermKind::App { func, args }) if matches!(func.kind, TermKind::Ident { univs: None, .. }) => {
+                let TermKind::Ident { name, .. } = &func.kind else { unreachable!() };
+                let mut ms = Vec::new();
+                for a in args {
+                    match a {
+                        syntax::Arg::Named { name: n, val, .. } => ms.push((kname(&n.dotted()), val)),
+                        syntax::Arg::Pos(t) => {
+                            return err(t.span, "`using`: only named arguments `(motive_k := M)` are supported");
+                        }
+                    }
+                }
+                (Some(name), ms)
+            }
+            Some(_) => return err(using.expect("using").span, "`using`: expected an eliminator name"),
+        };
+        if using_name.is_some() && kind == InductionKind::Cases {
+            return err(using.expect("using").span, "`cases … using` is not supported");
+        }
         if targets.len() != 1 {
             return err(self.span, "only one target is supported in `induction`/`cases`");
         }
@@ -1039,7 +1211,29 @@ impl<'e, 'a> TacM<'e, 'a> {
             let p = self.pp_g(g, &xty);
             return err(self.span, format!("`{}` target is not of an inductive type\n  {p}", if induction { "induction" } else { "cases" }));
         };
-        let ctors = iv.ctors.clone();
+        let rv = self.recursor(&iv)?;
+        if let Some(u) = using_name {
+            let rn = rv.cval.name.clone();
+            match self.el.resolve_global(&Name::from_dotted(&u.dotted())) {
+                Some(elab::app::Resolved::Const(c)) if c == rn => {}
+                _ => {
+                    return err(
+                        u.span,
+                        format!("`using {}`: only the recursor `{rn}` of the major premise's type is supported", u.dotted()),
+                    );
+                }
+            }
+        }
+        // The cases: one per constructor, or, with the other motives of a
+        // mutual or nested block given, one per minor premise.
+        let ctors: Vec<Name> = if user_motives.is_empty() {
+            iv.ctors.clone()
+        } else {
+            match rec_layout(&rv) {
+                Some(l) => l.minors.into_iter().map(|(_, c)| c).collect(),
+                None => return err(self.span, "unsupported recursor"),
+            }
+        };
         let short = |c: &Name| elab::state::last_part(c);
         let mut alt_of: Vec<Option<&InductionAlt>> = vec![None; ctors.len()];
         let mut wildcard = None;
@@ -1049,7 +1243,17 @@ impl<'e, 'a> TacM<'e, 'a> {
                 wildcard = Some(a);
                 continue;
             }
-            match ctors.iter().position(|c| short(c) == an || c.to_string() == an || c.to_string().ends_with(&format!(".{an}"))) {
+            let matches: Vec<usize> = (0..ctors.len())
+                .filter(|k| {
+                    let c = &ctors[*k];
+                    short(c) == an || c.to_string() == an || c.to_string().ends_with(&format!(".{an}"))
+                })
+                .collect();
+            if matches.len() > 1 {
+                let qs: Vec<String> = matches.iter().map(|k| format!("`{}`", ctors[*k])).collect();
+                return err(a.ctor.span, format!("ambiguous alternative name `{an}`: write one of {}", qs.join(", ")));
+            }
+            match matches.first().copied() {
                 Some(k) => {
                     if alt_of[k].is_some() {
                         return err(a.span, format!("duplicate alternative `{an}`"));
@@ -1074,7 +1278,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                 None => Vec::new(),
             }
         };
-        let cases = self.eliminate(g, x, induction, &gens, &names)?;
+        let cases = self.eliminate_with(g, x, induction, &gens, &user_motives, &names)?;
         if alts.is_empty() {
             let gs: Vec<MVarId> = cases.iter().filter_map(|c| c.goal).collect();
             self.replace_main(gs);

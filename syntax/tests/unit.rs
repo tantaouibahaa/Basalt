@@ -266,6 +266,7 @@ fn sx(t: &Term) -> String {
         }
         TermKind::ListLit(ts) => format!("[{}]", j(ts)),
         TermKind::Assumption(e) => format!("‹{}›", sx(e)),
+        TermKind::NoImplicitLambda(e) => format!("(no_implicit_lambda {})", sx(e)),
         TermKind::By(seq) => {
             let names: Vec<String> = seq.tactics.iter().map(Tactic::name).collect();
             format!("(by {})", names.join(" "))

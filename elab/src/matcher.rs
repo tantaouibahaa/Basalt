@@ -12,7 +12,9 @@
 //! I.rec ps (motive := fun is x => Π deps, goal) (minor_c …) is x deps
 //! ```
 //!
-//! where `deps` are the locals that depend on `x` or its indices (they are
+//! (for a mutual or nested `I`, the motives of the other types are the
+//! constant `PUnit`, and so are their minor premises), where `deps` are
+//! the locals that depend on `x` or its indices (they are
 //! reverted and re-introduced in each branch, as Lean's `cases` does). In
 //! the minor premise of constructor `c` the fields become new discriminants
 //! and each row whose first pattern is `c ps` contributes `ps`; a variable
@@ -608,12 +610,6 @@ impl<'a> Elab<'a> {
                 format!("cannot pattern-match on a value of type\n  {}\n(not an inductive type)", self.pp(&xty)),
             ));
         };
-        if iv.all.len() > 1 || iv.nnested > 0 {
-            return Err(ElabError::new(
-                span,
-                format!("pattern matching on mutual or nested inductive `{ind}` is not supported yet"),
-            ));
-        }
         let np = iv.nparams as usize;
         let params = targs[..np].to_vec();
         let indices = targs[np..].to_vec();
@@ -668,12 +664,32 @@ impl<'a> Elab<'a> {
         }
         rec_lvls.extend(lvls.iter().cloned());
         let rec_const = Expr::cnst(rec_name.clone(), rec_lvls.clone());
+        // A mutual or nested type's recursor has a motive per type of the
+        // block (and per nested occurrence): the others are constant
+        // (`PUnit`), as are their minor premises (Lean's `casesOn`).
+        let Some(layout) = crate::util::rec_layout(rv) else {
+            return Err(ElabError::new(span, "internal: unexpected recursor type"));
+        };
         let mut rty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, &rec_lvls);
-        for a in params.iter().chain(std::iter::once(&motive)) {
+        for a in &params {
             let ExprKind::Pi(_, _, _, b) = rty.kind() else {
                 return Err(ElabError::new(span, "internal: unexpected recursor type"));
             };
             rty = b.instantiate1(a);
+        }
+        let mut motives = Vec::new();
+        for j in 0..rv.nmotives as usize {
+            let ExprKind::Pi(_, _, d, b) = rty.kind() else {
+                return Err(ElabError::new(span, "internal: unexpected recursor type"));
+            };
+            let m = if j == layout.own {
+                motive.clone()
+            } else {
+                crate::util::const_motive(d)
+                    .ok_or_else(|| ElabError::new(span, "internal: unexpected recursor type"))?
+            };
+            rty = b.instantiate1(&m);
+            motives.push(m);
         }
         let mut minor_tys = Vec::new();
         for _ in 0..rv.nminors {
@@ -687,11 +703,26 @@ impl<'a> Elab<'a> {
             rty = b.clone();
         }
         let ctors = iv.ctors.clone();
-        let mut minors = Vec::new();
+        let own_minors: Vec<usize> = (0..layout.minors.len()).filter(|k| layout.minors[*k].0 == layout.own).collect();
+        let mut minors: Vec<Option<Expr>> = vec![None; minor_tys.len()];
+        for (k, (owner, _)) in layout.minors.iter().enumerate() {
+            if *owner != layout.own {
+                let mut n = 0;
+                let mut t = &minor_tys[k];
+                while let ExprKind::Pi(_, _, _, b) = t.kind() {
+                    n += 1;
+                    t = b;
+                }
+                let v = crate::util::const_minor(&minor_tys[k], n)
+                    .ok_or_else(|| ElabError::new(span, "internal: unexpected recursor type"))?;
+                minors[k] = Some(v);
+            }
+        }
         for (j, c) in ctors.iter().enumerate() {
             let Some(ConstantInfo::Constructor(cv)) = env.get(c) else {
                 continue;
             };
+            let j = own_minors[j];
             let sub_rows: Vec<Row> = rows
                 .iter()
                 .filter(|r| match &r.pats[0] {
@@ -715,8 +746,11 @@ impl<'a> Elab<'a> {
                 path,
             );
             path.pop();
-            minors.push(m?);
+            minors[j] = Some(m?);
         }
+        let Some(minors) = minors.into_iter().collect::<Option<Vec<Expr>>>() else {
+            return Err(ElabError::new(span, "internal: missing minor premise"));
+        };
         let deps_args: Vec<Expr> = deps
             .iter()
             .filter(|d| d.as_fvar().and_then(|id| self.meta.lctx().get(id)).is_some_and(|d| !d.is_let()))
@@ -724,7 +758,7 @@ impl<'a> Elab<'a> {
             .collect();
         let _ = xid;
         let mut args = params;
-        args.push(motive);
+        args.extend(motives);
         args.extend(minors);
         args.extend(gen_);
         args.extend(deps_args);

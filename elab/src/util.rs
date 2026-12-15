@@ -2,7 +2,7 @@
 
 use kernel::expr::MVarId;
 use kernel::level::{LMVarId, LevelKind};
-use kernel::{Expr, ExprKind, FVarId, Level};
+use kernel::{Expr, ExprKind, FVarId, Level, Name};
 
 /// Head beta: `(fun xs => b) as` with as many arguments consumed as there
 /// are leading lambdas, repeated while the result is again a lambda applied
@@ -250,4 +250,83 @@ pub fn head_beta_pis(d: &Expr) -> Expr {
         ExprKind::Pi(n, bi, a, b) => Expr::pi(n.clone(), *bi, a.clone(), head_beta_pis(b)),
         _ => head_beta(d),
     }
+}
+
+/// How the minor premises of a recursor map to its motives (a mutual or
+/// nested inductive has one motive per type of the block and per nested
+/// occurrence).
+pub struct RecLayout {
+    /// Per minor premise: the motive it proves and its constructor.
+    pub minors: Vec<(usize, Name)>,
+    /// The motive of the major premise.
+    pub own: usize,
+    /// The binder names of the motives (`motive`, or `motive_1`, …).
+    pub motive_names: Vec<Name>,
+}
+
+/// The [`RecLayout`] of `rv`, read off its type: the conclusion of each
+/// minor premise is `motive_j … (c …)`.
+pub fn rec_layout(rv: &kernel::env::RecursorVal) -> Option<RecLayout> {
+    let (np, nm) = (rv.nparams as usize, rv.nmotives as usize);
+    let mut t = &rv.cval.ty;
+    for _ in 0..np {
+        let ExprKind::Pi(_, _, _, b) = t.kind() else { return None };
+        t = b;
+    }
+    let base = np;
+    let mut depth = np;
+    let mut motive_names = Vec::new();
+    for _ in 0..nm {
+        let ExprKind::Pi(n, _, _, b) = t.kind() else { return None };
+        motive_names.push(n.clone());
+        t = b;
+        depth += 1;
+    }
+    // The motive bound at level `base + j` is `BVar(d - 1 - base - j)` under `d` binders.
+    let motive_of = |head: &Expr, d: usize| -> Option<usize> {
+        let ExprKind::BVar(i) = head.kind() else { return None };
+        let j = d.checked_sub(1 + *i as usize)?.checked_sub(base)?;
+        (j < nm).then_some(j)
+    };
+    let conclusion = |mut u: &Expr, mut d: usize| -> (Expr, usize) {
+        while let ExprKind::Pi(_, _, _, b) = u.kind() {
+            u = b;
+            d += 1;
+        }
+        (u.clone(), d)
+    };
+    let mut minors = Vec::new();
+    for _ in 0..rv.nminors {
+        let ExprKind::Pi(_, _, dom, b) = t.kind() else { return None };
+        let (c, d) = conclusion(dom, depth);
+        let j = motive_of(c.get_app_fn(), d)?;
+        let ctor = c.get_app_args().last()?.get_app_fn().as_const()?.0.clone();
+        minors.push((j, ctor));
+        t = b;
+        depth += 1;
+    }
+    let (c, d) = conclusion(t, depth);
+    let own = motive_of(c.get_app_fn(), d)?;
+    Some(RecLayout { minors, own, motive_names })
+}
+
+/// `fun is x => PUnit.{u}` for a motive type `Π is x, Sort u`.
+pub fn const_motive(ty: &Expr) -> Option<Expr> {
+    match ty.kind() {
+        ExprKind::Pi(n, bi, d, b) => Some(Expr::lam(n.clone(), *bi, d.clone(), const_motive(b)?)),
+        ExprKind::Sort(u) => Some(Expr::cnst(Name::from("PUnit"), vec![u.clone()])),
+        _ => None,
+    }
+}
+
+/// `fun fields ihs => PUnit.unit.{u}` for a minor premise type
+/// `Π fields ihs, PUnit.{u}` with `n` binders.
+pub fn const_minor(ty: &Expr, n: usize) -> Option<Expr> {
+    if n == 0 {
+        let ty = head_beta(ty);
+        let (n, ls) = ty.as_const()?;
+        return (*n == Name::from("PUnit")).then(|| Expr::cnst(Name::from_dotted("PUnit.unit"), ls.to_vec()));
+    }
+    let ExprKind::Pi(nm, bi, d, b) = ty.kind() else { return None };
+    Some(Expr::lam(nm.clone(), *bi, d.clone(), const_minor(b, n - 1)?))
 }

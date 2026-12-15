@@ -530,6 +530,10 @@ impl Printer {
             }),
             TermKind::ListLit(ts) => self.bracketed("[", "]", |p| p.terms_sep(ts, ", ")),
             TermKind::Assumption(e) => self.bracketed("‹", "›", |p| p.term(e)),
+            TermKind::NoImplicitLambda(e) => {
+                self.w("no_implicit_lambda% ");
+                self.term(e);
+            }
             TermKind::By(seq) => {
                 self.w("by ");
                 self.tactic_seq(seq);
@@ -977,7 +981,7 @@ impl Printer {
                 }
                 if let Some(u) = using {
                     self.w(" using ");
-                    self.name(u);
+                    self.term(u);
                 }
                 if !generalizing.is_empty() {
                     self.w(" generalizing ");
