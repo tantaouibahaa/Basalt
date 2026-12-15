@@ -1,0 +1,962 @@
+/-!
+# Soundness of the reference checker
+
+`checkDecls_sound`: if the reference checker accepts a list of
+declarations, then replaying them is valid in the type theory of
+`Selfcheck.Typing`: every declaration's type is a type and every value has
+its declared type (`Replays`).
+
+The proof goes one level of the checker at a time. `Sound env U r` says
+that the procedures `r` only produce derivable judgments: every type `r`
+infers is a type of the term, `r.whnf` returns a definitionally equal
+term, and `r.isDefEq` answers `true` only for definitionally equal terms.
+`bot` is sound, and `step` preserves soundness (`step_sound`), so the
+checker is sound at every fuel (`fns_sound`). No property of the typing
+judgment itself is used (no substitution lemma, subject reduction or
+confluence): every step of the checker is an instance of a rule.
+-/
+
+import Selfcheck.Lemmas
+
+namespace Selfcheck
+
+/-! ## Universe levels -/
+
+namespace Level
+
+theorem alwaysZero_sound : (l : Level) → alwaysZero l = true → ∀ σ, eval σ l = 0 := by
+  intro l
+  induction l with
+  | zero => intro _ σ; rfl
+  | succ l ih => intro h; cases h
+  | max a b iha ihb =>
+    intro h σ
+    obtain ⟨h1, h2⟩ := band_true h
+    show Nat.max (eval σ a) (eval σ b) = 0
+    rw [iha h1 σ, ihb h2 σ]
+    rfl
+  | imax a b iha ihb =>
+    intro h σ
+    show (if eval σ b = 0 then 0 else Nat.max (eval σ a) (eval σ b)) = 0
+    rw [if_pos (ihb h σ)]
+  | param i => intro h; cases h
+
+theorem neverZero_sound : (l : Level) → neverZero l = true → ∀ σ, eval σ l ≠ 0 := by
+  intro l
+  induction l with
+  | zero => intro h; cases h
+  | succ l ih => intro _ σ; show eval σ l + 1 ≠ 0; omega
+  | max a b iha ihb =>
+    intro h σ
+    show Nat.max (eval σ a) (eval σ b) ≠ 0
+    cases bor_true h with
+    | inl h1 => have := iha h1 σ; have := Nat.le_max_left (eval σ a) (eval σ b); omega
+    | inr h2 => have := ihb h2 σ; have := Nat.le_max_right (eval σ a) (eval σ b); omega
+  | imax a b iha ihb =>
+    intro h σ
+    show (if eval σ b = 0 then 0 else Nat.max (eval σ a) (eval σ b)) ≠ 0
+    have hb := ihb h σ
+    rw [if_neg hb]
+    have := Nat.le_max_right (eval σ a) (eval σ b)
+    omega
+  | param i => intro h; cases h
+
+theorem eval_imax_le (σ : Nat → Nat) (a b : Level) : eval σ (imax a b) ≤ Nat.max (eval σ a) (eval σ b) := by
+  show (if eval σ b = 0 then 0 else Nat.max (eval σ a) (eval σ b)) ≤ Nat.max (eval σ a) (eval σ b)
+  by_cases h : eval σ b = 0
+  · rw [if_pos h] <;> omega
+  · rw [if_neg h] <;> omega
+
+theorem le_eval_imax (σ : Nat → Nat) (a b : Level) : eval σ b ≤ eval σ (imax a b) := by
+  show eval σ b ≤ (if eval σ b = 0 then 0 else Nat.max (eval σ a) (eval σ b))
+  by_cases h : eval σ b = 0
+  · rw [if_pos h] <;> omega
+  · rw [if_neg h] <;> exact Nat.le_max_right _ _
+
+theorem max_succ (a b : Nat) : Nat.max (a + 1) (b + 1) = Nat.max a b + 1 := by
+  unfold Nat.max
+  by_cases h : a ≤ b
+  · rw [if_pos h, if_pos (show a + 1 ≤ b + 1 by omega)]
+  · rw [if_neg h, if_neg (show ¬(a + 1 ≤ b + 1) by omega)]
+
+theorem succMax_eval (σ : Nat → Nat) : (l : Level) → eval σ (succMax l) = eval σ l + 1 := by
+  intro l
+  induction l with
+  | max a b iha ihb =>
+    show Nat.max (eval σ (succMax a)) (eval σ (succMax b)) = Nat.max (eval σ a) (eval σ b) + 1
+    rw [iha, ihb, max_succ]
+  | _ => rfl
+
+theorem simp_eval (σ : Nat → Nat) : (l : Level) → eval σ (simp l) = eval σ l := by
+  intro l
+  induction l with
+  | zero => rfl
+  | succ l ih => show eval σ (succMax (simp l)) = eval σ l + 1; rw [succMax_eval, ih]
+  | max a b iha ihb =>
+    show Nat.max (eval σ (simp a)) (eval σ (simp b)) = Nat.max (eval σ a) (eval σ b)
+    rw [iha, ihb]
+  | imax a b iha ihb =>
+    show eval σ (if neverZero b then max (simp a) (simp b)
+      else if alwaysZero b then zero else imax (simp a) (simp b)) =
+      (if eval σ b = 0 then 0 else Nat.max (eval σ a) (eval σ b))
+    by_cases hn : neverZero b = true
+    · rw [if_pos hn, if_neg (neverZero_sound b hn σ)]
+      show Nat.max (eval σ (simp a)) (eval σ (simp b)) = _
+      rw [iha, ihb]
+    · rw [if_neg hn]
+      by_cases hz : alwaysZero b = true
+      · rw [if_pos hz, if_pos (alwaysZero_sound b hz σ)]
+        rfl
+      · rw [if_neg hz]
+        show (if eval σ (simp b) = 0 then 0 else Nat.max (eval σ (simp a)) (eval σ (simp b))) = _
+        rw [iha, ihb]
+  | param i => rfl
+
+theorem geqF_sound : (n : Nat) → (l₁ l₂ : Level) → geqF n l₁ l₂ = true → ∀ σ, eval σ l₂ ≤ eval σ l₁ := by
+  intro n
+  induction n with
+  | zero => intro l₁ l₂ h; cases h
+  | succ n ih =>
+    intro l₁ l₂ h σ
+    unfold geqF at h
+    by_cases hb : beq l₁ l₂ = true
+    · rw [beq_eq l₁ l₂ hb] <;> omega
+    · rw [if_neg hb] at h
+      cases l₂ with
+      | zero => show 0 ≤ _; omega
+      | max a b =>
+        obtain ⟨h1, h2⟩ := band_true h
+        exact Nat.max_le (ih l₁ a h1 σ) (ih l₁ b h2 σ)
+      | imax a b =>
+        obtain ⟨h1, h2⟩ := band_true h
+        exact Nat.le_trans (eval_imax_le σ a b) (Nat.max_le (ih l₁ a h1 σ) (ih l₁ b h2 σ))
+      | succ b =>
+        cases l₁ with
+        | succ a =>
+          cases bor_true h with
+          | inl h1 => have := ih a b h1 σ; show eval σ b + 1 ≤ eval σ a + 1; omega
+          | inr h2 => have := ih a (succ b) h2 σ; show eval σ (succ b) ≤ eval σ a + 1; omega
+        | max a a' =>
+          cases bor_true h with
+          | inl h1 => exact Nat.le_trans (ih a _ h1 σ) (Nat.le_max_left _ _)
+          | inr h2 => exact Nat.le_trans (ih a' _ h2 σ) (Nat.le_max_right _ _)
+        | imax a a' => exact Nat.le_trans (ih a' _ h σ) (le_eval_imax σ a a')
+        | zero => cases h
+        | param _ => cases h
+      | param i =>
+        cases l₁ with
+        | succ a =>
+          cases bor_true h with
+          | inl h1 => cases h1
+          | inr h2 => have := ih a (param i) h2 σ; show eval σ (param i) ≤ eval σ a + 1; omega
+        | max a a' =>
+          cases bor_true h with
+          | inl h1 => exact Nat.le_trans (ih a _ h1 σ) (Nat.le_max_left _ _)
+          | inr h2 => exact Nat.le_trans (ih a' _ h2 σ) (Nat.le_max_right _ _)
+        | imax a a' => exact Nat.le_trans (ih a' _ h σ) (le_eval_imax σ a a')
+        | zero => cases h
+        | param _ => cases h
+
+theorem equiv_sound {l₁ l₂ : Level} (h : equiv l₁ l₂ = true) : Equiv l₁ l₂ := by
+  intro σ
+  cases bor_true h with
+  | inl h1 => rw [beq_eq l₁ l₂ h1]
+  | inr h2 =>
+    obtain ⟨h3, h4⟩ := band_true h2
+    have e1 := geqF_sound 1000 (simp l₁) (simp l₂) h3 σ
+    have e2 := geqF_sound 1000 (simp l₂) (simp l₁) h4 σ
+    rw [simp_eval, simp_eval] at e1 e2
+    omega
+
+theorem equivs_sound : (as bs : List Level) → equivs as bs = true → Equivs as bs := by
+  intro as
+  induction as with
+  | nil =>
+    intro bs h
+    cases bs with
+    | nil => exact Equivs.nil
+    | cons _ _ => cases h
+  | cons a as ih =>
+    intro bs h
+    cases bs with
+    | nil => cases h
+    | cons b bs =>
+      obtain ⟨h1, h2⟩ := band_true h
+      exact Equivs.cons (equiv_sound h1) (ih bs h2)
+
+theorem equiv_zero {l : Level} (h : alwaysZero l = true) : Equiv l zero :=
+  fun σ => alwaysZero_sound l h σ
+
+end Level
+
+/-! ## Soundness of one level -/
+
+/-- The procedures `r` only produce derivable judgments. -/
+structure Sound (env : Env) (U : Nat) (r : Fns) : Prop where
+  infer : ∀ {Γ : Ctx} {e T : Expr}, r.infer Γ e = .some T → HasType env U Γ e T
+  whnf : ∀ (Γ : Ctx) (e : Expr), IsDefEq env U Γ e (r.whnf Γ e)
+  isDefEq : ∀ {Γ : Ctx} {a b : Expr}, r.isDefEq Γ a b = true → IsDefEq env U Γ a b
+
+theorem bot_sound (env : Env) (U : Nat) : Sound env U bot :=
+  Sound.mk (fun h => by cases h) (fun _ e => IsDefEq.refl e) (fun h => by cases h)
+
+section
+variable {env : Env} {U : Nat} {r : Fns}
+
+theorem Sound.check (hr : Sound env U r) {Γ : Ctx} {e T : Expr} (h : r.check Γ e T = true) :
+    HasType env U Γ e T := by
+  unfold Fns.check at h
+  cases hi : r.infer Γ e with
+  | none => rw [hi] at h; cases h
+  | some T' =>
+    rw [hi] at h
+    try dsimp only at h
+    exact HasType.conv (hr.infer hi) (hr.isDefEq h)
+
+theorem Sound.inferSort (hr : Sound env U r) {Γ : Ctx} {A : Expr} {u : Level} (h : r.inferSort Γ A = .some u) :
+    HasType env U Γ A (.sort u) := by
+  unfold Fns.inferSort at h
+  cases hi : r.infer Γ A with
+  | none => rw [hi] at h; cases h
+  | some S =>
+    rw [hi] at h
+    try dsimp only at h
+    have hS := hr.infer hi
+    have hw := hr.whnf Γ S
+    cases hs : r.whnf Γ S with
+    | sort u' =>
+      rw [hs] at h hw
+      cases h
+      exact HasType.conv hS hw
+    | _ => rw [hs] at h; cases h
+
+theorem Sound.isProp (hr : Sound env U r) {Γ : Ctx} {A : Expr} (h : r.isProp Γ A = true) :
+    HasType env U Γ A (.sort .zero) := by
+  unfold Fns.isProp at h
+  obtain ⟨l, hl, hz⟩ := obool_true h
+  exact HasType.conv (hr.inferSort hl) (IsDefEq.sort (Level.equiv_zero hz))
+
+/-! ### Inference -/
+
+theorem inferApp_sound (hr : Sound env U r) {Γ : Ctx} {f F a T : Expr} (hf : HasType env U Γ f F)
+    (h : inferApp r Γ F a = .some T) : HasType env U Γ (.app f a) T := by
+  unfold inferApp at h
+  have hw := hr.whnf Γ F
+  cases hs : r.whnf Γ F with
+  | pi A B =>
+    rw [hs] at h hw
+    try dsimp only at h
+    by_cases hc : r.check Γ a A = true
+    · rw [if_pos hc] at h
+      cases h
+      exact HasType.app (HasType.conv hf hw) (hr.check hc)
+    · rw [if_neg hc] at h
+      cases h
+  | _ => rw [hs] at h; cases h
+
+theorem inferConst_sound {Γ : Ctx} {c : Nat} {ls : List Level} {T : Expr}
+    (h : inferConst env U c ls = .some T) : HasType env U Γ (.const c ls) T := by
+  unfold inferConst at h
+  cases hf : Env.find env c with
+  | none => rw [hf] at h; cases h
+  | some ci =>
+    rw [hf] at h
+    try dsimp only at h
+    by_cases hc : (Nat.beq (List.length ls) ci.lparams && Level.allWf U ls) = true
+    · rw [if_pos hc] at h
+      cases h
+      obtain ⟨h1, h2⟩ := band_true hc
+      exact HasType.const hf (Nat.eq_of_beq_eq_true _ _ h1) h2
+    · rw [if_neg hc] at h
+      cases h
+
+theorem inferProj_sound (hr : Sound env U r) {Γ : Ctx} {S i : Nat} {e T : Expr}
+    (h : inferProj env r Γ S i e = .some T) : HasType env U Γ (.proj S i e) T := by
+  unfold inferProj at h
+  obtain ⟨E, hE, h⟩ := obind_some h
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  obtain ⟨g1, h⟩ := oguard_some h
+  obtain ⟨si, hsi, h⟩ := obind_some h
+  obtain ⟨g2, h⟩ := oguard_some h
+  obtain ⟨ci, hci, h⟩ := obind_some h
+  obtain ⟨t, ht, h⟩ := obind_some h
+  obtain ⟨Tn, hTn, h⟩ := obind_some h
+  obtain ⟨l, hl, h⟩ := obind_some h
+  obtain ⟨g3, h⟩ := oguard_some h
+  cases h
+  have hW := Expr.spine_const hhd
+  have hS : hd.1 = S := Nat.eq_of_beq_eq_true _ _ g1
+  have he : HasType env U Γ e (Expr.apps (.const S hd.2) (Expr.spine (r.whnf Γ E)).2) := by
+    have := HasType.conv (hr.infer hE) (hr.whnf Γ E)
+    rw [hW, hS] at this
+    exact this
+  have hl' : HasType env U Γ (Expr.apps (.const S hd.2) (Expr.spine (r.whnf Γ E)).2) (.sort l) := by
+    have := hr.inferSort hl
+    rw [hW, hS] at this
+    exact this
+  cases si with
+  | mk np p =>
+    cases p with
+    | mk c rr =>
+      cases Tn with
+      | mk T needs =>
+        refine HasType.proj he hsi hci (Nat.eq_of_beq_eq_true _ _ g2) ht hTn hl' ?_
+        intro hz k A hk
+        cases bor_true g3 with
+        | inl h1 => rw [bnot_true h1] at hz; cases hz
+        | inr h2 => exact hr.isProp (lall_nth needs h2 k A hk)
+
+theorem stepInfer_sound (hr : Sound env U r) {Γ : Ctx} {e T : Expr} (h : stepInfer env U r Γ e = .some T) :
+    HasType env U Γ e T := by
+  cases e with
+  | bvar i =>
+    unfold stepInfer at h
+    try dsimp only at h
+    cases hn : List.get? Γ i with
+    | none => rw [hn] at h; cases h
+    | some d =>
+      rw [hn] at h
+      try dsimp only at h
+      cases h
+      exact HasType.bvar hn
+  | sort l =>
+    unfold stepInfer at h
+    try dsimp only at h
+    by_cases hw : Level.wf U l = true
+    · rw [if_pos hw] at h
+      cases h
+      exact HasType.sort hw
+    · rw [if_neg hw] at h
+      cases h
+  | const c ls =>
+    unfold stepInfer at h
+    try dsimp only at h
+    exact inferConst_sound h
+  | app f a =>
+    unfold stepInfer at h
+    try dsimp only at h
+    cases hi : r.infer Γ f with
+    | none => rw [hi] at h; cases h
+    | some F =>
+      rw [hi] at h
+      try dsimp only at h
+      exact inferApp_sound hr (hr.infer hi) h
+  | lam A b =>
+    unfold stepInfer at h
+    try dsimp only at h
+    cases hs : r.inferSort Γ A with
+    | none => rw [hs] at h; cases h
+    | some u =>
+      rw [hs] at h
+      try dsimp only at h
+      cases hb : r.infer (LocalDecl.mk A .none :: Γ) b with
+      | none => rw [hb] at h; cases h
+      | some B =>
+        rw [hb] at h
+        try dsimp only at h
+        cases h
+        exact HasType.lam (hr.inferSort hs) (hr.infer hb)
+  | pi A B =>
+    unfold stepInfer at h
+    try dsimp only at h
+    cases hs : r.inferSort Γ A with
+    | none => rw [hs] at h; cases h
+    | some u =>
+      rw [hs] at h
+      try dsimp only at h
+      cases hb : r.inferSort (LocalDecl.mk A .none :: Γ) B with
+      | none => rw [hb] at h; cases h
+      | some v =>
+        rw [hb] at h
+        try dsimp only at h
+        cases h
+        exact HasType.pi (hr.inferSort hs) (hr.inferSort hb)
+  | letE T' v b =>
+    unfold stepInfer at h
+    try dsimp only at h
+    cases hs : r.inferSort Γ T' with
+    | none => rw [hs] at h; cases h
+    | some u =>
+      rw [hs] at h
+      try dsimp only at h
+      by_cases hc : r.check Γ v T' = true
+      · rw [if_pos hc] at h
+        cases hb : r.infer (LocalDecl.mk T' (.some v) :: Γ) b with
+        | none => rw [hb] at h; cases h
+        | some B =>
+          rw [hb] at h
+          try dsimp only at h
+          cases h
+          exact HasType.letE (hr.inferSort hs) (hr.check hc) (hr.infer hb)
+      · rw [if_neg hc] at h
+        cases h
+  | lit n =>
+    unfold stepInfer at h
+    try dsimp only at h
+    by_cases hn : natStd env = true
+    · rw [if_pos hn] at h
+      cases h
+      exact HasType.lit hn
+    · rw [if_neg hn] at h
+      cases h
+  | proj s i e =>
+    unfold stepInfer at h
+    try dsimp only at h
+    exact inferProj_sound hr h
+
+/-! ### Weak head normalization -/
+
+theorem args3_some (l : List Expr) (x : Expr) (h : args3 l = .some x) :
+    ∃ a b, l = .cons a (.cons b (.cons x .nil)) := by
+  cases l with
+  | nil => cases h
+  | cons a l =>
+    cases l with
+    | nil => cases h
+    | cons b l =>
+      cases l with
+      | nil => cases h
+      | cons y l =>
+        cases l with
+        | nil => cases h; exact ⟨a, b, rfl⟩
+        | cons _ _ => cases h
+
+theorem args5_some (l : List Expr) (p : Prod Expr Expr) (h : args5 l = .some p) :
+    ∃ a b c, l = .cons a (.cons b (.cons c (.cons p.1 (.cons p.2 .nil)))) := by
+  cases l with
+  | nil => cases h
+  | cons a l =>
+    cases l with
+    | nil => cases h
+    | cons b l =>
+      cases l with
+      | nil => cases h
+      | cons c l =>
+        cases l with
+        | nil => cases h
+        | cons f l =>
+          cases l with
+          | nil => cases h
+          | cons q l =>
+            cases l with
+            | nil => cases h; exact ⟨a, b, c, rfl⟩
+            | cons _ _ => cases h
+
+theorem args6_some (l : List Expr) (p : Prod Expr Expr) (h : args6 l = .some p) :
+    ∃ a b c d, l = .cons a (.cons b (.cons c (.cons p.1 (.cons d (.cons p.2 .nil))))) := by
+  cases l with
+  | nil => cases h
+  | cons a l =>
+    cases l with
+    | nil => cases h
+    | cons b l =>
+      cases l with
+      | nil => cases h
+      | cons c l =>
+        cases l with
+        | nil => cases h
+        | cons f l =>
+          cases l with
+          | nil => cases h
+          | cons d l =>
+            cases l with
+            | nil => cases h
+            | cons q l =>
+              cases l with
+              | nil => cases h; exact ⟨a, b, c, d, rfl⟩
+              | cons _ _ => cases h
+
+theorem litCtor_sound {Γ : Ctx} (hn : natStd env = true) (n : Nat) :
+    IsDefEq env U Γ (.lit n) (litCtor n) := by
+  cases n with
+  | zero => exact IsDefEq.litZero hn
+  | succ n => exact IsDefEq.litSucc hn
+
+theorem kCtor_sound (hr : Sound env U r) {Γ : Ctx} {ri : RecInfo} {m e : Expr} (h : kCtor env r Γ ri m = .some e) :
+    IsDefEq env U Γ m e := by
+  unfold kCtor at h
+  obtain ⟨T, hT, h⟩ := obind_some h
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  obtain ⟨_, h⟩ := oguard_some h
+  obtain ⟨c, _, h⟩ := obind_some h
+  obtain ⟨T', hT', h⟩ := obind_some h
+  obtain ⟨g, h⟩ := oguard_some h
+  cases h
+  obtain ⟨g1, g2⟩ := band_true g
+  exact IsDefEq.proofIrrel (hr.isProp g2) (HasType.conv (hr.infer hT) (hr.whnf Γ T))
+    (HasType.conv (hr.infer hT') (hr.isDefEq g1))
+
+theorem etaMajor_sound (hr : Sound env U r) {Γ : Ctx} {ri : RecInfo} {m e : Expr}
+    (h : etaMajor env r Γ ri m = .some e) : IsDefEq env U Γ m e := by
+  unfold etaMajor at h
+  obtain ⟨sl, hsl, h⟩ := obind_some h
+  obtain ⟨T, hT, h⟩ := obind_some h
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  obtain ⟨g, h⟩ := oguard_some h
+  cases h
+  obtain ⟨g12, _⟩ := band_true g
+  obtain ⟨g1, g2⟩ := band_true g12
+  have hW := Expr.spine_const hhd
+  have hS : hd.1 = ri.induct := Nat.eq_of_beq_eq_true _ _ g1
+  have hm : HasType env U Γ m (Expr.apps (.const ri.induct hd.2) (Expr.spine (r.whnf Γ T)).2) := by
+    have := HasType.conv (hr.infer hT) (hr.whnf Γ T)
+    rw [hW, hS] at this
+    exact this
+  cases sl with
+  | mk np p =>
+    cases p with
+    | mk c nf => exact IsDefEq.structEta hm hsl (Nat.eq_of_beq_eq_true _ _ g2)
+
+theorem toCtor'_sound (hr : Sound env U r) {Γ : Ctx} (ri : RecInfo) (m : Expr) :
+    IsDefEq env U Γ m (toCtor' env r Γ ri m) := by
+  unfold toCtor'
+  by_cases h1 : isCtorApp env m = true
+  · rw [if_pos h1]; exact IsDefEq.refl m
+  · rw [if_neg h1]
+    by_cases h2 : ri.k = true
+    · rw [if_pos h2]
+      cases hk : kCtor env r Γ ri m with
+      | none => exact IsDefEq.refl m
+      | some e => exact kCtor_sound hr hk
+    · rw [if_neg h2]
+      cases hk : etaMajor env r Γ ri m with
+      | none => exact IsDefEq.refl m
+      | some e => exact etaMajor_sound hr hk
+
+theorem toCtor_sound (hr : Sound env U r) {Γ : Ctx} (ri : RecInfo) (m : Expr) :
+    IsDefEq env U Γ m (toCtor env r Γ ri m) := by
+  cases m with
+  | lit n =>
+    unfold toCtor
+    try dsimp only
+    by_cases hn : natStd env = true
+    · rw [if_pos hn]; exact litCtor_sound hn n
+    · rw [if_neg hn]; exact IsDefEq.refl _
+  | _ => exact toCtor'_sound hr ri _
+
+theorem iotaStep_sound (hr : Sound env U r) {Γ : Ctx} {c : Nat} {ls : List Level} {pre : List Expr} {a e : Expr}
+    (h : iotaStep env r Γ c ls pre a = .some e) :
+    IsDefEq env U Γ (.app (Expr.apps (.const c ls) pre) a) e := by
+  unfold iotaStep at h
+  obtain ⟨ci, hci, h⟩ := obind_some h
+  obtain ⟨ri, hri, h⟩ := obind_some h
+  have hk : ci.kind = .recursor ri := by
+    revert hri
+    cases ci.kind with
+    | recursor ri' => intro hri; cases hri; rfl
+    | _ => intro hri; cases hri
+  obtain ⟨g, h⟩ := oguard_some h
+  obtain ⟨g1, g2⟩ := band_true g
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  obtain ⟨rule, hrule, h⟩ := obind_some h
+  obtain ⟨g', h⟩ := oguard_some h
+  cases h
+  obtain ⟨g3, g4⟩ := band_true g'
+  have hm := Expr.spine_const hhd
+  have ha : IsDefEq env U Γ a (Expr.apps (.const hd.1 hd.2) (Expr.spine (toCtor env r Γ ri (r.whnf Γ a))).2) := by
+    have := IsDefEq.trans (hr.whnf Γ a) (toCtor_sound hr (Γ := Γ) ri (r.whnf Γ a))
+    rw [hm] at this
+    exact this
+  have hty : ∃ T, ri.prop = true → HasType env U Γ (.app (Expr.apps (.const c ls) pre)
+      (Expr.apps (.const hd.1 hd.2) (Expr.spine (toCtor env r Γ ri (r.whnf Γ a))).2)) T := by
+    cases bor_true g4 with
+    | inl h5 => exact ⟨.sort .zero, fun hp => by rw [bnot_true h5] at hp; cases hp⟩
+    | inr h6 =>
+      obtain ⟨T, hT⟩ := isSome_eq h6
+      have := hr.infer hT
+      rw [hm] at this
+      exact ⟨T, fun _ => this⟩
+  obtain ⟨T, hT⟩ := hty
+  exact IsDefEq.trans (IsDefEq.app (IsDefEq.refl _) ha)
+    (IsDefEq.iota hci hk (Nat.eq_of_beq_eq_true _ _ g1) (Nat.eq_of_beq_eq_true _ _ g2) hrule
+      (Nat.eq_of_beq_eq_true _ _ g3) hT)
+
+theorem quotMkArg_sound (hr : Sound env U r) {Γ : Ctx} {q x : Expr} (h : quotMkArg r Γ q = .some x) :
+    ∃ ls' α' r', IsDefEq env U Γ q (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons x .nil)))) := by
+  unfold quotMkArg at h
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  obtain ⟨g, h⟩ := oguard_some h
+  obtain ⟨α', r', hl⟩ := args3_some _ x h
+  have hm := Expr.spine_const hhd
+  rw [hl, Nat.eq_of_beq_eq_true _ _ g] at hm
+  have := hr.whnf Γ q
+  rw [hm] at this
+  exact ⟨hd.2, α', r', this⟩
+
+theorem apps_last {Γ : Ctx} (f : Expr) (xs : List Expr) {q q' : Expr} (h : IsDefEq env U Γ q q') :
+    IsDefEq env U Γ (Expr.apps f (xs ++ .cons q .nil)) (Expr.apps f (xs ++ .cons q' .nil)) := by
+  rw [Expr.apps_append, Expr.apps_append]
+  exact IsDefEq.app (IsDefEq.refl _) h
+
+theorem quotStep_sound (hr : Sound env U r) {Γ : Ctx} {c : Nat} {ls : List Level} {args : List Expr} {e : Expr}
+    (h : quotStep env r Γ c args = .some e) : IsDefEq env U Γ (Expr.apps (.const c ls) args) e := by
+  unfold quotStep at h
+  obtain ⟨hq, h⟩ := oguard_some h
+  by_cases h1 : Nat.beq c WK.quotLift = true
+  · rw [if_pos h1] at h
+    obtain ⟨p, hp, h⟩ := obind_some h
+    obtain ⟨x, hx, h⟩ := obind_some h
+    cases h
+    obtain ⟨a1, a2, a3, a4, hl⟩ := args6_some args p hp
+    obtain ⟨ls', α', r', hqm⟩ := quotMkArg_sound hr hx
+    rw [hl, Nat.eq_of_beq_eq_true _ _ h1]
+    exact IsDefEq.trans (apps_last (.const WK.quotLift ls) (.cons a1 (.cons a2 (.cons a3 (.cons p.1 (.cons a4 .nil))))) hqm)
+      (IsDefEq.quotLift hq)
+  · rw [if_neg h1] at h
+    by_cases h2 : Nat.beq c WK.quotInd = true
+    · rw [if_pos h2] at h
+      obtain ⟨p, hp, h⟩ := obind_some h
+      obtain ⟨x, hx, h⟩ := obind_some h
+      cases h
+      obtain ⟨a1, a2, a3, hl⟩ := args5_some args p hp
+      obtain ⟨ls', α', r', hqm⟩ := quotMkArg_sound hr hx
+      rw [hl, Nat.eq_of_beq_eq_true _ _ h2]
+      exact IsDefEq.trans (apps_last (.const WK.quotInd ls) (.cons a1 (.cons a2 (.cons a3 (.cons p.1 .nil)))) hqm)
+        (IsDefEq.quotInd hq)
+    · rw [if_neg h2] at h
+      cases h
+
+theorem reduceApp_sound (hr : Sound env U r) {Γ : Ctx} {f' a e : Expr} (h : reduceApp env r Γ f' a = .some e) :
+    IsDefEq env U Γ (.app f' a) e := by
+  unfold reduceApp at h
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  have hf := Expr.spine_const hhd
+  cases hi : iotaStep env r Γ hd.1 hd.2 (Expr.spine f').2 a with
+  | some e' =>
+    rw [hi] at h
+    cases h
+    rw [hf]
+    exact iotaStep_sound hr hi
+  | none =>
+    rw [hi] at h
+    have := quotStep_sound hr (ls := hd.2) h
+    rw [Expr.apps_append] at this
+    rw [hf]
+    exact this
+
+theorem whnfRed_sound (hr : Sound env U r) (Γ : Ctx) (f' a : Expr) :
+    IsDefEq env U Γ (.app f' a) (whnfRed env r Γ f' a) := by
+  unfold whnfRed
+  cases hi : reduceApp env r Γ f' a with
+  | none => exact IsDefEq.refl _
+  | some e => exact IsDefEq.trans (reduceApp_sound hr hi) (hr.whnf Γ e)
+
+theorem whnfApp_sound (hr : Sound env U r) (Γ : Ctx) (f' a : Expr) :
+    IsDefEq env U Γ (.app f' a) (whnfApp env r Γ f' a) := by
+  cases f' with
+  | lam A b => exact IsDefEq.trans IsDefEq.beta (hr.whnf Γ (Expr.inst b a))
+  | _ => exact whnfRed_sound hr Γ _ a
+
+theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}
+    (h : projStep env r Γ s i w = .some a) : IsDefEq env U Γ (.proj s i w) a := by
+  unfold projStep at h
+  obtain ⟨hd, hhd, h⟩ := obind_some h
+  obtain ⟨ci, hci, h⟩ := obind_some h
+  obtain ⟨g, h⟩ := oguard_some h
+  obtain ⟨b, hb, h⟩ := obind_some h
+  obtain ⟨g', h⟩ := oguard_some h
+  cases h
+  obtain ⟨g1, g2⟩ := band_true g
+  have hw := Expr.spine_const hhd
+  have hS : ci.1 = s := Nat.eq_of_beq_eq_true _ _ g1
+  cases ci with
+  | mk S p =>
+    cases p with
+    | mk np nf =>
+      have hS' : S = s := hS
+      rw [hS'] at hci
+      have hty : ∃ T, Env.indProp env s = true →
+          HasType env U Γ (.proj s i (Expr.apps (.const hd.1 hd.2) (Expr.spine w).2)) T := by
+        cases bor_true g' with
+        | inl h5 => exact ⟨.sort .zero, fun hp => by rw [bnot_true h5] at hp; cases hp⟩
+        | inr h6 =>
+          obtain ⟨T, hT⟩ := isSome_eq h6
+          have := hr.infer hT
+          rw [hw] at this
+          exact ⟨T, fun _ => this⟩
+      obtain ⟨T, hT⟩ := hty
+      have key := IsDefEq.projIota (env := env) (U := U) (Γ := Γ) (i := i) (ls := hd.2) hci
+        (Nat.eq_of_beq_eq_true _ _ g2) hb hT
+      rw [← hw] at key
+      exact key
+
+theorem whnfProj_sound (hr : Sound env U r) (Γ : Ctx) (s i : Nat) (e : Expr) :
+    IsDefEq env U Γ (.proj s i e) (whnfProj env r Γ s i e) := by
+  unfold whnfProj
+  cases hp : projStep env r Γ s i (r.whnf Γ e) with
+  | none => exact IsDefEq.refl _
+  | some a =>
+    exact IsDefEq.trans (IsDefEq.proj (hr.whnf Γ e)) (IsDefEq.trans (projStep_sound hr hp) (hr.whnf Γ a))
+
+theorem whnfBVar_sound (hr : Sound env U r) (Γ : Ctx) (i : Nat) :
+    IsDefEq env U Γ (.bvar i) (whnfBVar r Γ i) := by
+  unfold whnfBVar
+  cases hn : List.get? Γ i with
+  | none => exact IsDefEq.refl _
+  | some d =>
+    cases d with
+    | mk T ov =>
+      cases ov with
+      | none => exact IsDefEq.refl _
+      | some v => exact IsDefEq.trans (IsDefEq.zetaDelta hn) (hr.whnf Γ _)
+
+theorem whnfConst_sound (hr : Sound env U r) (Γ : Ctx) (c : Nat) (ls : List Level) :
+    IsDefEq env U Γ (.const c ls) (whnfConst env r Γ c ls) := by
+  unfold whnfConst
+  cases hf : Env.find env c with
+  | none => exact IsDefEq.refl _
+  | some ci =>
+    dsimp only
+    cases hv : ci.value with
+    | none => exact IsDefEq.refl _
+    | some v =>
+      dsimp only
+      by_cases hl : Nat.beq (List.length ls) ci.lparams = true
+      · rw [if_pos hl]
+        exact IsDefEq.trans (IsDefEq.delta hf hv (Nat.eq_of_beq_eq_true _ _ hl)) (hr.whnf Γ _)
+      · rw [if_neg hl]
+        exact IsDefEq.refl _
+
+theorem stepWhnf_sound (hr : Sound env U r) (Γ : Ctx) (e : Expr) :
+    IsDefEq env U Γ e (stepWhnf env r Γ e) := by
+  cases e with
+  | bvar i => exact whnfBVar_sound hr Γ i
+  | app f a =>
+    exact IsDefEq.trans (IsDefEq.app (hr.whnf Γ f) (IsDefEq.refl a)) (whnfApp_sound hr Γ (r.whnf Γ f) a)
+  | letE T v b => exact IsDefEq.trans IsDefEq.zeta (hr.whnf Γ (Expr.inst b v))
+  | const c ls => exact whnfConst_sound hr Γ c ls
+  | sort l => exact IsDefEq.refl _
+  | lam A b => exact IsDefEq.refl _
+  | pi A b => exact IsDefEq.refl _
+  | lit n => exact IsDefEq.refl _
+  | proj s i e => exact whnfProj_sound hr Γ s i e
+
+/-! ### Definitional equality -/
+
+theorem etaCheck_sound (hr : Sound env U r) {Γ : Ctx} {A b f : Expr} (h : etaCheck r Γ A b f = true) :
+    IsDefEq env U Γ (.lam A b) f := by
+  unfold etaCheck at h
+  cases hi : r.infer Γ f with
+  | none => rw [hi] at h; cases h
+  | some F =>
+    rw [hi] at h
+    try dsimp only at h
+    have hw := hr.whnf Γ F
+    cases hs : r.whnf Γ F with
+    | pi A' B' =>
+      rw [hs] at h hw
+      try dsimp only at h
+      exact IsDefEq.trans (hr.isDefEq h) (IsDefEq.eta (HasType.conv (hr.infer hi) hw))
+    | _ => rw [hs] at h; cases h
+
+theorem defEq_bvar {Γ : Ctx} {i j : Nat} (h : Nat.beq i j = true) : IsDefEq env U Γ (.bvar i) (.bvar j) := by
+  rw [Nat.eq_of_beq_eq_true i j h]
+  exact IsDefEq.refl _
+
+theorem defEq_lit {Γ : Ctx} {i j : Nat} (h : Nat.beq i j = true) : IsDefEq env U Γ (.lit i) (.lit j) := by
+  rw [Nat.eq_of_beq_eq_true i j h]
+  exact IsDefEq.refl _
+
+theorem defEq_sort {Γ : Ctx} {l l' : Level} (h : Level.equiv l l' = true) :
+    IsDefEq env U Γ (.sort l) (.sort l') :=
+  IsDefEq.sort (Level.equiv_sound h)
+
+theorem defEq_const {Γ : Ctx} {c c' : Nat} {ls ls' : List Level}
+    (h : (Nat.beq c c' && Level.equivs ls ls') = true) : IsDefEq env U Γ (.const c ls) (.const c' ls') := by
+  obtain ⟨h1, h2⟩ := band_true h
+  rw [← Nat.eq_of_beq_eq_true c c' h1]
+  exact IsDefEq.const (Level.equivs_sound ls ls' h2)
+
+theorem defEq_app (hr : Sound env U r) {Γ : Ctx} {f g a b : Expr}
+    (h : (r.isDefEq Γ f g && r.isDefEq Γ a b) = true) : IsDefEq env U Γ (.app f a) (.app g b) := by
+  obtain ⟨h1, h2⟩ := band_true h
+  exact IsDefEq.app (hr.isDefEq h1) (hr.isDefEq h2)
+
+theorem defEq_lam (hr : Sound env U r) {Γ : Ctx} {A A' b b' : Expr}
+    (h : (r.isDefEq Γ A A' && r.isDefEq (LocalDecl.mk A .none :: Γ) b b') = true) :
+    IsDefEq env U Γ (.lam A b) (.lam A' b') := by
+  obtain ⟨h1, h2⟩ := band_true h
+  exact IsDefEq.lam (hr.isDefEq h1) (hr.isDefEq h2)
+
+theorem defEq_pi (hr : Sound env U r) {Γ : Ctx} {A A' b b' : Expr}
+    (h : (r.isDefEq Γ A A' && r.isDefEq (LocalDecl.mk A .none :: Γ) b b') = true) :
+    IsDefEq env U Γ (.pi A b) (.pi A' b') := by
+  obtain ⟨h1, h2⟩ := band_true h
+  exact IsDefEq.pi (hr.isDefEq h1) (hr.isDefEq h2)
+
+theorem defEq_etaR (hr : Sound env U r) {Γ : Ctx} {A b f : Expr} (h : etaCheck r Γ A b f = true) :
+    IsDefEq env U Γ f (.lam A b) :=
+  IsDefEq.symm (etaCheck_sound hr h)
+
+theorem defEq_proj (hr : Sound env U r) {Γ : Ctx} {s s' i i' : Nat} {e e' : Expr}
+    (h : (Nat.beq s s' && Nat.beq i i' && r.isDefEq Γ e e') = true) :
+    IsDefEq env U Γ (.proj s i e) (.proj s' i' e') := by
+  obtain ⟨h12, h3⟩ := band_true h
+  obtain ⟨h1, h2⟩ := band_true h12
+  rw [← Nat.eq_of_beq_eq_true _ _ h1, ← Nat.eq_of_beq_eq_true _ _ h2]
+  exact IsDefEq.proj (hr.isDefEq h3)
+
+theorem defEq_litL (hr : Sound env U r) {Γ : Ctx} {n : Nat} {e : Expr}
+    (h : (natStd env && r.isDefEq Γ (litCtor n) e) = true) : IsDefEq env U Γ (.lit n) e := by
+  obtain ⟨h1, h2⟩ := band_true h
+  exact IsDefEq.trans (litCtor_sound h1 n) (hr.isDefEq h2)
+
+theorem defEq_litR (hr : Sound env U r) {Γ : Ctx} {n : Nat} {e : Expr}
+    (h : (natStd env && r.isDefEq Γ e (litCtor n)) = true) : IsDefEq env U Γ e (.lit n) := by
+  obtain ⟨h1, h2⟩ := band_true h
+  exact IsDefEq.trans (hr.isDefEq h2) (IsDefEq.symm (litCtor_sound h1 n))
+
+theorem defEqCore_sound (hr : Sound env U r) {Γ : Ctx} (a b : Expr) (h : defEqCore env r Γ a b = true) :
+    IsDefEq env U Γ a b := by
+  cases a <;> cases b <;> unfold defEqCore at h <;> (try dsimp only at h) <;>
+    first
+    | cases h
+    | exact defEq_proj hr h
+    | exact defEq_litL hr h
+    | exact defEq_litR hr h
+    | exact defEq_bvar h
+    | exact defEq_lit h
+    | exact defEq_sort h
+    | exact defEq_const h
+    | exact defEq_app hr h
+    | exact defEq_lam hr h
+    | exact defEq_pi hr h
+    | exact etaCheck_sound hr h
+    | exact defEq_etaR hr h
+
+theorem proofIrrel_sound (hr : Sound env U r) {Γ : Ctx} {a b : Expr} (h : proofIrrel r Γ a b = true) :
+    IsDefEq env U Γ a b := by
+  unfold proofIrrel at h
+  cases hi : r.infer Γ a with
+  | none => rw [hi] at h; cases h
+  | some p =>
+    rw [hi] at h
+    try dsimp only at h
+    cases hs : r.inferSort Γ p with
+    | none => rw [hs] at h; cases h
+    | some l =>
+      rw [hs] at h
+      try dsimp only at h
+      by_cases hz : Level.alwaysZero l = true
+      · rw [if_pos hz] at h
+        have hp : HasType env U Γ p (.sort .zero) :=
+          HasType.conv (hr.inferSort hs) (IsDefEq.sort (Level.equiv_zero hz))
+        exact IsDefEq.proofIrrel hp (hr.infer hi) (hr.check h)
+      · rw [if_neg hz] at h
+        cases h
+
+theorem apps_congr {Γ : Ctx} : (xs ys : List Expr) → {f g : Expr} → IsDefEq env U Γ f g →
+    allDefEq r Γ xs ys = true → Sound env U r → IsDefEq env U Γ (Expr.apps f xs) (Expr.apps g ys) := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro ys f g hfg h _
+    cases ys with
+    | nil => exact hfg
+    | cons _ _ => cases h
+  | cons x xs ih =>
+    intro ys f g hfg h hr
+    cases ys with
+    | nil => cases h
+    | cons y ys =>
+      obtain ⟨h1, h2⟩ := band_true h
+      exact ih ys (IsDefEq.app hfg (hr.isDefEq h1)) h2 hr
+
+theorem etaStruct_sound (hr : Sound env U r) {Γ : Ctx} {t s : Expr} (h : etaStruct env r Γ t s = true) :
+    IsDefEq env U Γ t s := by
+  unfold etaStruct at h
+  obtain ⟨hd, hhd, h⟩ := obool_true h
+  obtain ⟨ci, hci, h⟩ := obool_true h
+  obtain ⟨sl, hsl, h⟩ := obool_true h
+  obtain ⟨g12, h⟩ := band_true h
+  obtain ⟨g1, g2⟩ := band_true g12
+  obtain ⟨T, hT, h⟩ := obool_true h
+  obtain ⟨hw, hhw, h⟩ := obool_true h
+  obtain ⟨g345, g6⟩ := band_true h
+  obtain ⟨g34, g5⟩ := band_true g345
+  obtain ⟨g3, g4⟩ := band_true g34
+  have hs := Expr.spine_const hhd
+  have hW := Expr.spine_const hhw
+  have hS : hw.1 = ci.1 := Nat.eq_of_beq_eq_true _ _ g3
+  have ht : HasType env U Γ t (Expr.apps (.const ci.1 hw.2) (Expr.spine (r.whnf Γ T)).2) := by
+    have := HasType.conv (hr.infer hT) (hr.whnf Γ T)
+    rw [hW, hS] at this
+    exact this
+  cases sl with
+  | mk np p =>
+    cases p with
+    | mk c nf =>
+      have hc : c = hd.1 := Nat.eq_of_beq_eq_true _ _ g1
+      rw [hc] at hsl
+      have e1 := IsDefEq.structEta ht hsl (Nat.eq_of_beq_eq_true _ _ g4)
+      have e2 := apps_congr _ _ (hr.isDefEq g5) g6 hr
+      rw [← Expr.apps_append, ← Expr.apps_append, ltake_ldrop, ← hs] at e2
+      exact IsDefEq.trans e1 e2
+
+theorem unitLike_sound (hr : Sound env U r) {Γ : Ctx} {t s : Expr} (h : unitLike env r Γ t s = true) :
+    IsDefEq env U Γ t s := by
+  unfold unitLike at h
+  obtain ⟨T, hT, h⟩ := obool_true h
+  obtain ⟨hw, hhw, h⟩ := obool_true h
+  obtain ⟨sl, hsl, h⟩ := obool_true h
+  obtain ⟨g12, h⟩ := band_true h
+  obtain ⟨g1, g2⟩ := band_true g12
+  obtain ⟨T', hT', h⟩ := obool_true h
+  have hW := Expr.spine_const hhw
+  have ht : HasType env U Γ t (Expr.apps (.const hw.1 hw.2) (Expr.spine (r.whnf Γ T)).2) := by
+    have := HasType.conv (hr.infer hT) (hr.whnf Γ T)
+    rw [hW] at this
+    exact this
+  have hs : HasType env U Γ s (Expr.apps (.const hw.1 hw.2) (Expr.spine (r.whnf Γ T)).2) := by
+    have := HasType.conv (hr.infer hT') (hr.isDefEq h)
+    rw [hW] at this
+    exact this
+  cases sl with
+  | mk np p =>
+    cases p with
+    | mk c nf =>
+      have hn : nf = 0 := Nat.eq_of_beq_eq_true _ _ g1
+      rw [hn] at hsl
+      have e1 := IsDefEq.structEta ht hsl (Nat.eq_of_beq_eq_true _ _ g2)
+      have e2 := IsDefEq.structEta hs hsl (Nat.eq_of_beq_eq_true _ _ g2)
+      exact IsDefEq.trans e1 (IsDefEq.symm e2)
+
+theorem stepDefEq_sound (hr : Sound env U r) {Γ : Ctx} {a b : Expr} (h : stepDefEq env r Γ a b = true) :
+    IsDefEq env U Γ a b := by
+  by_cases hb : Expr.beq a b = true
+  · rw [Expr.beq_eq a b hb]
+    exact IsDefEq.refl b
+  · have h : (defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
+        etaStruct env r Γ (r.whnf Γ a) (r.whnf Γ b) || etaStruct env r Γ (r.whnf Γ b) (r.whnf Γ a) ||
+        unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)) = true := by
+      unfold stepDefEq at h
+      rw [if_neg hb] at h
+      exact h
+    have wa := hr.whnf Γ a
+    have wb := hr.whnf Γ b
+    cases bor_true h with
+    | inl h1 =>
+      cases bor_true h1 with
+      | inl h2 =>
+        cases bor_true h2 with
+        | inl h3 =>
+          cases bor_true h3 with
+          | inl h5 => exact IsDefEq.trans wa (IsDefEq.trans (defEqCore_sound hr _ _ h5) (IsDefEq.symm wb))
+          | inr h5 => exact proofIrrel_sound hr h5
+        | inr h4 => exact IsDefEq.trans wa (IsDefEq.trans (etaStruct_sound hr h4) (IsDefEq.symm wb))
+      | inr h3 => exact IsDefEq.trans wa (IsDefEq.trans (IsDefEq.symm (etaStruct_sound hr h3)) (IsDefEq.symm wb))
+    | inr h1 => exact IsDefEq.trans wa (IsDefEq.trans (unitLike_sound hr h1) (IsDefEq.symm wb))
+
+theorem step_sound (hr : Sound env U r) : Sound env U (step env U r) :=
+  Sound.mk (fun h => stepInfer_sound hr h) (fun Γ e => stepWhnf_sound hr Γ e) (fun h => stepDefEq_sound hr h)
+
+end
+
+/-- The checker is sound at every fuel. -/
+theorem fns_sound (env : Env) (U : Nat) : (n : Nat) → Sound env U (fns env U n) := by
+  intro n
+  induction n with
+  | zero => exact bot_sound env U
+  | succ n ih => exact step_sound ih
+
+end Selfcheck

@@ -27,30 +27,13 @@ form:
   (`Level.leq`), not the kernel's complete procedure.
 -/
 
-import Selfcheck.Typing
+import Selfcheck.Decls
 
 namespace Selfcheck
 
 /-! ## Universe levels -/
 
 namespace Level
-
-/-- `alwaysZero l` decides `l ≡ 0`: `max` is zero iff both sides are,
-`imax a b` iff `b` is (DESIGN.md §3, "in Prop means provably zero"). -/
-def alwaysZero : Level → Bool
-  | zero => true
-  | succ _ => false
-  | max a b => alwaysZero a && alwaysZero b
-  | imax _ b => alwaysZero b
-  | param _ => false
-
-/-- `l` is `≥ 1` under every assignment (a syntactic test). -/
-def neverZero : Level → Bool
-  | zero => false
-  | succ _ => true
-  | max a b => neverZero a || neverZero b
-  | imax _ b => neverZero b
-  | param _ => false
 
 /-- `succ l`, pushed through `max`. -/
 def succMax : Level → Level
@@ -96,12 +79,82 @@ def equiv (l₁ l₂ : Level) : Bool :=
      let b := simp l₂
      geqF 1000 a b && geqF 1000 b a)
 
+/-- A sound test for `l₂ ≤ l₁` under every assignment. -/
+def geq (l₁ l₂ : Level) : Bool := geqF 1000 (simp l₁) (simp l₂)
+
 def equivs : List Level → List Level → Bool
   | .nil, .nil => true
   | .cons a as, .cons b bs => equiv a b && equivs as bs
   | _, _ => false
 
 end Level
+
+/-! ## Option helpers -/
+
+def obind {α β : Type} (o : Option α) (f : α → Option β) : Option β :=
+  match o with
+  | .some a => f a
+  | .none => .none
+
+def oguard {α : Type} (c : Bool) (x : Option α) : Option α :=
+  match c with
+  | true => x
+  | false => .none
+
+def obool {α : Type} (o : Option α) (f : α → Bool) : Bool :=
+  match o with
+  | .some a => f a
+  | .none => false
+
+def isNone {α : Type} : Option α → Bool
+  | .none => true
+  | .some _ => false
+
+def headOpt {α : Type} : List α → Option α
+  | .nil => .none
+  | .cons x _ => .some x
+
+/-- `f k x₀ && f (k+1) x₁ && …`. -/
+def allIdx {α : Type} (f : Nat → α → Bool) : Nat → List α → Bool
+  | _, .nil => true
+  | k, .cons x xs => f k x && allIdx f (k + 1) xs
+
+/-- Pointwise structural equality of term lists. -/
+def exprsBeq : List Expr → List Expr → Bool
+  | .nil, .nil => true
+  | .cons a as, .cons b bs => Expr.beq a b && exprsBeq as bs
+  | _, _ => false
+
+namespace Expr
+
+def asPi : Expr → Option (Prod Expr Expr)
+  | pi A B => .some (A, B)
+  | _ => .none
+
+def asConst : Expr → Option (Prod Nat (List Level))
+  | const c ls => .some (c, ls)
+  | _ => .none
+
+/-- `[A₀, …, Aₙ₋₁]` and the body, for the first `n` Pi binders (syntactically). -/
+def splitN : Nat → Expr → Option (Prod (List Expr) Expr)
+  | 0, e => .some (.nil, e)
+  | n + 1, pi A B =>
+    (match splitN n B with
+     | .some p => .some (.cons A p.1, p.2)
+     | .none => .none)
+  | _ + 1, _ => .none
+
+/-- All the Pi binders (syntactically). -/
+def splitAll : Expr → Prod (List Expr) Expr
+  | pi A B => (.cons A (splitAll B).1, (splitAll B).2)
+  | e => (.nil, e)
+
+end Expr
+
+/-- A Nat literal in constructor form. -/
+def litCtor : Nat → Expr
+  | 0 => .const WK.natZero .nil
+  | n + 1 => .app (.const WK.natSucc .nil) (.lit n)
 
 /-! ## One level of the checker -/
 
@@ -131,6 +184,9 @@ def inferSort (r : Fns) (Γ : Ctx) (A : Expr) : Option Level :=
      | _ => .none)
   | .none => .none
 
+/-- `A` is a proposition. -/
+def isProp (r : Fns) (Γ : Ctx) (A : Expr) : Bool := obool (r.inferSort Γ A) Level.alwaysZero
+
 end Fns
 
 /-- Inference of an application `f a`, once `f : F`: reduce `F` to a
@@ -147,10 +203,24 @@ def inferConst (env : Env) (U : Nat) (c : Nat) (ls : List Level) : Option Expr :
     if Nat.beq (List.length ls) ci.lparams && Level.allWf U ls then .some (Expr.instL ls ci.type) else .none
   | .none => .none
 
+/-- Inference of a projection (DESIGN.md §6, `Proj`). -/
+def inferProj (env : Env) (r : Fns) (Γ : Ctx) (S i : Nat) (e : Expr) : Option Expr :=
+  obind (r.infer Γ e) (fun E =>
+    let W := r.whnf Γ E
+    obind (Expr.asConst (Expr.spine W).1) (fun h =>
+      oguard (Nat.beq h.1 S) (
+        obind (Env.structInfo env S) (fun si =>
+          oguard (Nat.beq (List.length (Expr.spine W).2) si.1) (
+            obind (Env.find env si.2.1) (fun ci =>
+              obind (instParams (Expr.instL h.2 ci.type) (Expr.spine W).2) (fun t =>
+                obind (projWalk S e 0 i t) (fun Tn =>
+                  obind (r.inferSort Γ W) (fun l =>
+                    oguard (!Level.alwaysZero l || lall (r.isProp Γ) Tn.2) (.some Tn.1))))))))))
+
 /-- Type inference (DESIGN.md §6, checking mode). -/
 def stepInfer (env : Env) (U : Nat) (r : Fns) (Γ : Ctx) : Expr → Option Expr
   | .bvar i =>
-    (match nth? Γ i with
+    (match List.get? Γ i with
      | .some d => .some (Expr.liftN (i + 1) 0 d.type)
      | .none => .none)
   | .sort l => if Level.wf U l then .some (.sort (.succ l)) else .none
@@ -182,19 +252,144 @@ def stepInfer (env : Env) (U : Nat) (r : Fns) (Γ : Ctx) : Expr → Option Expr
           | .none => .none)
        else .none
      | .none => .none)
-  | .lit _ => .none
-  | .proj _ _ _ => .none
+  | .lit _ => if natStd env then .some (.const WK.nat .nil) else .none
+  | .proj S i e => inferProj env r Γ S i e
+
+/-! ### Reduction -/
+
+/-- The first constructor of an inductive type. -/
+def Env.firstCtor (env : Env) (I : Nat) : Option Nat :=
+  match Env.find env I with
+  | .some ci =>
+    (match ci.kind with
+     | .induct _ _ _ (.cons c _) _ _ => .some c
+     | _ => .none)
+  | .none => .none
+
+/-- The head is a constructor. -/
+def isCtorApp (env : Env) (e : Expr) : Bool :=
+  obool (Expr.asConst (Expr.spine e).1) (fun h => Option.isSome (Env.ctorOf env h.1))
+
+/-- K-like reduction (DESIGN.md §7): a proof `m : I params indices` is the
+constructor `I.c params`, when their types agree. -/
+def kCtor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Option Expr :=
+  obind (r.infer Γ m) (fun T =>
+    let W := r.whnf Γ T
+    obind (Expr.asConst (Expr.spine W).1) (fun h =>
+      oguard (Nat.beq h.1 ri.induct && Nat.ble ri.nparams (List.length (Expr.spine W).2)) (
+        obind (Env.firstCtor env h.1) (fun c =>
+          let capp := Expr.apps (.const c h.2) (ltake ri.nparams (Expr.spine W).2)
+          obind (r.infer Γ capp) (fun T' =>
+            oguard (r.isDefEq Γ T' W && r.isProp Γ W) (.some capp))))))
+
+/-- Structure eta for a major premise (DESIGN.md §8): `m : S params` of a
+structure-like type that is not a proposition is `S.mk params m.1 … m.n`. -/
+def etaMajor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Option Expr :=
+  obind (Env.structLike env ri.induct) (fun sl =>
+    obind (r.infer Γ m) (fun T =>
+      let W := r.whnf Γ T
+      obind (Expr.asConst (Expr.spine W).1) (fun h =>
+        oguard (Nat.beq h.1 ri.induct && Nat.beq (List.length (Expr.spine W).2) sl.1 && !r.isProp Γ W) (
+          .some (Expr.apps (.const sl.2.1 h.2) ((Expr.spine W).2 ++ Expr.projs ri.induct m 0 sl.2.2))))))
+
+/-- K-like reduction or structure eta, unless the major premise is a
+constructor application. -/
+def toCtor' (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Expr :=
+  if isCtorApp env m then m
+  else if ri.k then (kCtor env r Γ ri m).getD m
+  else (etaMajor env r Γ ri m).getD m
+
+/-- The major premise (in whnf) as a constructor application, if it can be
+made one: a Nat literal, K-like reduction, or structure eta. -/
+def toCtor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Expr :=
+  match m with
+  | .lit n => if natStd env then litCtor n else m
+  | _ => toCtor' env r Γ ri m
+
+/-- Iota (DESIGN.md §7) for `c.{ls} pre a`, where `c` may be a recursor
+and `a` its major premise. -/
+def iotaStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (pre : List Expr) (a : Expr) :
+    Option Expr :=
+  obind (Env.find env c) (fun ci =>
+    obind (match ci.kind with
+           | .recursor ri => .some ri
+           | _ => .none) (fun ri =>
+      oguard (Nat.beq (List.length ls) ci.lparams &&
+          Nat.beq (List.length pre) (ri.nparams + ri.nmotives + ri.nminors + ri.nindices)) (
+        let m := toCtor env r Γ ri (r.whnf Γ a)
+        obind (Expr.asConst (Expr.spine m).1) (fun h =>
+          obind (findRule ri.rules h.1) (fun rule =>
+            oguard (Nat.beq (List.length (Expr.spine m).2) (ri.nparams + rule.nfields) &&
+                (!ri.prop || Option.isSome (r.infer Γ (.app (Expr.apps (.const c ls) pre) m)))) (
+              .some (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri pre (Expr.spine m).2))))))))
+
+/-- `[_, _, x]`. -/
+def args3 : List Expr → Option Expr
+  | .cons _ (.cons _ (.cons x .nil)) => .some x
+  | _ => .none
+
+/-- `[_, _, _, f, _]`: `f` and the last argument. -/
+def args5 : List Expr → Option (Prod Expr Expr)
+  | .cons _ (.cons _ (.cons _ (.cons f (.cons q .nil)))) => .some (f, q)
+  | _ => .none
+
+/-- `[_, _, _, f, _, _]`: `f` and the last argument. -/
+def args6 : List Expr → Option (Prod Expr Expr)
+  | .cons _ (.cons _ (.cons _ (.cons f (.cons _ (.cons q .nil))))) => .some (f, q)
+  | _ => .none
+
+/-- The argument of `Quot.mk _ _ x`, after whnf. -/
+def quotMkArg (r : Fns) (Γ : Ctx) (q : Expr) : Option Expr :=
+  obind (Expr.asConst (Expr.spine (r.whnf Γ q)).1) (fun h =>
+    oguard (Nat.beq h.1 WK.quotMk) (args3 (Expr.spine (r.whnf Γ q)).2))
+
+/-- `Quot.lift` and `Quot.ind` on `Quot.mk` (DESIGN.md §10a), for
+`c.{ls} args`. -/
+def quotStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (args : List Expr) : Option Expr :=
+  oguard (quotOn env) (
+    if Nat.beq c WK.quotLift then
+      obind (args6 args) (fun p => obind (quotMkArg r Γ p.2) (fun x => .some (.app p.1 x)))
+    else if Nat.beq c WK.quotInd then
+      obind (args5 args) (fun p => obind (quotMkArg r Γ p.2) (fun x => .some (.app p.1 x)))
+    else .none)
+
+/-- Iota or quotient reduction of `f' a`, `f'` in whnf and not an
+abstraction. -/
+def reduceApp (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Option Expr :=
+  obind (Expr.asConst (Expr.spine f').1) (fun h =>
+    match iotaStep env r Γ h.1 h.2 (Expr.spine f').2 a with
+    | .some e => .some e
+    | .none => quotStep env r Γ h.1 ((Expr.spine f').2 ++ .cons a .nil))
+
+/-- Iota or quotient reduction, then `whnf`. -/
+def whnfRed (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
+  match reduceApp env r Γ f' a with
+  | .some e => r.whnf Γ e
+  | .none => .app f' a
 
 /-- Beta-reduce `f' a` if `f'` (already in weak head normal form) is an
-abstraction. -/
-def whnfApp (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
+abstraction; else try iota and quotient reduction. -/
+def whnfApp (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
   match f' with
   | .lam _ b => r.whnf Γ (Expr.inst b a)
-  | _ => .app f' a
+  | _ => whnfRed env r Γ f' a
+
+/-- Projection of a constructor application (DESIGN.md §7). -/
+def projStep (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (w : Expr) : Option Expr :=
+  obind (Expr.asConst (Expr.spine w).1) (fun h =>
+    obind (Env.ctorOf env h.1) (fun ci =>
+      oguard (Nat.beq ci.1 s && Nat.beq (List.length (Expr.spine w).2) (ci.2.1 + ci.2.2)) (
+        obind (List.get? (Expr.spine w).2 (ci.2.1 + i)) (fun a =>
+          oguard (!Env.indProp env s || Option.isSome (r.infer Γ (.proj s i w))) (.some a)))))
+
+def whnfProj (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (e : Expr) : Expr :=
+  match projStep env r Γ s i (r.whnf Γ e) with
+  | .some a => r.whnf Γ a
+  | .none => .proj s i e
 
 /-- Unfold a let-bound local. -/
 def whnfBVar (r : Fns) (Γ : Ctx) (i : Nat) : Expr :=
-  match nth? Γ i with
+  match List.get? Γ i with
   | .some d =>
     (match d.val with
      | .some v => r.whnf Γ (Expr.liftN (i + 1) 0 v)
@@ -210,17 +405,20 @@ def whnfConst (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) : Exp
      | .none => .const c ls)
   | .none => .const c ls
 
-/-- Weak head normalization: beta, zeta, zeta-delta, delta (DESIGN.md §7). -/
+/-- Weak head normalization: beta, zeta, zeta-delta, delta, iota,
+projections, quotients (DESIGN.md §7). -/
 def stepWhnf (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr
   | .bvar i => whnfBVar r Γ i
-  | .app f a => whnfApp r Γ (r.whnf Γ f) a
+  | .app f a => whnfApp env r Γ (r.whnf Γ f) a
   | .letE _ v b => r.whnf Γ (Expr.inst b v)
   | .const c ls => whnfConst env r Γ c ls
   | .sort l => .sort l
   | .lam A b => .lam A b
   | .pi A b => .pi A b
   | .lit n => .lit n
-  | .proj s i e => .proj s i e
+  | .proj s i e => whnfProj env r Γ s i e
+
+/-! ### Definitional equality -/
 
 /-- Function eta: compare `fun (x : A) => b` with `f`, which is not an
 abstraction, by expanding `f` along its function type (DESIGN.md §8
@@ -234,7 +432,7 @@ def etaCheck (r : Fns) (Γ : Ctx) (A b f : Expr) : Bool :=
   | .none => false
 
 /-- Comparison of weak head normal forms. -/
-def defEqCore (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
+def defEqCore (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
   | .bvar i, .bvar j => Nat.beq i j
   | .lit n, .lit m => Nat.beq n m
   | .sort l, .sort l' => Level.equiv l l'
@@ -242,8 +440,11 @@ def defEqCore (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
   | .app f a, .app g b => r.isDefEq Γ f g && r.isDefEq Γ a b
   | .lam A b, .lam A' b' => r.isDefEq Γ A A' && r.isDefEq (LocalDecl.mk A .none :: Γ) b b'
   | .pi A b, .pi A' b' => r.isDefEq Γ A A' && r.isDefEq (LocalDecl.mk A .none :: Γ) b b'
+  | .proj s i e, .proj s' i' e' => Nat.beq s s' && Nat.beq i i' && r.isDefEq Γ e e'
   | .lam A b, f => etaCheck r Γ A b f
   | f, .lam A b => etaCheck r Γ A b f
+  | .lit n, e => natStd env && r.isDefEq Γ (litCtor n) e
+  | e, .lit n => natStd env && r.isDefEq Γ e (litCtor n)
   | _, _ => false
 
 /-- Proof irrelevance: `a : p` with `p : Prop`, and `b`'s type is `p`
@@ -256,60 +457,228 @@ def proofIrrel (r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
      | .none => false)
   | .none => false
 
+/-- Pointwise definitional equality of two lists of terms. -/
+def allDefEq (r : Fns) (Γ : Ctx) : List Expr → List Expr → Bool
+  | .nil, .nil => true
+  | .cons a as, .cons b bs => r.isDefEq Γ a b && allDefEq r Γ as bs
+  | _, _ => false
+
+/-- Structure eta (DESIGN.md §8 step 9): `s = S.mk ps a₁ … aₙ`, `t : S ps`
+and `t.i ≡ aᵢ`. -/
+def etaStruct (env : Env) (r : Fns) (Γ : Ctx) (t s : Expr) : Bool :=
+  obool (Expr.asConst (Expr.spine s).1) (fun h =>
+    obool (Env.ctorOf env h.1) (fun ci =>
+      obool (Env.structLike env ci.1) (fun sl =>
+        Nat.beq sl.2.1 h.1 && Nat.beq (List.length (Expr.spine s).2) (sl.1 + sl.2.2) &&
+          obool (r.infer Γ t) (fun T =>
+            let W := r.whnf Γ T
+            obool (Expr.asConst (Expr.spine W).1) (fun hw =>
+              Nat.beq hw.1 ci.1 && Nat.beq (List.length (Expr.spine W).2) sl.1 &&
+                r.isDefEq Γ (Expr.apps (.const h.1 hw.2) (Expr.spine W).2)
+                  (Expr.apps (.const h.1 h.2) (ltake sl.1 (Expr.spine s).2)) &&
+                allDefEq r Γ (Expr.projs ci.1 t 0 sl.2.2) (ldrop sl.1 (Expr.spine s).2))))))
+
+/-- Unit-like types (DESIGN.md §8 step 10): two values of a structure-like
+type with no fields are equal when their types are. -/
+def unitLike (env : Env) (r : Fns) (Γ : Ctx) (t s : Expr) : Bool :=
+  obool (r.infer Γ t) (fun T =>
+    let W := r.whnf Γ T
+    obool (Expr.asConst (Expr.spine W).1) (fun hw =>
+      obool (Env.structLike env hw.1) (fun sl =>
+        Nat.beq sl.2.2 0 && Nat.beq (List.length (Expr.spine W).2) sl.1 &&
+          obool (r.infer Γ s) (fun T' => r.isDefEq Γ T' W))))
+
 /-- Definitional equality (DESIGN.md §8, simplified). -/
-def stepDefEq (r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
+def stepDefEq (env : Env) (r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
   if Expr.beq a b then true
-  else defEqCore r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b
+  else
+    defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
+      etaStruct env r Γ (r.whnf Γ a) (r.whnf Γ b) || etaStruct env r Γ (r.whnf Γ b) (r.whnf Γ a) ||
+      unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)
 
 def step (env : Env) (U : Nat) (r : Fns) : Fns :=
-  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq r)
+  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env r)
 
 /-- The checker with `n` units of fuel. -/
 def fns (env : Env) (U : Nat) : Nat → Fns
   | 0 => bot
   | n + 1 => step env U (fns env U n)
 
+/-! ## Inductive blocks (DESIGN.md §10) -/
+
+/-- The Pi binders of a type after `whnf`, down to a sort. -/
+def peel (r : Fns) : Nat → Ctx → Expr → Option (Prod (List Expr) Level)
+  | 0, _, _ => .none
+  | k + 1, Γ, T =>
+    (match r.whnf Γ T with
+     | .pi A B => obind (peel r k (LocalDecl.mk A .none :: Γ) B) (fun p => .some (.cons A p.1, p.2))
+     | .sort l => .some (.nil, l)
+     | _ => .none)
+
+/-- Pointwise definitional equality of telescopes. -/
+def teleCheck (r : Fns) : Ctx → List Expr → List Expr → Bool
+  | _, .nil, .nil => true
+  | Γ, .cons A As, .cons A' As' => r.isDefEq Γ A A' && teleCheck r (LocalDecl.mk A .none :: Γ) As As'
+  | _, _, _ => false
+
+/-- Each type of the block: it is a type, with the block's parameters and
+level; returns its indices. -/
+def checkTypeShapes (r : Fns) (n np : Nat) (params : List Expr) (level : Level) :
+    List IndType → Option (List (Prod IndType (List Expr)))
+  | .nil => .some .nil
+  | .cons t ts =>
+    obind (r.inferSort .nil t.type) (fun _ =>
+      obind (peel r n .nil t.type) (fun p =>
+        oguard (Nat.ble np (List.length p.1) && teleCheck r .nil (ltake np p.1) params &&
+            Level.equiv p.2 level) (
+          obind (checkTypeShapes r n np params level ts) (fun rest =>
+            .some (.cons (t, ldrop np p.1) rest)))))
+
+/-- A recursive field `Π ys, I_t params idx` (`W` in whnf, `ny` binders of
+`ys` already passed, `i` fields before it). -/
+def recShape (r : Fns) (L : Nat) (sh : Shape) (np i : Nat) : Nat → Ctx → Nat → Expr → Option RecField
+  | 0, _, _, _ => .none
+  | k + 1, Γ, ny, W =>
+    (match W with
+     | .pi A B =>
+       oguard (!Expr.mentions sh.names A) (
+         obind (recShape r L sh np i k (LocalDecl.mk A .none :: Γ) (ny + 1)
+             (r.whnf (LocalDecl.mk A .none :: Γ) B)) (fun rf =>
+           .some (RecField.mk (.cons A rf.ys) rf.target rf.idx)))
+     | _ =>
+       obind (Expr.asConst (Expr.spine W).1) (fun h =>
+         obind (indexOf h.1 sh.names) (fun t =>
+           obind (List.get? sh.nidx t) (fun ni =>
+             oguard (levelsBeq h.2 (BlockD.lv L) && Nat.beq (List.length (Expr.spine W).2) (np + ni) &&
+                 exprsBeq (ltake np (Expr.spine W).2) (Expr.vars np (i + ny)) &&
+                 free sh.names (ldrop np (Expr.spine W).2)) (
+               .some (RecField.mk .nil t (ldrop np (Expr.spine W).2)))))))
+
+/-- Strict positivity: a field type, after `whnf`, does not mention the
+block, or it is a recursive field. -/
+def classify (r : Fns) (n L : Nat) (sh : Shape) (np : Nat) (Γ : Ctx) (i : Nat) (F : Expr) :
+    Option (Option RecField) :=
+  let W := r.whnf Γ F
+  if Expr.mentions sh.names W then obind (recShape r L sh np i n Γ 0 W) (fun rf => .some (.some rf))
+  else .some .none
+
+/-- The fields of a constructor: sort, universe constraint, shape. -/
+def checkFields (r : Fns) (n L : Nat) (sh : Shape) (np : Nat) : Ctx → Nat → List Expr → Option (List FieldD)
+  | _, _, .nil => .some .nil
+  | Γ, i, .cons F Fs =>
+    obind (r.inferSort Γ F) (fun s =>
+      oguard (Level.alwaysZero sh.level || Level.geq sh.level s) (
+        obind (classify r n L sh np Γ i F) (fun rf =>
+          obind (checkFields r n L sh np (LocalDecl.mk F .none :: Γ) (i + 1) Fs) (fun fds =>
+            .some (.cons (FieldD.mk F s rf) fds)))))
+
+/-- A constructor of the type `I` with `ni` indices. -/
+def checkCtor (r : Fns) (n L : Nat) (params : List Expr) (sh : Shape) (I ni : Nat) (cn : Nat) (cty : Expr) :
+    Option CtorD :=
+  let np := List.length params
+  oguard (uniformOK sh.names np (BlockD.lv L) 0 0 cty) (
+    obind (r.inferSort .nil cty) (fun _ =>
+      obind (Expr.splitN np cty) (fun p1 =>
+        let p2 := Expr.splitAll p1.2
+        obind (Expr.asConst (Expr.spine p2.2).1) (fun h =>
+          oguard (Nat.beq h.1 I && levelsBeq h.2 (BlockD.lv L) &&
+              Nat.beq (List.length (Expr.spine p2.2).2) (np + ni) &&
+              exprsBeq (ltake np (Expr.spine p2.2).2) (Expr.vars np (List.length p2.1)) &&
+              free sh.names (ldrop np (Expr.spine p2.2).2) &&
+              teleCheck r .nil p1.1 params) (
+            obind (checkFields r n L sh np (pushTele .nil p1.1) 0 p2.1) (fun fds =>
+              .some (CtorD.mk cn cty p1.1 fds (ldrop np (Expr.spine p2.2).2))))))))
+
+def checkCtors (r : Fns) (n L : Nat) (params : List Expr) (sh : Shape) (I ni : Nat) :
+    List (Prod Nat Expr) → Option (List CtorD)
+  | .nil => .some .nil
+  | .cons c cs =>
+    obind (checkCtor r n L params sh I ni c.1 c.2) (fun cd =>
+      obind (checkCtors r n L params sh I ni cs) (fun cds => .some (.cons cd cds)))
+
+def buildTypes (r : Fns) (n L : Nat) (params : List Expr) (sh : Shape) :
+    List (Prod IndType (List Expr)) → Option (List TypeD)
+  | .nil => .some .nil
+  | .cons p ps =>
+    obind (checkCtors r n L params sh p.1.name (List.length p.2) p.1.ctors) (fun cs =>
+      obind (buildTypes r n L params sh ps) (fun rest =>
+        .some (.cons (TypeD.mk p.1.name p.1.type p.1.recName p.2 cs) rest)))
+
+/-- Defense in depth (DESIGN.md §10): the recursors' types are types, and
+each iota rule's reduct has the type of its left-hand side. -/
+def checkGen (n : Nat) (env' : Env) (L : Nat) (b : BlockD) : Bool :=
+  allIdx (fun dj t => Option.isSome ((fns env' (BlockD.recL b L) n).inferSort .nil (BlockD.recType b L dj t)))
+      0 b.types &&
+    allIdx (fun q (p : Prod Nat CtorD) =>
+        obool (List.get? b.types p.1) (fun t =>
+          obool ((fns env' (BlockD.recL b L) n).infer
+              (pushTele .nil (BlockD.prefixOf b L ++ BlockD.ruleFields b L p.2)) (BlockD.ruleLhs b L t p.2))
+            (fun T => (fns env' (BlockD.recL b L) n).check
+              (pushTele .nil (BlockD.prefixOf b L ++ BlockD.ruleFields b L p.2)) (BlockD.ruleBody b L q p.2) T)))
+      0 (BlockD.ctors b)
+
+/-- Check an inductive block (DESIGN.md §10) and build the environment it
+adds. -/
+def checkInd (n : Nat) (env : Env) (L np : Nat) (ts : List IndType) : Option Env :=
+  obind (headOpt ts) (fun t0 =>
+    obind (peel (fns env L n) n .nil t0.type) (fun p0 =>
+      oguard (Nat.ble np (List.length p0.1)) (
+        obind (checkTypeShapes (fns env L n) n np (ltake np p0.1) p0.2 ts) (fun pairs =>
+          obind (buildTypes (fns (BlockD.axEnv ts L env) L n) n L (ltake np p0.1)
+              (Shape.mk (List.map IndType.name ts)
+                (List.map (fun (p : Prod IndType (List Expr)) => List.length p.2) pairs) p0.2) pairs) (fun tds =>
+            oguard (freshNames env (BlockD.allNames (BlockD.mk (ltake np p0.1) p0.2 tds)) &&
+                checkGen n (BlockD.blockEnv (BlockD.mk (ltake np p0.1) p0.2 tds) L env) L
+                  (BlockD.mk (ltake np p0.1) p0.2 tds)) (
+              .some (BlockD.blockEnv (BlockD.mk (ltake np p0.1) p0.2 tds) L env)))))))
+
+/-- Check `QUOT` (DESIGN.md §10a). -/
+def checkQuot (n : Nat) (env : Env) : Option Env :=
+  oguard (eqStd env && freshNames env (.cons WK.quot (.cons WK.quotMk (.cons WK.quotLift (.cons WK.quotInd .nil)))) &&
+      allIdx (fun _ (p : Prod Nat ConstInfo) =>
+          Option.isSome ((fns (BlockD.pushAll env quotConsts) p.2.lparams n).inferSort .nil p.2.type))
+        0 quotConsts) (
+    .some (BlockD.pushAll env quotConsts))
+
 /-! ## Declarations -/
 
-def isNone {α : Type} : Option α → Bool
-  | .none => true
-  | .some _ => false
-
-/-- Check one declaration with `n` units of fuel (DESIGN.md §5). -/
-def checkDecl (n : Nat) (env : Env) : Decl → Bool
-  | .ax c U T => isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T)
+/-- Check one declaration with `n` units of fuel (DESIGN.md §5), and build
+the environment it adds. -/
+def checkDecl (n : Nat) (env : Env) : Decl → Option Env
+  | .ax c U T =>
+    oguard (isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T))
+      (.some (.cons (c, ConstInfo.mk U T .none .ax) env))
   | .defn c U T v =>
-    isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T) && (fns env U n).check .nil v T
+    oguard (isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T) &&
+        (fns env U n).check .nil v T)
+      (.some (.cons (c, ConstInfo.mk U T (.some v) .defn) env))
   | .thm c U T v =>
-    isNone (Env.find env c) &&
-      (match (fns env U n).inferSort .nil T with
-       | .some l => Level.alwaysZero l
-       | .none => false) &&
-      (fns env U n).check .nil v T
+    oguard (isNone (Env.find env c) && obool ((fns env U n).inferSort .nil T) Level.alwaysZero &&
+        (fns env U n).check .nil v T)
+      (.some (.cons (c, ConstInfo.mk U T (.some v) .thm) env))
   | .opq c U T v =>
-    isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T) && (fns env U n).check .nil v T
+    oguard (isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T) &&
+        (fns env U n).check .nil v T)
+      (.some (.cons (c, ConstInfo.mk U T .none .opq) env))
+  | .ind L np ts => checkInd n env L np ts
+  | .quot => checkQuot n env
 
 /-- Replay a list of declarations (EXPORT.md §9): each is checked in the
 environment of the ones before it. -/
-def checkDecls (n : Nat) : Env → List Decl → Bool
-  | _, .nil => true
-  | env, .cons d ds => checkDecl n env d && checkDecls n (Decl.add env d) ds
+def checkDecls (n : Nat) : Env → List Decl → Option Env
+  | env, .nil => .some env
+  | env, .cons d ds => obind (checkDecl n env d) (fun env' => checkDecls n env' ds)
+
+/-- The checker accepts the declarations. -/
+def accepts (n : Nat) (env : Env) (ds : List Decl) : Bool := Option.isSome (checkDecls n env ds)
 
 /-- The position of the first declaration the checker does not accept
 (counting from `i`), if any. -/
 def firstReject (n : Nat) : Env → List Decl → Nat → Option Nat
   | _, .nil, _ => .none
-  | env, .cons d ds, i => if checkDecl n env d then firstReject n (Decl.add env d) ds (i + 1) else .some i
-
-/-- The checker rejects declaration `k` first. -/
-def rejectsAt (n : Nat) (env : Env) (ds : List Decl) (k : Nat) : Bool :=
-  match firstReject n env ds 0 with
-  | .some j => Nat.beq j k
-  | .none => false
-
-/-- The environment a list of declarations builds. -/
-def addDecls : Env → List Decl → Env
-  | env, .nil => env
-  | env, .cons d ds => addDecls (Decl.add env d) ds
+  | env, .cons d ds, i =>
+    (match checkDecl n env d with
+     | .some env' => firstReject n env' ds (i + 1)
+     | .none => .some i)
 
 end Selfcheck

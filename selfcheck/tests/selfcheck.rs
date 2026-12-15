@@ -6,16 +6,22 @@
 //! (`selfcheck::convert`) turns the file into the formal syntax, and Basalt
 //! proves, by `decide`, what the reference checker answers:
 //!
-//! * when `checker2` accepts, `checkDecls F .nil decls = true`, and then
-//!   `Replays .nil decls (addDecls .nil decls)` by `checkDecls_sound`;
+//! * when `checker2` accepts, `accepts F .nil decls = true`, and then
+//!   `Replays .nil decls ((checkDecls F .nil decls).getD .nil)` by
+//!   `checkDecls_valid`;
 //! * when `checker2` rejects declaration `k`, `firstReject F .nil decls 0 =
 //!   .some k` (or the converter itself rejects the same line, for malformed
 //!   files and duplicate universe parameters).
 //!
 //! All these theorems are then exported and replayed by both kernels.
-//! Files the converter does not support yet (inductive types, quotients,
-//! string literals) and `UNSUPPORTED`/`RESOURCE` verdicts of `checker2` are
-//! counted, not compared.
+//! Files the converter does not support (nested inductive types, string
+//! literals) are checked up to the first unsupported line, and
+//! `UNSUPPORTED`/`RESOURCE` verdicts of `checker2` are counted, not compared.
+//!
+//! The reference checker evaluates Nat operations by unary reduction, so the
+//! cases with big literals (listed in `NEEDS_ACCEL`) are out of reach and
+//! counted, not compared. The Prelude (`stdlib/Prelude.lean`, exported and
+//! checked in full) runs only with `SELFCHECK_HEAVY=1`.
 
 use elab::Frontend;
 use std::fmt::Write as _;
@@ -23,6 +29,21 @@ use std::path::{Path, PathBuf};
 
 /// Fuel for the reference checker (it only bounds recursion depth).
 const FUEL: u32 = 1_000_000;
+
+/// Cases whose Nat literals are far beyond unary reduction (the kernel
+/// accelerates Nat operations, DESIGN.md §9a; the reference checker does
+/// not): not compared.
+const NEEDS_ACCEL: &[&str] = &[
+    "hint_abbrev_first",
+    "nat_accel_",
+    "nat_arith",
+    "nat_wrong_",
+    "whnf_cache_",
+];
+
+fn heavy_enabled() -> bool {
+    std::env::var_os("SELFCHECK_HEAVY").is_some_and(|v| v != "0")
+}
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -101,6 +122,7 @@ fn formalization_round_trip() {
             "Selfcheck.checkDecls",
             "Selfcheck.fns_sound",
             "Selfcheck.checkDecls_sound",
+            "Selfcheck.checkDecls_valid",
         ] {
             assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
         }
@@ -124,9 +146,19 @@ fn sorted(dir: &Path, ext: &str) -> Vec<PathBuf> {
 }
 
 /// `selfcheck/corpus/*.lean`, elaborated without the Prelude and exported,
-/// plus `checker2`'s own hand-written cases.
-fn corpus() -> Vec<Case> {
+/// plus `checker2`'s own hand-written cases, plus (heavy) the Prelude.
+fn corpus(heavy: bool) -> Vec<Case> {
     let mut cases = Vec::new();
+    if heavy {
+        let src = std::fs::read_to_string(root().join("stdlib/Prelude.lean")).expect("Prelude");
+        let mut fe = tactic::frontend();
+        let errs = errors(&src, &fe.process_source(&src));
+        assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
+        cases.push(Case {
+            name: "stdlib/Prelude.lean".into(),
+            text: export::write(&fe.decls, None),
+        });
+    }
     for f in sorted(&root().join("selfcheck/corpus"), "lean") {
         let src = std::fs::read_to_string(&f).expect("corpus file");
         let mut fe = tactic::frontend();
@@ -176,12 +208,12 @@ enum Plan {
 }
 
 fn plan(c2v: Verdict, conv: &selfcheck::Converted) -> Plan {
-    let accept_all = format!("Selfcheck.checkDecls {FUEL} .nil decls = true");
+    let accept_all = format!("Selfcheck.accepts {FUEL} .nil decls = true");
     if let Verdict::Reject(line) = c2v
         && let Some(k) = conv.decl_lines.iter().position(|l| *l == line)
     {
         return Plan::Compare {
-            stmt: format!("Selfcheck.rejectsAt {FUEL} .nil decls {k} = true"),
+            stmt: format!("Selfcheck.firstReject {FUEL} .nil decls 0 = .some {k}"),
             accepted: false,
         };
     }
@@ -216,7 +248,14 @@ fn corpus_agrees_with_checker2() {
         let mut report = String::new();
         let (mut agree, mut prefix, mut skipped) = (0, 0, 0);
         let mut failures = Vec::new();
-        for (i, case) in corpus().into_iter().enumerate() {
+        let heavy = heavy_enabled();
+        for (i, case) in corpus(heavy).into_iter().enumerate() {
+            let stem = case.name.rsplit('/').next().unwrap_or_default();
+            if NEEDS_ACCEL.iter().any(|h| stem.starts_with(h)) {
+                skipped += 1;
+                let _ = writeln!(report, "skip {}: needs Nat acceleration", case.name);
+                continue;
+            }
             let c2 = checker2::check_export_report(&case.text);
             let c2v = match &c2.verdict {
                 checker2::Verdict::Accept => Verdict::Accept,
@@ -231,10 +270,7 @@ fn corpus_agrees_with_checker2() {
             let conv = selfcheck::convert(&case.text, &ns);
             let (stmt, accepted) = match plan(c2v, &conv) {
                 Plan::Compare { stmt, accepted } => (stmt, accepted),
-                Plan::Prefix => (
-                    format!("Selfcheck.checkDecls {FUEL} .nil decls = true"),
-                    false,
-                ),
+                Plan::Prefix => (format!("Selfcheck.accepts {FUEL} .nil decls = true"), false),
                 Plan::Disagree(msg) => {
                     failures.push(format!("{}: {msg}", case.name));
                     continue;
@@ -242,13 +278,15 @@ fn corpus_agrees_with_checker2() {
             };
             let proof = if accepted {
                 format!(
-                    "theorem valid : Selfcheck.Replays .nil decls (Selfcheck.addDecls .nil decls) := \
-                     Selfcheck.checkDecls_sound {FUEL} .nil decls verdict\n"
+                    "theorem valid : Selfcheck.Replays .nil decls \
+                     (Option.getD (Selfcheck.checkDecls {FUEL} .nil decls) .nil) := \
+                     Selfcheck.checkDecls_valid verdict\n"
                 )
             } else {
                 String::new()
             };
-            let body = conv.lean.replace("import Selfcheck.Typing\n", "");
+            let started = std::time::Instant::now();
+            let body = conv.lean.replace("import Selfcheck.Decls\n", "");
             let body = body
                 .trim_end()
                 .strip_suffix(&format!("end {ns}"))
@@ -269,7 +307,7 @@ fn corpus_agrees_with_checker2() {
                     errs.join("\n")
                 ));
             } else if matches!(conv.stop, Some(selfcheck::Error::Unsupported { .. }))
-                && !stmt.contains("rejectsAt")
+                && !stmt.contains("firstReject")
             {
                 prefix += 1;
                 let _ = writeln!(
@@ -280,7 +318,12 @@ fn corpus_agrees_with_checker2() {
                 );
             } else {
                 agree += 1;
-                let _ = writeln!(report, "agree {}: {c2v:?}{stop}", case.name);
+                let _ = writeln!(
+                    report,
+                    "agree {}: {c2v:?}{stop} ({:.1}s)",
+                    case.name,
+                    started.elapsed().as_secs_f64()
+                );
             }
         }
         let _ = writeln!(
@@ -289,7 +332,7 @@ fn corpus_agrees_with_checker2() {
             failures.len()
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
-        assert!(agree >= 35, "only {agree} cases compared\n{report}");
+        assert!(agree >= 83, "only {agree} cases compared\n{report}");
         round_trip(&fe, "corpus theorems");
         report
     });
