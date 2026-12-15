@@ -7,7 +7,10 @@ frame-ownership map, the ASID allocator's bitmap (`Asids.used`,
 `mmu.rs:276-282`) and the kernel's tables. The operations mirror the Rust
 code; frames and ASIDs handed out by the allocators are arguments, and
 the allocators' guarantees (a free frame, an unused ASID in 1..255) are
-the operations' preconditions (`ptos-spec/ASSUMPTIONS.md`, A1-A2).
+the operations' preconditions (`ptos-spec/ASSUMPTIONS.md`, items 2-3).
+The frame allocator's guarantee is proved of its Rust code
+(`PtOs.FrameRuns`: `createPre_of_allocs`, `allocL3Pre_of_alloc`,
+`mapLeafPre_of_alloc`).
 
 | operation | Rust |
 |---|---|

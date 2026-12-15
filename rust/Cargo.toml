@@ -1,0 +1,15 @@
+[package]
+name = "basalt-rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Translates a small subset of safe Rust into Basalt definitions."
+
+[dependencies]
+basalt-arm64 = { path = "../arm64" }
+syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit", "clone-impls"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+
+[[bin]]
+name = "basalt-rust"
+path = "src/main.rs"

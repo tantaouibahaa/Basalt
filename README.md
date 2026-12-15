@@ -35,6 +35,11 @@ interrupts arrive, as long as pt-os flushes the TLB the way it does.
   user instructions and interrupts.
 - A counterexample, also checked: if `unmap` skipped its TLB flush, one
   process could write another's memory.
+- pt-os's frame allocator, translated from its Rust source by
+  `basalt-rust`, never hands out a frame that is in use, even when stray
+  writes corrupt its free list, and refuses double frees
+  (`ptos-spec/PtOs/FrameRuns.lean`: `alloc_fresh`). The translation is
+  trusted (`rust/README.md`).
 - pt-os's real boot page tables and control-register values, transcribed
   from the Rust source with file and line references, are checked against
   the model.
@@ -63,6 +68,7 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 | `stdlib/` | Prelude (with `Option`, `List`, `Char`, `String`, `Sigma`, `Monad`, `Id`), `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
 | `arm64/` | ARM64 test oracle (native and QEMU runners, test vectors, a reference simulator) and the semantic model in `arm64/model/`. |
 | `ptos-spec/` | The pt-os specification and proofs. |
+| `rust/` | `basalt-rust`: translates a small subset of safe Rust into Basalt definitions (trusted; `rust/README.md`). Used for pt-os's frame allocator. |
 | `sexp/` | The s-expression input format used during bootstrapping. |
 
 Soundness design:
@@ -118,6 +124,8 @@ See `PHASE1.md` and `PHASE2.md` for the detailed plans.
 - `EXPORT.md`: the proof export format.
 - `PHASE1.md`, `PHASE2.md`: plans and status.
 - `ptos-spec/ASSUMPTIONS.md`: what the pt-os proofs assume.
+- `rust/README.md`: the Rust subset `basalt-rust` translates, and its
+  trusted base.
 - `arm64/model/README.md`, `arm64/VECTORS.md`: the ARM64 model and the
   test-vector format.
 

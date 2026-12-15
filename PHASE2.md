@@ -139,6 +139,9 @@ There are two routes, and both are used:
   translator is in the trusted base unless its output is also related to
   the binary. Ending that trust, by relating the translation to the
   decompiled binary, is a Phase 3 goal.
+  **Status:** the first translator, `rust/` (`basalt-rust`), works on the
+  source with `syn` rather than on MIR. It covers the subset the frame
+  allocator needs, and refuses everything else (`rust/README.md`).
 
 ## Self-verification (MetaCoq-style), Phase 2b and 3
 
@@ -170,4 +173,5 @@ There are two routes, and both are used:
 | 2.3 (**done**: translation, stores and every EL0 instruction step) | isolation theorem on the modelled page tables | target 1 proved; ASSUMPTIONS.md lists every gap |
 | 2.4 (**done**: `pt_switch` on the 43 words extracted from the SHA-256-pinned ELF; SIMD&FP pair extension proved conservative) | decompiler plus `__pt_switch` | target 3 proved on the actual bytes of `kernel8.img` |
 | 2.5 (**done**: the EL0 vector entries, `__pt_run_user`, `__pt_eret_to_user`, `__pt_el0_sync`, `__pt_el0_irq` and `__pt_leave_user` on the words extracted from the pinned ELF, every EL0 path composed; the Rust code between the halves is assumed, see ASSUMPTIONS.md; SIMD&FP extension now with Q pairs, still proved conservative) | vectors and the syscall entry/exit path | target 4 |
+| 2.6 (**done** for `src/mem/frame.rs`; the translator is trusted, see `rust/README.md`) | `basalt-rust`, a `syn`-based translator of a safe-Rust subset (checked arithmetic in both overflow modes, structs, bounds-checked arrays, `Option`/`Result`, `&mut self` and locked statics as state passing, panics and undefined behaviour as outcomes; no loops yet), and the frame allocator translated from its SHA-256-pinned source | the translation refines the abstract allocator: `alloc_frame` returns only free frames and never a live one twice over any run (with arbitrary memory writes in between); frees of free or foreign frames are refused and change nothing; the model's frame preconditions (`CreatePre`, `AllocL3Pre`, `MapLeafPre`) are discharged; ASSUMPTIONS.md item 2 rewritten to the remaining gaps (translator trust, `mmu.rs` glue, no use after free) |
 | 2b | formalized typing and the reference checker | the reference checker is proved sound and agrees with `checker2` on the corpus |

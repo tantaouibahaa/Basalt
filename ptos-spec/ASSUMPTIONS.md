@@ -55,6 +55,12 @@ PR #2), which the model follows.
 * `create_inv`, `allocL3_inv`, `mapLeaf_inv`, `unmap_inv`, `destroy_inv`,
   `freeAsid_inv` (`PtOs/AddressSpace.lean`): the ownership invariants (`Inv`) are kept by
   each operation.
+* `PtOs.Frame.alloc_frame_some`, `alloc_fresh`, `createPre_of_allocs`, …
+  (`PtOs/FrameAlloc.lean`, `PtOs/FrameRuns.lean`): the frame allocator,
+  translated from `src/mem/frame.rs`, hands out only free frames, never
+  the same frame twice while it is live, and refuses double and bad
+  frees; its results meet the operations' frame preconditions (item 2
+  below, which also lists what remains assumed).
 * `PtOs.Concrete`: pt-os's boot tables for both boards, `TCR`,
   `SCTLR_MMU_ON` and the descriptor expressions satisfy the hypotheses
   (by evaluation).
@@ -74,20 +80,70 @@ PR #2), which the model follows.
    fill between the two caches nothing for that page (the walk faults), a
    fill before is removed by the `TLBI`. The interleaving is argued here,
    not proved.
-2. **The frame allocator** (`src/mem/frame.rs`) is not modelled. The
-   operations take the frame as an argument and require it to be free in
-   the ghost ownership map and below 2^36 (a 48-bit physical address).
-   That `alloc_frame` never returns a frame that is in use is an
-   assumption, but its double-free half is now enforced by a runtime
-   check: a bitmap records which frames are allocated (`frame.rs:34-70`,
-   set in `alloc_frame`, `frame.rs:133`), and `free_frame` panics on a
-   frame that is already free or that the allocator never handed out
-   (`try_free_frame`, `frame.rs:145-160`; `free_frame`, `frame.rs:164-170`),
-   so no frame can enter the free list twice and be handed to two owners.
-   `alloc_frame` also refuses a free-list head that is out of range or
-   marked allocated (`frame.rs:122`). What remains assumed is that a frame
-   is freed only by its owner and after its last use (no use after free),
-   which the check cannot see.
+2. **The frame allocator** (`src/mem/frame.rs`) is translated from its
+   Rust source and proved to give the operations what they require.
+   `basalt-rust` translates `frame.rs` (SHA-256-pinned, with the board
+   constants of `virt.rs` and `rpi.rs`) into `PtOs/Generated/Frame.lean`.
+   The following is proved about that translation (`PtOs/FrameAlloc.lean`,
+   `PtOs/FrameRuns.lean`), for both boards and both overflow modes (debug
+   builds that panic, release builds that wrap):
+   * `alloc_frame_some`: a frame `alloc_frame` returns was free in the
+     allocator's bitmap and is now marked allocated; nothing else changes.
+     `alloc_frame_bad_head`: a corrupt free-list head (not a frame handed
+     out and free) makes it panic instead.
+   * `try_free_frame_live`/`_double`/`_bad`/`_cases`, `free_frame_ok`/
+     `_not_live`:
+     - freeing an allocated frame makes it free;
+     - a frame already free gives `DoubleFree` and changes nothing;
+     - anything else (unaligned, out of range, never handed out) gives
+       `BadFrame` and changes nothing;
+     - `free_frame` panics in both error cases.
+   * `alloc_frame_mem`, `try_free_frame_mem`: `alloc_frame` writes only
+     the frame it returns (zeroing it); `try_free_frame` writes only the
+     first word of the frame it frees (the link), and only when it
+     succeeds.
+   * `alloc_frame_not_ub`, `try_free_frame_not_ub`: no call has undefined
+     behaviour in the translation's sense: every raw access is to a
+     non-null, aligned address that does not wrap, and the free-list link
+     is read only after the head has been checked.
+   * `init_inv`, `runs_inv`, `alloc_fresh`: over any sequence of calls
+     after `init`, with arbitrary memory writes by the rest of the kernel
+     in between, `alloc_frame` never returns a frame that an earlier call
+     returned and no call has freed since. This holds even when stray
+     writes corrupt the free list: the bitmap decides.
+   * `Coupled`, `alloc_coupled`, `free_coupled`, `coupled_model`: suppose
+     every frame free in the allocator is free in the ghost ownership map
+     (`Coupled`). Then a frame from `alloc_frame` is free there and below
+     2^36. `createPre_of_allocs` (two allocations, as in
+     `AddressSpace::new`, `mmu.rs:383-388`), `allocL3Pre_of_alloc`
+     (`mmu.rs:444`) and `mapLeafPre_of_alloc` (`mmu.rs:467`) discharge the
+     frame preconditions of `create`, `allocL3` and `mapLeaf`:
+     `l1_free`, `l2_free`, `l12`, `l1_lt`, `l2_lt`, `free`, `lt`.
+   * `PtOs.Frame.Examples` evaluates the translation on concrete calls as
+     a sanity check of the translation.
+
+   What remains assumed:
+   * **The translation.** `rust/README.md` lists its trusted base:
+     - the translator and `rust/Rust/Core.lean`'s semantics of the Rust
+       primitives;
+     - raw pointers are valid when non-null and aligned (the identity
+       map);
+     - each call is atomic under `IrqSpinLock` (single core, or the
+       lock's serialization, as hardware assumption 4);
+     - `init` runs once at boot, and what boot passes it (the kernel image
+       ends at a non-zero address below 2^48).
+   * **The glue in `mmu.rs` is not translated.** That each frame the
+     model's operations take is one `alloc_frame` just returned, and that
+     `unmap`/`Drop` release a frame in the model before calling
+     `free_frame` on it (the hypothesis of `free_coupled`), is read off
+     the code (`mmu.rs:383-388, 444, 467, 501, 540-546`), not proved.
+   * **No use after free.** A frame is freed only by its owner and after
+     its last use. The bitmap cannot see this.
+   * **The free counter.** `free -= 1` and `free += 1` are not proved
+     never to overflow. With overflow checks on, a successful free assumes
+     the counter does not overflow (`try_free_frame_live`'s hypothesis).
+     `alloc_frame` panics rather than misbehaving if it underflowed. In
+     release builds the counter wraps and nothing depends on it.
    The pool starts at `max(__kernel_end, next 2 MiB boundary after
    __text_end)` (`frame.rs:103`), so it never contains a code frame: the
    initial state's code frames are owned by the kernel (`init_good`'s
@@ -121,9 +177,11 @@ PR #2), which the model follows.
    writes of the operations, and arbitrary writes to frames that are not
    page tables (`KStep.other`), are allowed: the kernel is assumed never to
    write a page-table frame except through these operations (Rust memory
-   safety of the rest of the kernel, plus `free_frame` writing its
-   free-list link only into frames already freed, which its bitmap check
-   now enforces). `BOOT_L3` is one of the kernel's table frames
+   safety of the rest of the kernel). The allocator itself writes only the
+   frame `alloc_frame` returns and the link word of a frame
+   `try_free_frame` accepts, which was allocated and is now freed
+   (`alloc_frame_mem`, `try_free_frame_mem`, proved on the translation,
+   item 2). `BOOT_L3` is one of the kernel's table frames
    (`Protected`).
 8. **Kernel tables.** `BOOT_L1`/`BOOT_L2`/`BOOT_L3` are fixed after boot
    (`KernelOk`, `KernelMem`; `unmap_boot_blocks` only invalidates L2
