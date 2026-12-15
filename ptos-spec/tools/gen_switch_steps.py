@@ -196,7 +196,7 @@ for k,p in enumerate(P[:LIMIT]):
         he = f"exec_stpX {T} {a} {b} 31 {lit(o)} {Ad(o)} {Ad(f'({o} + 8)')} ({v1}) ({v2}) {ad(o)} {ad2(o)} {al(o,8)} {al(f'({o} + 8)',8)} {wr(o)} {wr(f'({o} + 8)')} rfl rfl"
     elif kind == "stpD":
         _,a,b,o = p; fp = True
-        I = f"{{ load := false, t := {a}, t2 := {b}, n := 31, off := {lit(o)} }}"
+        I = f"{{ load := false, q := false, t := {a}, t2 := {b}, n := 31, off := {lit(o)} }}"
         he = f"execFp_stp {TX} {a} {b} 31 {pair_args(o, 8, 8, False)}"
     elif kind == "mrs":
         _,t,key = p
@@ -224,7 +224,7 @@ for k,p in enumerate(P[:LIMIT]):
         he = f"exec_ldpX {T} {a} {b} 31 {pair_args(o, 8, 8, True)}"
     elif kind == "ldpD":
         _,a,b,o = p; fp = True
-        I = f"{{ load := true, t := {a}, t2 := {b}, n := 31, off := {lit(o)} }}"
+        I = f"{{ load := true, q := false, t := {a}, t2 := {b}, n := 31, off := {lit(o)} }}"
         he = f"execFp_ldp {TX} {a} {b} 31 {pair_args(o, 8, 8, True)}"
     elif kind == "ldpW":
         I = f".LDST_PAIR .LOAD 2 false 10 11 31 {lit(168)} false false"

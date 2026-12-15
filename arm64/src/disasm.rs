@@ -1,7 +1,7 @@
 //! A small A64 disassembler for the comments of extracted code: the
 //! classes that occur in pt-os's hand-written assembly (add/sub immediate,
 //! register moves, load/store pairs and unsigned-offset loads/stores of
-//! X/W/D registers, MRS/MSR, branches). Anything else prints as
+//! X/W/D/Q registers, MRS/MSR, branches, `eret`, `nop`, `udf`). Anything else prints as
 //! `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
 //! immediates), which a test cross-checks when LLVM is installed. It is
 //! commentary only: the proofs use the instruction words.
@@ -162,6 +162,20 @@ pub fn disasm(w: u32, pc: u64) -> String {
         let op = if bits(31, 1) == 1 { "bl" } else { "b" };
         return format!("{op} 0x{target:x}");
     }
+    if bits(25, 6) == 0b011010 {
+        let target = pc.wrapping_add((sext(bits(5, 19), 19) << 2) as u64);
+        let op = if bits(24, 1) == 1 { "cbnz" } else { "cbz" };
+        return format!("{op} {}, 0x{target:x}", xreg(rd, sf, false));
+    }
+    if w == 0xd69f03e0 {
+        return "eret".into();
+    }
+    if w == 0xd503201f {
+        return "nop".into();
+    }
+    if w >> 16 == 0 {
+        return format!("udf #0x{:x}", w & 0xffff);
+    }
     if bits(21, 11) == 0b11010100001 && bits(0, 5) == 0 {
         return format!("brk #0x{:x}", bits(5, 16));
     }
@@ -200,11 +214,19 @@ mod tests {
             (0xa9bf7bfd, "stp x29, x30, [sp, #-0x10]!"),
             (0xd280001d, "mov x29, #0x0"),
             (0xd4200020, "brk #0x1"),
-            (0x00000000, ".inst 0x00000000"),
+            (0x00000000, "udf #0x0"),
+            (0xd503201f, "nop"),
+            (0xd69f03e0, "eret"),
+            (0xad490400, "ldp q0, q1, [x0, #0x120]"),
+            (0xad187c1e, "stp q30, q31, [x0, #0x300]"),
+            (0xa8c10fe2, "ldp x2, x3, [sp], #0x10"),
+            (0xd5384022, "mrs x2, ELR_EL1"),
+            (0xd5184002, "msr SPSR_EL1, x2"),
         ];
         for &(w, t) in cases {
             assert_eq!(disasm(w, 0), t, "{w:08x}");
         }
         assert_eq!(disasm(0x94001b20, 0x40081cf0), "bl 0x40088970");
+        assert_eq!(disasm(0x35000060, 0x40081ce4), "cbnz w0, 0x40081cf0");
     }
 }

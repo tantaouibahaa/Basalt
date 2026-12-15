@@ -102,10 +102,10 @@ will be renamed to `basalt`.
 - **Done:** the kernel, the second checker, the export format, the parser,
   the elaborator, tactics, the language server, the machine-integer
   library, the ARM64 model and its oracle, pt-os address-space isolation,
-  and pt-os's context switch (`__pt_switch`) proved on the actual bytes of
-  the compiled kernel, so the proof does not depend on trusting rustc or
-  LLVM.
-- **In progress:** exception entry and exit, and the syscall path.
+  and pt-os's context switch (`__pt_switch`) and EL0 exception entry and
+  exit (the vectors, `run_user` and the syscall path) verified on the
+  actual bytes of the compiled kernel, so those proofs do not depend on
+  trusting rustc or LLVM.
 - **Next:**
   - a translation of safe Rust into the logic for the scheduler's data
     structures;

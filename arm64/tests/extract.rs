@@ -1,5 +1,5 @@
-//! The checked-in `ptos-spec/PtOs/Generated/{PtSwitch,PtThreadEntry}.lean`
-//! are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
+//! The checked-in `ptos-spec/PtOs/Generated/*.lean` (`__pt_switch`,
+//! `__pt_thread_entry`, the vector table and the EL0 entry/exit code) are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
 //! that ELF is not present; `PTOS_ELF` overrides where to read it, the
 //! recorded path must still match). Its disassembly comments agree with
 //! `llvm-objdump` when LLVM is installed.
@@ -49,6 +49,57 @@ fn pt_switch_reextracts_identically() {
     assert!(render_lean(&x, &recorded, "PtOs", "ptThreadEntry") == text, "{} is stale", p.display());
 }
 
+/// The vector table and the EL0 entry/exit code (milestone 2.5): symbol,
+/// generated file, Lean base name, number of words.
+const TRAP_CODE: [(&str, &str, &str, usize); 6] = [
+    ("__pt_vectors", "PtVectors.lean", "ptVectors", 483),
+    ("__pt_run_user", "PtRunUser.lean", "ptRunUser", 13),
+    ("__pt_eret_to_user", "PtEretToUser.lean", "ptEretToUser", 40),
+    ("__pt_leave_user", "PtLeaveUser.lean", "ptLeaveUser", 15),
+    ("__pt_el0_sync", "PtEl0Sync.lean", "ptEl0Sync", 42),
+    ("__pt_el0_irq", "PtEl0Irq.lean", "ptEl0Irq", 56),
+];
+
+#[test]
+fn trap_code_reextracts_identically() {
+    let (_, text) = generated();
+    let recorded = recorded_elf_path(&text).expect("header records the ELF path");
+    let Some(data) = elf_bytes(&recorded) else { return };
+    for (sym, file, base, n) in TRAP_CODE {
+        let (p, text) = generated_file(file);
+        assert_eq!(recorded_elf_path(&text).as_deref(), Some(recorded.as_str()), "{file}: same ELF as PtSwitch.lean");
+        let x = extract(&data, sym).expect("extract");
+        assert!(render_lean(&x, &recorded, "PtOs", base) == text, "{} is stale (sha256 {})", p.display(), x.sha256);
+        assert_eq!(x.words.len(), n, "{sym}");
+    }
+}
+
+/// Our disassembly comments of `file` against `llvm-objdump` on `sym`
+/// (which prints runs of zero words as `...`, so zero words are skipped).
+fn objdump_matches(objdump: &std::path::Path, path: &str, sym: &str, file: &str) {
+    let (_, text) = generated_file(file);
+    let out = std::process::Command::new(objdump)
+        .args(["-d", "--no-show-raw-insn", &format!("--disassemble-symbols={sym}"), path])
+        .output()
+        .expect("run llvm-objdump");
+    let dump = String::from_utf8_lossy(&out.stdout);
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let theirs: Vec<String> = dump
+        .lines()
+        .filter_map(|l| l.split_once(":\t").or_else(|| l.split_once(": ")))
+        .filter(|(a, _)| a.trim().len() == 8 && u64::from_str_radix(a.trim(), 16).is_ok())
+        .map(|(_, i)| norm(i.split("//").next().unwrap_or("").split(" <").next().unwrap_or("")))
+        .collect();
+    let ours: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.split_once(" -- "))
+        .filter(|(w, _)| !w.trim().trim_end_matches(',').ends_with("0x00000000"))
+        .filter_map(|(_, c)| c.split_once(": ").map(|(_, i)| norm(i)))
+        .collect();
+    assert!(!ours.is_empty(), "{file}");
+    assert_eq!(ours, theirs, "{sym}");
+}
+
 #[test]
 fn disassembly_matches_llvm_objdump() {
     let (_, text) = generated();
@@ -62,23 +113,8 @@ fn disassembly_matches_llvm_objdump() {
         eprintln!("SKIPPED: {path} not found");
         return;
     }
-    let out = std::process::Command::new(objdump)
-        .args(["-d", "--no-show-raw-insn", "--disassemble-symbols=__pt_switch", &path])
-        .output()
-        .expect("run llvm-objdump");
-    let dump = String::from_utf8_lossy(&out.stdout);
-    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let theirs: Vec<String> = dump
-        .lines()
-        .filter_map(|l| l.split_once(":\t").or_else(|| l.split_once(": ")))
-        .filter(|(a, _)| a.trim().len() == 8 && u64::from_str_radix(a.trim(), 16).is_ok())
-        .map(|(_, i)| norm(i.split("//").next().unwrap_or("")))
-        .collect();
-    let ours: Vec<String> = text
-        .lines()
-        .filter_map(|l| l.split_once(" -- "))
-        .filter_map(|(_, c)| c.split_once(": ").map(|(_, i)| norm(i)))
-        .collect();
-    assert_eq!(ours.len(), 43);
-    assert_eq!(ours, theirs);
+    objdump_matches(&objdump, &path, "__pt_switch", "PtSwitch.lean");
+    for (sym, file, _, _) in TRAP_CODE {
+        objdump_matches(&objdump, &path, sym, file);
+    }
 }

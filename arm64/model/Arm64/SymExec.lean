@@ -730,7 +730,7 @@ theorem exec_ldrX (tr : Translator) (s : State) (t n : Nat) (off a : BitVec 64) 
 theorem execFp_stp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64)
     (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
     (ht : ∃ d, tr .WRITE a = .ok a d) (ht2 : ∃ d, tr .WRITE a2 = .ok a2 d) :
-    execFpPair tr { load := false, t := t, t2 := t2, n := n, off := off } x =
+    execFpPair tr { load := false, q := false, t := t, t2 := t2, n := n, off := off } x =
       .ok ⟨{ x.core with mem := writeLE (writeLE x.core.mem a (x.rD t).toNat 8) a2 (x.rD t2).toNat 8,
                          PC := x.core.PC + 4 }, x.V⟩ := by
   show ((memWrite tr x.core (x.core.rXSP n + off) 8 (x.rD t).toNat false).bind fun s1 =>
@@ -746,7 +746,7 @@ theorem execFp_ldp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : Bit
     (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
     (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE x.core.mem a 8 = r1)
     (hr2 : readLE x.core.mem a2 8 = r2) :
-    execFpPair tr { load := true, t := t, t2 := t2, n := n, off := off } x =
+    execFpPair tr { load := true, q := false, t := t, t2 := t2, n := n, off := off } x =
       .ok { core := x.core.next, V := ((x.wD t (BitVec.ofNat 64 r1)).wD t2 (BitVec.ofNat 64 r2)).V } := by
   show ((memRead tr x.core (x.core.rXSP n + off) 8 false).bind fun v1 =>
     (memRead tr x.core (x.core.rXSP n + off + BitVec.ofNat 64 8) 8 false).bind fun v2 =>

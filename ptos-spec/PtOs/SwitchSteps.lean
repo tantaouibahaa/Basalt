@@ -280,25 +280,25 @@ theorem st6 (h : SwitchPre x0) : xstep (sw6 x0) = .normal (sw7 x0) :=
     (exec_stpX (translate (sw6 x0).core) (sw6 x0).core 29 30 31 (BitVec.ofNat 64 80) (BitVec.ofNat 64 (swF x0 + 80)) (BitVec.ofNat 64 (swF x0 + (80 + 8))) (x0.core.rX 29) (x0.core.rX 30) (addr_sp (sw6 x0).core (swF x0) 80 (BitVec.ofNat 64 80) h.el h.spsel rfl rfl) (addr_add (swF x0) 80 8) (sw_alF (x0 := x0) h 80 8 (by decide) (by decide) (by decide)) (sw_alF (x0 := x0) h (80 + 8) 8 (by decide) (by decide) (by decide)) (sw_wrF (x0 := x0) h 80 (by decide) (sw6 x0).core rfl rfl rfl rfl rfl (agM5 x0 h)) (sw_wrF (x0 := x0) h (80 + 8) (by decide) (sw6 x0).core rfl rfl rfl rfl rfl (agM5 x0 h)) rfl rfl)
 
 theorem st7 (h : SwitchPre x0) : xstep (sw7 x0) = .normal (sw8 x0) :=
-  xstep_fp (sw7 x0) 0x6d0627e8 { load := false, t := 8, t2 := 9, n := 31, off := (BitVec.ofNat 64 96) } (sw8 x0)
+  xstep_fp (sw7 x0) 0x6d0627e8 { load := false, q := false, t := 8, t2 := 9, n := 31, off := (BitVec.ofNat 64 96) } (sw8 x0)
     (sw_fetch (x0 := x0) h (sw7 x0).core 7 (by decide) 0x6d0627e8 rfl rfl rfl rfl rfl rfl (agM6 x0 h) h.code.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_stp (translate (sw7 x0).core) (sw7 x0) 8 9 31 (BitVec.ofNat 64 96) (BitVec.ofNat 64 (swF x0 + 96)) (BitVec.ofNat 64 (swF x0 + (96 + 8))) (addr_sp (sw7 x0).core (swF x0) 96 (BitVec.ofNat 64 96) h.el h.spsel rfl rfl) (addr_add (swF x0) 96 8) (sw_alF (x0 := x0) h 96 8 (by decide) (by decide) (by decide)) (sw_alF (x0 := x0) h (96 + 8) 8 (by decide) (by decide) (by decide)) (sw_wrF (x0 := x0) h 96 (by decide) (sw7 x0).core rfl rfl rfl rfl rfl (agM6 x0 h)) (sw_wrF (x0 := x0) h (96 + 8) (by decide) (sw7 x0).core rfl rfl rfl rfl rfl (agM6 x0 h)))
 
 theorem st8 (h : SwitchPre x0) : xstep (sw8 x0) = .normal (sw9 x0) :=
-  xstep_fp (sw8 x0) 0x6d072fea { load := false, t := 10, t2 := 11, n := 31, off := (BitVec.ofNat 64 112) } (sw9 x0)
+  xstep_fp (sw8 x0) 0x6d072fea { load := false, q := false, t := 10, t2 := 11, n := 31, off := (BitVec.ofNat 64 112) } (sw9 x0)
     (sw_fetch (x0 := x0) h (sw8 x0).core 8 (by decide) 0x6d072fea rfl rfl rfl rfl rfl rfl (agM7 x0 h) h.code.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_stp (translate (sw8 x0).core) (sw8 x0) 10 11 31 (BitVec.ofNat 64 112) (BitVec.ofNat 64 (swF x0 + 112)) (BitVec.ofNat 64 (swF x0 + (112 + 8))) (addr_sp (sw8 x0).core (swF x0) 112 (BitVec.ofNat 64 112) h.el h.spsel rfl rfl) (addr_add (swF x0) 112 8) (sw_alF (x0 := x0) h 112 8 (by decide) (by decide) (by decide)) (sw_alF (x0 := x0) h (112 + 8) 8 (by decide) (by decide) (by decide)) (sw_wrF (x0 := x0) h 112 (by decide) (sw8 x0).core rfl rfl rfl rfl rfl (agM7 x0 h)) (sw_wrF (x0 := x0) h (112 + 8) (by decide) (sw8 x0).core rfl rfl rfl rfl rfl (agM7 x0 h)))
 
 theorem st9 (h : SwitchPre x0) : xstep (sw9 x0) = .normal (sw10 x0) :=
-  xstep_fp (sw9 x0) 0x6d0837ec { load := false, t := 12, t2 := 13, n := 31, off := (BitVec.ofNat 64 128) } (sw10 x0)
+  xstep_fp (sw9 x0) 0x6d0837ec { load := false, q := false, t := 12, t2 := 13, n := 31, off := (BitVec.ofNat 64 128) } (sw10 x0)
     (sw_fetch (x0 := x0) h (sw9 x0).core 9 (by decide) 0x6d0837ec rfl rfl rfl rfl rfl rfl (agM8 x0 h) h.code.2.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_stp (translate (sw9 x0).core) (sw9 x0) 12 13 31 (BitVec.ofNat 64 128) (BitVec.ofNat 64 (swF x0 + 128)) (BitVec.ofNat 64 (swF x0 + (128 + 8))) (addr_sp (sw9 x0).core (swF x0) 128 (BitVec.ofNat 64 128) h.el h.spsel rfl rfl) (addr_add (swF x0) 128 8) (sw_alF (x0 := x0) h 128 8 (by decide) (by decide) (by decide)) (sw_alF (x0 := x0) h (128 + 8) 8 (by decide) (by decide) (by decide)) (sw_wrF (x0 := x0) h 128 (by decide) (sw9 x0).core rfl rfl rfl rfl rfl (agM8 x0 h)) (sw_wrF (x0 := x0) h (128 + 8) (by decide) (sw9 x0).core rfl rfl rfl rfl rfl (agM8 x0 h)))
 
 theorem st10 (h : SwitchPre x0) : xstep (sw10 x0) = .normal (sw11 x0) :=
-  xstep_fp (sw10 x0) 0x6d093fee { load := false, t := 14, t2 := 15, n := 31, off := (BitVec.ofNat 64 144) } (sw11 x0)
+  xstep_fp (sw10 x0) 0x6d093fee { load := false, q := false, t := 14, t2 := 15, n := 31, off := (BitVec.ofNat 64 144) } (sw11 x0)
     (sw_fetch (x0 := x0) h (sw10 x0).core 10 (by decide) 0x6d093fee rfl rfl rfl rfl rfl rfl (agM9 x0 h) h.code.2.2.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_stp (translate (sw10 x0).core) (sw10 x0) 14 15 31 (BitVec.ofNat 64 144) (BitVec.ofNat 64 (swF x0 + 144)) (BitVec.ofNat 64 (swF x0 + (144 + 8))) (addr_sp (sw10 x0).core (swF x0) 144 (BitVec.ofNat 64 144) h.el h.spsel rfl rfl) (addr_add (swF x0) 144 8) (sw_alF (x0 := x0) h 144 8 (by decide) (by decide) (by decide)) (sw_alF (x0 := x0) h (144 + 8) 8 (by decide) (by decide) (by decide)) (sw_wrF (x0 := x0) h 144 (by decide) (sw10 x0).core rfl rfl rfl rfl rfl (agM9 x0 h)) (sw_wrF (x0 := x0) h (144 + 8) (by decide) (sw10 x0).core rfl rfl rfl rfl rfl (agM9 x0 h)))
@@ -408,25 +408,25 @@ theorem st27 (h : SwitchPre x0) : xstep (sw27 x0) = .normal (sw28 x0) :=
     (exec_ldpX (translate (sw27 x0).core) (sw27 x0).core 29 30 31 (BitVec.ofNat 64 80) (BitVec.ofNat 64 (swN x0 + 80)) (BitVec.ofNat 64 (swN x0 + (80 + 8))) (nrd x0 80 8) (nrd x0 (80 + 8) 8) (addr_sp (sw27 x0).core (swN x0) 80 (BitVec.ofNat 64 80) h.el h.spsel rfl rfl) (addr_add (swN x0) 80 8) (sw_alN (x0 := x0) h 80 8 (by decide) (by decide) (by decide)) (sw_alN (x0 := x0) h (80 + 8) 8 (by decide) (by decide) (by decide)) (sw_rdN (x0 := x0) h 80 (by decide) (sw27 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rdN (x0 := x0) h (80 + 8) (by decide) (sw27 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rd (x0 := x0) h 80 8 (by decide) (sw27 x0).core.mem (agM14 x0 h)) (sw_rd (x0 := x0) h (80 + 8) 8 (by decide) (sw27 x0).core.mem (agM14 x0 h)))
 
 theorem st28 (h : SwitchPre x0) : xstep (sw28 x0) = .normal (sw29 x0) :=
-  xstep_fp (sw28 x0) 0x6d4627e8 { load := true, t := 8, t2 := 9, n := 31, off := (BitVec.ofNat 64 96) } (sw29 x0)
+  xstep_fp (sw28 x0) 0x6d4627e8 { load := true, q := false, t := 8, t2 := 9, n := 31, off := (BitVec.ofNat 64 96) } (sw29 x0)
     (sw_fetch (x0 := x0) h (sw28 x0).core 28 (by decide) 0x6d4627e8 rfl rfl rfl rfl rfl rfl (agM14 x0 h) h.code.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_ldp (translate (sw28 x0).core) (sw28 x0) 8 9 31 (BitVec.ofNat 64 96) (BitVec.ofNat 64 (swN x0 + 96)) (BitVec.ofNat 64 (swN x0 + (96 + 8))) (nrd x0 96 8) (nrd x0 (96 + 8) 8) (addr_sp (sw28 x0).core (swN x0) 96 (BitVec.ofNat 64 96) h.el h.spsel rfl rfl) (addr_add (swN x0) 96 8) (sw_alN (x0 := x0) h 96 8 (by decide) (by decide) (by decide)) (sw_alN (x0 := x0) h (96 + 8) 8 (by decide) (by decide) (by decide)) (sw_rdN (x0 := x0) h 96 (by decide) (sw28 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rdN (x0 := x0) h (96 + 8) (by decide) (sw28 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rd (x0 := x0) h 96 8 (by decide) (sw28 x0).core.mem (agM14 x0 h)) (sw_rd (x0 := x0) h (96 + 8) 8 (by decide) (sw28 x0).core.mem (agM14 x0 h)))
 
 theorem st29 (h : SwitchPre x0) : xstep (sw29 x0) = .normal (sw30 x0) :=
-  xstep_fp (sw29 x0) 0x6d472fea { load := true, t := 10, t2 := 11, n := 31, off := (BitVec.ofNat 64 112) } (sw30 x0)
+  xstep_fp (sw29 x0) 0x6d472fea { load := true, q := false, t := 10, t2 := 11, n := 31, off := (BitVec.ofNat 64 112) } (sw30 x0)
     (sw_fetch (x0 := x0) h (sw29 x0).core 29 (by decide) 0x6d472fea rfl rfl rfl rfl rfl rfl (agM14 x0 h) h.code.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_ldp (translate (sw29 x0).core) (sw29 x0) 10 11 31 (BitVec.ofNat 64 112) (BitVec.ofNat 64 (swN x0 + 112)) (BitVec.ofNat 64 (swN x0 + (112 + 8))) (nrd x0 112 8) (nrd x0 (112 + 8) 8) (addr_sp (sw29 x0).core (swN x0) 112 (BitVec.ofNat 64 112) h.el h.spsel rfl rfl) (addr_add (swN x0) 112 8) (sw_alN (x0 := x0) h 112 8 (by decide) (by decide) (by decide)) (sw_alN (x0 := x0) h (112 + 8) 8 (by decide) (by decide) (by decide)) (sw_rdN (x0 := x0) h 112 (by decide) (sw29 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rdN (x0 := x0) h (112 + 8) (by decide) (sw29 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rd (x0 := x0) h 112 8 (by decide) (sw29 x0).core.mem (agM14 x0 h)) (sw_rd (x0 := x0) h (112 + 8) 8 (by decide) (sw29 x0).core.mem (agM14 x0 h)))
 
 theorem st30 (h : SwitchPre x0) : xstep (sw30 x0) = .normal (sw31 x0) :=
-  xstep_fp (sw30 x0) 0x6d4837ec { load := true, t := 12, t2 := 13, n := 31, off := (BitVec.ofNat 64 128) } (sw31 x0)
+  xstep_fp (sw30 x0) 0x6d4837ec { load := true, q := false, t := 12, t2 := 13, n := 31, off := (BitVec.ofNat 64 128) } (sw31 x0)
     (sw_fetch (x0 := x0) h (sw30 x0).core 30 (by decide) 0x6d4837ec rfl rfl rfl rfl rfl rfl (agM14 x0 h) h.code.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_ldp (translate (sw30 x0).core) (sw30 x0) 12 13 31 (BitVec.ofNat 64 128) (BitVec.ofNat 64 (swN x0 + 128)) (BitVec.ofNat 64 (swN x0 + (128 + 8))) (nrd x0 128 8) (nrd x0 (128 + 8) 8) (addr_sp (sw30 x0).core (swN x0) 128 (BitVec.ofNat 64 128) h.el h.spsel rfl rfl) (addr_add (swN x0) 128 8) (sw_alN (x0 := x0) h 128 8 (by decide) (by decide) (by decide)) (sw_alN (x0 := x0) h (128 + 8) 8 (by decide) (by decide) (by decide)) (sw_rdN (x0 := x0) h 128 (by decide) (sw30 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rdN (x0 := x0) h (128 + 8) (by decide) (sw30 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rd (x0 := x0) h 128 8 (by decide) (sw30 x0).core.mem (agM14 x0 h)) (sw_rd (x0 := x0) h (128 + 8) 8 (by decide) (sw30 x0).core.mem (agM14 x0 h)))
 
 theorem st31 (h : SwitchPre x0) : xstep (sw31 x0) = .normal (sw32 x0) :=
-  xstep_fp (sw31 x0) 0x6d493fee { load := true, t := 14, t2 := 15, n := 31, off := (BitVec.ofNat 64 144) } (sw32 x0)
+  xstep_fp (sw31 x0) 0x6d493fee { load := true, q := false, t := 14, t2 := 15, n := 31, off := (BitVec.ofNat 64 144) } (sw32 x0)
     (sw_fetch (x0 := x0) h (sw31 x0).core 31 (by decide) 0x6d493fee rfl rfl rfl rfl rfl rfl (agM14 x0 h) h.code.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1)
     h.il rfl
     (execFp_ldp (translate (sw31 x0).core) (sw31 x0) 14 15 31 (BitVec.ofNat 64 144) (BitVec.ofNat 64 (swN x0 + 144)) (BitVec.ofNat 64 (swN x0 + (144 + 8))) (nrd x0 144 8) (nrd x0 (144 + 8) 8) (addr_sp (sw31 x0).core (swN x0) 144 (BitVec.ofNat 64 144) h.el h.spsel rfl rfl) (addr_add (swN x0) 144 8) (sw_alN (x0 := x0) h 144 8 (by decide) (by decide) (by decide)) (sw_alN (x0 := x0) h (144 + 8) 8 (by decide) (by decide) (by decide)) (sw_rdN (x0 := x0) h 144 (by decide) (sw31 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rdN (x0 := x0) h (144 + 8) (by decide) (sw31 x0).core rfl rfl rfl rfl rfl (agM14 x0 h)) (sw_rd (x0 := x0) h 144 8 (by decide) (sw31 x0).core.mem (agM14 x0 h)) (sw_rd (x0 := x0) h (144 + 8) 8 (by decide) (sw31 x0).core.mem (agM14 x0 h)))
