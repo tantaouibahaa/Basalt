@@ -196,12 +196,28 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
             Err(_) => break,
         };
         let t = Instant::now();
-        // A failed QEMU run is retried once; then every case of the batch
-        // is a harness error.
-        let outcomes = suite::record_each(batch.class, &batch.cases, batch.first)
-            .or_else(|_| suite::record_each(batch.class, &batch.cases, batch.first))
-            .unwrap_or_else(|e| batch.cases.iter().map(|_| Err(format!("QEMU run failed: {e}"))).collect());
-        sh.qemu_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // A failed QEMU run (assembling, linking or running the batch; not
+        // a single case) is usually the machine, e.g. a full disk: it is
+        // retried for up to half an hour, and then every case of the
+        // batch is a harness error.
+        let mut tries = 0;
+        let mut slept = Duration::ZERO;
+        let outcomes = loop {
+            match suite::record_each(batch.class, &batch.cases, batch.first) {
+                Ok(o) => break o,
+                Err(e) if tries < 60 => {
+                    tries += 1;
+                    if tries == 1 || tries % 10 == 0 {
+                        use std::io::Write as _;
+                        let _ = writeln!(std::io::stderr(), "QEMU run of a {} batch failed ({tries}), retrying: {e}", batch.class);
+                    }
+                    std::thread::sleep(Duration::from_secs(30));
+                    slept += Duration::from_secs(30);
+                }
+                Err(e) => break batch.cases.iter().map(|_| Err(format!("QEMU run failed: {e}"))).collect(),
+            }
+        };
+        sh.qemu_ns.fetch_add(t.elapsed().saturating_sub(slept).as_nanos() as u64, Ordering::Relaxed);
         let mut vectors = Vec::with_capacity(outcomes.len());
         for (c, o) in batch.cases.iter().zip(outcomes) {
             match o {
