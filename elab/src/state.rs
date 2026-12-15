@@ -197,6 +197,10 @@ pub struct State {
     /// Auxiliary functions of mutual blocks: `g ↦ [f₁, …, fₖ]`, where
     /// `fᵢ x := (g x).i` (projections are folded back by `simp`).
     pub mutual_folds: FxHashMap<Name, Vec<Name>>,
+    /// Declarations that failed to elaborate (and so are not in the
+    /// environment): a use reports that, rather than an unknown name or a
+    /// field-notation error.
+    pub failed: FxHashSet<Name>,
 }
 
 impl Default for State {
@@ -222,6 +226,7 @@ impl State {
             aliases: FxHashMap::default(),
             eqn_lemmas: FxHashMap::default(),
             mutual_folds: FxHashMap::default(),
+            failed: FxHashSet::default(),
         }
     }
 

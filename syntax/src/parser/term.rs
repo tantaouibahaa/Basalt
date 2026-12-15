@@ -238,7 +238,7 @@ impl<'s> Parser<'s> {
                 }
             }
             TokenKind::Keyword => match text {
-                "fun" | "Type" | "Sort" | "Prop" | "sorry" => true,
+                "fun" | "Type" | "Sort" | "Prop" | "sorry" | "no_implicit_lambda%" => true,
                 // `Id.run do …` (Lean's `do` is a leading parser at `arg`).
                 "do" => !self.forbid_do,
                 _ => false,
@@ -672,6 +672,11 @@ impl<'s> Parser<'s> {
             "sorry" => {
                 self.bump();
                 (Term::new(TermKind::Sorry, t.span), MAX_PREC)
+            }
+            "no_implicit_lambda%" => {
+                self.bump();
+                let inner = self.parse_term_prec(MAX_PREC);
+                (Term::new(TermKind::NoImplicitLambda(Box::new(inner)), self.span_from(start)), MAX_PREC)
             }
             _ => (self.expected_term(), MAX_PREC),
         }
@@ -1289,6 +1294,9 @@ impl<'s> Parser<'s> {
                 self.bump();
                 let inner = if self.at_ident() {
                     self.parse_ident_term()
+                } else if self.at("fun") {
+                    // `@fun x => e`: a `fun` without implicit lambdas.
+                    self.parse_fun()
                 } else {
                     self.expected_term()
                 };

@@ -2,8 +2,10 @@
 //! recursion (`brecOn`), function-typed results, the well-founded fallback
 //! notice and `termination_by structural`, instance heads behind reducible
 //! abbreviations, decidability instances on `Nat` comparisons,
-//! structure-instance patterns, `⊕` / `Sum`, and `contradiction` without
-//! `decide`.
+//! structure-instance patterns, `⊕` / `Sum`, `contradiction` without
+//! `decide`, implicit lambdas, `cases`/`induction … using` on mutual and
+//! nested inductives, name resolution in `unfold`, uses of declarations
+//! that failed, and `omega` on goals that are not arithmetic.
 
 mod common;
 
@@ -411,4 +413,195 @@ fn trivial_term_and_postponed_patterns() {
     );
     // The type never becomes known: still an error, not a hang.
     rejects("def g := fun ⟨a, b⟩ => a + b", "");
+}
+
+// ---------------------------------------------------------------- implicit lambdas
+
+#[test]
+fn implicit_lambda_as_in_lean() {
+    // The expected type is put in whnf: a definition hiding `∀ {m}`.
+    accepts("def P (n : Nat) : Prop := ∀ {m : Nat}, m = n → True\ntheorem t (n : Nat) : P n := fun _ => True.intro");
+    // A leading strict-implicit binder does not start it (Lean's
+    // `useImplicitLambda`), so `_` binds `a` and `n` gets `a = a`.
+    rejects(
+        "def f : ∀ ⦃a : Nat⦄, a = a → Nat → Nat := fun _ n => n",
+        "type mismatch",
+    );
+    // `no_implicit_lambda%` and `@fun` disable it.
+    rejects(
+        "def f : ∀ {a : Nat}, a = a → Nat := no_implicit_lambda% (fun _ => 1)",
+        "failed to synthesize",
+    );
+    accepts("def f : ∀ {a : Nat}, a = a → Nat := @fun _ _ => 1");
+    // A mismatch of the body names the introduced locals, as Lean does.
+    rejects(
+        "theorem t : ∀ {m : Nat}, m = m := Nat.zero",
+        "the following variables have been introduced by the implicit lambda feature\n  m : Nat",
+    );
+    // A `by` block gets the binder in its goal (and `exact` its own
+    // implicit lambda).
+    accepts("theorem t : ∀ {m : Nat}, m = m := by intro m; exact rfl");
+    accepts("theorem t : ∀ {m : Nat}, m = m := by exact rfl");
+}
+
+// ---------------------------------------------------------------- mutual and nested inductives
+
+const MEV: &str = "mutual\ninductive Ev : Nat → Prop where\n  | zero : Ev 0\n  | succ {n : Nat} : Od n → Ev (n + 1)\n\
+                   inductive Od : Nat → Prop where\n  | succ {n : Nat} : Ev n → Od (n + 1)\nend\n";
+
+#[test]
+fn induction_on_mutual_families() {
+    // As in Lean, plain `induction` does not know the other motive.
+    rejects(
+        &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  induction h"),
+        "induction: `Ev` is mutually inductive: give the motives of the other types, `induction h using Ev.rec (motive_2 := …)`, or use `cases`",
+    );
+    // Two constructors named `succ`: qualify them.
+    accepts(&format!(
+        "{MEV}theorem t (n : Nat) (h : Ev n) : n % 2 = 0 := by\n  \
+         induction h using Ev.rec (motive_2 := fun n _ => n % 2 = 1) with\n  \
+         | zero => rfl\n  | Ev.succ h ih => omega\n  | Od.succ h ih => omega"
+    ));
+    rejects(
+        &format!(
+            "{MEV}theorem t (n : Nat) (h : Ev n) : n % 2 = 0 := by\n  \
+             induction h using Ev.rec (motive_2 := fun n _ => n % 2 = 1) with\n  \
+             | zero => rfl\n  | succ h ih => omega"
+        ),
+        "ambiguous alternative name `succ`: write one of `Ev.succ`, `Od.succ`",
+    );
+    rejects(
+        &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  induction h using Ev.rec (motive_1 := fun _ _ => True)"),
+        "the motive `motive_1` (of the major premise) is computed from the goal",
+    );
+    rejects(
+        &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  induction h using Od.rec (motive_1 := fun _ _ => True)"),
+        "only the recursor `Ev.rec` of the major premise's type is supported",
+    );
+    rejects(
+        &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  induction h using Ev.rec (motive_3 := fun _ _ => True)"),
+        "`Ev.rec` has no motive `motive_3` (its motives: `motive_1`, `motive_2`)",
+    );
+    rejects(
+        &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  cases h using Ev.rec"),
+        "`cases … using` is not supported",
+    );
+    // `rcases` / `obtain` go through `cases`.
+    accepts(&format!(
+        "{MEV}theorem t (n : Nat) (h : Od n) : n ≥ 1 := by\n  obtain ⟨h'⟩ := h\n  omega"
+    ));
+}
+
+const TREE: &str = "inductive Tree where\n  | leaf : Nat → Tree\n  | node : List Tree → Tree\n";
+
+/// Nested inductives: `checker2` does not take them yet, so only the kernel
+/// and `export::replay` check these.
+fn accepts_nested(src: &str) {
+    let src = src.to_string();
+    big_stack(move || {
+        let mut fe = with_prelude();
+        let msgs = fe.process_source(&src);
+        let errs = common::render_errors(&src, &msgs);
+        assert!(errs.is_empty(), "unexpected errors:\n{}\nin:\n{src}", errs.join("\n"));
+        let text = export::write(&fe.decls, Some(&fe.env));
+        assert!(export::replay(&text).is_accept());
+    });
+}
+
+#[test]
+fn cases_and_match_on_nested_inductives() {
+    accepts_nested(&format!(
+        "{TREE}theorem t (t : Tree) (h : t = Tree.leaf 1) : ∃ n, t = Tree.leaf n := by\n  \
+         cases t with\n  | leaf n => exact ⟨n, rfl⟩\n  | node ts => cases h\n\
+         theorem u (ts : List Tree) (h : Tree.node ts = Tree.node []) : ts = [] := by\n  injection h\n\
+         def Tree.kids : Tree → List Tree\n  | .leaf _ => []\n  | .node ts => ts\n\
+         example : (Tree.node [.leaf 1]).kids.length = 1 := rfl\n\
+         theorem v (t : Tree) : True := by\n  \
+         induction t using Tree.rec (motive_2 := fun _ => True) with\n  \
+         | leaf => trivial\n  | node ts ih => trivial\n  | nil => trivial\n  | cons t ts ih1 ih2 => trivial"
+    ));
+    rejects(
+        &format!("{TREE}theorem t (t : Tree) : True := by\n  induction t"),
+        "induction: `Tree` is a nested inductive type",
+    );
+    rejects(
+        &format!("{TREE}def Tree.depth : Tree → Nat\n  | .leaf _ => 0\n  | .node [] => 1\n  | .node (t :: _) => t.depth + 1"),
+        "structural recursion over the mutual or nested inductive `Tree` is not supported yet",
+    );
+}
+
+// ---------------------------------------------------------------- name resolution
+
+#[test]
+fn unfold_of_the_declaration_being_defined() {
+    // As in Lean, `natStd` inside `Env.Extends.natStd` is the theorem being
+    // defined (a local), not the global `natStd`: say so, and how to reach
+    // the global.
+    rejects(
+        "def natStd (n : Nat) : Bool := n == n\n\
+         theorem Env.Extends.natStd (n : Nat) : _root_.natStd n = (n == n) := by\n  unfold natStd\n  rfl",
+        "unfold failed: local variable `natStd` has no definition (`natStd` refers to `Env.Extends.natStd`, the declaration being defined); write `_root_.natStd` for the global `natStd`",
+    );
+    accepts(
+        "def natStd (n : Nat) : Bool := n == n\n\
+         theorem Env.Extends.natStd (n : Nat) : _root_.natStd n = (n == n) := by\n  unfold _root_.natStd",
+    );
+    // `simp [natStd]` and `rw [natStd]` use the recursive reference, as in
+    // Lean (whose termination check then fails).
+    rejects(
+        "def natStd (n : Nat) : Bool := n == n\n\
+         theorem Env.Extends.natStd (n : Nat) : _root_.natStd n = (n == n) := by\n  simp [natStd]",
+        "fail to show termination",
+    );
+}
+
+#[test]
+fn uses_of_a_failed_declaration() {
+    let bad = "structure Env where\n  x : Nat\ndef Env.Ok (e : Env) : Prop := e.x = e.x\n\
+               theorem Env.Ok.mono {e : Env} (h : Env.Ok e) : e.x = 0 := by\n  exact h\n";
+    for use_ in [
+        "theorem u (e : Env) (h : Env.Ok e) : e.x = 0 := h.mono",
+        "theorem u (e : Env) (h : Env.Ok e) : e.x = 0 := Env.Ok.mono h",
+        "namespace Env\ntheorem u (e : Env) (h : Env.Ok e) : e.x = 0 := Ok.mono h\nend Env",
+        "open Env in\ntheorem u (e : Env) (h : Env.Ok e) : e.x = 0 := Ok.mono h",
+        "theorem u (e : Env) (h : Env.Ok e) : e.x = 0 := by\n  exact Env.Ok.mono h",
+    ] {
+        let errs = common::errors(&format!("{bad}{use_}"));
+        assert!(
+            errs.iter().any(|e| e.contains("unknown constant `Env.Ok.mono` (its declaration failed to elaborate)")),
+            "{use_}:\n{}",
+            errs.join("\n")
+        );
+        assert!(!errs.iter().any(|e| e.contains("field notation")), "{use_}:\n{}", errs.join("\n"));
+    }
+    let bad2 = "theorem bad : 1 = 2 := rfl\n";
+    for use_ in [
+        "theorem u : 1 = 2 := bad",
+        "theorem u : 1 = 2 := by rw [bad]",
+        "theorem u : 1 = 2 := by simp [bad]",
+        "theorem u : 1 = 2 := by apply bad",
+    ] {
+        rejects(&format!("{bad2}{use_}"), "unknown constant `bad` (its declaration failed to elaborate)");
+    }
+    rejects("def bd : Nat := \"x\"\ntheorem u : bd = 2 := by unfold bd", "unknown constant `bd` (its declaration failed to elaborate)");
+    // Constructors of a failed inductive type.
+    rejects(
+        "inductive Bad where\n  | mk : Bad → Nat → Nat\ndef x := Bad.mk",
+        "unknown constant `Bad.mk` (its declaration failed to elaborate)",
+    );
+    // A later successful declaration of the name is used normally.
+    let errs = common::errors("theorem bad : 1 = 2 := rfl\ntheorem bad : 1 = 1 := rfl\ntheorem u : 1 = 1 := bad");
+    assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
+}
+
+// ---------------------------------------------------------------- omega
+
+#[test]
+fn omega_on_non_arithmetic_goals() {
+    accepts("example (n : Nat) (h : n + 1 ≤ n) (Q : Prop) : Q := by omega");
+    accepts("def f (n : Nat) (h : n + 1 ≤ n) : Nat := by omega");
+    rejects(
+        "example (n : Nat) (Q : Prop) (h : n ≤ 3) : Q := by omega",
+        "the goal is not a decidable proposition, so only the hypotheses were used:\n  Q",
+    );
 }

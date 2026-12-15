@@ -487,17 +487,21 @@ impl<'a> Elab<'a> {
         Ok(e)
     }
 
-    /// Elaborate `t` and make sure it has the expected type (inserting
-    /// implicit lambdas first, as Lean does).
+    /// Elaborate `t` and make sure it has the expected type, inserting
+    /// implicit lambdas first, as Lean does (`useImplicitLambda`): when the
+    /// expected type, put in whnf, starts with an implicit or instance-implicit
+    /// binder (not a strict-implicit one), the leading non-explicit binders
+    /// are introduced as locals and `t` is elaborated against the rest. `@f`,
+    /// `@f a`, a `fun` with an implicit binder, `_`, `?m`, `by`, a type
+    /// ascription and `no_implicit_lambda% t` block it.
     pub fn elab_term_ensuring(&mut self, t: &Term, expected: Option<&Expr>) -> EResult<Expr> {
         let Some(exp) = expected else {
             return self.elab_term(t, None);
         };
-        if !blocks_implicit_lambda(t) {
-            let w = self.instantiate(exp);
-            let w = self.meta.whnf_r(&w);
+        if !blocks_implicit_lambda(t) && !self.is_untyped_local(t) {
+            let w = self.whnf_forall(exp);
             if let ExprKind::Pi(_, bi, _, _) = w.kind()
-                && *bi != BinderInfo::Default
+                && matches!(bi, BinderInfo::Implicit | BinderInfo::InstImplicit)
             {
                 return self.elab_implicit_lambda(t, &w);
             }
@@ -506,27 +510,84 @@ impl<'a> Elab<'a> {
         self.ensure_has_type_coe(exp, &e, t.span)
     }
 
+    /// Lean's `whnfForall`: the whnf of `e` if that is a `Pi`, else `e`
+    /// (with its metavariables instantiated).
+    fn whnf_forall(&mut self, e: &Expr) -> Expr {
+        let e = self.instantiate(e);
+        if matches!(e.kind(), ExprKind::Pi(..)) {
+            return e;
+        }
+        let w = self.meta.whnf(&e);
+        if matches!(w.kind(), ExprKind::Pi(..)) { w } else { e }
+    }
+
+    /// `t` is a local whose type is still a metavariable application: adding
+    /// implicit lambdas around it would make its type unassignable (the new
+    /// locals are not in the metavariable's scope), so Lean does not.
+    fn is_untyped_local(&mut self, t: &Term) -> bool {
+        let TermKind::Ident { name, univs: None } = &t.kind else {
+            return false;
+        };
+        let [first] = name.parts.as_slice() else {
+            return false;
+        };
+        let nm = Name::anon().str(first);
+        let Some(ty) = self.meta.lctx().decls().iter().rev().find(|d| d.name == nm).map(|d| d.ty.clone()) else {
+            return false;
+        };
+        let ty = self.instantiate(&ty);
+        matches!(ty.get_app_fn().kind(), ExprKind::MVar(_))
+    }
+
     fn elab_implicit_lambda(&mut self, t: &Term, ty: &Expr) -> EResult<Expr> {
         let len = self.meta.num_locals();
         let mut xs = Vec::new();
         let mut cur = ty.clone();
         loop {
-            let w = self.instantiate(&cur);
-            let w = self.meta.whnf_r(&w);
+            let w = self.whnf_forall(&cur);
             match w.kind() {
                 ExprKind::Pi(n, bi, d, b) if *bi != BinderInfo::Default => {
                     let x = self.meta.push_local(n.clone(), *bi, d.clone());
                     cur = b.instantiate1(&x);
                     xs.push(x);
                 }
-                _ => break,
+                _ => {
+                    cur = w;
+                    break;
+                }
             }
         }
+        // As in Lean, only a type mismatch of the whole body mentions the
+        // introduced locals.
         let r = self
-            .elab_term_ensuring(t, Some(&cur))
+            .elab_term(t, Some(&cur))
+            .and_then(|body| self.ensure_has_type_coe(&cur, &body, t.span))
+            .map_err(|e| {
+                if e.span == t.span && e.msg.starts_with("type mismatch") {
+                    self.decorate_implicit_lambda_error(e, &xs)
+                } else {
+                    e
+                }
+            })
             .and_then(|body| self.meta.mk_lambda_fvars(&xs, &body).map_err(|e| self.merr(t.span, e)));
         self.meta.pop_locals_to(len);
         r
+    }
+
+    /// Lean's `decorateErrorMessageWithLambdaImplicitVars`.
+    fn decorate_implicit_lambda_error(&mut self, mut e: ElabError, xs: &[Expr]) -> ElabError {
+        if xs.is_empty() {
+            return e;
+        }
+        let mut msg = std::mem::take(&mut e.msg);
+        msg.push_str("\nthe following variables have been introduced by the implicit lambda feature");
+        for x in xs {
+            let ty = self.meta.infer_type(x).map(|ty| self.pp(&ty)).unwrap_or_default();
+            msg.push_str(&format!("\n  {} : {}", self.pp(x), ty));
+        }
+        msg.push_str("\nyou can disable implicit lambdas using `@` or writing a lambda expression with `{}` or `[]` binder annotations.");
+        e.msg = msg;
+        e
     }
 
     /// Elaborate `t` (the result may not have the expected type yet; use
@@ -568,6 +629,8 @@ impl<'a> Elab<'a> {
                 }
                 self.elab_app(t, t, Vec::new(), Vec::new(), expected)
             }
+            TermKind::Explicit(inner) if matches!(inner.kind, TermKind::Fun { .. }) => self.elab_term(inner, expected),
+            TermKind::NoImplicitLambda(inner) => self.elab_term(inner, expected),
             TermKind::DotIdent(_) | TermKind::Explicit(_) | TermKind::Proj { .. } => {
                 self.elab_app(t, t, Vec::new(), Vec::new(), expected)
             }
@@ -1615,14 +1678,22 @@ pub(crate) fn split_args(args: &[Arg]) -> (Vec<AppArg<'_>>, Vec<NamedArg<'_>>) {
     (pos, named)
 }
 
-/// Terms that must not get implicit lambdas inserted around them.
+/// Terms that must not get implicit lambdas inserted around them (Lean's
+/// `blockImplicitLambda`): `@f`, `@f a`, a `fun` with an implicit or
+/// instance binder, holes, `by`, type ascriptions and `no_implicit_lambda%`.
 fn blocks_implicit_lambda(t: &Term) -> bool {
     match &t.kind {
-        TermKind::Fun { binders, .. } => binders.first().is_some_and(|b| match b {
-            syntax::FunBinder::Binder(b) => b.kind != BinderKind::Explicit,
+        TermKind::Fun { binders, .. } => binders.iter().any(|b| match b {
+            syntax::FunBinder::Binder(b) => matches!(b.kind, BinderKind::Implicit | BinderKind::Inst),
             syntax::FunBinder::Pattern(_) => false,
         }),
-        TermKind::Explicit(_) | TermKind::Hole | TermKind::SyntheticHole(_) | TermKind::Sorry => true,
+        TermKind::Explicit(_)
+        | TermKind::Hole
+        | TermKind::SyntheticHole(_)
+        | TermKind::Sorry
+        | TermKind::By(_)
+        | TermKind::Ascription { .. }
+        | TermKind::NoImplicitLambda(_) => true,
         TermKind::App { func, .. } => matches!(func.kind, TermKind::Explicit(_)),
         TermKind::Paren(inner) => blocks_implicit_lambda(inner),
         _ => false,

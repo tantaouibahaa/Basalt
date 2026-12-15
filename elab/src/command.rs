@@ -219,7 +219,10 @@ impl Frontend {
     fn command_inner(&mut self, c: &Command) {
         let span = c.span;
         match &c.kind {
-            CommandKind::Decl(d) => self.decl(d),
+            CommandKind::Decl(d) => {
+                self.decl(d);
+                self.note_failed(d);
+            }
             CommandKind::Import(n) => self.import(span, &n.dotted()),
             CommandKind::SetOption { .. } | CommandKind::Error => {}
             CommandKind::Namespace(n) => {
@@ -362,7 +365,14 @@ impl Frontend {
                     None => self.error(n.span, format!("unknown constant `{}`", n.dotted())),
                 }
             }
-            CommandKind::Mutual(cmds) => self.mutual(cmds, span),
+            CommandKind::Mutual(cmds) => {
+                self.mutual(cmds, span);
+                for c in cmds {
+                    if let CommandKind::Decl(d) = &c.kind {
+                        self.note_failed(d);
+                    }
+                }
+            }
             CommandKind::Notation(d) => self.notation(d),
             CommandKind::Attribute { attrs, names } => {
                 for a in attrs {
@@ -519,6 +529,20 @@ impl Frontend {
         }
         let ns = self.st.namespace();
         Some(if ns.is_anon() { kname(n) } else { ns.append(&kname(n)) })
+    }
+
+    /// Record `d`'s name if it did not make it into the environment.
+    fn note_failed(&mut self, d: &Decl) {
+        let Some(n) = self.decl_name(d) else { return };
+        if self.env.contains(&n) {
+            return;
+        }
+        if let DeclKind::Inductive { ctors, .. } = &d.kind {
+            for c in ctors {
+                self.st.failed.insert(n.append(&kname(&c.name)));
+            }
+        }
+        self.st.failed.insert(n);
     }
 
     fn decl(&mut self, d: &Decl) {

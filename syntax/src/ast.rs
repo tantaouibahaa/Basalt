@@ -261,6 +261,8 @@ pub enum TermKind {
     ListLit(Vec<Term>),
     /// `‹T›`
     Assumption(Box<Term>),
+    /// `no_implicit_lambda% t`: elaborate `t` without implicit lambdas.
+    NoImplicitLambda(Box<Term>),
     By(TacticSeq),
     Calc(Calc),
     /// Unparseable input (a diagnostic was emitted).
@@ -523,7 +525,9 @@ pub enum TacticKind {
         targets: Vec<Term>,
         /// `cases h : e`: the name of the equation `e = c …` per target.
         target_hyps: Vec<Option<Name>>,
-        using: Option<Name>,
+        /// `using r`: an eliminator, possibly with named arguments
+        /// (`using T.rec (motive_2 := M)`).
+        using: Option<Term>,
         generalizing: Vec<Name>,
         alts: Vec<InductionAlt>,
     },

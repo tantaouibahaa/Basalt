@@ -502,7 +502,10 @@ impl<'s> Parser<'s> {
         let mut using = None;
         if self.at("using") {
             self.bump();
-            using = self.expect_ident("eliminator name");
+            let saved = self.stop_words;
+            self.stop_words = &["generalizing"];
+            using = Some(self.parse_term());
+            self.stop_words = saved;
         }
         let mut generalizing = Vec::new();
         if self.at("generalizing") {
@@ -514,6 +517,15 @@ impl<'s> Parser<'s> {
         }
         let mut alts = Vec::new();
         if self.eat("with") {
+            // As Lean's `withPosition (colGe inductionAlt)+`: the first `|`
+            // may sit left of the enclosing tactic block (`| c x => cases x
+            // with` then `| …` one level deeper), and fixes the column of
+            // the others.
+            let saved_pos = self.pos_col;
+            let first = self.peek();
+            if self.tok_is(first, "|") && first.first_on_line {
+                self.pos_col = first.col as i64;
+            }
             loop {
                 let b = self.peek();
                 if !self.alt_bar_ok(b) {
@@ -545,6 +557,7 @@ impl<'s> Parser<'s> {
                     span: self.span_from(b.span.start),
                 });
             }
+            self.pos_col = saved_pos;
             if alts.is_empty() {
                 let t = self.peek();
                 self.error_expected(t.span, "expected '|' alternative after 'with'", &["|"]);

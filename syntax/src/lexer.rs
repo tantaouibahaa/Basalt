@@ -445,6 +445,11 @@ impl<'a> Lexer<'a> {
             }
             break;
         }
+        // Lean's `no_implicit_lambda% t`.
+        if &self.src[start..self.pos] == "no_implicit_lambda" && self.peek_char() == Some('%') {
+            self.bump();
+            return self.tok(TokenKind::Keyword, start);
+        }
         let text = &self.src[start..self.pos];
         let kind = if is_keyword(text) {
             TokenKind::Keyword

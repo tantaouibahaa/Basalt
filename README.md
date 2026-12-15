@@ -192,6 +192,14 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
   (`try (with_reducible rfl)`): after `rw [h]` with `h : j = 0`,
   `Tm.bvar (i + 0) = Tm.bvar i` stays open (`i + 0` is `i` only by
   unfolding `Nat.add`), in Lean 4 as here; finish with `rfl`.
+- **Recursion over mutual and nested inductive types.** `cases`,
+  `rcases`, `injection`, `contradiction` and non-recursive `match` work
+  on them (the motives of the other types are constant, as in Lean's
+  `casesOn`), and `induction h using T.rec (motive_2 := M)` takes the
+  other motives, as in Lean 4; plain `induction h` is rejected, as in
+  Lean. Structurally recursive functions over a mutual block (`mutual def`
+  on `T₁`/`T₂`) and `mutual` theorems are not supported yet: use
+  `induction … using` or apply `T.rec`.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.
