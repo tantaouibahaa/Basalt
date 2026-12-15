@@ -140,4 +140,81 @@ theorem testBit_and_not_two_pow (x m : UInt64) (b : Nat) (hm : m.toNat = 2 ^ b) 
   · rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (toNat_lt x) (Nat.pow_le_pow_right (by omega)))]
     rfl
 
+/-! ## Rounding down with a mask -/
+
+/-- Fewer bits set means a smaller number. -/
+theorem le_of_testBit : ∀ (n a b : Nat), a < 2 ^ n →
+    (∀ i, Nat.testBit a i = true → Nat.testBit b i = true) → a ≤ b := by
+  intro n
+  induction n with
+  | zero => intro a b ha _; have : (2 : Nat) ^ 0 = 1 := rfl; omega
+  | succ n ih =>
+    intro a b ha0 h
+    show a ≤ b
+    have hp : 2 ^ (n + 1) = 2 * 2 ^ n := Nat.two_pow_succ n
+    have ha : a < 2 * 2 ^ n := by rw [← hp]; exact ha0
+    have hd : a / 2 ≤ b / 2 := by
+      refine ih (a / 2) (b / 2) (by omega) (fun i hi => ?_)
+      rw [← Nat.testBit_succ] at hi
+      rw [← Nat.testBit_succ]
+      exact h (i + 1) hi
+    have hm : a % 2 = 1 → b % 2 = 1 := by
+      intro e
+      have h0 := h 0
+      rw [Nat.testBit_zero, Nat.testBit_zero, decide_eq_true e] at h0
+      exact of_decide_eq_true (h0 rfl)
+    omega
+
+/-- A number whose low `k` bits are clear is a multiple of `2 ^ k`. -/
+theorem mod_two_pow_eq_zero : ∀ (k n : Nat), (∀ i, i < k → Nat.testBit n i = false) → n % 2 ^ k = 0 := by
+  intro k
+  induction k with
+  | zero => intro n _; exact Nat.mod_one n
+  | succ k ih =>
+    intro n h
+    have h0 : n % 2 = 0 := by
+      have := h 0 (by omega)
+      rw [Nat.testBit_zero] at this
+      have := of_decide_eq_false this
+      omega
+    have h1 : (n / 2) % 2 ^ k = 0 := by
+      refine ih (n / 2) (fun i hi => ?_)
+      rw [← Nat.testBit_succ]
+      exact h (i + 1) (by omega)
+    have e1 : 2 ^ k * (n / 2 / 2 ^ k) = n / 2 := by
+      have := Nat.div_add_mod (n / 2) (2 ^ k) (Nat.two_pow_pos k)
+      rw [h1, Nat.add_zero] at this
+      exact this
+    have e3 : n = 2 * (n / 2) := by omega
+    have e2 : n = 2 ^ (k + 1) * (n / 2 / 2 ^ k) := by
+      rw [Nat.two_pow_succ, Nat.mul_assoc, e1]
+      exact e3
+    show n % 2 ^ (k + 1) = 0
+    rw [e2]
+    exact Nat.mul_mod_right _ _
+
+/-- `x & !(4096 - 1)` is `x` rounded down to a multiple of 4096. -/
+theorem and_not_4095 (x : UInt64) :
+    (x &&& ~~~(4095 : UInt64)).toNat % 4096 = 0 ∧ (x &&& ~~~(4095 : UInt64)).toNat ≤ x.toNat := by
+  have e : (x &&& ~~~(4095 : UInt64)).toNat = x.toNat &&& (2 ^ 64 - 1 - 4095) := rfl
+  have hb : ∀ i, Nat.testBit (x &&& ~~~(4095 : UInt64)).toNat i = (Nat.testBit x.toNat i && (decide (i < 64) && !Nat.testBit 4095 i)) := by
+    intro i
+    rw [e, Nat.testBit_land, testBit_compl 64 4095 i (by decide)]
+  constructor
+  · show _ % 2 ^ 12 = 0
+    refine mod_two_pow_eq_zero 12 _ (fun i hi => ?_)
+    rw [hb]
+    have : Nat.testBit 4095 i = true := by
+      have e2 : (4095 : Nat) = 2 ^ 12 - 1 - 0 := by decide
+      rw [e2, testBit_compl 12 0 i (by decide), decide_eq_true hi, testBit_zero_left]
+      rfl
+    rw [this]
+    cases Nat.testBit x.toNat i <;> cases decide (i < 64) <;> rfl
+  · refine le_of_testBit 64 _ _ (Nat.land_lt_two_pow (toNat_lt x) (by decide)) (fun i hi => ?_)
+    have hi' : Nat.testBit (x &&& ~~~(4095 : UInt64)).toNat i = true := hi
+    rw [hb] at hi'
+    cases h : Nat.testBit x.toNat i
+    · rw [h] at hi'; cases hi'
+    · rfl
+
 end PtOs.FrameBits

@@ -148,6 +148,7 @@ structure PoolInv (c : Ctx) (p : Pool) : Prop where
   bump_al : p.bump.toNat % 4096 = 0
   start_bump : p.start.toNat ≤ p.bump.toNat
   bump_end : p.bump.toNat ≤ p.«end».toNat
+  end_al : p.«end».toNat % 4096 = 0
   /-- Frames handed out lie in RAM. -/
   handed_ram : p.start.toNat < p.bump.toNat → p.bump.toNat ≤ c.RAM_END.toNat
   /-- So do the frames still to be handed out. -/
@@ -326,5 +327,377 @@ theorem usedBit_setWord {c : Ctx} (hc : CtxOk c) (p : Pool) {pa : UInt64} (h : I
     | false =>
       show Nat.testBit (if idx c a / 64 = (bw c pa).toNat then _ else p.used (idx c a / 64)).toNat _ = _
       rw [if_neg hw]
+
+theorem usedBit_of_used_eq {c : Ctx} (hc : CtxOk c) {p q : Pool} {pa : UInt64} (h : InRam c pa.toNat) {b : Bool}
+    (hq : q.used = setWord c p pa b) {a : Nat} (ha : InRam c a) :
+    usedBit c q a = if a = pa.toNat then b else usedBit c p a := by
+  have e : usedBit c q a = usedBit c { p with used := setWord c p pa b } a := by
+    unfold usedBit
+    rw [hq]
+  rw [e]
+  exact usedBit_setWord hc p h b ha
+
+/-! ## Small facts about the translated primitives -/
+
+theorem ok_bind {α β : Type} {x : Rust.Out α} {f : α → Rust.Out β} (hx : ∃ a, x = .ok a)
+    (hf : ∀ a, x = .ok a → ∃ b, f a = .ok b) : ∃ b, Rust.bind x f = .ok b := by
+  obtain ⟨a, ha⟩ := hx
+  rw [ha, Rust.bind_ok]
+  exact hf a ha
+
+theorem add_some {ov : Rust.Overflow} {a b : UInt64} (h : ov = .wrap ∨ a.toNat + b.toNat < UInt64.size) :
+    ∃ n, Rust.add ov a b = .ok n := by
+  rcases h with h | h
+  · subst h
+    exact ⟨_, Rust.add_wrap a b⟩
+  · exact ⟨_, Rust.add_ok ov h⟩
+
+theorem sub_some {ov : Rust.Overflow} {a b : UInt64} (h : ov = .wrap ∨ b.toNat ≤ a.toNat) :
+    ∃ n, Rust.sub ov a b = .ok n := by
+  rcases h with h | h
+  · subst h
+    exact ⟨_, Rust.sub_wrap a b⟩
+  · exact ⟨_, Rust.sub_ok ov h⟩
+
+theorem writeUsize_some (m : Rust.Mem) {a : UInt64} (v : UInt64) (h0 : a.toNat ≠ 0) (h8 : a.toNat % 8 = 0) :
+    ∃ m', Rust.writeUsize m a v = .ok m' :=
+  ⟨_, by
+    unfold Rust.writeUsize
+    rw [if_neg h0, if_pos h8]⟩
+
+theorem readUsize_some (m : Rust.Mem) {a : UInt64} (h0 : a.toNat ≠ 0) (h8 : a.toNat % 8 = 0) :
+    ∃ v, Rust.readUsize m a = .ok v :=
+  ⟨_, by
+    unfold Rust.readUsize
+    rw [if_neg h0, if_pos h8]⟩
+
+theorem writeBytes_some (m : Rust.Mem) {a : UInt64} (b : UInt8) {n : UInt64} (h0 : a.toNat ≠ 0)
+    (hn : a.toNat + n.toNat ≤ UInt64.size) : ∃ m', Rust.writeBytes m a b n = .ok m' :=
+  ⟨_, by
+    unfold Rust.writeBytes
+    rw [if_neg h0, if_pos hn]⟩
+
+/-- Whether a `Result` is `Ok`. -/
+def isOkR (r : Rust.Result Unit FreeError) : Bool :=
+  match r with
+  | .ok _ => true
+  | .err _ => false
+
+/-- A frame handed out is not at address 0 and is 8-aligned. -/
+theorem HandedOut.addr {p : Pool} {c : Ctx} (hp : PoolInv c p) {a : Nat} (h : HandedOut p a) : a ≠ 0 ∧ a % 8 = 0 := by
+  have := hp.pos (by have := hp.bump_end; have := h.2.2; have := h.2.1; omega)
+  have := h.1
+  have := h.2.1
+  omega
+
+/-! ## `alloc_frame` -/
+
+/-- How `alloc_frame` changes the pool when it hands out `a`: only `a`'s
+bit, and `bump` if `a` came from the never-used part of the pool. -/
+structure AllocPost (c : Ctx) (p p' : Pool) (a : Nat) : Prop where
+  start_eq : p'.start = p.start
+  end_eq : p'.«end» = p.«end»
+  bump_eq : (p'.bump = p.bump ∧ a < p.bump.toNat) ∨ (a = p.bump.toNat ∧ p'.bump.toNat = p.bump.toNat + 4096)
+  bits : ∀ b, InRam c b → usedBit c p' b = if b = a then true else usedBit c p b
+
+/-- `alloc_frame` returns only a frame that was `Free`, and marks it used. -/
+theorem alloc_frame_some {c : Ctx} (hc : CtxOk c) {st st' : St} {a : UInt64} (hp : PoolInv c st.POOL)
+    (h : alloc_frame c st = .ok (Option.some a, st')) :
+    Free c st.POOL a.toNat ∧ AllocPost c st.POOL st'.POOL a.toNat := by
+  unfold alloc_frame at h
+  by_cases h0 : st.POOL.free_list ≠ 0
+  · rw [if_pos (decide_eq_true h0)] at h
+    obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+    by_cases hh : HandedOut st.POOL st.POOL.free_list.toNat
+    · rw [handed_out_true hh] at ht
+      have e := Rust.ok_inj ht
+      subst e
+      have hram := PoolInv.handed_inRam hp hh
+      rw [if_pos rfl, is_used_eq hc hram, Rust.bind_ok, Rust.bind_ok] at h
+      cases hu : usedBit c st.POOL st.POOL.free_list.toNat with
+      | true =>
+        rw [hu, if_neg (show ¬((!true) = true) from fun e => by cases e)] at h
+        exact (Rust.ok_ne_panic h.symm).elim
+      | false =>
+        rw [hu, if_pos (show (!false) = true from rfl)] at h
+        obtain ⟨nxt, _, h⟩ := Rust.bind_eq_ok h
+        rw [set_used_eq hc _ hram true, Rust.bind_ok] at h
+        obtain ⟨fr, _, h⟩ := Rust.bind_eq_ok h
+        obtain ⟨m, _, h⟩ := Rust.bind_eq_ok h
+        have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+        have ha : st.POOL.free_list = a := congrArg (fun (x : Option UInt64 × St) => Option.getD x.1 0) (Rust.ok_inj h)
+        subst hst
+        subst ha
+        exact ⟨⟨HandedOut.inPool hp hh, hu⟩, ⟨rfl, rfl, Or.inl ⟨rfl, hh.2.2⟩, fun b hb => usedBit_of_used_eq hc hram rfl hb⟩⟩
+    · rw [handed_out_false hh] at ht
+      have e := Rust.ok_inj ht
+      subst e
+      rw [if_neg (show ¬(false = true) from fun e => by cases e), Rust.bind_ok,
+        if_neg (show ¬(false = true) from fun e => by cases e)] at h
+      exact (Rust.ok_ne_panic h.symm).elim
+  · rw [if_neg (fun e => h0 (of_decide_eq_true e))] at h
+    by_cases hb : st.POOL.bump < st.POOL.«end»
+    · rw [if_pos (decide_eq_true hb)] at h
+      have hb' : st.POOL.bump.toNat < st.POOL.«end».toNat := hb
+      have hE := hp.rest_ram hb'
+      have hlt := hc.lt
+      have hram : InRam c st.POOL.bump.toNat := ⟨hp.bump_al, Nat.le_trans hp.start_ram hp.start_bump, by omega⟩
+      obtain ⟨nb, hnb, h⟩ := Rust.bind_eq_ok h
+      rw [set_used_eq hc _ hram true, Rust.bind_ok] at h
+      obtain ⟨fr, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨m, _, h⟩ := Rust.bind_eq_ok h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      have ha : st.POOL.bump = a := congrArg (fun (x : Option UInt64 × St) => Option.getD x.1 0) (Rust.ok_inj h)
+      have hsz : st.POOL.bump.toNat + (FRAME_SIZE c).toNat < 2 ^ 64 := by rw [frame_size]; omega
+      have hnb' : nb.toNat = st.POOL.bump.toNat + 4096 := by
+        rw [Rust.add_ok c.ov hsz] at hnb
+        rw [← Rust.ok_inj hnb, u64_add hsz, frame_size]
+      subst hst
+      subst ha
+      have hfree : usedBit c st.POOL st.POOL.bump.toNat = false := by
+        cases e : usedBit c st.POOL st.POOL.bump.toNat with
+        | false => rfl
+        | true =>
+          have := hp.used_handed _ hram e
+          omega
+      exact ⟨⟨⟨hp.bump_al, hp.start_bump, hb'⟩, hfree⟩, ⟨rfl, rfl, Or.inr ⟨rfl, hnb'⟩, fun b hb => usedBit_of_used_eq hc hram rfl hb⟩⟩
+    · rw [if_neg (fun e => hb (of_decide_eq_true e))] at h
+      have e : false = true := congrArg (fun (x : Option UInt64 × St) => Option.isSome x.1) (Rust.ok_inj h)
+      cases e
+
+/-- `alloc_frame` returns `None` only when the free list is empty and the
+pool is used up, and then changes nothing. -/
+theorem alloc_frame_none {c : Ctx} {st st' : St} (h : alloc_frame c st = .ok (Option.none, st')) :
+    st' = st ∧ st.POOL.free_list = 0 ∧ st.POOL.«end».toNat ≤ st.POOL.bump.toNat := by
+  unfold alloc_frame at h
+  by_cases h0 : st.POOL.free_list ≠ 0
+  · rw [if_pos (decide_eq_true h0)] at h
+    obtain ⟨t, _, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨t3, _, h⟩ := Rust.bind_eq_ok h
+    cases t3 with
+    | false =>
+      rw [if_neg (show ¬(false = true) from fun e => by cases e)] at h
+      exact (Rust.ok_ne_panic h.symm).elim
+    | true =>
+      rw [if_pos rfl] at h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      have e : true = false := congrArg (fun (x : Option UInt64 × St) => Option.isSome x.1) (Rust.ok_inj h)
+      cases e
+  · have h0' : st.POOL.free_list = 0 := by
+      by_cases e : st.POOL.free_list = 0
+      · exact e
+      · exact absurd e h0
+    rw [if_neg (fun e => h0 (of_decide_eq_true e))] at h
+    by_cases hb : st.POOL.bump < st.POOL.«end»
+    · rw [if_pos (decide_eq_true hb)] at h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      have e : true = false := congrArg (fun (x : Option UInt64 × St) => Option.isSome x.1) (Rust.ok_inj h)
+      cases e
+    · rw [if_neg (fun e => hb (of_decide_eq_true e))] at h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      subst hst
+      exact ⟨rfl, h0', Nat.le_of_not_lt hb⟩
+
+/-- `alloc_frame` keeps the invariant. -/
+theorem AllocPost.inv {c : Ctx} {p p' : Pool} {a : Nat} (hp : PoolInv c p) (hf : Free c p a)
+    (h : AllocPost c p p' a) : PoolInv c p' := by
+  have hs := h.start_eq
+  have he := h.end_eq
+  have e1 : p'.start.toNat = p.start.toNat := by rw [hs]
+  have e2 : p'.«end».toNat = p.«end».toNat := by rw [he]
+  have := hp.start_ram
+  have := hp.start_al
+  have := hp.bump_al
+  have := hp.start_bump
+  have := hp.bump_end
+  have := hp.end_al
+  have hpos := hp.pos
+  have hhr := hp.handed_ram
+  have hrr := hp.rest_ram
+  have := hf.1.1
+  have := hf.1.2.1
+  have := hf.1.2.2
+  rcases h.bump_eq with ⟨hb, hab⟩ | ⟨hab, hb⟩
+  · have e3 : p'.bump.toNat = p.bump.toNat := by rw [hb]
+    refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, fun h1 => by have := hhr (by omega); omega,
+      fun h1 => by have := hrr (by omega); omega, fun h1 => by have := hpos (by omega); omega, fun b hb hu => ?_⟩
+    rw [h.bits b hb] at hu
+    by_cases e : b = a
+    · omega
+    · rw [if_neg e] at hu
+      have := hp.used_handed b hb hu
+      omega
+  · refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, fun h1 => by have := hrr (by omega); omega,
+      fun h1 => by have := hrr (by omega); omega, fun h1 => by have := hpos (by omega); omega, fun b hb hu => ?_⟩
+    rw [h.bits b hb] at hu
+    by_cases e : b = a
+    · omega
+    · rw [if_neg e] at hu
+      have := hp.used_handed b hb hu
+      omega
+
+/-! ## `try_free_frame` and `free_frame` -/
+
+/-- How a successful `try_free_frame(a)` changes the pool: only `a`'s bit. -/
+structure FreePost (c : Ctx) (p p' : Pool) (a : Nat) : Prop where
+  start_eq : p'.start = p.start
+  end_eq : p'.«end» = p.«end»
+  bump_eq : p'.bump = p.bump
+  bits : ∀ b, InRam c b → usedBit c p' b = if b = a then false else usedBit c p b
+
+theorem FreePost.inv {c : Ctx} {p p' : Pool} {a : Nat} (hp : PoolInv c p) (h : FreePost c p p' a) : PoolInv c p' := by
+  have e1 : p'.start.toNat = p.start.toNat := by rw [h.start_eq]
+  have e2 : p'.«end».toNat = p.«end».toNat := by rw [h.end_eq]
+  have e3 : p'.bump.toNat = p.bump.toNat := by rw [h.bump_eq]
+  have := hp.start_ram
+  have := hp.start_al
+  have := hp.bump_al
+  have := hp.start_bump
+  have := hp.bump_end
+  have := hp.end_al
+  have hpos := hp.pos
+  have hhr := hp.handed_ram
+  have hrr := hp.rest_ram
+  refine ⟨by omega, by omega, by omega, by omega, by omega, by omega, fun h1 => by have := hhr (by omega); omega,
+    fun h1 => by have := hrr (by omega); omega, fun h1 => by have := hpos (by omega); omega, fun b hb hu => ?_⟩
+  rw [h.bits b hb] at hu
+  by_cases e : b = a
+  · rw [if_pos e] at hu
+    cases hu
+  · rw [if_neg e] at hu
+    have := hp.used_handed b hb hu
+    omega
+
+/-- A frame not handed out is refused with `BadFrame`, and nothing changes. -/
+theorem try_free_frame_bad {c : Ctx} {st : St} {pa : UInt64} (h : ¬HandedOut st.POOL pa.toNat) :
+    try_free_frame c pa st = .ok (Rust.Result.err FreeError.BadFrame, st) := by
+  unfold try_free_frame
+  rw [handed_out_false h, Rust.bind_ok, if_pos (show (!false) = true from rfl)]
+
+/-- A frame handed out but already free is refused with `DoubleFree`, and
+nothing changes. -/
+theorem try_free_frame_double {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp : PoolInv c st.POOL)
+    (h : Free c st.POOL pa.toNat) (hh : HandedOut st.POOL pa.toNat) :
+    try_free_frame c pa st = .ok (Rust.Result.err FreeError.DoubleFree, st) := by
+  unfold try_free_frame
+  rw [handed_out_true hh, Rust.bind_ok, if_neg (show ¬((!true) = true) from fun e => by cases e),
+    is_used_eq hc (PoolInv.handed_inRam hp hh), Rust.bind_ok, h.2, if_pos (show (!false) = true from rfl)]
+
+/-- Whatever `try_free_frame(pa)` returns: `Ok` only for a `Live` frame,
+which it makes `Free`; an error only for a frame that is not `Live`, and
+then nothing changes. -/
+theorem try_free_frame_cases {c : Ctx} (hc : CtxOk c) {st st' : St} {pa : UInt64} {r : Rust.Result Unit FreeError}
+    (hp : PoolInv c st.POOL) (h : try_free_frame c pa st = .ok (r, st')) :
+    (isOkR r = true ∧ Live c st.POOL pa.toNat ∧ FreePost c st.POOL st'.POOL pa.toNat) ∨
+    (isOkR r = false ∧ ¬Live c st.POOL pa.toNat ∧ st' = st) := by
+  unfold try_free_frame at h
+  obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+  by_cases hh : HandedOut st.POOL pa.toNat
+  · rw [handed_out_true hh] at ht
+    have e := Rust.ok_inj ht
+    subst e
+    have hram := PoolInv.handed_inRam hp hh
+    rw [if_neg (show ¬((!true) = true) from fun e => by cases e), is_used_eq hc hram, Rust.bind_ok] at h
+    cases hu : usedBit c st.POOL pa.toNat with
+    | false =>
+      rw [hu, if_pos (show (!false) = true from rfl)] at h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      have hr : false = isOkR r := congrArg (fun (x : Rust.Result Unit FreeError × St) => isOkR x.1) (Rust.ok_inj h)
+      subst hst
+      refine Or.inr ⟨hr.symm, fun hl => ?_, rfl⟩
+      have h2 := hl.2
+      rw [hu] at h2
+      cases h2
+    | true =>
+      rw [hu, if_neg (show ¬((!true) = true) from fun e => by cases e)] at h
+      obtain ⟨t2, ht2, h⟩ := Rust.bind_eq_ok h
+      rw [set_used_eq hc _ hram false] at ht2
+      have e2 := Rust.ok_inj ht2
+      subst e2
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      have hr : true = isOkR r := congrArg (fun (x : Rust.Result Unit FreeError × St) => isOkR x.1) (Rust.ok_inj h)
+      subst hst
+      exact Or.inl ⟨hr.symm, ⟨hh, hu⟩, ⟨rfl, rfl, rfl, fun b hb => usedBit_of_used_eq hc hram rfl hb⟩⟩
+  · rw [handed_out_false hh] at ht
+    have e := Rust.ok_inj ht
+    subst e
+    rw [if_pos (show (!false) = true from rfl)] at h
+    have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+    have hr : false = isOkR r := congrArg (fun (x : Rust.Result Unit FreeError × St) => isOkR x.1) (Rust.ok_inj h)
+    subst hst
+    exact Or.inr ⟨hr.symm, fun hl => hh hl.1, rfl⟩
+
+/-- Freeing a `Live` frame succeeds (if the free counter cannot overflow:
+always in release builds, which wrap) and makes it `Free`. -/
+theorem try_free_frame_live {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp : PoolInv c st.POOL)
+    (hl : Live c st.POOL pa.toNat) (hfree : c.ov = .wrap ∨ st.POOL.free.toNat + 1 < UInt64.size) :
+    ∃ st', try_free_frame c pa st = .ok (Rust.Result.ok (), st') ∧
+      Free c st'.POOL pa.toNat ∧ FreePost c st.POOL st'.POOL pa.toNat := by
+  have hram := PoolInv.handed_inRam hp hl.1
+  have hok : ∃ r, try_free_frame c pa st = .ok r := by
+    unfold try_free_frame
+    rw [handed_out_true hl.1, Rust.bind_ok, if_neg (show ¬((!true) = true) from fun e => by cases e),
+      is_used_eq hc hram, Rust.bind_ok, hl.2, if_neg (show ¬((!true) = true) from fun e => by cases e)]
+    refine ok_bind ⟨_, set_used_eq hc _ hram false⟩ (fun t ht => ?_)
+    rw [set_used_eq hc _ hram false] at ht
+    have et := Rust.ok_inj ht
+    subst et
+    have hpa := HandedOut.addr hp hl.1
+    refine ok_bind (writeUsize_some _ _ hpa.1 hpa.2) (fun m _ => ?_)
+    have hfree' : c.ov = .wrap ∨ st.POOL.free.toNat + (1 : UInt64).toNat < UInt64.size := hfree
+    refine ok_bind (add_some hfree') (fun n _ => ?_)
+    exact ⟨_, rfl⟩
+  obtain ⟨x, h⟩ := hok
+  obtain ⟨r, st'⟩ := x
+  rcases try_free_frame_cases hc hp h with ⟨hr, _, hpost⟩ | ⟨_, hnl, _⟩
+  · have e : r = Rust.Result.ok () := by
+      cases r with
+      | ok u => cases u; rfl
+      | err e => cases hr
+    subst e
+    refine ⟨st', h, ⟨?_, ?_⟩, hpost⟩
+    · have hi := HandedOut.inPool hp hl.1
+      have e1 : st'.POOL.start.toNat = st.POOL.start.toNat := by rw [hpost.start_eq]
+      have e2 : st'.POOL.«end».toNat = st.POOL.«end».toNat := by rw [hpost.end_eq]
+      exact ⟨hi.1, by rw [e1]; exact hi.2.1, by rw [e2]; exact hi.2.2⟩
+    · rw [hpost.bits _ hram, if_pos rfl]
+  · exact absurd hl hnl
+
+/-- `free_frame` succeeds exactly on `Live` frames (it panics otherwise). -/
+theorem free_frame_ok {c : Ctx} (hc : CtxOk c) {st st' : St} {pa : UInt64} (hp : PoolInv c st.POOL)
+    (h : free_frame c pa st = .ok ((), st')) :
+    Live c st.POOL pa.toNat ∧ FreePost c st.POOL st'.POOL pa.toNat := by
+  unfold free_frame at h
+  obtain ⟨x, h1, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨r, st1⟩ := x
+  rcases try_free_frame_cases hc hp h1 with ⟨_, hl, hpost⟩ | ⟨hr, _, _⟩
+  · cases r with
+    | ok u =>
+      have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+      subst hst
+      exact ⟨hl, hpost⟩
+    | err e => cases e <;> exact (Rust.ok_ne_panic h.symm).elim
+  · cases r with
+    | ok u => cases hr
+    | err e => cases e <;> exact (Rust.ok_ne_panic h.symm).elim
+
+theorem free_frame_not_live {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp : PoolInv c st.POOL)
+    (h : ¬Live c st.POOL pa.toNat) : free_frame c pa st = .panic := by
+  unfold free_frame
+  by_cases hh : HandedOut st.POOL pa.toNat
+  · have hu : usedBit c st.POOL pa.toNat = false := by
+      cases e : usedBit c st.POOL pa.toNat with
+      | false => rfl
+      | true => exact absurd ⟨hh, e⟩ h
+    rw [try_free_frame_double hc hp ⟨HandedOut.inPool hp hh, hu⟩ hh, Rust.bind_ok]
+  · rw [try_free_frame_bad hh, Rust.bind_ok]
 
 end PtOs.Frame
