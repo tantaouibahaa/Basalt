@@ -410,26 +410,36 @@ let st_3 := { st_2 with PerCpu_rq := Rust.Field.set st_2.PerCpu_rq cpu t_1.2.1 }
   | .none =>
     .ok (Option.none, st_7)))))))
 
+/-- A join point of `reap`: what follows a branch. -/
+def reap.j (c : Ctx) (t : UInt64) (st_2 : St) :
+    Rust.Out (Unit × St) :=
+let old_1 := st_2.LIVE_THREADS
+let st_3 := { st_2 with LIVE_THREADS := st_2.LIVE_THREADS - (1 : UInt64) }
+let old_2 := st_3.REAPED
+let st_4 := { st_3 with REAPED := st_3.REAPED + (1 : UInt64) }
+Rust.bind (Rust.Arc.drop st_4.Tcb_strong st_4.heap t) (fun r =>
+let st_5 := { st_4 with Tcb_strong := r.1, heap := r.2 }
+.ok ((), st_5))
+
 /-- `src/sched/mod.rs:681-690`: `reap` (`fn reap(t: Arc<Tcb>)`). -/
 def reap (c : Ctx) (t : UInt64) (st : St) :
     Rust.Out (Unit × St) :=
 let old := st.Tcb_stack t
 let st_1 := { st with Tcb_stack := Rust.Field.set st.Tcb_stack t Option.none }
-let j : St → Rust.Out (Unit × St) := fun (st_2 : St) =>
-  let old_1 := st_2.LIVE_THREADS
-  let st_3 := { st_2 with LIVE_THREADS := st_2.LIVE_THREADS - (1 : UInt64) }
-  let old_2 := st_3.REAPED
-  let st_4 := { st_3 with REAPED := st_3.REAPED + (1 : UInt64) }
-  Rust.bind (Rust.Arc.drop st_4.Tcb_strong st_4.heap t) (fun r =>
-  let st_5 := { st_4 with Tcb_strong := r.1, heap := r.2 }
-  .ok ((), st_5))
 (match old with
 | .some stack =>
   Rust.bind (StackPool.release c c.STACKS stack st_1) (fun t_1 =>
   let st_6 := t_1.2
-  j st_6)
+  reap.j c t st_6)
 | _ =>
-  j st_1)
+  reap.j c t st_1)
+
+/-- A join point of `finish_switch`: what follows a branch. -/
+def finish_switch.j (c : Ctx) (prev_1 : UInt64) (st_3 : St) :
+    Rust.Out (Unit × St) :=
+Rust.bind (Rust.Arc.drop st_3.Tcb_strong st_3.heap prev_1) (fun r =>
+let st_4 := { st_3 with Tcb_strong := r.1, heap := r.2 }
+.ok ((), st_4))
 
 /-- `src/sched/mod.rs:659-679`: `finish_switch` (`fn finish_switch(prev: usize)`). -/
 def finish_switch (c : Ctx) (prev : UInt64) (st : St) :
@@ -445,152 +455,166 @@ else
   (if (decide ((st_1.Tcb_state prev_1) = (READY c))) = true then
     let cpu := st_1.Tcb_rq_cpu prev_1
     Rust.bind (this_cpu c) (fun t_2 =>
-    let j : St → Rust.Out (Unit × St) := fun (st_3 : St) =>
-      Rust.bind (Rust.Arc.drop st_3.Tcb_strong st_3.heap prev_1) (fun r =>
-      let st_4 := { st_3 with Tcb_strong := r.1, heap := r.2 }
-      .ok ((), st_4))
     (if (decide (cpu ≠ (st_1.PerCpu_id t_2))) = true then
       Rust.bind (Tcb.priority c prev_1 st_1) (fun t_3 =>
       let st_5 := t_3.2
       Rust.bind (maybe_preempt c cpu t_3.1 st_5) (fun t_4 =>
       let st_6 := t_4.2
-      j st_6))
+      finish_switch.j c prev_1 st_6))
     else
-      j st_1))
+      finish_switch.j c prev_1 st_1))
   else
     Rust.bind (Rust.Arc.drop st_1.Tcb_strong st_1.heap prev_1) (fun r_1 =>
     let st_7 := { st_1 with Tcb_strong := r_1.1, heap := r_1.2 }
     .ok ((), st_7)))))
 
+/-- A join point of `load_ttbr0`: what follows a branch. -/
+def load_ttbr0.j (c : Ctx) (cpu : UInt64) (ttbr0 : UInt64) (x : UInt64) (st_1 : St) :
+    Rust.Out (Unit × St) :=
+let value := x
+Rust.bind (PtOs.Mmu.set_ttbr0 c.mmu value ({ ASIDS := st_1.ASIDS, POOL := st_1.POOL, mem := st_1.mem, asm := st_1.asm } : PtOs.Mmu.St)) (fun t =>
+let st_2 := { st_1 with ASIDS := t.2.ASIDS, POOL := t.2.POOL, mem := t.2.mem, asm := t.2.asm }
+let st_3 := { st_2 with PerCpu_ttbr0 := Rust.Field.set st_2.PerCpu_ttbr0 cpu ttbr0 }
+.ok ((), st_3))
+
 /-- `src/sched/mod.rs:695-705`: `load_ttbr0` (`fn load_ttbr0(cpu: &PerCpu, ttbr0: u64)`). -/
 def load_ttbr0 (c : Ctx) (cpu : UInt64) (ttbr0 : UInt64) (st : St) :
     Rust.Out (Unit × St) :=
 (if (decide ((st.PerCpu_ttbr0 cpu) ≠ ttbr0)) = true then
-  let j : UInt64 → St → Rust.Out (Unit × St) := fun (x : UInt64) (st_1 : St) =>
-    let value := x
-    Rust.bind (PtOs.Mmu.set_ttbr0 c.mmu value ({ ASIDS := st_1.ASIDS, POOL := st_1.POOL, mem := st_1.mem, asm := st_1.asm } : PtOs.Mmu.St)) (fun t =>
-    let st_2 := { st_1 with ASIDS := t.2.ASIDS, POOL := t.2.POOL, mem := t.2.mem, asm := t.2.asm }
-    let st_3 := { st_2 with PerCpu_ttbr0 := Rust.Field.set st_2.PerCpu_ttbr0 cpu ttbr0 }
-    .ok ((), st_3))
   (if (decide (ttbr0 = (0 : UInt64))) = true then
     Rust.bind (PtOs.Mmu.kernel_ttbr0 c.mmu) (fun t_1 =>
-    j t_1 st)
+    load_ttbr0.j c cpu ttbr0 t_1 st)
   else
-    j ttbr0 st)
+    load_ttbr0.j c cpu ttbr0 ttbr0 st)
 else
   .ok ((), st))
+
+/-- A join point of `schedule_impl`: what follows a branch. -/
+def schedule_impl.j_3 (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (cpu : UInt64) (prev : UInt64) (next : UInt64) (st_19 : St) :
+    Rust.Out (Unit × St) :=
+Rust.bind (load_ttbr0 c cpu (st_19.Tcb_ttbr0 next) st_19) (fun t_7 =>
+let st_20 := t_7.2
+let next_sp := st_20.Tcb_saved_sp next
+let prev_sp_slot := prev
+let old_5 := st_20.PerCpu_current cpu
+let st_21 := { st_20 with PerCpu_current := Rust.Field.set st_20.PerCpu_current cpu (Option.some next) }
+Rust.bind (Rust.Arc.dropOpt st_21.Tcb_strong st_21.heap old_5) (fun r_2 =>
+let st_22 := { st_21 with Tcb_strong := r_2.1, heap := r_2.2 }
+let handoff := prev
+Rust.bind (switch_context prev_sp_slot next_sp handoff st_22) (fun t_8 =>
+let st_23 := t_8.2
+let from_ := t_8.1
+Rust.bind (finish_switch c from_ st_23) (fun t_9 =>
+let st_24 := t_9.2
+.ok ((), st_24)))))
+
+/-- A join point of `schedule_impl`: what follows a branch. -/
+def schedule_impl.j_2 (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (preempting : Bool) (cpu : UInt64) (prev : UInt64) (prev_state : UInt8) (x_2 : UInt64) (st_6 : St) :
+    Rust.Out (Unit × St) :=
+let next := x_2
+(if (decide (next = prev)) = true then
+  Rust.bind (Tcb.set_state c prev (RUNNING c) st_6) (fun t_3 =>
+  let st_7 := t_3.2
+  let old_1 := st_7.PerCpu_current cpu
+  let st_8 := { st_7 with PerCpu_current := Rust.Field.set st_7.PerCpu_current cpu (Option.some prev) }
+  Rust.bind (Rust.Arc.dropOpt st_8.Tcb_strong st_8.heap old_1) (fun r =>
+  let st_9 := { st_8 with Tcb_strong := r.1, heap := r.2 }
+  Rust.bind (Rust.Arc.drop st_9.Tcb_strong st_9.heap next) (fun r_1 =>
+  let st_10 := { st_9 with Tcb_strong := r_1.1, heap := r_1.2 }
+  .ok ((), st_10))))
+else
+  Rust.bind (counter c st_6) (fun t_4 =>
+  let st_11 := t_4.2
+  let now := t_4.1
+  let old_2 := st_11.Tcb_run_ticks prev
+  let st_12 := { st_11 with Tcb_run_ticks := Rust.Field.set st_11.Tcb_run_ticks prev ((st_11.Tcb_run_ticks prev) + (Rust.satSub now (st_11.Tcb_switched_in prev))) }
+  let st_13 := { st_12 with Tcb_switched_in := Rust.Field.set st_12.Tcb_switched_in next now }
+  let st_14 := { st_13 with Tcb_on_cpu := Rust.Field.set st_13.Tcb_on_cpu next true }
+  Rust.bind (Rust.shl8 c.ov (1 : UInt8) (st_14.PerCpu_id cpu)) (fun t_5 =>
+  let old_3 := st_14.Tcb_cpus_ran next
+  let st_15 := { st_14 with Tcb_cpus_ran := Rust.Field.set st_14.Tcb_cpus_ran next ((st_14.Tcb_cpus_ran next) ||| t_5) }
+  let st_16 := { st_15 with Tcb_slice_left := Rust.Field.set st_15.Tcb_slice_left next st_15.TIME_SLICE }
+  Rust.bind (Tcb.set_state c next (RUNNING c) st_16) (fun t_6 =>
+  let st_17 := t_6.2
+  let old_4 := st_17.PerCpu_switches cpu
+  let st_18 := { st_17 with PerCpu_switches := Rust.Field.set st_17.PerCpu_switches cpu ((st_17.PerCpu_switches cpu) + (1 : UInt64)) }
+  (if ((preempting && (decide (prev_state = (RUNNING c)))) && (!(st_18.Tcb_is_idle prev))) = true then
+    let old_6 := st_18.PerCpu_preemptions cpu
+    let st_25 := { st_18 with PerCpu_preemptions := Rust.Field.set st_18.PerCpu_preemptions cpu ((st_18.PerCpu_preemptions cpu) + (1 : UInt64)) }
+    schedule_impl.j_3 c switch_context cpu prev next st_25
+  else
+    schedule_impl.j_3 c switch_context cpu prev next st_18)))))
+
+/-- A join point of `schedule_impl`: what follows a branch. -/
+def schedule_impl.j_1 (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (preempting : Bool) (cpu : UInt64) (prev : UInt64) (prev_state : UInt8) (st_4 : St) :
+    Rust.Out (Unit × St) :=
+Rust.bind (pick_next c cpu prev st_4) (fun t_2 =>
+let st_5 := t_2.2
+(match t_2.1 with
+| .some t_10 =>
+  schedule_impl.j_2 c switch_context preempting cpu prev prev_state t_10 st_5
+| .none =>
+  let v := st_5.PerCpu_idle cpu
+  Rust.bind (Rust.Arc.cloneOpt st_5.Tcb_strong v) (fun n =>
+  let st_26 := { st_5 with Tcb_strong := n }
+  Rust.bind (Rust.expect v) (fun t_11 =>
+  schedule_impl.j_2 c switch_context preempting cpu prev prev_state t_11 st_26))))
+
+/-- A join point of `schedule_impl`: what follows a branch. -/
+def schedule_impl.j_4 (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (preempting : Bool) (cpu : UInt64) (prev : UInt64) (prev_state : UInt8) (st_27 : St) :
+    Rust.Out (Unit × St) :=
+(if (decide (prev_state = (RUNNING c))) = true then
+  Rust.bind (Tcb.set_state c prev (READY c) st_27) (fun t_12 =>
+  let st_28 := t_12.2
+  let st_29 := { st_28 with Tcb_rq_cpu := Rust.Field.set st_28.Tcb_rq_cpu prev (st_28.PerCpu_id cpu) }
+  Rust.bind (Rust.Arc.clone st_29.Tcb_strong prev) (fun n_1 =>
+  let st_30 := { st_29 with Tcb_strong := n_1 }
+  Rust.bind (RunQueue.push c (st_30.PerCpu_rq cpu) prev st_30) (fun t_13 =>
+  let st_31 := t_13.2.2
+  let st_32 := { st_31 with PerCpu_rq := Rust.Field.set st_31.PerCpu_rq cpu t_13.2.1 }
+  let old_7 := st_32.PerCpu_nr_queued cpu
+  let st_33 := { st_32 with PerCpu_nr_queued := Rust.Field.set st_32.PerCpu_nr_queued cpu ((st_32.PerCpu_nr_queued cpu) + (1 : UInt64)) }
+  schedule_impl.j_1 c switch_context preempting cpu prev prev_state st_33)))
+else
+  schedule_impl.j_1 c switch_context preempting cpu prev prev_state st_27)
+
+/-- A join point of `schedule_impl`: what follows a branch. -/
+def schedule_impl.j (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (preempting : Bool) (st_1 : St) :
+    Rust.Out (Unit × St) :=
+Rust.bind (this_cpu c) (fun t =>
+let cpu := t
+let st_2 := { st_1 with PerCpu_need_resched := Rust.Field.set st_1.PerCpu_need_resched cpu false }
+let old := st_2.PerCpu_current cpu
+let st_3 := { st_2 with PerCpu_current := Rust.Field.set st_2.PerCpu_current cpu Option.none }
+Rust.bind (Rust.expect old) (fun t_1 =>
+let prev := t_1
+let prev_state := st_3.Tcb_state prev
+(if (!(st_3.Tcb_is_idle prev)) = true then
+  (match (st_3.Tcb_stack prev) with
+  | .some stack =>
+    Rust.bind (Stack.canary_ok c stack st_3) (fun t_14 =>
+    let st_34 := t_14.2
+    (if (!t_14.1) = true then
+      .panic
+    else
+      schedule_impl.j_4 c switch_context preempting cpu prev prev_state st_34))
+  | _ =>
+    schedule_impl.j_4 c switch_context preempting cpu prev prev_state st_3)
+else
+  schedule_impl.j_1 c switch_context preempting cpu prev prev_state st_3)))
 
 /-- `src/sched/mod.rs:589-655`: `schedule_impl` (`fn schedule_impl(preempting: bool)`). -/
 def schedule_impl (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (preempting : Bool) (st : St) :
     Rust.Out (Unit × St) :=
-let j : St → Rust.Out (Unit × St) := fun (st_1 : St) =>
-  Rust.bind (this_cpu c) (fun t =>
-  let cpu := t
-  let st_2 := { st_1 with PerCpu_need_resched := Rust.Field.set st_1.PerCpu_need_resched cpu false }
-  let old := st_2.PerCpu_current cpu
-  let st_3 := { st_2 with PerCpu_current := Rust.Field.set st_2.PerCpu_current cpu Option.none }
-  Rust.bind (Rust.expect old) (fun t_1 =>
-  let prev := t_1
-  let prev_state := st_3.Tcb_state prev
-  let j_1 : St → Rust.Out (Unit × St) := fun (st_4 : St) =>
-    Rust.bind (pick_next c cpu prev st_4) (fun t_2 =>
-    let st_5 := t_2.2
-    let j_2 : UInt64 → St → Rust.Out (Unit × St) := fun (x_2 : UInt64) (st_6 : St) =>
-      let next := x_2
-      (if (decide (next = prev)) = true then
-        Rust.bind (Tcb.set_state c prev (RUNNING c) st_6) (fun t_3 =>
-        let st_7 := t_3.2
-        let old_1 := st_7.PerCpu_current cpu
-        let st_8 := { st_7 with PerCpu_current := Rust.Field.set st_7.PerCpu_current cpu (Option.some prev) }
-        Rust.bind (Rust.Arc.dropOpt st_8.Tcb_strong st_8.heap old_1) (fun r =>
-        let st_9 := { st_8 with Tcb_strong := r.1, heap := r.2 }
-        Rust.bind (Rust.Arc.drop st_9.Tcb_strong st_9.heap next) (fun r_1 =>
-        let st_10 := { st_9 with Tcb_strong := r_1.1, heap := r_1.2 }
-        .ok ((), st_10))))
-      else
-        Rust.bind (counter c st_6) (fun t_4 =>
-        let st_11 := t_4.2
-        let now := t_4.1
-        let old_2 := st_11.Tcb_run_ticks prev
-        let st_12 := { st_11 with Tcb_run_ticks := Rust.Field.set st_11.Tcb_run_ticks prev ((st_11.Tcb_run_ticks prev) + (Rust.satSub now (st_11.Tcb_switched_in prev))) }
-        let st_13 := { st_12 with Tcb_switched_in := Rust.Field.set st_12.Tcb_switched_in next now }
-        let st_14 := { st_13 with Tcb_on_cpu := Rust.Field.set st_13.Tcb_on_cpu next true }
-        Rust.bind (Rust.shl8 c.ov (1 : UInt8) (st_14.PerCpu_id cpu)) (fun t_5 =>
-        let old_3 := st_14.Tcb_cpus_ran next
-        let st_15 := { st_14 with Tcb_cpus_ran := Rust.Field.set st_14.Tcb_cpus_ran next ((st_14.Tcb_cpus_ran next) ||| t_5) }
-        let st_16 := { st_15 with Tcb_slice_left := Rust.Field.set st_15.Tcb_slice_left next st_15.TIME_SLICE }
-        Rust.bind (Tcb.set_state c next (RUNNING c) st_16) (fun t_6 =>
-        let st_17 := t_6.2
-        let old_4 := st_17.PerCpu_switches cpu
-        let st_18 := { st_17 with PerCpu_switches := Rust.Field.set st_17.PerCpu_switches cpu ((st_17.PerCpu_switches cpu) + (1 : UInt64)) }
-        let j_3 : St → Rust.Out (Unit × St) := fun (st_19 : St) =>
-          Rust.bind (load_ttbr0 c cpu (st_19.Tcb_ttbr0 next) st_19) (fun t_7 =>
-          let st_20 := t_7.2
-          let next_sp := st_20.Tcb_saved_sp next
-          let prev_sp_slot := prev
-          let old_5 := st_20.PerCpu_current cpu
-          let st_21 := { st_20 with PerCpu_current := Rust.Field.set st_20.PerCpu_current cpu (Option.some next) }
-          Rust.bind (Rust.Arc.dropOpt st_21.Tcb_strong st_21.heap old_5) (fun r_2 =>
-          let st_22 := { st_21 with Tcb_strong := r_2.1, heap := r_2.2 }
-          let handoff := prev
-          Rust.bind (switch_context prev_sp_slot next_sp handoff st_22) (fun t_8 =>
-          let st_23 := t_8.2
-          let from_ := t_8.1
-          Rust.bind (finish_switch c from_ st_23) (fun t_9 =>
-          let st_24 := t_9.2
-          .ok ((), st_24)))))
-        (if ((preempting && (decide (prev_state = (RUNNING c)))) && (!(st_18.Tcb_is_idle prev))) = true then
-          let old_6 := st_18.PerCpu_preemptions cpu
-          let st_25 := { st_18 with PerCpu_preemptions := Rust.Field.set st_18.PerCpu_preemptions cpu ((st_18.PerCpu_preemptions cpu) + (1 : UInt64)) }
-          j_3 st_25
-        else
-          j_3 st_18)))))
-    (match t_2.1 with
-    | .some t_10 =>
-      j_2 t_10 st_5
-    | .none =>
-      let v := st_5.PerCpu_idle cpu
-      Rust.bind (Rust.Arc.cloneOpt st_5.Tcb_strong v) (fun n =>
-      let st_26 := { st_5 with Tcb_strong := n }
-      Rust.bind (Rust.expect v) (fun t_11 =>
-      j_2 t_11 st_26))))
-  (if (!(st_3.Tcb_is_idle prev)) = true then
-    let j_4 : St → Rust.Out (Unit × St) := fun (st_27 : St) =>
-      (if (decide (prev_state = (RUNNING c))) = true then
-        Rust.bind (Tcb.set_state c prev (READY c) st_27) (fun t_12 =>
-        let st_28 := t_12.2
-        let st_29 := { st_28 with Tcb_rq_cpu := Rust.Field.set st_28.Tcb_rq_cpu prev (st_28.PerCpu_id cpu) }
-        Rust.bind (Rust.Arc.clone st_29.Tcb_strong prev) (fun n_1 =>
-        let st_30 := { st_29 with Tcb_strong := n_1 }
-        Rust.bind (RunQueue.push c (st_30.PerCpu_rq cpu) prev st_30) (fun t_13 =>
-        let st_31 := t_13.2.2
-        let st_32 := { st_31 with PerCpu_rq := Rust.Field.set st_31.PerCpu_rq cpu t_13.2.1 }
-        let old_7 := st_32.PerCpu_nr_queued cpu
-        let st_33 := { st_32 with PerCpu_nr_queued := Rust.Field.set st_32.PerCpu_nr_queued cpu ((st_32.PerCpu_nr_queued cpu) + (1 : UInt64)) }
-        j_1 st_33)))
-      else
-        j_1 st_27)
-    (match (st_3.Tcb_stack prev) with
-    | .some stack =>
-      Rust.bind (Stack.canary_ok c stack st_3) (fun t_14 =>
-      let st_34 := t_14.2
-      (if (!t_14.1) = true then
-        .panic
-      else
-        j_4 st_34))
-    | _ =>
-      j_4 st_3)
-  else
-    j_1 st_3)))
 (match c.ov with
 | .panic =>
   Rust.bind (irqs_enabled c st) (fun t_15 =>
   let st_35 := t_15.2
   (if (!t_15.1) = true then
-    j st_35
+    schedule_impl.j c switch_context preempting st_35
   else .panic))
 | .wrap =>
-  j st)
+  schedule_impl.j c switch_context preempting st)
 
 /-- `src/sched/mod.rs:585-587`: `schedule` (`pub(crate) fn schedule()`). -/
 def schedule (c : Ctx) (switch_context : UInt64 → UInt64 → UInt64 → St → Rust.Out (UInt64 × St)) (st : St) :

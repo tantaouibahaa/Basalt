@@ -2275,6 +2275,8 @@ impl<'s> Cx<'s> {
             fx.used = used.clone();
             fx.out_ty = out_ty;
             fx.hint = self.hints.get(&rust_key);
+            fx.lean = lean.clone();
+            fx.generics = generics.clone();
             let mut env = Env { in_unsafe: unsafe_, ..Env::default() };
             if stateful {
                 env.st = Some("st".into());
@@ -2295,14 +2297,14 @@ impl<'s> Cx<'s> {
             }
             match fx.block(block, env, Some(ret.clone()), finish) {
                 Ok(body) => {
-                    result = Some((body, stateful, fx.externs.clone(), fx.opaques.clone()));
+                    result = Some((body, stateful, fx.externs.clone(), fx.opaques.clone(), fx.joins.concat()));
                     break;
                 }
                 Err(e) if e == NEEDS_STATE && !stateful => continue,
                 Err(e) => return Err(e),
             }
         }
-        let Some((body, stateful, externs, opaques)) = result else {
+        let Some((body, stateful, externs, opaques, joins)) = result else {
             return err(sig.span(), &f, "the state is needed but not available");
         };
         let a = line_of(sig.fn_token.span);
@@ -2334,7 +2336,7 @@ impl<'s> Cx<'s> {
             header.push_str(" (st : St)");
         }
         let out_ty = self.out_ty(&ret, &recv, self_ty, stateful);
-        let text = format!("{doc}{header} :\n    Rust.Out {out_ty} :=\n{body}\n\n");
+        let text = format!("{joins}{doc}{header} :\n    Rust.Out {out_ty} :=\n{body}\n\n");
         if stateful && !self.state_emitted {
             self.pending.push_str(&text);
         } else {
@@ -2752,6 +2754,35 @@ struct Fcx<'a> {
     /// The next path expression is borrowed (a field's base, a method's
     /// receiver, the operand of `&`), not moved.
     borrow_next: bool,
+    /// The Lean name of the function, and its type parameters.
+    lean: String,
+    generics: Vec<String>,
+    /// The join points (`with_join`) made so far: definitions.
+    joins: Vec<String>,
+}
+
+type Saved = (HashMap<String, u32>, Vec<(String, (String, Ty))>, Vec<(String, String)>, usize);
+
+/// The names a Lean term uses (the first component of each identifier).
+fn lean_names(t: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut cur = String::new();
+    let mut first = true;
+    for ch in t.chars().chain(std::iter::once(' ')) {
+        if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
+            if first {
+                cur.push(ch);
+            }
+        } else if ch == '.' && !cur.is_empty() {
+            first = false;
+        } else {
+            if !cur.is_empty() {
+                out.insert(std::mem::take(&mut cur));
+            }
+            first = true;
+        }
+    }
+    out
 }
 
 impl<'a> Fcx<'a> {
@@ -2769,6 +2800,9 @@ impl<'a> Fcx<'a> {
             out_ty: String::new(),
             hint: None,
             borrow_next: false,
+            lean: String::new(),
+            generics: Vec::new(),
+            joins: Vec::new(),
         }
     }
 
@@ -3063,10 +3097,11 @@ impl<'a> Fcx<'a> {
     /// Translate a construct whose branches all continue with `k`
     /// (`build` calls it once per branch). In a unit of several files, if
     /// every branch reaches `k` with the same variables, `k` is translated
-    /// once, as a join point `j` the branches call with their value and
-    /// state; otherwise (and in other units) it is translated per branch.
+    /// once, as a join point: a definition `f.j_n` of the variables it uses,
+    /// its value and the state, which the branches call; otherwise (and in
+    /// other units) `k` is translated per branch.
     fn with_join(&mut self, k: K<'a>, build: &dyn Fn(&mut Self, K<'a>) -> R<String>) -> R<String> {
-        if !self.cx.multi {
+        if !self.cx.multi || self.lean.is_empty() || !self.generics.is_empty() {
             return build(self, k);
         }
         let shapes: Rc<std::cell::RefCell<Vec<(Env, Ty)>>> = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -3075,9 +3110,9 @@ impl<'a> Fcx<'a> {
             shapes2.borrow_mut().push((env, v.ty));
             Ok(String::new())
         });
-        let saved = (self.used.clone(), self.externs.clone(), self.opaques.clone());
+        let saved = self.save();
         let ok = build(self, probe).is_ok();
-        (self.used, self.externs, self.opaques) = saved;
+        self.restore(saved);
         let shapes = shapes.borrow().clone();
         let same = |a: &(Env, Ty), b: &(Env, Ty)| {
             a.0.vars == b.0.vars && a.0.loops == b.0.loops && a.0.in_unsafe == b.0.in_unsafe && a.0.st.is_some() == b.0.st.is_some()
@@ -3089,54 +3124,99 @@ impl<'a> Fcx<'a> {
         let ty = shapes.iter().map(|x| x.1.clone()).find(|t| *t != Ty::Infer).unwrap_or(Ty::Infer);
         let mut env = shapes[0].0.clone();
         // Not in a loop body or a closure (the join's type would be theirs).
-        if !env.loops.is_empty() || env.in_closure {
+        if !env.loops.is_empty() || env.in_closure || ty == Ty::Infer {
             return build(self, k);
         }
-        let saved = (self.used.clone(), self.externs.clone(), self.opaques.clone());
+        let saved = self.save();
         let j = self.fresh("j");
-        let mut params = String::new();
         let x = self.fresh("x");
         let value = ty != Ty::Unit;
-        if value {
-            if ty == Ty::Infer {
-                return build(self, k);
-            }
-            let _ = write!(params, " ({x} : {})", self.cx.lean_ty(&ty));
-        }
         let stateful = env.st.is_some();
+        let s = self.fresh("st");
         if stateful {
-            let s = self.fresh("st");
-            let _ = write!(params, " ({s} : St)");
-            env.st = Some(s);
+            env.st = Some(s.clone());
         }
-        let v = if value { Val { t: x, ty: ty.clone() } } else { Val::unit() };
-        let body = k(self, env, v)?;
+        let v = if value { Val { t: x.clone(), ty: ty.clone() } } else { Val::unit() };
+        let body = k(self, env.clone(), v)?;
         // A short continuation is not worth a join point.
         if body.lines().count() <= 2 {
-            (self.used, self.externs, self.opaques) = saved;
+            self.restore(saved);
             return build(self, k);
         }
-        let mut jty: Vec<String> = Vec::new();
+        // Its parameters: the context, the opaque functions and extern
+        // inputs, the variables it uses, the value, the state.
+        let used = lean_names(&body);
+        let mut params: Vec<(String, String)> = vec![("c".into(), "Ctx".into())];
+        for (n, t) in &self.opaques {
+            if used.contains(n) {
+                params.push((n.clone(), t.clone()));
+            }
+        }
+        for (_, (n, t)) in &self.externs {
+            if used.contains(n) {
+                params.push((n.clone(), self.cx.lean_ty(t)));
+            }
+        }
+        for var in &env.vars {
+            if var.lean.is_empty() || matches!(var.ty, Ty::FGuard(..)) || !used.contains(&var.lean) {
+                continue;
+            }
+            if params.iter().any(|(n, _)| *n == var.lean) {
+                continue;
+            }
+            let t = if var.lean == "self" { self.self_lean_ty() } else { self.cx.lean_ty(&var.ty) };
+            params.push((var.lean.clone(), t));
+        }
         if value {
-            jty.push(self.cx.lean_ty(&ty));
+            params.push((x.clone(), self.cx.lean_ty(&ty)));
         }
         if stateful {
-            jty.push("St".into());
+            params.push((s.clone(), "St".into()));
         }
-        jty.push(format!("Rust.Out {}", self.out_ty));
-        let j2 = j.clone();
+        let name = format!("{}.{j}", self.lean);
+        let ps: Vec<String> = params.iter().map(|(n, t)| format!("({n} : {t})")).collect();
+        self.joins.push(format!(
+            "/-- A join point of `{}`: what follows a branch. -/\ndef {name} {} :\n    Rust.Out {} :=\n{body}\n\n",
+            self.lean,
+            ps.join(" "),
+            self.out_ty
+        ));
+        let args: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
         let call: K<'a> = Rc::new(move |_fx: &mut Fcx<'a>, env: Env, v: Val| {
-            let mut c = j2.clone();
-            if value {
-                let _ = write!(c, " {}", v.p());
-            }
-            if stateful {
-                let _ = write!(c, " {}", env.st.clone().expect("state"));
+            let mut c = name.clone();
+            for a in &args {
+                if *a == x && value {
+                    let _ = write!(c, " {}", v.p());
+                } else if *a == s && stateful {
+                    let _ = write!(c, " {}", env.st.clone().expect("state"));
+                } else {
+                    let _ = write!(c, " {a}");
+                }
             }
             Ok(c)
         });
-        let inner = build(self, call)?;
-        Ok(format!("let {j} : {} := fun{params} =>\n{}\n{inner}", jty.join(" → "), indent(&body)))
+        build(self, call)
+    }
+
+    /// The Lean type of `self` in a method.
+    fn self_lean_ty(&self) -> String {
+        match self.self_ty {
+            Some(n) if self.cx.objects.contains_key(n) => "UInt64".into(),
+            Some(n) => n.to_string(),
+            None => "Unit".into(),
+        }
+    }
+
+    /// What translating something tentatively may change.
+    fn save(&self) -> Saved {
+        (self.used.clone(), self.externs.clone(), self.opaques.clone(), self.joins.len())
+    }
+
+    fn restore(&mut self, s: Saved) {
+        self.used = s.0;
+        self.externs = s.1;
+        self.opaques = s.2;
+        self.joins.truncate(s.3);
     }
 
     /// Evaluate `b` as a borrow, then `a`.
@@ -4615,6 +4695,7 @@ impl<'a> Fcx<'a> {
     /// environment), if it has one; nothing is consumed otherwise.
     fn pure(&mut self, e: &'a Expr, env: &Env, exp: Option<Ty>) -> Option<Val> {
         let saved = (self.used.clone(), self.externs.clone());
+        let njoins = self.joins.len();
         let names: Vec<(String, bool)> = env.vars.iter().map(|v| (v.lean.clone(), v.owned)).collect();
         let st = env.st.clone();
         let cell: Rc<std::cell::RefCell<Option<Ty>>> = Rc::new(std::cell::RefCell::new(None));
@@ -4635,6 +4716,7 @@ impl<'a> Fcx<'a> {
             (Ok(t), Some(ty)) if t.starts_with('\u{0}') => Some(Val { t: t[1..].to_string(), ty }),
             _ => {
                 (self.used, self.externs) = saved;
+                self.joins.truncate(njoins);
                 None
             }
         }
