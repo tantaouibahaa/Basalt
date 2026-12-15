@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{accepts, big_stack, render_errors, round_trip, with_prelude};
+use common::{accepts, big_stack, render_errors, round_trip, with_prelude, with_stdlib};
 
 // ------------------------------------------------------- big literals
 
@@ -233,4 +233,23 @@ fn nested_delayed_assignments_expand() {
          theorem t1 : ∀ x ≥ 3, ∀ y < x, y + 1 ≤ x := by omega\n\
          example : ∀ x, x < 4 → ∀ y, y < 4 → x + y < 8 := by omega"
     ));
+}
+
+// ------------------------------------------------------ `show` with holes
+
+/// `show` unifies with the goal before synthesizing instances: `_ < _`
+/// over a `BitVec`-valued `if` used to fix the `<` instance too early and
+/// leave `?a < ?b` in the goal.
+#[test]
+fn show_instances_come_from_the_goal() {
+    let src = "import BitVec\n\
+               def big (i : Nat) : BitVec 64 := if i * 2 ^ 21 < 0x3f000000 then 1 else 2\n\
+               example (i : Nat) (h : i * 2 ^ 21 < 0x3f000000) : big i = 1 := by\n  \
+                 unfold big\n  show (if _ < _ then _ else _) = _\n  rw [if_pos h]\n";
+    let errs = big_stack(move || {
+        let mut fe = with_stdlib();
+        let msgs = fe.process_source(src);
+        render_errors(src, &msgs)
+    });
+    assert!(errs.is_empty(), "unexpected errors:\n{}", errs.join("\n"));
 }

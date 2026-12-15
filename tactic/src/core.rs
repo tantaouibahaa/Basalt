@@ -595,12 +595,15 @@ impl<'e, 'a> TacM<'e, 'a> {
         for g in gs {
             let s = self.save();
             let r = (|| {
-                let t = self.elab_type_in(g, ty)?;
+                // Instances in `ty` come from the goal when they can (as in
+                // Lean, where they are synthesized after unification).
+                let t = self.elab_type_in_postponing(g, ty)?;
                 let target = self.goal_type(g)?;
                 if !self.in_goal(g, |tm| tm.is_def_eq(&t, &target))? {
                     let (pt, pg) = (self.pp_g(g, &t), self.pp_g(g, &target));
                     return err(ty.span, format!("type mismatch: `show`\n  {pt}\nis not definitionally equal to the goal\n  {pg}"));
                 }
+                self.finish_elab(ty.span)?;
                 let t = self.instantiate(&t);
                 self.change_target(g, t)
             })();

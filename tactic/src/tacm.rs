@@ -473,12 +473,27 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     /// Elaborate a type in goal `g`'s context.
     pub fn elab_type_in(&mut self, g: MVarId, t: &Term) -> EResult<Expr> {
+        self.elab_type_in_core(g, t, false)
+    }
+
+    /// [`Self::elab_type_in`], leaving instance problems (and tactic
+    /// blocks) pending until [`Self::finish_elab`], so that they can be
+    /// solved by unification first (`show`, `change`).
+    pub fn elab_type_in_postponing(&mut self, g: MVarId, t: &Term) -> EResult<Expr> {
+        self.elab_type_in_core(g, t, true)
+    }
+
+    fn elab_type_in_core(&mut self, g: MVarId, t: &Term, postponing: bool) -> EResult<Expr> {
         let lctx = self.goal_lctx(g)?;
         self.in_lctx(lctx, |tm| {
             let nerr = tm.el.errors.len();
             let r = (|| {
                 let e = tm.el.elab_type(t)?;
-                tm.el.synthesize(true, t.span)?;
+                if postponing {
+                    tm.el.synthesize_keeping_instances(t.span)?;
+                } else {
+                    tm.el.synthesize(true, t.span)?;
+                }
                 Ok(e)
             })();
             if tm.el.errors.len() > nerr {
