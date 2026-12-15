@@ -177,7 +177,8 @@ impl<'a> Elab<'a> {
             }
             let n0 = self.ctx.aliases.len();
             for (n, a) in names.iter().zip(&args[args.len() - names.len()..]) {
-                self.ctx.aliases.push((n.clone(), a.clone()));
+                let base = self.meta.num_locals();
+                self.ctx.aliases.push((n.clone(), a.clone(), base));
             }
             let r = self.elab_measure(body, args);
             self.ctx.aliases.truncate(n0);
