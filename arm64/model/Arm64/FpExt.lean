@@ -183,4 +183,49 @@ example : decodeFpPair 0x6d0627e8 = .some { load := false, t := 8, t2 := 9, n :=
 example : decodeFpPair 0x6d4627e8 = .some { load := true, t := 8, t2 := 9, n := 31, off := 0x60 } := rfl
 example : decodeFpPair 0xa90053f3 = .none := rfl
 
+/-! ## Conservativity -/
+
+theorem fp_bits (t : Nat) (h : t % 512 = 218) : t / 4 % 16 = 6 ∧ t / 8 % 2 = 1 := by omega
+
+/-- Every word the extension gives a meaning to is `UNDEFINED` in the core
+model (bits 31:23 = `0b011011010`: a load/store with `V = 1`). -/
+theorem decodeFpPair_undefined (w : BitVec 32) (i : FpPair) (h : decodeFpPair w = .some i) :
+    decode w = .UNDEFINED := by
+  have hf : fld w 23 9 = 0xda := by
+    unfold decodeFpPair at h
+    by_cases e : (fld w 23 9 == 0xda) = true
+    · exact Nat.eq_of_beq_eq_true _ _ e
+    · rw [if_neg e] at h
+      exact absurd h (by intro c; injection c)
+  have ht : (w.toNat / 2 ^ 23) % 512 = 218 := hf
+  obtain ⟨h1, h2⟩ := fp_bits _ ht
+  have e25 : w.toNat / 2 ^ 25 = w.toNat / 2 ^ 23 / 4 := by
+    rw [Nat.div_div_eq_div_mul]
+  have e26 : w.toNat / 2 ^ 26 = w.toNat / 2 ^ 23 / 8 := by
+    rw [Nat.div_div_eq_div_mul]
+  have op0 : fld w 25 4 = 6 := by
+    show w.toNat / 2 ^ 25 % 2 ^ 4 = 6
+    rw [e25]
+    exact h1
+  have b26 : bit w 26 = true := by
+    show decide (w.toNat / 2 ^ 26 % 2 = 1) = true
+    rw [e26, h2]
+    rfl
+  unfold decode
+  rw [op0]
+  show decodeLdSt w = _
+  unfold decodeLdSt
+  rw [b26]
+  rfl
+
+/-- **The extension is conservative**: on every state whose fetched word is
+not `UNDEFINED` in the core model (or whose fetch faults), `xstep` is the
+core model's `step`, with the SIMD&FP registers unchanged. -/
+theorem xstep_conservative (x : XState) (w : BitVec 32) (hf : fetch (translate x.core) x.core = .ok w)
+    (hd : decode w ≠ .UNDEFINED) : xstep x = XStepResult.ofCore (step x.core) x.V := by
+  apply xstep_of_core x w hf
+  cases e : decodeFpPair w with
+  | none => rfl
+  | some i => exact absurd (decodeFpPair_undefined w i e) hd
+
 end Arm64
