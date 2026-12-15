@@ -700,4 +700,112 @@ theorem free_frame_not_live {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp
     rw [try_free_frame_double hc hp ⟨HandedOut.inPool hp hh, hu⟩ hh, Rust.bind_ok]
   · rw [try_free_frame_bad hh, Rust.bind_ok]
 
+/-! ## `init` -/
+
+theorem max_spec (a b : UInt64) : a.toNat ≤ (Rust.max a b).toNat ∧ b.toNat ≤ (Rust.max a b).toNat ∧
+    ((Rust.max a b).toNat = a.toNat ∨ (Rust.max a b).toNat = b.toNat) := by
+  unfold Rust.max
+  by_cases h : a.toNat ≤ b.toNat
+  · rw [if_pos h]
+    exact ⟨h, Nat.le_refl _, Or.inr rfl⟩
+  · rw [if_neg h]
+    exact ⟨Nat.le_refl _, by omega, Or.inl rfl⟩
+
+theorem min_spec (a b : UInt64) : (Rust.min a b).toNat ≤ a.toNat ∧ (Rust.min a b).toNat ≤ b.toNat := by
+  unfold Rust.min
+  by_cases h : a.toNat ≤ b.toNat
+  · rw [if_pos h]
+    exact ⟨Nat.le_refl _, h⟩
+  · rw [if_neg h]
+    exact ⟨by omega, Nat.le_refl _⟩
+
+/-- `a.next_multiple_of(b)`, when it cannot overflow. -/
+theorem nextMultipleOf_spec {ov : Rust.Overflow} {a b r : UInt64} (h : Rust.nextMultipleOf ov a b = .ok r)
+    (hb : 0 < b.toNat) (hab : a.toNat + b.toNat < 2 ^ 64) :
+    r.toNat % b.toNat = 0 ∧ a.toNat ≤ r.toNat ∧ r.toNat < a.toNat + b.toNat := by
+  unfold Rust.nextMultipleOf at h
+  rw [if_neg (show ¬b.toNat = 0 by omega)] at h
+  by_cases hm : a.toNat % b.toNat = 0
+  · rw [if_pos hm] at h
+    have e := Rust.ok_inj h
+    subst e
+    exact ⟨hm, Nat.le_refl _, by omega⟩
+  · rw [if_neg hm] at h
+    have hR := Nat.mod_lt a.toNat hb
+    have hX := Nat.div_add_mod a.toNat b.toNat hb
+    have hq : (UInt64.ofNat (a.toNat % b.toNat)).toNat = a.toNat % b.toNat := by
+      rw [UInt64.toNat_ofNat]
+      exact Nat.mod_eq_of_lt (by have := u64_lt b; show _ < 2 ^ 64; omega)
+    have hs : (b - UInt64.ofNat (a.toNat % b.toNat)).toNat = b.toNat - a.toNat % b.toNat := by
+      rw [u64_sub (by rw [hq]; omega), hq]
+    have hsum : a.toNat + (b - UInt64.ofNat (a.toNat % b.toNat)).toNat < 2 ^ 64 := by rw [hs]; omega
+    rw [Rust.add_ok ov hsum] at h
+    have e := Rust.ok_inj h
+    subst e
+    rw [u64_add hsum, hs]
+    obtain ⟨R, eR⟩ : ∃ R, a.toNat % b.toNat = R := ⟨_, rfl⟩
+    obtain ⟨Q, eQ⟩ : ∃ Q, a.toNat / b.toNat = Q := ⟨_, rfl⟩
+    rw [eR] at hR hX hm ⊢
+    rw [eQ] at hX
+    have e2 : a.toNat + (b.toNat - R) = b.toNat * (Q + 1) := by
+      rw [Nat.left_distrib, Nat.mul_one]
+      omega
+    rw [e2]
+    exact ⟨Nat.mul_mod_right _ _, by omega, by omega⟩
+
+/-- `init` sets up a pool satisfying the invariant with every bit clear,
+given what boot provides: the kernel image ends at a nonzero address
+below 2^48, and so does its code. -/
+theorem init_inv {c : Ctx} (hc : CtxOk c) {kr kt : UInt64 × UInt64} {re : UInt64} {st st' : St}
+    (hk0 : 0 < kr.2.toNat) (hk : kr.2.toNat < 2 ^ 48) (ht : kt.2.toNat < 2 ^ 48)
+    (h : init c kr kt re st = .ok ((), st')) :
+    PoolInv c st'.POOL ∧ ∀ a, usedBit c st'.POOL a = false := by
+  unfold init at h
+  have hlt := hc.lt
+  have hle := hc.le
+  obtain ⟨t, h1, h⟩ := Rust.bind_eq_ok h
+  have e21 : ((1 : UInt64) <<< (21 : UInt64)).toNat = 2 ^ 21 := by decide
+  have ht1 := nextMultipleOf_spec h1 (by rw [e21]; decide) (by rw [e21]; omega)
+  rw [e21] at ht1
+  obtain ⟨start, h2, h⟩ := Rust.bind_eq_ok h
+  have hm1 := max_spec kr.2 c.RAM_START
+  have hm2 := max_spec (Rust.max kr.2 c.RAM_START) t
+  have hs := nextMultipleOf_spec h2 (by rw [frame_size]; decide) (by rw [frame_size]; omega)
+  rw [frame_size] at hs
+  obtain ⟨t2, h3, h⟩ := Rust.bind_eq_ok h
+  rw [Rust.sub_ok c.ov (show (1 : UInt64).toNat ≤ (FRAME_SIZE c).toNat from
+    (by decide : (1 : UInt64).toNat ≤ (4096 : UInt64).toNat))] at h3
+  have e3 := Rust.ok_inj h3
+  subst e3
+  have e4 : FRAME_SIZE c - 1 = (4095 : UInt64) := (by decide : (4096 : UInt64) - 1 = 4095)
+  rw [e4] at h
+  obtain ⟨t3, _, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨t4, _, h⟩ := Rust.bind_eq_ok h
+  have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
+  subst hst
+  have hand := FrameBits.and_not_4095 (Rust.min re c.RAM_END)
+  have hmin := min_spec re c.RAM_END
+  have hm3 := max_spec (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start
+  have hzero : ∀ a, usedBit c ({ st.POOL with start := start, «end» := Rust.max (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start,
+      bump := start, free_list := 0, free := t4, used := Rust.Arr.repeat 0 } : Pool) a = false := by
+    intro a
+    exact FrameBits.testBit_zero_left _
+  refine ⟨⟨show c.RAM_START.toNat ≤ start.toNat by omega, hs.1, hs.1, Nat.le_refl _, hm3.2.1, ?_,
+    fun h => absurd h (Nat.lt_irrefl _), ?_, fun _ => show 0 < start.toNat by omega, fun a _ hu => ?_⟩, hzero⟩
+  · show (Rust.max (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start).toNat % 4096 = 0
+    rcases hm3.2.2 with e | e
+    · rw [e]
+      exact hand.1
+    · rw [e]
+      exact hs.1
+  · show start.toNat < (Rust.max (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start).toNat →
+      (Rust.max (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start).toNat ≤ c.RAM_END.toNat
+    intro hlt2
+    rcases hm3.2.2 with e | e
+    · rw [e]
+      omega
+    · omega
+  · rw [hzero a] at hu
+    cases hu
+
 end PtOs.Frame
