@@ -116,14 +116,43 @@ theorem writeBytesSplit_confined {tr : Translator} {A : BitVec 64 → Prop}
       rw [e] at h
       cases h
 
-/-- **Stores.** At EL0 with `p` loaded, a store through any allowed
-translator changes only the memory, and only bytes in frames `p` owns. -/
-theorem memWrite_confined {σ : Sys} {s s' : State} {p : Nat} {P : Proc} {tr : Translator} {va : BitVec 64}
-    {bytes k v : Nat} {force : Bool} (hg : Good σ s) (hel : s.PSTATE.EL = .EL0) (hp : σ.procs p = .some P)
-    (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr) (hk : bytes * k = 4096)
-    (hb : 0 < bytes) (h : memWrite tr s va bytes v force = .ok s') :
-    s'.sys = s.sys ∧ s'.tlb = s.tlb ∧ s'.PSTATE = s.PSTATE ∧
-      ∀ x, ¬s'.mem x = s.mem x → σ.owner (x.toNat / 4096) = .user p := by
+/-- Every write translation of `tr` lands at the page offset of the
+virtual address in a frame satisfying `F` (below 2^36). -/
+def WritesTo (tr : Translator) (F : Nat → Prop) : Prop :=
+  ∀ (va pa : BitVec 64) (dev : Bool), tr .WRITE va = .ok pa dev →
+    ∃ f, F f ∧ f < 2 ^ (36 : Nat) ∧ pa.toNat = f * 4096 + va.toNat % 2 ^ (12 : Nat)
+
+theorem frame_of_off {f o : Nat} (ho : o < 4096) : (f * 4096 + o) / 4096 = f :=
+  Nat.div_eq_of_lt_le (by omega) (by omega)
+
+theorem pa_lt_48 {f o : Nat} (hf : f < 2 ^ 36) (ho : o < 4096) : f * 4096 + o < 2 ^ 48 := by
+  have h1 : (f + 1) * 4096 ≤ 2 ^ 36 * 4096 := Nat.mul_le_mul_right 4096 hf
+  have h2 : (f + 1) * 4096 = f * 4096 + 4096 := Nat.succ_mul f 4096
+  rw [h2, two_pow_48] at h1
+  have key : ∀ M : Nat, f * 4096 + 4096 ≤ M → f * 4096 + o < M := fun M h => by omega
+  exact key _ h1
+
+/-- An aligned write at an address `tr` gives for writing (a store, or a
+store-exclusive) changes only bytes of that frame. -/
+theorem writeLE_in {tr : Translator} {F : Nat → Prop} (htr : WritesTo tr F) {mem : BitVec 64 → BitVec 8}
+    {va pa : BitVec 64} {dev : Bool} {bytes k v : Nat} (hw : tr .WRITE va = .ok pa dev) (hk : bytes * k = 4096)
+    (hb : 0 < bytes) (hal : va.toNat % bytes = 0) : ∀ x, ¬writeLE mem pa v bytes x = mem x → F (x.toNat / 4096) := by
+  obtain ⟨f, hf, hfl, hpa⟩ := htr va pa dev hw
+  have hon := aligned_in_page hk hb hal
+  have hr : va.toNat % 2 ^ 12 < 4096 := Nat.mod_lt _ (Nat.two_pow_pos 12)
+  have hf48 : pa.toNat < 2 ^ 48 := by
+    rw [hpa]
+    exact pa_lt_48 hfl hr
+  intro x hx
+  rw [writeLE_frame hpa (by omega) hf48 x hx]
+  exact hf
+
+/-- A store of a size dividing 4 KiB through a translator whose writes
+land in frames satisfying `F` changes only the memory, and only bytes in
+such frames. -/
+theorem memWrite_in {tr : Translator} {F : Nat → Prop} (htr : WritesTo tr F) {s s' : State} {va : BitVec 64}
+    {bytes k v : Nat} {force : Bool} (hk : bytes * k = 4096) (hb : 0 < bytes) (h : memWrite tr s va bytes v force = .ok s') :
+    s'.sys = s.sys ∧ s'.tlb = s.tlb ∧ s'.PSTATE = s.PSTATE ∧ ∀ x, ¬s'.mem x = s.mem x → F (x.toNat / 4096) := by
   unfold memWrite at h
   rcases opt_cases (alignFault s va bytes force .WRITE) with ha | ⟨e, ha⟩
   · rw [ha] at h
@@ -133,20 +162,7 @@ theorem memWrite_confined {σ : Sys} {s s' : State} {p : Nat} {P : Proc} {tr : T
       · rw [hw] at h
         have hs : { s with mem := writeLE s.mem pa v bytes } = s' := by injection h
         subst hs
-        refine ⟨rfl, rfl, rfl, ?_⟩
-        obtain ⟨f, hf, hfl, hpa⟩ := el0_isolation_offset hg hel hp ht htr hw
-        have hon := aligned_in_page hk hb (Nat.eq_of_beq_eq_true _ _ hal)
-        have hf36 : pa.toNat < 2 ^ 48 := by
-          rw [hpa]
-          have h1 : (f + 1) * 4096 ≤ 2 ^ 36 * 4096 := Nat.mul_le_mul_right 4096 hfl
-          have h2 : (f + 1) * 4096 = f * 4096 + 4096 := Nat.succ_mul f 4096
-          rw [h2, two_pow_48] at h1
-          have hr : va.toNat % 2 ^ 12 < 4096 := Nat.mod_lt _ (Nat.two_pow_pos 12)
-          have key : ∀ M : Nat, f * 4096 + 4096 ≤ M → f * 4096 + va.toNat % 2 ^ 12 < M := fun M h => by omega
-          exact key _ h1
-        intro x hx
-        rw [writeLE_frame hpa (by omega) hf36 x hx]
-        exact hf
+        exact ⟨rfl, rfl, rfl, writeLE_in htr hw hk hb (Nat.eq_of_beq_eq_true _ _ hal)⟩
       · rw [hw] at h
         cases h
     · rw [if_neg hal] at h
@@ -155,11 +171,32 @@ theorem memWrite_confined {σ : Sys} {s s' : State} {p : Nat} {P : Proc} {tr : T
         have hs : { s with mem := m } = s' := by injection h
         subst hs
         refine ⟨rfl, rfl, rfl, ?_⟩
-        exact writeBytesSplit_confined (A := fun x => σ.owner (x.toNat / 4096) = .user p)
-          (fun va' pa dev hw => el0_isolation hg hel hp ht htr hw) bytes s.mem m va v hm
+        refine writeBytesSplit_confined (A := fun x => F (x.toNat / 4096)) ?_ bytes s.mem m va v hm
+        intro va' pa dev hw
+        obtain ⟨f, hf, _, hpa⟩ := htr va' pa dev hw
+        show F (pa.toNat / 4096)
+        rw [hpa, frame_of_off (Nat.mod_lt _ (Nat.two_pow_pos 12))]
+        exact hf
       · rw [hm] at h
         cases h
   · rw [ha] at h
     cases h
+
+/-- With `p` loaded at EL0, every write translation of an allowed
+translator lands in a frame of `p`. -/
+theorem writesTo_el0 {σ : Sys} {s : State} {p : Nat} {P : Proc} {tr : Translator} (hg : Good σ s)
+    (hel : s.PSTATE.EL = .EL0) (hp : σ.procs p = .some P) (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid)
+    (htr : AllowedTranslator s tr) : WritesTo tr (fun f => σ.owner f = .user p) :=
+  fun _ _ _ hw => el0_isolation_offset hg hel hp ht htr hw
+
+/-- **Stores.** At EL0 with `p` loaded, a store through any allowed
+translator changes only the memory, and only bytes in frames `p` owns. -/
+theorem memWrite_confined {σ : Sys} {s s' : State} {p : Nat} {P : Proc} {tr : Translator} {va : BitVec 64}
+    {bytes k v : Nat} {force : Bool} (hg : Good σ s) (hel : s.PSTATE.EL = .EL0) (hp : σ.procs p = .some P)
+    (ht : s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid) (htr : AllowedTranslator s tr) (hk : bytes * k = 4096)
+    (hb : 0 < bytes) (h : memWrite tr s va bytes v force = .ok s') :
+    s'.sys = s.sys ∧ s'.tlb = s.tlb ∧ s'.PSTATE = s.PSTATE ∧
+      ∀ x, ¬s'.mem x = s.mem x → σ.owner (x.toNat / 4096) = .user p :=
+  memWrite_in (writesTo_el0 hg hel hp ht htr) hk hb h
 
 end PtOs

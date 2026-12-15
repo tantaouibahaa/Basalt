@@ -13,7 +13,7 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// The symbolic modules, in dependency order.
-const CORE: [&str; 9] = [
+const CORE: [&str; 10] = [
     "PtOs.Arith",
     "PtOs.Layout",
     "PtOs.Walk",
@@ -23,13 +23,14 @@ const CORE: [&str; 9] = [
     "PtOs.System",
     "PtOs.Isolation",
     "PtOs.Step",
+    "PtOs.El0Step",
 ];
 
 /// The modules that evaluate concrete descriptors and register values.
 const CONCRETE: [&str; 2] = ["PtOs.Concrete", "PtOs.Examples"];
 
 /// The headline theorems.
-const THEOREMS: [&str; 11] = [
+const THEOREMS: [&str; 17] = [
     "PtOs.el0_isolation",
     "PtOs.el0_not_kernel",
     "PtOs.el0_not_table",
@@ -41,6 +42,12 @@ const THEOREMS: [&str; 11] = [
     "PtOs.steps_good",
     "PtOs.el0_isolation_offset",
     "PtOs.memWrite_confined",
+    "Arm64.Proofs.decode_sizes",
+    "Arm64.Proofs.stepWith_el0",
+    "PtOs.el0_step_confined",
+    "PtOs.el0_step_kstep",
+    "PtOs.run_isolation",
+    "PtOs.run_step_confined",
 ];
 
 fn with_spec() -> Frontend {
