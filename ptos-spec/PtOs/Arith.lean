@@ -1,11 +1,9 @@
 /-!
 # Arithmetic on descriptors, addresses and bytes
 
-Symbolic lemmas used by the page-table proofs. Nothing here evaluates a
-division or a remainder on a literal: `checker2` has no `Nat`
-acceleration yet, and such an evaluation exhausts its work budget. Bit
-patterns are therefore written as lists of booleans (`bitsVal`), whose
-bits are read off structurally.
+Symbolic lemmas used by the page-table proofs. Bit patterns are written
+as lists of booleans (`bitsVal`), whose bits are read off structurally
+rather than by evaluating divisions and remainders on literals.
 -/
 
 import Arm64.Proofs
