@@ -31,6 +31,29 @@ def wordAt : List (BitVec 32) → Nat → BitVec 32
   | w :: _, 0 => w
   | _ :: ws, n + 1 => wordAt ws n
 
+/-- `p 0 && … && p (n - 1)`, evaluated by `decide`. -/
+def forallBelow (p : Nat → Bool) : Nat → Bool
+  | 0 => true
+  | n + 1 => forallBelow p n && p n
+
+theorem forallBelow_spec (p : Nat → Bool) : ∀ n, forallBelow p n = true → ∀ i, i < n → p i = true := by
+  intro n
+  induction n with
+  | zero => intro _ i hi; exact absurd hi (Nat.not_succ_le_zero i)
+  | succ n ih =>
+    intro h i hi
+    have h2 : (forallBelow p n && p n) = true := h
+    have hl : forallBelow p n = true := by
+      cases e : forallBelow p n
+      · rw [e] at h2; cases h2
+      · rfl
+    have hr : p n = true := by
+      rw [hl] at h2
+      exact h2
+    by_cases e : i = n
+    · rw [e]; exact hr
+    · exact ih hl i (by omega)
+
 theorem ofNat_add_four (A : Nat) : BitVec.ofNat 64 A + 4 = BitVec.ofNat 64 (A + 4) := ofNat_add_ofNat A 4
 
 /-- `codeAt` word by word. -/
@@ -116,6 +139,52 @@ theorem code_fetch {r : State} {W : Nat → Prop} {A : Nat} {ws : List (BitVec 3
   · rw [ht]; exact h4
   · rw [hc.words k hk, hw]
 
+/-- The PC after a sequential instruction at word `k`. -/
+theorem pc_add4 (p : BitVec 64) (A k k' : Nat) (hk : k + 1 = k') (h : p = BitVec.ofNat 64 (A + 4 * k)) :
+    p + 4 = BitVec.ofNat 64 (A + 4 * k') := by
+  rw [h, ofNat_add_four, ← hk]
+  have e : A + 4 * k + 4 = A + 4 * (k + 1) := by omega
+  rw [e]
+
+/-- The PC after a taken branch at word `k`. -/
+theorem pc_jump (p off : BitVec 64) (A k A' k' : Nat) (h : p = BitVec.ofNat 64 (A + 4 * k))
+    (he : BitVec.ofNat 64 (A + 4 * k) + off = BitVec.ofNat 64 (A' + 4 * k')) : p + off = BitVec.ofNat 64 (A' + 4 * k') := by
+  rw [h]
+  exact he
+
+/-! ## The PC after a step
+
+A state written as `{ s' with PC := s.PC + 4 }` has its PC syntactically
+in terms of the previous state `s`; these lemmas (over variables, so
+cheap to check) bridge the `State.next` forms the step lemmas produce. -/
+
+theorem wX_PC (s : State) (t : Nat) (v : BitVec 64) : (s.wX t v).PC = s.PC := by
+  unfold State.wX
+  by_cases h : t < 31
+  · rw [dif_pos h]
+  · rw [dif_neg h]
+
+theorem next_wX (s : State) (t : Nat) (v : BitVec 64) : (s.wX t v).next = { s.wX t v with PC := s.PC + 4 } := by
+  show ({ s.wX t v with PC := (s.wX t v).PC + 4 } : State) = _
+  rw [wX_PC]
+
+theorem next_wX2 (s : State) (t t2 : Nat) (v1 v2 : BitVec 64) :
+    ((s.wX t v1).wX t2 v2).next = { (s.wX t v1).wX t2 v2 with PC := s.PC + 4 } := by
+  show ({ (s.wX t v1).wX t2 v2 with PC := ((s.wX t v1).wX t2 v2).PC + 4 } : State) = _
+  rw [wX_PC, wX_PC]
+
+theorem next_sys (s : State) (r : SysRegs) : ({ s with sys := r } : State).next = { s with sys := r, PC := s.PC + 4 } :=
+  rfl
+
+theorem next_spEl0 (s : State) (v : BitVec 64) :
+    ({ s with SP_EL0 := v } : State).next = { s with SP_EL0 := v, PC := s.PC + 4 } :=
+  rfl
+
+theorem next_post (s : State) (t t2 : Nat) (v1 v2 v : BitVec 64) :
+    ({ (s.wX t v1).wX t2 v2 with SP_EL1 := v } : State).next = { (s.wX t v1).wX t2 v2 with SP_EL1 := v, PC := s.PC + 4 } := by
+  show ({ ({ (s.wX t v1).wX t2 v2 with SP_EL1 := v } : State) with PC := ((s.wX t v1).wX t2 v2).PC + 4 } : State) = _
+  rw [wX_PC, wX_PC]
+
 /-! ## Byte images of a region -/
 
 /-- The bytes `[F + a, F + c)` hold `E a, …, E (c - 1)`. -/
@@ -176,6 +245,14 @@ theorem span_agree {m m' : BitVec 64 → BitVec 8} {F a c : Nat} {E : Nat → Bi
   intro j ha hj
   rw [hag _ (by rw [toNat_ofNat_lt (A := F + j) (by omega)]; exact hW _ (by omega) (by omega))]
   exact hp j ha hj
+
+/-- Two adjacent images. -/
+theorem span_concat {m : BitVec 64 → BitVec 8} {F a b c : Nat} {E : Nat → BitVec 8} (h1 : Span m F a b E)
+    (h2 : Span m F b c E) : Span m F a c E := by
+  intro j ha hj
+  by_cases hb : j < b
+  · exact h1 j ha hb
+  · exact h2 j (by omega) hj
 
 /-- Reading `n` bytes of the image. -/
 theorem readLE_span {m : BitVec 64 → BitVec 8} {F a c : Nat} {E : Nat → BitVec 8} (hp : Span m F a c E) (v o n : Nat)
@@ -326,6 +403,79 @@ theorem execFp_ldpQ (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : Bi
       Res.ok ({ core := x.core.next, V := ((x.wQ t (BitVec.ofNat 128 v1)).wQ t2 (BitVec.ofNat 128 v2)).V } : XState)) = _
   rw [ha, ha2, memRead_id tr x.core a _ hal ht, memRead_id tr x.core a2 _ hal2 ht2, hr1, hr2]
   rfl
+
+/-! ## Loads of known values -/
+
+/-- `LDP Xt, Xt2, [Xn|SP, #off]` loading the 64-bit values `v1`, `v2`. -/
+theorem exec_ldpV (tr : Translator) (s : State) (t t2 n : Nat) (off a a2 v1 v2 : BitVec 64)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE s.mem a 8 = v1.toNat)
+    (hr2 : readLE s.mem a2 8 = v2.toNat) :
+    exec false tr (.LDST_PAIR .LOAD 3 false t t2 n off false false) s = .ok ((s.wX t v1).wX t2 v2).next := by
+  rw [exec_ldpX tr s t t2 n off a a2 v1.toNat v2.toNat ha ha2 hal hal2 ht ht2 hr1 hr2, BitVec.ofNat_toNat,
+    BitVec.ofNat_toNat]
+
+/-- `LDR Xt, [Xn|SP, #off]` (`n ≠ t`) loading the 64-bit value `v`. -/
+theorem exec_ldrV (tr : Translator) (s : State) (t n : Nat) (off a v : BitVec 64)
+    (hnt : (n == t && n != 31) = false) (ha : s.rXSP n + off = a) (hal : a.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (hr : readLE s.mem a 8 = v.toNat) :
+    exec false tr (.LDST .LOAD 3 false 64 t n (.imm off false false) false) s = .ok (s.wX t v).next := by
+  rw [exec_ldrX tr s t n off a v.toNat hnt ha hal ht hr, BitVec.ofNat_toNat]
+
+/-- `LDP Dt, Dt2, [Xn|SP, #off]` loading the 64-bit values `v1`, `v2`. -/
+theorem execFp_ldpV (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 v1 v2 : BitVec 64)
+    (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE x.core.mem a 8 = v1.toNat)
+    (hr2 : readLE x.core.mem a2 8 = v2.toNat) :
+    execFpPair tr { load := true, q := false, t := t, t2 := t2, n := n, off := off } x =
+      .ok { core := x.core.next, V := ((x.wD t v1).wD t2 v2).V } := by
+  rw [execFp_ldp tr x t t2 n off a a2 v1.toNat v2.toNat ha ha2 hal hal2 ht ht2 hr1 hr2, BitVec.ofNat_toNat,
+    BitVec.ofNat_toNat]
+
+/-- `LDP Qt, Qt2, [Xn|SP, #off]` loading the 128-bit values `v1`, `v2`. -/
+theorem execFp_ldpQV (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64) (v1 v2 : BitVec 128)
+    (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 16 = a2) (hal : a.toNat % 16 = 0) (hal2 : a2.toNat % 16 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE x.core.mem a 16 = v1.toNat)
+    (hr2 : readLE x.core.mem a2 16 = v2.toNat) :
+    execFpPair tr { load := true, q := true, t := t, t2 := t2, n := n, off := off } x =
+      .ok { core := x.core.next, V := ((x.wQ t v1).wQ t2 v2).V } := by
+  rw [execFp_ldpQ tr x t t2 n off a a2 v1.toNat v2.toNat ha ha2 hal hal2 ht ht2 hr1 hr2, BitVec.ofNat_toNat,
+    BitVec.ofNat_toNat]
+
+/-- `LDP Xt, Xt2, [SP], #off` (post-index) loading the 64-bit values `v1`, `v2`
+from `a = SP`. -/
+theorem exec_ldp_postV (tr : Translator) (s : State) (t t2 : Nat) (off a a2 v1 v2 : BitVec 64) (ht31 : t < 31)
+    (ht231 : t2 < 31) (hEL : s.PSTATE.EL = .EL1) (hSP : s.PSTATE.SPSel = true) (hsp : s.SP_EL1 = a)
+    (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d)
+    (hr1 : readLE s.mem a 8 = v1.toNat) (hr2 : readLE s.mem a2 8 = v2.toNat) :
+    exec false tr (.LDST_PAIR .LOAD 3 false t t2 31 off true true) s =
+      .ok { ((s.wX t v1).wX t2 v2) with SP_EL1 := s.SP_EL1 + off }.next := by
+  rw [← hsp] at ha2 hal ht hr1
+  rw [exec_ldp_post tr s t t2 off a2 v1.toNat v2.toNat ht31 ht231 hEL hSP ha2 hal hal2 ht ht2 hr1 hr2,
+    BitVec.ofNat_toNat, BitVec.ofNat_toNat]
+
+/-! ## The first step of a segment
+
+A segment is entered in a state whose PC is known only by hypothesis; its
+first step is computed on the same state with the PC replaced by its
+value, so that every later PC is a literal. -/
+
+theorem core_with_pc (s : State) (pc : BitVec 64) (h : s.PC = pc) : { s with PC := pc } = s := by
+  rw [← h]
+
+theorem xstep_exec_at (x : XState) (pc : BitVec 64) (hpc : x.core.PC = pc) (w : BitVec 32) (i : Instr) (s' : State)
+    (hf : fetch (translate x.core) x.core = .ok w) (hIL : x.core.PSTATE.IL = false) (hfp : decodeFpPair w = .none)
+    (hd : decode w = i) (he : exec false (translate x.core) i { x.core with PC := pc } = .ok s') :
+    xstep x = .normal ⟨s', x.V⟩ := by
+  rw [core_with_pc x.core pc hpc] at he
+  exact xstep_exec x w i s' hf hIL hfp hd he
+
+theorem xstep_fp_at (x : XState) (pc : BitVec 64) (hpc : x.core.PC = pc) (w : BitVec 32) (i : FpPair) (x' : XState)
+    (hf : fetch (translate x.core) x.core = .ok w) (hIL : x.core.PSTATE.IL = false) (hd : decodeFpPair w = .some i)
+    (he : execFpPair (translate x.core) i ⟨{ x.core with PC := pc }, x.V⟩ = .ok x') : xstep x = .normal x' := by
+  rw [core_with_pc x.core pc hpc] at he
+  exact xstep_fp x w i x' hf hIL hd he
 
 /-! ## Exception entry -/
 
