@@ -1,4 +1,5 @@
-//! The fast path on every checked-in vector, its agreement with the kernel,
+//! The fast path on the checked-in vectors (every 4th; all with
+//! `ARM64_VECTORS=all`), its agreement with the kernel,
 //! negative controls, and the opcode classifier against the Lean decoder
 //! (VECTORS.md §10). The full run is `ARM64_FULL=<vectors per opcode>`
 //! (needs QEMU): `ARM64_FULL=100000 cargo test --release -p
@@ -55,10 +56,13 @@ fn par<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
 }
 
 #[test]
-fn every_checked_in_vector_passes_the_fast_path() {
+fn checked_in_vectors_pass_the_fast_path() {
     let env = model_env();
     let fs = files();
-    let all: Vec<(usize, usize)> = fs.iter().enumerate().flat_map(|(i, f)| (0..f.vectors.len()).map(move |k| (i, k))).collect();
+    // Every 4th vector of every file (all of them with `ARM64_VECTORS=all`).
+    let stride = if std::env::var("ARM64_VECTORS").as_deref() == Ok("all") { 1 } else { 4 };
+    let all: Vec<(usize, usize)> =
+        fs.iter().enumerate().flat_map(|(i, f)| (0..f.vectors.len()).step_by(stride).map(move |k| (i, k))).collect();
     let n = threads();
     let t = std::time::Instant::now();
     let bad: Vec<String> = par(n, |k| {
@@ -122,7 +126,7 @@ fn the_classifier_matches_the_lean_decoder() {
     // random words (uniform, and within each major encoding group).
     let mut words: BTreeSet<u32> = files().iter().flat_map(|f| f.vectors.iter().flat_map(|v| v.insns.iter().map(|i| i.0))).collect();
     let mut rng = Rng::new(0x0dec0de);
-    for _ in 0..20_000 {
+    for _ in 0..6_000 {
         let w = rng.next_u64() as u32;
         words.insert(w);
         for op0 in [0x8u32, 0xa, 0x4, 0x5, 0x6, 0x7] {

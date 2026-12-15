@@ -415,7 +415,7 @@ constructor it must decode to.
 encoding tables, so it is a second opinion on the decoder rather than a
 copy of it: the full run evaluates the Lean decoder on every distinct word
 it executes and requires the constructor to be the classifier's, and a
-test does the same on 160,000 words (every word of the checked-in vectors,
+test does the same on about 70,000 words (every word of the checked-in vectors,
 and random words in every major encoding group).
 
 ### 10.2 Generation and recording
