@@ -10,7 +10,9 @@
 //!
 //! `ARM64_VECTORS=all` runs every vector instead of the sample (use a
 //! release build: `cargo test --release -p basalt-tactic --test arm64_model
-//! -- vectors --nocapture`); `ARM64_VECTORS=<n>` samples `n` per class.
+//! -- vectors --nocapture`); `ARM64_VECTORS=<n>` samples `n` per class
+//! (by default 50, and 10 for the classes added for the validation bar,
+//! which `arm64/validate` checks in full).
 //! `ARM64_VECTOR_DUMP=<dir>` writes the generated `.lean` files there, for
 //! `basalt -I arm64/model stdlib/Prelude.lean <file>`.
 
@@ -213,10 +215,15 @@ fn sample(len: usize, n: usize) -> Vec<usize> {
 
 #[test]
 fn vectors() {
-    let per_class = match std::env::var("ARM64_VECTORS").as_deref() {
-        Ok("all") => usize::MAX,
-        Ok(n) => n.parse().expect("ARM64_VECTORS: a number or `all`"),
-        Err(_) => 50,
+    let (per_class, per_bar_class) = match std::env::var("ARM64_VECTORS").as_deref() {
+        Ok("all") => (usize::MAX, usize::MAX),
+        Ok(n) => {
+            let n = n.parse().expect("ARM64_VECTORS: a number or `all`");
+            (n, n)
+        }
+        // The classes added for the validation bar are checked in full by
+        // `arm64/validate`; a few of each here cross-check its vector terms.
+        Err(_) => (50, 10),
     };
     let dump = std::env::var("ARM64_VECTOR_DUMP").ok();
     big_stack(move || {
@@ -230,7 +237,9 @@ fn vectors() {
             let f = VecFile::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let mut src = String::from("import Arm64.Vector\nimport Arm64.FpVector\nopen Arm64\n\n");
             let tc = std::time::Instant::now();
-            let picked = sample(f.vectors.len(), per_class);
+            let bar = basalt_arm64::extra::CLASSES.contains(&f.class.as_str())
+                || basalt_arm64::probe::CLASSES.contains(&f.class.as_str());
+            let picked = sample(f.vectors.len(), if bar { per_bar_class } else { per_class });
             for &i in &picked {
                 let one = lean_vector(&f.vectors[i], &f.reserved, &f.class);
                 src.push_str(&one);

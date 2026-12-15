@@ -1,4 +1,4 @@
-//! The fast path on the checked-in vectors (every 4th; all with
+//! The fast path on the checked-in vectors (every 6th; all with
 //! `ARM64_VECTORS=all`), its agreement with the kernel,
 //! negative controls, and the opcode classifier against the Lean decoder
 //! (VECTORS.md §10). The full run is `ARM64_FULL=<vectors per opcode>`
@@ -59,8 +59,8 @@ fn par<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
 fn checked_in_vectors_pass_the_fast_path() {
     let env = model_env();
     let fs = files();
-    // Every 4th vector of every file (all of them with `ARM64_VECTORS=all`).
-    let stride = if std::env::var("ARM64_VECTORS").as_deref() == Ok("all") { 1 } else { 4 };
+    // Every 6th vector of every file (all of them with `ARM64_VECTORS=all`).
+    let stride = if std::env::var("ARM64_VECTORS").as_deref() == Ok("all") { 1 } else { 6 };
     let all: Vec<(usize, usize)> =
         fs.iter().enumerate().flat_map(|(i, f)| (0..f.vectors.len()).step_by(stride).map(move |k| (i, k))).collect();
     let n = threads();

@@ -94,7 +94,7 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 ## Validation
 
 `tactic/tests/arm64_model.rs` turns vectors from `arm64/vectors/*.vec`
-into `example : runVector ⟨…⟩ = true := by decide` (50 per class by
+into `example : runVector ⟨…⟩ = true := by decide` (50 per class, 10 per validation-bar class, by
 default, all 28,000 with `ARM64_VECTORS=all`; the `fppair` class, which
 checks the SIMD&FP pair extension against QEMU, through `runFpVector`). Evaluator conventions
 beyond VECTORS.md are listed in `Arm64/Vector.lean` (unspecified items are
