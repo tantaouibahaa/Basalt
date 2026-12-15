@@ -121,7 +121,7 @@ mod tests {
             sha256: "00".repeat(32),
         };
         let t = render_lean(&x, "/k/elf", "PtOs", "f");
-        assert!(t.contains("def fCode : List (BitVec 32) := [\n  0xd503201f, -- 1000: .inst 0xd503201f\n  0xd65f03c0  -- 1004: ret\n]"));
+        assert!(t.contains("def fCode : List (BitVec 32) := [\n  0xd503201f, -- 1000: nop\n  0xd65f03c0  -- 1004: ret\n]"));
         assert!(t.contains("def fAddr : BitVec 64 := 0x1000"));
         assert_eq!(recorded_elf_path(&t).as_deref(), Some("/k/elf"));
     }
