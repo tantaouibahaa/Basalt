@@ -24,160 +24,13 @@ spines and with universe instantiation (`restoreSp_instL`).
 -/
 
 import Selfcheck.Sound
+import Selfcheck.Subst
 
 namespace Selfcheck
 
-/-! ## Lists -/
-
-theorem ltake_map {α β : Type} (f : α → β) : (n : Nat) → (l : List α) →
-    ltake n (List.map f l) = List.map f (ltake n l) := by
-  intro n
-  induction n with
-  | zero => intro l; rfl
-  | succ n ih =>
-    intro l
-    cases l with
-    | nil => rfl
-    | cons x xs => show List.cons (f x) (ltake n (List.map f xs)) = List.cons (f x) (List.map f (ltake n xs)); rw [ih xs]
-
-theorem ldrop_map {α β : Type} (f : α → β) : (n : Nat) → (l : List α) →
-    ldrop n (List.map f l) = List.map f (ldrop n l) := by
-  intro n
-  induction n with
-  | zero => intro l; rfl
-  | succ n ih =>
-    intro l
-    cases l with
-    | nil => rfl
-    | cons x xs => exact ih xs
-
-theorem ldrop_append {α : Type} : (xs ys : List α) → ldrop (List.length xs) (xs ++ ys) = ys := by
-  intro xs
-  induction xs with
-  | nil => intro ys; rfl
-  | cons x xs ih => intro ys; exact ih ys
-
-/-! ## Universe instantiation -/
-
-theorem Level.inst_inst (ls ls' : List Level) : (l : Level) →
-    Level.inst ls (Level.inst ls' l) = Level.inst (List.map (Level.inst ls) ls') l := by
-  intro l
-  induction l with
-  | zero => rfl
-  | succ l ih =>
-    show Level.succ (Level.inst ls (Level.inst ls' l)) = Level.succ (Level.inst (List.map (Level.inst ls) ls') l)
-    rw [ih]
-  | max a b iha ihb =>
-    show Level.max (Level.inst ls (Level.inst ls' a)) (Level.inst ls (Level.inst ls' b)) =
-      Level.max (Level.inst (List.map (Level.inst ls) ls') a) (Level.inst (List.map (Level.inst ls) ls') b)
-    rw [iha, ihb]
-  | imax a b iha ihb =>
-    show Level.imax (Level.inst ls (Level.inst ls' a)) (Level.inst ls (Level.inst ls' b)) =
-      Level.imax (Level.inst (List.map (Level.inst ls) ls') a) (Level.inst (List.map (Level.inst ls) ls') b)
-    rw [iha, ihb]
-  | param i =>
-    show Level.inst ls ((List.get? ls' i).getD .zero) = (List.get? (List.map (Level.inst ls) ls') i).getD .zero
-    rw [List.get?_map]
-    cases List.get? ls' i with
-    | none => rfl
-    | some x => rfl
-
-theorem map_inst_inst (ls ls' : List Level) : (us : List Level) →
-    List.map (Level.inst ls) (List.map (Level.inst ls') us) =
-      List.map (Level.inst (List.map (Level.inst ls) ls')) us := by
-  intro us
-  induction us with
-  | nil => rfl
-  | cons u us ih =>
-    show List.cons (Level.inst ls (Level.inst ls' u)) (List.map (Level.inst ls) (List.map (Level.inst ls') us)) = _
-    rw [Level.inst_inst, ih] <;> rfl
+/-! ## Universe instantiation (the commutation lemmas are in `Subst.lean`) -/
 
 namespace Expr
-
-theorem instL_instL (ls ls' : List Level) : (e : Expr) →
-    instL ls (instL ls' e) = instL (List.map (Level.inst ls) ls') e := by
-  intro e
-  induction e with
-  | bvar i => rfl
-  | sort l => show sort (Level.inst ls (Level.inst ls' l)) = _; rw [Level.inst_inst] <;> rfl
-  | const c us => show const c (List.map (Level.inst ls) (List.map (Level.inst ls') us)) = _; rw [map_inst_inst] <;> rfl
-  | app f a ihf iha => show app (instL ls (instL ls' f)) (instL ls (instL ls' a)) = _; rw [ihf, iha] <;> rfl
-  | lam A b ihA ihb => show lam (instL ls (instL ls' A)) (instL ls (instL ls' b)) = _; rw [ihA, ihb] <;> rfl
-  | pi A b ihA ihb => show pi (instL ls (instL ls' A)) (instL ls (instL ls' b)) = _; rw [ihA, ihb] <;> rfl
-  | letE T v b ihT ihv ihb =>
-    show letE (instL ls (instL ls' T)) (instL ls (instL ls' v)) (instL ls (instL ls' b)) = _
-    rw [ihT, ihv, ihb] <;> rfl
-  | lit n => rfl
-  | str t => rfl
-  | proj s i e ih => show proj s i (instL ls (instL ls' e)) = _; rw [ih] <;> rfl
-
-theorem instL_liftN (ls : List Level) (n : Nat) : (e : Expr) → (k : Nat) →
-    instL ls (liftN n k e) = liftN n k (instL ls e) := by
-  intro e
-  induction e with
-  | bvar i =>
-    intro k
-    show instL ls (if i < k then bvar i else bvar (i + n)) = (if i < k then bvar i else bvar (i + n))
-    by_cases h : i < k
-    · rw [if_pos h]; rfl
-    · rw [if_neg h]; rfl
-  | sort l => intro k; rfl
-  | const c us => intro k; rfl
-  | app f a ihf iha => intro k; show app (instL ls (liftN n k f)) (instL ls (liftN n k a)) = _; rw [ihf, iha]; rfl
-  | lam A b ihA ihb =>
-    intro k
-    show lam (instL ls (liftN n k A)) (instL ls (liftN n (k + 1) b)) = _
-    rw [ihA, ihb]
-    rfl
-  | pi A b ihA ihb =>
-    intro k
-    show pi (instL ls (liftN n k A)) (instL ls (liftN n (k + 1) b)) = _
-    rw [ihA, ihb]
-    rfl
-  | letE T v b ihT ihv ihb =>
-    intro k
-    show letE (instL ls (liftN n k T)) (instL ls (liftN n k v)) (instL ls (liftN n (k + 1) b)) = _
-    rw [ihT, ihv, ihb]
-    rfl
-  | lit m => intro k; rfl
-  | str t => intro k; rfl
-  | proj s i e ih => intro k; show proj s i (instL ls (liftN n k e)) = _; rw [ih]; rfl
-
-theorem instL_instN (ls : List Level) (s : Expr) : (e : Expr) → (k : Nat) →
-    instL ls (instN s k e) = instN (instL ls s) k (instL ls e) := by
-  intro e
-  induction e with
-  | bvar i =>
-    intro k
-    show instL ls (if i < k then bvar i else if i = k then liftN k 0 s else bvar (i - 1)) =
-      (if i < k then bvar i else if i = k then liftN k 0 (instL ls s) else bvar (i - 1))
-    by_cases h : i < k
-    · rw [if_pos h, if_pos h]; rfl
-    · rw [if_neg h, if_neg h]
-      by_cases h' : i = k
-      · rw [if_pos h', if_pos h', instL_liftN]
-      · rw [if_neg h', if_neg h']; rfl
-  | sort l => intro k; rfl
-  | const c us => intro k; rfl
-  | app f a ihf iha => intro k; show app (instL ls (instN s k f)) (instL ls (instN s k a)) = _; rw [ihf, iha]; rfl
-  | lam A b ihA ihb =>
-    intro k
-    show lam (instL ls (instN s k A)) (instL ls (instN s (k + 1) b)) = _
-    rw [ihA, ihb]
-    rfl
-  | pi A b ihA ihb =>
-    intro k
-    show pi (instL ls (instN s k A)) (instL ls (instN s (k + 1) b)) = _
-    rw [ihA, ihb]
-    rfl
-  | letE T v b ihT ihv ihb =>
-    intro k
-    show letE (instL ls (instN s k T)) (instL ls (instN s k v)) (instL ls (instN s (k + 1) b)) = _
-    rw [ihT, ihv, ihb]
-    rfl
-  | lit m => intro k; rfl
-  | str t => intro k; rfl
-  | proj p i e ih => intro k; show proj p i (instL ls (instN s k e)) = _; rw [ih]; rfl
 
 theorem instL_instRev (ls : List Level) : (ps : List Expr) → (e : Expr) →
     instL ls (instRev ps e) = instRev (List.map (instL ls) ps) (instL ls e) := by
@@ -189,20 +42,6 @@ theorem instL_instRev (ls : List Level) : (ps : List Expr) → (e : Expr) →
     show instL ls (instRev ps (instN p (List.length ps) e)) =
       instRev (List.map (instL ls) ps) (instN (instL ls p) (List.length (List.map (instL ls) ps)) (instL ls e))
     rw [ih, instL_instN, List.length_map]
-
-theorem instL_apps (ls : List Level) : (f : Expr) → (xs : List Expr) →
-    instL ls (apps f xs) = apps (instL ls f) (List.map (instL ls) xs) := by
-  intro f xs
-  induction xs generalizing f with
-  | nil => rfl
-  | cons x xs ih => exact ih (app f x)
-
-theorem instN_apps (s : Expr) (k : Nat) : (f : Expr) → (xs : List Expr) →
-    instN s k (apps f xs) = apps (instN s k f) (List.map (instN s k) xs) := by
-  intro f xs
-  induction xs generalizing f with
-  | nil => rfl
-  | cons x xs ih => exact ih (app f x)
 
 theorem instRev_apps : (ps : List Expr) → (f : Expr) → (xs : List Expr) →
     instRev ps (apps f xs) = apps (instRev ps f) (List.map (instRev ps) xs) := by

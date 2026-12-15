@@ -39,8 +39,18 @@ inductive types (fourth). It contains:
   `natStep_sound`) and `isDefEq`; declarations, nested blocks included).
 - `Selfcheck/NestedSound.lean`: restoration preserves the iota rules
   (`restore_iota`).
+- The metatheory of the judgment (see "Metatheory" below):
+  `Selfcheck/Subst.lean` (the algebra of lifting, instantiation and
+  universe instantiation), `Selfcheck/Weakening.lean` (context and
+  environment weakening), `Selfcheck/Substitution.lean` (substitution and
+  universe instantiation), `Selfcheck/CtxConv.lean` (context conversion),
+  `Selfcheck/Inversion.lean` (inversion and the subject reduction steps
+  that do not need confluence) and `Selfcheck/Metatheory.lean` (replay
+  only extends the environment).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
+- `tests/metatheory.rs`: the metatheory round trips through both
+  kernels.
 - `tests/selfcheck.rs`: the formalization round trips through both kernels,
   and the reference checker, *evaluated inside Basalt by `decide`*, agrees
   with `checker2` on a corpus.
@@ -193,6 +203,127 @@ On the corpus, the test proves `accepts F .nil decls = true` (or
 `firstReject F .nil decls 0 = .some k`) by `decide` and then derives, for
 each accepted file, `Replays .nil decls (...)` as a Basalt theorem, which
 both kernels re-check.
+
+### Metatheory
+
+The first metatheory milestone: the structural lemmas of the judgment,
+proved for every rule, including those with typing premises (eta, proof
+irrelevance, typed iota, projections, projection reduction, structure eta,
+the literal and quotient rules). `HasType` and `IsDefEq` are proved
+together, through their recursor with one lemma per rule (Basalt's
+`induction` does not handle mutual inductives).
+
+The de Bruijn algebra (`Subst.lean`): lifting composes and commutes with
+lifting (`Expr.liftN_liftN`, `Expr.liftN_liftN_comm`), instantiation
+cancels a lift (`Expr.instN_lift_cancel`) and commutes with lifting and
+with instantiation (`Expr.liftN_instN`, `Expr.instN_liftN_comm`,
+`Expr.instN_instN`: `(e[t/j])[s/k+j] = (e[s/k+j+1])[t[s/k]/j]`); closed
+terms (`Expr.closedN`) are fixed by both; universe instantiation commutes
+with all of them and with itself (`Expr.instL_instL`, `Expr.instL_liftN`,
+`Expr.instL_instN`), and preserves level equivalence and well-formedness
+(`Level.equiv_inst`, `Level.wf_inst`); the auxiliary functions of the
+rules (`instParams`, `projWalk`, `iotaArgs`, `projs`, `strExpand`)
+commute with the three operations.
+
+```lean
+-- Context weakening: insert locals anywhere (CtxLift n k Γ Γ' : Γ' is Γ
+-- with n locals inserted below its k innermost ones, which are lifted).
+theorem HasType.weaken (hc : Env.Closed env) (h : HasType env U Γ e T) :
+    ∀ n k Γ', CtxLift n k Γ Γ' → HasType env U Γ' (Expr.liftN n k e) (Expr.liftN n k T)
+theorem IsDefEq.weaken  -- likewise
+theorem HasType.weaken_insert (hc : Env.Closed env) (Ξ : Ctx) (h : HasType env U (Δ ++ Γ) e T) :
+    HasType env U (liftCtx (List.length Ξ) Δ ++ (Ξ ++ Γ))
+      (Expr.liftN (List.length Ξ) (List.length Δ) e) (Expr.liftN (List.length Ξ) (List.length Δ) T)
+
+-- Environment weakening (Env.Extends env env': every constant of env is in
+-- env' with the same info).
+theorem HasType.extend (hx : Env.Extends env env') : HasType env U Γ e T → HasType env' U Γ e T
+theorem IsDefEq.extend  -- likewise
+theorem Replays.extends (h : Replays env ds env') : Env.Extends env env'
+theorem Replays.hasType (h : Replays env ds env') : HasType env U Γ e T → HasType env' U Γ e T
+
+-- Substitution, under any suffix (CtxInst a A Γ0 k Γ Γ': Γ has x : A, or
+-- x : A := a, below k locals; Γ' is Γ with x instantiated by a).
+theorem HasType.subst (hc : Env.Closed env) (ha : HasType env U Γ0 a A) (h : HasType env U Γ e T) :
+    ∀ k Γ', CtxInst a A Γ0 k Γ Γ' → HasType env U Γ' (Expr.instN a k e) (Expr.instN a k T)
+theorem IsDefEq.subst  -- likewise
+theorem HasType.subst1 (hc : Env.Closed env) (hb : HasType env U (⟨A, none⟩ :: Γ) b B)
+    (ha : HasType env U Γ a A) : HasType env U Γ (Expr.inst b a) (Expr.inst B a)
+theorem HasType.subst_suffix (hc : Env.Closed env) (hb : HasType env U (Δ ++ ⟨A, none⟩ :: Γ) b B)
+    (ha : HasType env U Γ a A) :
+    HasType env U (instCtxN a Δ ++ Γ) (Expr.instN a (List.length Δ) b) (Expr.instN a (List.length Δ) B)
+theorem HasType.subst1_let  -- the same for x : A := a
+
+-- Universe instantiation, given ProjInstOK (below).
+theorem HasType.instL (hls : Level.allWf U' ls = true) (hP : ProjInstOK env U U' ls)
+    (h : HasType env U Γ e T) :
+    HasType env U' (instCtx ls Γ) (Expr.instL ls e) (Expr.instL ls T)
+theorem IsDefEq.instL  -- likewise
+
+-- Context conversion (CtxConv: pointwise definitionally equal locals).
+theorem HasType.ctxConv (hc : Env.Closed env) (h : HasType env U Γ e T) :
+    ∀ Δ, CtxConv env U Γ Δ → HasType env U Δ e T
+theorem IsDefEq.ctxConv  -- likewise
+
+-- Inversion: Gen env U Γ e T decomposes e by its head, up to conversion of T
+-- (HasType.inv_app, inv_lam, inv_pi, inv_letE, ... for each shape).
+theorem HasType.gen (h : HasType env U Γ e T) : Gen env U Γ e T
+
+-- Subject reduction for zeta, and for beta given Π-injectivity.
+theorem HasType.zeta_sr (hc : Env.Closed env) (h : HasType env U Γ (.letE X v b) T) :
+    HasType env U Γ (Expr.inst b v) T
+theorem HasType.beta_sr (hc : Env.Closed env) (hpi : PiInj env U)
+    (h : HasType env U Γ (.app (.lam A b) a) T) : HasType env U Γ (Expr.inst b a) T
+```
+
+**Hypotheses, and what they say about the rules.** No rule was changed.
+
+- `Env.Closed env`: every constant's type, value and iota right-hand
+  sides are closed terms. Context weakening and substitution need it (a
+  constant whose type is `bvar 0` would make the lemmas false: lifting
+  does not touch the constant, but its type mentions a local). Replay
+  only admits closed constants (it types them in the empty context), but
+  `Replays → Env.Closed` is not proved yet: for `AX`…`OPQ` it follows from
+  "typed in `Γ` implies closed below `|Γ|`", for `IND` and nested blocks
+  it needs the closedness of the generated recursors and rules, a
+  syntactic fact about `BlockD.recType`/`ruleOf` and restoration.
+- `ProjInstOK env U U' ls` (universe instantiation): the `proj` rule asks
+  for the projected fields to be propositions only when the structure's
+  sort `l` satisfies `Level.alwaysZero l`, and that premise is not stable
+  under instantiation (`param 0` is not always zero, `zero` is). So an
+  instance of the lemma needs, for each projection whose structure becomes
+  a proposition only after instantiation, that its fields are
+  propositions; `ProjInstOK` asks for exactly that and nothing else. In
+  a replayed environment it should follow from `FieldsOK` (each field's
+  sort is `≤` the structure's level), but deriving it needs sort
+  injectivity (`sort l ≡ sort l'` implies `l ≈ l'`), which needs
+  confluence (below). A formulation of the premise that is stable under
+  instantiation (for example, "unless `l` is never zero, each needed field
+  has a sort `≤ l`") would remove the hypothesis, but it changes the rule,
+  so it is not done here.
+- `PiInj env U` (beta): `pi A B ≡ pi A' B'` implies `A ≡ A'` and
+  `B ≡ B'`.
+
+**What blocks subject reduction: Π-injectivity, that is confluence.**
+Inversion gives, for `(fun x : A => b) a : T`, that the function has a
+type `pi A B₀` convertible to the type `pi A' B'` it is applied at, and
+`a : A'`; substituting needs `A ≡ A'` and `B₀ ≡ B'`. `IsDefEq` is untyped
+conversion closed under symmetry and transitivity, so `pi A B ≡ pi A' B'`
+can pass through arbitrary terms, and injectivity needs a confluent
+reduction relation whose conversion contains `IsDefEq`: a parallel
+reduction for beta, zeta, zeta-delta, delta, iota, projection reduction,
+the literal and string rules and the quotient rules, its diamond property
+(Takahashi's complete development), and then the rules that are not
+reductions: function eta (confluent with beta only on well-typed terms or
+as an expansion), structure eta, and proof irrelevance (which identifies
+any two proofs and so is not a rewrite at all; it has to be handled by
+showing a `pi`/`sort` is never a proof, which needs the typing judgment
+again, as in lean4lean). The same injectivity, for sorts, discharges
+`ProjInstOK` in replayed environments. Subject reduction for the other
+rules (delta: needs `Env` well-typedness from `Replays`; iota and
+projection reduction: needs the constructor inversion of a typed major
+premise, again through injectivity of the inductive's head) is not
+started.
 
 ## The rules
 
@@ -595,8 +726,12 @@ own, so it is far slower than `checker2`.
   kernel does. What is proved about the translation is that it preserves
   the iota rules (`restore_iota`).
 - **The converter** (`src/lib.rs`) is trusted.
-- **Metatheory**: no weakening, substitution, subject reduction,
-  confluence, or uniqueness of types.
+- **Metatheory**: weakening, substitution, universe instantiation,
+  context conversion and inversion are proved ("Metatheory" above), under
+  `Env.Closed` (not yet derived from `Replays`) and, for universe
+  instantiation, `ProjInstOK`. Not proved: confluence, Π- and sort
+  injectivity, subject reduction (only zeta, and beta given Π-injectivity),
+  uniqueness of types, and that restoration preserves typing.
 - **Completeness** of the reference checker (for nested blocks: at most
   32 auxiliary types, the converter's `AUX_RECS`).
 
@@ -661,3 +796,15 @@ and `<;>`/`first` combinators. Things worth knowing:
   `Nat.beq (k+1) (m+1) = Nat.beq k m` hold by `rfl`, and the kernel
   evaluates them with big integers inside `decide`. The acceleration
   proof relies on both.
+- `induction` and `cases` do not handle the mutual `HasType`/`IsDefEq`;
+  the metatheory applies `@HasType.rec` directly with one top-level lemma
+  per rule (34 minor premises), which elaborates fast (the six metatheory
+  files take about 2 s together in the CLI).
+- Inside `theorem Env.Extends.natStd`, `unfold natStd` resolves `natStd`
+  to the theorem being defined (namespace-relative resolution through
+  `Env.Extends`) and fails with "unknown constant"; renaming the theorem
+  avoids it. A theorem that fails to elaborate then shows up at its uses
+  as "invalid field notation".
+- `omega` only proves linear arithmetic goals: from contradictory
+  hypotheses it cannot close an arbitrary goal, so `exact absurd h (by
+  omega)` is needed.
