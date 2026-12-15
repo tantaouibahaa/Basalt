@@ -117,6 +117,9 @@ pub struct Meta<'a> {
     pub lparams: Vec<Name>,
     pub(crate) infer_cache: FxHashMap<Expr, Expr>,
     pub(crate) whnf_cache: FxHashMap<(Transparency, Expr), Expr>,
+    /// Verdicts of `def_eq` on pairs without metavariables (see
+    /// `defeq.rs`).
+    pub(crate) defeq_cache: FxHashMap<(Transparency, Expr, Expr), bool>,
 }
 
 impl<'a> Meta<'a> {
@@ -130,6 +133,7 @@ impl<'a> Meta<'a> {
             lparams: Vec::new(),
             infer_cache: FxHashMap::default(),
             whnf_cache: FxHashMap::default(),
+            defeq_cache: FxHashMap::default(),
         }
     }
 
@@ -148,6 +152,7 @@ impl<'a> Meta<'a> {
     pub fn clear_caches(&mut self) {
         self.infer_cache.clear();
         self.whnf_cache.clear();
+        self.defeq_cache.clear();
     }
 
     /// Set a reducibility attribute (and drop the caches).

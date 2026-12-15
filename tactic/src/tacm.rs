@@ -51,6 +51,23 @@ pub fn inaccessible(n: &Name) -> Name {
     Name::anon().str(&format!("{base}✝"))
 }
 
+/// The names under which the locals `xs` of `lctx` are introduced again
+/// after being reverted: their own names, except that a local shadowed by
+/// a later local of the same name gets an inaccessible name. Reintroduced
+/// at the end of the context, it would otherwise shadow the local that
+/// shadowed it, and its name would silently refer to the older hypothesis
+/// (Lean keeps such locals inaccessible).
+pub fn reintro_names(lctx: &elab::LocalContext, xs: &[kernel::FVarId]) -> Vec<Name> {
+    let decls = lctx.decls();
+    xs.iter()
+        .map(|x| {
+            let i = decls.iter().position(|d| d.fvar == *x).expect("local of the context");
+            let n = &decls[i].name;
+            if !is_inaccessible(n) && decls[i + 1..].iter().any(|d| d.name == *n) { inaccessible(n) } else { n.clone() }
+        })
+        .collect()
+}
+
 pub fn is_inaccessible(n: &Name) -> bool {
     n.to_string().ends_with('✝')
 }

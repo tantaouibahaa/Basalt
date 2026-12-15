@@ -293,7 +293,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             self.dependents(&lctx, &revert_from).into_iter().filter(|x| !elim.contains(x)).collect();
         let (deps, aux) = self.split_aux(deps, &target)?;
         let has_eqs = var_idx.iter().any(|v| v.is_none());
-        let dep_names: Vec<Name> = deps.iter().map(|x| lctx.get(*x).expect("dep").name.clone()).collect();
+        let dep_names: Vec<Name> = crate::tacm::reintro_names(&lctx, &deps);
         let base_lctx = {
             let mut rm = elim.clone();
             rm.extend(deps.iter().copied());
@@ -515,6 +515,17 @@ impl<'e, 'a> TacM<'e, 'a> {
             self.close_with_false(g, pf)?;
             return Ok(None);
         }
+        // Sides that mention locals only where it does not matter
+        // (`bitsVal (pageLo ⟨true, x⟩) &&& 1 = 0`, where `pageLo` ignores
+        // `x`): close them (`decide.rs`), so that they evaluate with big
+        // integers, and try again on the equivalent hypothesis.
+        if a.has_fvar() || b.has_fvar() {
+            let closed = self.in_lctx(lctx.clone(), |tm| Ok(tm.close_consts(&ty)))?;
+            if let Some(t2) = closed {
+                let (h2, g2) = self.replace_hyp(g, h, t2, Expr::fvar(h))?;
+                return self.unify_eq(g2, h2);
+            }
+        }
         let (pa, pb) = (self.pp_g(g, &a), self.pp_g(g, &b));
         err(self.span, format!("dependent elimination failed, failed to solve equation\n  {pa} = {pb}"))
     }
@@ -533,7 +544,7 @@ impl<'e, 'a> TacM<'e, 'a> {
         let x = var.as_fvar().expect("variable");
         let deps: Vec<FVarId> = self.dependents(&lctx, &[x, h]).into_iter().filter(|y| *y != x && *y != h).collect();
         let (deps, aux) = self.split_aux(deps, &target)?;
-        let dep_names: Vec<Name> = deps.iter().map(|y| lctx.get(*y).expect("dep").name.clone()).collect();
+        let dep_names: Vec<Name> = crate::tacm::reintro_names(&lctx, &deps);
         let base = {
             let mut rm = vec![x, h];
             rm.extend(deps.iter().copied());

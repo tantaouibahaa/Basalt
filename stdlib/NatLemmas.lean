@@ -36,6 +36,7 @@ theorem sub_lt_self {a b : Nat} (h₁ : 0 < a) (h₂ : a ≤ b) : b - a < b := b
 theorem sub_le (a b : Nat) : a - b ≤ a := by omega
 theorem le_succ_of_le {a b : Nat} (h : a ≤ b) : a ≤ b + 1 := by omega
 theorem le_of_lt_succ {a b : Nat} (h : a < b + 1) : a ≤ b := by omega
+theorem lt_succ_of_le {a b : Nat} (h : a ≤ b) : a < succ b := succ_le_succ h
 theorem succ_pos (n : Nat) : 0 < n + 1 := by omega
 theorem lt_add_one_iff {a b : Nat} : a < b + 1 ↔ a ≤ b := ⟨fun h => by omega, fun h => by omega⟩
 
@@ -184,6 +185,11 @@ theorem mod_add_div (n m : Nat) : n % m + m * (n / m) = n := by
   | inr h =>
     have := div_add_mod n m h
     omega
+
+theorem div_mul_cancel_of_mod_eq_zero {a b : Nat} (h : a % b = 0) : a / b * b = a := by
+  have := mod_add_div a b
+  rw [h, Nat.zero_add, mul_comm] at this
+  exact this
 
 theorem mod_le (n m : Nat) : n % m ≤ n := by
   have := mod_add_div n m

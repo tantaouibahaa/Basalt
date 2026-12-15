@@ -160,12 +160,25 @@ impl<'e, 'a> TacM<'e, 'a> {
             "Nat.left_distrib",
             "Nat.mul_assoc",
             "Nat.one_mul",
+            "Nat.add_zero",
             "Decidable.by_contra",
             "Decidable.byCases",
         ] {
             if !self.has_const(c) {
                 return err(self.span, format!("omega: the Prelude lemma `{c}` is missing"));
             }
+        }
+        // A goal with metavariables (`rw [f (by omega)]` where `f`'s
+        // arguments were never determined) is not a linear fact yet: fail at
+        // once rather than search with the unknowns as atoms.
+        let t0 = self.goal_type(g)?;
+        let t0 = self.instantiate(&t0);
+        if elab::util::has_expr_mvar(&t0) {
+            let p = self.el.pp(&t0);
+            return err(
+                self.span,
+                format!("omega: the goal contains metavariables (give the arguments that determine them explicitly)\n  {p}"),
+            );
         }
         // Introduce leading binders; with the `Int` library loaded, turn
         // `Int` facts into `Nat` facts first (`omega_int`).
@@ -655,3 +668,4 @@ impl<'e, 'a> TacM<'e, 'a> {
         )
     }
 }
+

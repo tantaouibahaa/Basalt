@@ -291,6 +291,12 @@ pub(crate) struct Parser<'s> {
     /// `do` may not start an application argument (Lean's
     /// `withForbidden "do"`, as in `for x in xs do` / `unless c do`).
     pub(crate) forbid_do: bool,
+    /// Bracket depth of the innermost `⟨…⟩` / `[…]` item list being parsed.
+    pub(crate) comma_item_depth: Option<u32>,
+    /// Inside a `by` block that is (the tail of) an item of such a list, at
+    /// that list's depth: a `,` there ends the block, as a `⟩` does, rather
+    /// than continuing a tactic's comma-separated arguments.
+    pub(crate) by_comma_stop: Option<u32>,
 }
 
 const OPENERS: &[&str] = &["(", "[", "{", "⟨", "⦃", "‹", "@["];
@@ -316,6 +322,8 @@ impl<'s> Parser<'s> {
             stop_words: &[],
             bracket_depth: 0,
             forbid_do: false,
+            comma_item_depth: None,
+            by_comma_stop: None,
         }
     }
 

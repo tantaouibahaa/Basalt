@@ -33,16 +33,24 @@ impl<'a> Elab<'a> {
         let mut xs = Vec::new();
         for b in bs {
             let bi = binfo(b.kind);
+            // A written type is shared by the group's names; an omitted one
+            // is a fresh metavariable for each name (`∀ n z, …` does not
+            // force `n` and `z` to have the same type), as in Lean.
             let ty = match &b.ty {
-                Some(t) => self.elab_type(t)?,
-                None => self.fresh_type(),
+                Some(t) => Some(self.elab_type(t)?),
+                None => None,
             };
             if b.names.is_empty() {
+                let ty = ty.unwrap_or_else(|| self.fresh_type());
                 xs.push(self.meta.push_local(Name::from("inst✝"), bi, ty));
                 continue;
             }
             for n in &b.names {
-                let x = self.meta.push_local(binder_name(n), bi, ty.clone());
+                let ty = match &ty {
+                    Some(t) => t.clone(),
+                    None => self.fresh_type(),
+                };
+                let x = self.meta.push_local(binder_name(n), bi, ty);
                 crate::info::record(self, n.span, &x);
                 xs.push(x);
             }

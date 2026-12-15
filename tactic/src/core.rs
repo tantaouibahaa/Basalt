@@ -997,6 +997,38 @@ impl<'e, 'a> TacM<'e, 'a> {
     /// on Nat (`Nat.le.refl`) when both sides are definitionally equal.
     pub fn rfl(&mut self, g: MVarId, tr: elab::Transparency) -> EResult<()> {
         let target = self.goal_type(g)?;
+        let target = self.instantiate(&target);
+        let trips = elab::depth::trips();
+        match self.rfl_on(g, &target, tr) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // If the comparison ran out of depth, retry with the
+                // subterms that mention locals only where it does not matter
+                // closed (`decide.rs`): `(PAGE_SIZE c - 1).toNat = 4095` is
+                // then evaluated with big integers.
+                let retry = elab::depth::trips() != trips && tr != elab::Transparency::Reducible;
+                let closed = if retry && target.has_fvar() && !elab::util::has_expr_mvar(&target) {
+                    self.in_goal(g, |tm| Ok(tm.close_consts(&target)))?
+                } else {
+                    None
+                };
+                match closed {
+                    Some(t2) => {
+                        let s = self.save();
+                        self.rfl_on(g, &t2, tr).map_err(|_| {
+                            self.restore(&s);
+                            e
+                        })
+                    }
+                    None => Err(e),
+                }
+            }
+        }
+    }
+
+    /// `rfl` on `g`, whose goal is (definitionally) `target`.
+    fn rfl_on(&mut self, g: MVarId, target: &Expr, tr: elab::Transparency) -> EResult<()> {
+        let target = target.clone();
         let lctx = self.goal_lctx(g)?;
         self.in_lctx(lctx, |tm| {
             let mut t = target.clone();
@@ -1236,9 +1268,12 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let Some(i) = raw::find(args, ":=") else {
                     return err(span, "`obtain pat := e` expected");
                 };
-                let p = raw::parse_rpat(&args[..i])?;
+                // `obtain pat : ty := e`
+                let j = raw::find(&args[..i], ":").unwrap_or(i);
+                let p = raw::parse_rpat(&args[..j])?;
+                let ty = if j < i { Some(raw::parse_term(&args[j + 1..i])?) } else { None };
                 let v = raw::parse_term(&args[i + 1..])?;
-                self.obtain(p, None, Some(&v))
+                self.obtain(p, ty.as_ref(), Some(&v))
             }
             "specialize" => {
                 let t = raw::parse_term(args)?;
