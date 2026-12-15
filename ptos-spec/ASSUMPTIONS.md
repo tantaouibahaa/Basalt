@@ -116,9 +116,21 @@ PR #2), which the model follows.
   2^64`.
 * `PtOs.Mmu.rel_boot` (`PtOs/MmuBoot.lean`): the facts about the state
   after boot from which `Rel` holds (item 2, "Boot").
+* `PtOs.Boot.boot_correct` (`PtOs/BootMain.lean`, section "Boot path"
+  below): from the entry state (`BootPre`: the boot core at `_start`,
+  EL1h, MMU off, the image loaded) the ARM64 model runs the boot path's
+  machine code, as extracted from the pinned `virt` ELF, to the call of
+  `boot_primary`, and the state it reaches satisfies `BootPost`: the
+  kernel tables `bootK` in memory (`KernelMem`, proved by loop invariants
+  over all 512 `BOOT_L3` entries), `KernelOk bootK`, `CtrlOk`,
+  `TTBR0_EL1 = kernelTtbr bootK`, an empty TLB, `VBAR_EL1 = __pt_vectors`,
+  `SP_EL1 = __boot_stacks_top`, `.bss` zero. `boot_isolation`: that state
+  is `Good σBoot`. `boot_rel` instantiates `rel_boot` for `σBoot`.
 * `PtOs.Concrete`: pt-os's boot tables for both boards, `TCR`,
   `SCTLR_MMU_ON` and the descriptor expressions satisfy the hypotheses
-  (by evaluation).
+  (by evaluation). For `virt` the tables are also what the boot code
+  writes into the ELF's `BOOT_L1`/`BOOT_L2` (`PtOs.Boot.l1_data`,
+  `l2_data`, all 512 entries each) and `BOOT_L3` (`l3v_all`).
 * `PtOs.Examples`: concrete walks, and the negative example: without the
   `TLBI VAE1` in `unmap`, an allowed translator lets the old owner write a
   frame now mapped by another process.
@@ -230,15 +242,28 @@ PR #2), which the model follows.
      frame an address space owns is allocated in the allocator), `AsidsOk`
      and `BOOT_L1` being the model's kernel L1 frame; `Handle` carries
      `pages` = the number of mapped pages.
-   * **Boot.** That boot establishes `Rel` is not proved from the boot
-     code. `rel_boot` derives it from: `Good σ s` (`init_good`); the
+   * **Boot.** `rel_boot` derives `Rel` from: `Good σ s`; the
      machine's memory being the translation's; the ASID allocator in its
      initial state (`ASIDS.init`, as `St.init`) and no ASID used in the
      model; `PoolInv` of the frame allocator (`init_inv` proves it of
      what `frame::init` leaves); every frame of the pool `free` in the
-     model (the pool lies past the kernel image and boot tables, a fact
-     of the memory layout); no frame owned by an address space; and
-     `BOOT_L1`'s address being the model's kernel L1 frame.
+     model; no frame owned by an address space; and `BOOT_L1`'s address
+     being the model's kernel L1 frame. The assembly boot path is now
+     proved on its machine code (section "Boot path"): at the call of
+     `boot_primary` the state is `Good σBoot` (`boot_good`), and for
+     `σBoot` no ASID is used and no frame is owned by an address space
+     (`boot_used`, `boot_own`), `BOOT_L1 = 0x40118000` is its kernel L1
+     frame (`boot_l1`), and every frame of the pool `frame::init` sets
+     up is `free` if `boot_primary` passes it `__kernel_end` as the end
+     of the kernel image (`init_start`, `boot_pool`); `boot_rel` is
+     `rel_boot` with these. Still assumed: what the Rust code from
+     `boot_primary` to the first address-space operation does, namely
+     that it keeps `Good σBoot` (its writes are `KStep.other`: no table
+     frame written, `TTBR0_EL1`/`TCR_EL1`/`SCTLR_EL1` untouched), that it
+     calls `frame::init` once with `__kernel_end` (`0x44171000`), that
+     the ASID allocator is in its initial state, and that the
+     translation's `Ctx.BOOT_L1` is the ELF's symbol (a link-time
+     constant).
    * **Panics.** `map_ok` assumes, for each `alloc_frame` call `map`
      makes (at most two), `AllocSafe` of the allocator state: the free
      list's head, if any, is a frame handed out and free, and in debug
@@ -293,8 +318,10 @@ PR #2), which the model follows.
    `& ADDR_MASK` that reads it back), and so is the TLBI operand
    `asid << 48 | (va >> 12) & (2^44 - 1)` = `tlbiVal asid (pageNum j k)`
    (`flushArg_val`), and for `new`'s L1 entry `l2 | VALID_TABLE |
-   PXN_TABLE` = `userL1Desc` (`userEntry_val`). Elsewhere (boot) it is
-   checked on samples.
+   PXN_TABLE` = `userL1Desc` (`userEntry_val`). For boot on `virt` the
+   descriptors are the words the boot code computes and stores, proved
+   for every entry (section "Boot path"); for the Pi they are checked on
+   samples.
 7. **Stores.** `write_volatile` of a `u64` is an aligned 8-byte store
    (`writeSlot`; proved of the translation's byte memory,
    `PtOs.MmuBits.writeUsize_slot`, and `readUsize_desc` for loads);
@@ -315,19 +342,23 @@ PR #2), which the model follows.
    blocks on the Pi before any address space exists, `mmu.rs:151-162`).
    The boot code (`boot.rs:63-103`, run once by the boot core with the
    MMU off) writes `BOOT_L1[__kernel_start >> 30]` and
-   `BOOT_L2[(__kernel_start >> 21) % 512]` as table descriptors (modelled
-   as `l3TableDesc`, the same bits as `t | 3`, `rust_desc_boot_table`) and
-   fills `BOOT_L3`; `PtOs.Concrete.rpi_kernelOk`/`virt_kernelOk` check the
-   result for the link addresses of `rpi0w2.ld`/`qemu_virt.ld` and every
-   `__text_end`, and `rust_desc_kl3` checks the assembly's `pa |
-   KERNEL_TEXT_PAGE`/`pa | KERNEL_DATA_PAGE` against the model on samples.
-   That the code lies in the 2 MiB block holding `__kernel_start` is the
-   linker scripts' `ASSERT` (`qemu_virt.ld:29`, `rpi0w2.ld:29`); if it
-   did not, code outside that block would be PXN (a crash, not a gap).
-   The assembly loop itself is transcribed, not verified. The tables'
-   frames and the code frames are owned by the kernel.
-9. **Control registers.** `TCR_EL1`, `SCTLR_EL1` stay as `cpu_setup`
-   (`boot.rs:205-238`) sets them (`CtrlOk`); only `TTBR0_EL1` changes, by
+   `BOOT_L2[(__kernel_start >> 21) % 512]` as table descriptors and
+   fills `BOOT_L3`. For `virt` this is proved on the machine code of the
+   pinned ELF (section "Boot path"): the state at `boot_primary`
+   satisfies `KernelMem` for `bootK` (the ELF's `BOOT_L1`/`BOOT_L2` as
+   loaded plus the two stores, and the 512 `BOOT_L3` entries the loop
+   writes, by induction on the loop), and `KernelOk bootK`. For the Pi
+   (`rpi0w2.ld`, `kernel8.img`) it is still checked by evaluation only
+   (`PtOs.Concrete.rpi_kernelOk`, `rust_desc_kl3` on samples). That the
+   code lies in the 2 MiB block holding `__kernel_start` is the linker
+   scripts' `ASSERT` (`qemu_virt.ld:29`, `rpi0w2.ld:29`); for the pinned
+   ELF the proof checks it (`__text_end = 0x400ab000`), for other builds
+   it is the `ASSERT`. The tables' frames and the code frames are owned by
+   the kernel (`σBoot`).
+9. **Control registers.** `cpu_setup` (`boot.rs:205-238`) sets `TCR_EL1`
+   and `SCTLR_EL1` so that `CtrlOk` holds (proved on its machine code for
+   `virt`, `BootPost.tcr`/`sctlr`, `ctrl_post`). That they stay so after
+   boot is assumed (the Rust code does not write them); only `TTBR0_EL1` changes, by
    `set_ttbr0` with the kernel's tables or a live address space's
    (`TtbrOk`). The ASID is the 8-bit `TTBR0_EL1[55:48]` (`TCR.AS = 0`).
 10. **EL0 steps.** An EL0 instruction is one `stepWith` of the model,
@@ -371,6 +402,9 @@ PR #2), which the model follows.
 3. **No caches.** Memory is a flat function: data/instruction caches,
    coherency and the need for `DSB`/`ISB` between a table store and a walk
    are not modelled (pt-os issues them; their sufficiency is assumed).
+   At boot this covers the stores made with the MMU (and so the data
+   cache) off, to the tables and `__pt_boot_dtb`, being what cacheable
+   walks and loads see once the MMU is on (see "Findings").
    So `sync_icache`'s `DC CVAU`/`IC IALLUIS` do nothing in the model:
    that they make code written through the identity map visible to
    instruction fetch is assumed.
@@ -411,6 +445,16 @@ PR #2), which the model follows.
 * Fixed on the same branch: `free_frame` could not detect a double free;
   it now panics on one (item 2), so the "no double free" half of the
   allocator assumption is checked at run time instead of assumed.
+* Boot path (`virt` ELF): no bug found. The run reaches `boot_primary`
+  with the tables, control registers, vector base, stack and `.bss` as
+  intended (also observed under QEMU, with all 1,536 table entries equal
+  to the proof's). One hardware note outside the model: the tables and
+  `__pt_boot_dtb` are written with the MMU and data cache off (Device
+  accesses), then read by cacheable walks (`TCR_EL1.IRGN0/ORGN0 = WB`)
+  and loads once the MMU is on, with no `DC IVAC` of those lines in
+  between. If the loader left stale lines for those addresses in a cache,
+  the walk could see them. QEMU has no caches; on hardware this is the
+  "no caches" assumption (3).
 
 ## Not yet proved
 
@@ -428,6 +472,11 @@ PR #2), which the model follows.
   still assumed.
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
+* Boot, beyond the section "Boot path": entry at EL2 or EL3
+  (`__pt_el_to_el1`'s `eret` paths; the model has EL0 and EL1 only), the
+  secondary cores' path (`_start` with `MPIDR_EL1.Aff0 ≠ 0`), the Pi
+  image, and the Rust code from `boot_primary` to the first address-space
+  operation (item 2, "Boot").
 
 ## Context switch (`PtOs/Switch*.lean`)
 
@@ -513,8 +562,10 @@ The proofs assume:
   anchor, as for every class), faulting pair accesses, and
   `CPACR_EL1.FPEN` traps (not modelled; pt-os enables FP at boot).
 * **`VBAR_EL1 = __pt_vectors`.** Set once at boot (`src/arch/boot.rs:234-236`,
-  `adrp`/`add`/`msr vbar_el1`); not modelled. The entry theorems take it
-  as a hypothesis. EL0 cannot change it (`el0_step_confined`).
+  `adr`/`msr vbar_el1`), proved on the boot path's machine code
+  (`PtOs.Boot.BootPost.vbar`). The entry theorems take it as a
+  hypothesis: EL0 cannot change it (`el0_step_confined`); that the
+  kernel's Rust code does not is assumed.
 * **Identity map and code** (`CodeOk`, `IdAt`, as for `__pt_switch`):
   the code words are in memory as extracted and not written by the paths;
   every fetch and every access to the trap frame, the `KCTX` block and
@@ -813,3 +864,67 @@ Findings:
   cache with it, and boot loads the kernel tables, which the initial
   cache value 0 stands for: the cache always names what the register
   holds.
+
+## Boot path (`PtOs/Boot*.lean`)
+
+The boot core's path from `_start` to the call of `boot_primary`
+(`src/arch/boot.rs`: `_start`, `__pt_el_to_el1` at EL1, the `BOOT_L1`,
+`BOOT_L2` and `BOOT_L3` stores, `__pt_cpu_setup`, the `.bss` loop) is
+proved on the machine code of the pinned `virt` ELF
+(`PtOs/Generated/Pt{Start,ElToEl1,CpuSetup}.lean`, and the initial
+contents of `BOOT_L1`/`BOOT_L2`, `PtBootL1.lean`/`PtBootL2.lean`,
+extracted with `arm64-oracle extract [--data]` and re-checked by
+`arm64/tests/extract.rs`). The model needed no change: with
+`SCTLR_EL1.M = 0` it already translates every address below `2^48` to
+itself (Device for data accesses, which the boot code makes aligned).
+
+* `boot_correct`: from any `s0` with `BootPre s0`, `run n s0` reaches a
+  state `s` with `BootPost s0 s` (PC at `boot_primary`, `x0 = 1`,
+  `x30` the return address, EL1h, `SP_EL1 = __boot_stacks_top`, `DAIF` as
+  at entry; `TCR_EL1 = TCR`, `SCTLR_EL1 = SCTLR_MMU_ON`, `MAIR_EL1`,
+  `CPACR_EL1`, `TTBR0_EL1 = kernelTtbr bootK`, `VBAR_EL1 = __pt_vectors`;
+  empty TLB; `KernelMem s.mem bootK`; the loader's `x0` in
+  `__pt_boot_dtb`; `.bss` zero; memory outside
+  `[__pt_boot_dtb, __boot_stacks_top)` as loaded). The straight-line
+  parts are one lemma per instruction (`PtOs/BootSteps.lean`, generated
+  by `ptos-spec/tools/gen_boot_steps.py` from the extracted words, each
+  step checked by the kernel against the model); the two loops are
+  proved by induction with an invariant on the memory written so far
+  (`l3Loop`, 512 iterations, three paths per iteration; `bssLoop`,
+  `0x1426` iterations with the MMU on, every fetch and store translated
+  by a walk of `bootK`, `idT_on`). `KernelOk bootK` (`bootK_ok`) and
+  `CtrlOk` (`ctrl_post`) follow.
+* `boot_good` / `boot_isolation`: `s` is `Good σBoot`, where `σBoot`
+  owns `[__kernel_start, __kernel_end)` by the kernel and nothing else,
+  so `reachable_isolation` and the other `Good` theorems apply from it.
+* `boot_rel`: `rel_boot` for `σBoot` (item 2, "Boot", for what is left).
+
+`BootPre` is what is assumed at entry:
+
+* **EL1h, MMU off, PC at `_start`, `PSTATE.IL = 0`.** This is how QEMU's
+  `virt` machine enters a `-kernel` image (no EL2/EL3). Entry at EL2 or
+  EL3 runs `__pt_el_to_el1`'s `eret` paths, which the model (EL0/EL1)
+  does not have.
+* **The boot core alone** (`MPIDR_EL1.Aff0 = 0`). QEMU starts every core
+  at `_start`; the others loop on `wfe` and a load of their spin-table
+  slot (`0xd8 + 8 * cpu`) and store nothing until released
+  (`boot.rs:36-46`, read off the code, not modelled). That they do not
+  disturb the boot core's run is assumed.
+* **The image loaded at its link address** (`codeAt`, `tableAt`): the
+  platform memory map (RAM at `0x40000000` on `virt`) and the loader
+  placing the ELF's segments as linked. The addresses themselves
+  (`__text_end`, `BOOT_L1`, `.bss`, the stack top) are what the code
+  computes from its `adr`/`adrp`/literal words, so they are checked by
+  the proof, for this ELF; the linker script's `ASSERT` that the code fits
+  in one 2 MiB block is checked for this ELF only.
+* **No interrupts** during the path (the model's `step` takes none;
+  nothing is set up to raise one before `boot_primary`).
+
+Semantics: the run is the model's deterministic `step`, which translates
+by a fresh walk and does not fill the TLB. On hardware the TLB at
+`boot_primary` may hold entries from the walks of the `.bss` loop; they
+are walks of `bootK`, which does not change after the MMU goes on, but
+`BootPost.tlb = []` is a fact of the model, not of the hardware.
+Caches are hardware assumption 3 (see "Findings" for the tables written
+with the MMU off). The Pi image (`kernel8.img`, `rpi0w2.ld`) is not
+covered: its tables are checked by evaluation only (item 8).

@@ -6,7 +6,7 @@
 //! arm64-oracle check (--refsim | --native | --qemu) FILE...
 //! arm64-oracle classes
 //! arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]
-//! arm64-oracle extract --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]
+//! arm64-oracle extract [--data] --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]
 //! ```
 
 use basalt_arm64::oracle::{self, Runner};
@@ -19,7 +19,7 @@ fn usage() -> ExitCode {
         "usage:\n  arm64-oracle gen --class CLASS --seed N --count N --out FILE [--qemu]\n  \
          arm64-oracle check (--refsim | --native | --qemu) FILE...\n  arm64-oracle classes\n  \
          arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]\n  \
-         arm64-oracle extract --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]"
+         arm64-oracle extract [--data] --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]"
     );
     ExitCode::from(2)
 }
@@ -170,12 +170,15 @@ fn cmd_subset(args: &[String]) -> ExitCode {
 }
 
 /// Extract a function's instruction words from an ELF image as a `.lean`
-/// file (`def <BASE>Code`, `def <BASE>Addr`, `def <BASE>Len`).
+/// file (`def <BASE>Code`, `def <BASE>Addr`, `def <BASE>Len`), or with
+/// `--data` a data object's initial 64-bit entries (`def <BASE>Data`).
 fn cmd_extract(args: &[String]) -> ExitCode {
     let (mut elf, mut symbol, mut ns, mut name, mut out) = (None, None, String::from("PtOs"), None, None);
+    let mut is_data = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--data" => is_data = true,
             "--elf" => elf = it.next().cloned(),
             "--symbol" => symbol = it.next().cloned(),
             "--namespace" => ns = it.next().cloned().unwrap_or(ns),
@@ -192,6 +195,18 @@ fn cmd_extract(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if is_data {
+        let x = match basalt_arm64::extract::extract_data(&data, &symbol) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("{elf}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let base = name.unwrap_or_else(|| basalt_arm64::extract::lean_base_name(&symbol));
+        let text = basalt_arm64::extract::render_lean_data(&x, &elf, &ns, &base);
+        return write_out(out, &text, &format!("{} entries of `{symbol}` at {:#x}", x.quads.len(), x.start));
+    }
     let x = match basalt_arm64::extract::extract(&data, &symbol) {
         Ok(x) => x,
         Err(e) => {
@@ -201,13 +216,17 @@ fn cmd_extract(args: &[String]) -> ExitCode {
     };
     let base = name.unwrap_or_else(|| basalt_arm64::extract::lean_base_name(&symbol));
     let text = basalt_arm64::extract::render_lean(&x, &elf, &ns, &base);
+    write_out(out, &text, &format!("{} words of `{symbol}` at {:#x}", x.words.len(), x.start))
+}
+
+fn write_out(out: Option<String>, text: &str, what: &str) -> ExitCode {
     match out {
         Some(p) => {
-            if let Err(e) = std::fs::write(&p, &text) {
+            if let Err(e) = std::fs::write(&p, text) {
                 eprintln!("{p}: {e}");
                 return ExitCode::FAILURE;
             }
-            eprintln!("wrote {} words of `{symbol}` at {:#x} to {p}", x.words.len(), x.start);
+            eprintln!("wrote {what} to {p}");
         }
         None => print!("{text}"),
     }
