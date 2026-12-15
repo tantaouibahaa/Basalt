@@ -1,4 +1,4 @@
-# The ARM64 test-vector format, version 1.0
+# The ARM64 test-vector format, version 1.1
 
 This document specifies a stable, line-based text format for **ARM64 test
 vectors**. A test vector is one execution recorded on real hardware or QEMU:
@@ -62,6 +62,8 @@ The recommended file extension is `.vec`. The encoding is ASCII.
 7. `bytes` is a non-empty, even-length run of lower-case hexadecimal digits,
    two per byte, in increasing address order.
 8. `nat` is a decimal natural number without leading zeros.
+9. `hex128` is exactly 32 lower-case hexadecimal digits: a 128-bit value,
+   zero-padded (minor version 1).
 
 ---
 
@@ -90,9 +92,11 @@ item        = "X" , regnum , SP , hex64
             | "SPSEL" , SP , ( "0" | "1" )
             | "PC" , SP , hex64
             | "SYS" , SP , sysreg , SP , hex64
-            | "MEM" , SP , hex64 , SP , bytes ;
+            | "MEM" , SP , hex64 , SP , bytes
+            | "Q" , qregnum , SP , hex128 ;              (* minor 1 *)
 item-name   = "X" , regnum | "NZCV" | "DAIF" | "EL" | "SPSEL" | "PC" | "SYS" , SP , sysreg ;
 regnum      = "0" | "1" | … | "30" ;                    (* no leading zero *)
+qregnum     = "0" | "1" | … | "31" ;                    (* no leading zero *)
 sysreg      = "TPIDR_EL1" | "ELR_EL1" | "SPSR_EL1" | "ESR_EL1" | "FAR_EL1"
             | "VBAR_EL1" | "SCTLR_EL1" | "TCR_EL1" | "MAIR_EL1" | "TTBR0_EL1" ;
 reason      = "unobservable" | "qemu-deviation" ;
@@ -116,11 +120,13 @@ Further constraints, all checked by the reader (`arm64::vectors`):
   appears at most once.
 * **Writers** MUST emit items in canonical order: X registers ascending,
   then NZCV, DAIF, EL, SPSEL, PC, then SYS in the order of `sysreg` above,
-  then MEM by address. **Readers** MAY accept any order.
+  then MEM by address, then Q registers ascending. **Readers** MAY accept
+  any order.
 
 The minor version is incremented for backward-compatible additions (new
 items, system registers or reasons). Readers MUST reject an unknown major
-version.
+version. Minor version 1 added the `Q<n>` items; writers emit `1 1` for a
+file that uses them and `1 0` otherwise, so every 1.0 file is unchanged.
 
 ---
 
@@ -136,6 +142,7 @@ version.
 | `PC v` | the program counter |
 | `SYS R v` | the 64-bit system register R |
 | `MEM a bytes` | the bytes at addresses a, a+1, ... |
+| `Q<n> v` | the 128-bit SIMD&FP register Vn, n in 0..31 (minor 1) |
 
 The instruction words of the `INSN` lines are the input. If the vector gives
 a `PC`, the instructions sit at PC, PC+4, ... in execution order. An
@@ -175,7 +182,7 @@ The pre-state is the PRE items plus these defaults:
   unlikely to arise by accident;
 * NZCV, if not listed, is 0;
 * every other item that is not listed (DAIF, EL, SPSEL, PC, system
-  registers, memory) is **unspecified**. A correct execution does not depend
+  registers, memory, SIMD&FP registers) is **unspecified**. A correct execution does not depend
   on it. If the model needs an unspecified value, the vector is not
   applicable to it, and the evaluator SHOULD report that as an error, not a
   mismatch.
@@ -263,11 +270,21 @@ oracle currently writes reserves:
 | `exc` | SVC, BRK, UDF at EL0 and EL1, HVC at EL0, an EL1 register read from EL0; ERET to EL0t/EL1t/EL1h | flat | qemu |
 | `excl` | LDXR/LDAXR/STXR/STLXR (B/H/W/X), CLREX, LDAR/STLR; misaligned exclusives | flat | qemu |
 | `mmu` | LDR/STR/BR through pt-os's stage-1 configuration: page and block descriptors, AP, UXN/PXN, access flag, invalid entries, out-of-range VA | translated | qemu |
+| `fppair` | STP/LDP of SIMD&FP pairs, `Dt1, Dt2` and `Qt1, Qt2`, signed offset from an X register, aligned and unaligned, over the sandbox (minor 1) | flat | qemu |
 
 Integer vectors carry their memory at the sandbox address
 `0x0000000800000000`, which both runners map (natively with a fixed `mmap`,
 and under QEMU through a stage-1 block). `ldst` vectors therefore replay
 unchanged on both runners.
+
+`fppair` vectors are recorded at EL1 under QEMU with `CPACR_EL1.FPEN = 0b11`
+(no SIMD&FP trap). The harness loads the instruction's two registers from
+the frame immediately before it and stores them back immediately after it,
+so PRE and POST list exactly those two registers as `Q` items (one, for
+`STP Qt, Qt`). `LDP` with `t1 = t2` (CONSTRAINED UNPREDICTABLE) is not
+generated, and every access lies in the sandbox, so no vector faults. A D
+load shows the zero-extension of the upper 64 bits. The base register is
+never SP (reserved, §6.4).
 
 `sysreg`, `exc`, `excl` and `mmu` vectors always list `EL`, `PC`, `TPIDR_EL1`
 and `VBAR_EL1` in PRE. EL1 vectors also list `SPSEL`, `DAIF`, `ELR_EL1` and
@@ -313,7 +330,7 @@ evaluator wrote no memory outside the expected post-state's memory.
 
 `arm64-oracle check --refsim FILE` runs the reference interpreter
 `arm64/src/refsim.rs`, an independent opinion written from the Arm ARM
-pseudocode. It covers every class except `mmu`. `check --native` and
-`check --qemu` replay a file on a runner and compare the results the same
-way. The QEMU image is deterministic, so the replayed instructions land at
+pseudocode. It covers every class except `mmu` and `fppair`. `check
+--native` and `check --qemu` replay a file on a runner and compare the
+results the same way. The QEMU image is deterministic, so the replayed instructions land at
 the recorded PCs.

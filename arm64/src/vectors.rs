@@ -8,6 +8,9 @@ use std::fmt::Write as _;
 pub const MAGIC: &str = "ARM64-VECTORS";
 pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
+/// The minor version that added the `Q<n>` items (SIMD&FP registers);
+/// files that use them are written with it.
+pub const MINOR_Q: u32 = 1;
 
 /// Reasons an `UNCHECKED` line may give.
 pub const REASONS: [&str; 2] = ["unobservable", "qemu-deviation"];
@@ -37,6 +40,8 @@ pub enum Item {
     Pc(u64),
     Sys(String, u64),
     Mem(u64, Vec<u8>),
+    /// The 128-bit SIMD&FP register Vn (`Q<n>`), n in 0..31 (minor 1).
+    Q(u8, u128),
 }
 
 impl Item {
@@ -51,6 +56,7 @@ impl Item {
             Item::Pc(_) => (5, 0),
             Item::Sys(n, _) => (6, SYSREGS.iter().position(|s| s == n).unwrap_or(99) as u64),
             Item::Mem(a, _) => (7, *a),
+            Item::Q(n, _) => (8, *n as u64),
         }
     }
 
@@ -65,6 +71,7 @@ impl Item {
             Item::Pc(_) => "PC".into(),
             Item::Sys(n, _) => format!("SYS {n}"),
             Item::Mem(a, _) => format!("MEM {a:016x}"),
+            Item::Q(n, _) => format!("Q{n}"),
         }
     }
 
@@ -77,6 +84,7 @@ impl Item {
             Item::SpSel(v) => format!("SPSEL {v}"),
             Item::Pc(v) => format!("PC {v:016x}"),
             Item::Sys(n, v) => format!("SYS {n} {v:016x}"),
+            Item::Q(n, v) => format!("Q{n} {v:032x}"),
             Item::Mem(a, bytes) => {
                 let mut s = format!("MEM {a:016x} ");
                 for b in bytes {
@@ -137,6 +145,23 @@ impl Item {
                 let bytes = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect();
                 Ok(Item::Mem(a, bytes))
             }
+            _ if k.starts_with('Q') => {
+                arity(2)?;
+                let digits = &k[1..];
+                let canonical = !digits.is_empty()
+                    && digits.len() <= 2
+                    && digits.bytes().all(|c| c.is_ascii_digit())
+                    && !(digits.len() == 2 && digits.starts_with('0'));
+                let n: u8 = digits.parse().unwrap_or(99);
+                if !canonical || n > 31 {
+                    return Err(format!("bad register `{k}`"));
+                }
+                let t = toks[1];
+                if t.len() != 32 || !t.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+                    return Err(format!("expected 32 lower-case hex digits, got `{t}`"));
+                }
+                Ok(Item::Q(n, u128::from_str_radix(t, 16).map_err(|e| e.to_string())?))
+            }
             _ if k.starts_with('X') => {
                 arity(2)?;
                 let digits = &k[1..];
@@ -190,6 +215,8 @@ pub struct State {
     pub pc: Option<u64>,
     pub sys: BTreeMap<String, u64>,
     pub mem: BTreeMap<u64, u8>,
+    /// The SIMD&FP registers V0..V31.
+    pub q: [Option<u128>; 32],
 }
 
 impl State {
@@ -210,6 +237,7 @@ impl State {
                         self.mem.insert(a.wrapping_add(i as u64), *b);
                     }
                 }
+                Item::Q(n, v) => self.q[*n as usize] = Some(*v),
             }
         }
     }
@@ -251,6 +279,16 @@ impl State {
                 d.push(format!(
                     "MEM[{a:016x}]: expected {e:02x}, got {}",
                     actual.mem.get(a).map(|v| format!("{v:02x}")).unwrap_or("?".into())
+                ));
+            }
+        }
+        for n in 0..32 {
+            if let Some(e) = self.q[n]
+                && actual.q[n] != Some(e)
+            {
+                d.push(format!(
+                    "Q{n}: expected {e:032x}, got {}",
+                    actual.q[n].map(|v| format!("{v:032x}")).unwrap_or("?".into())
                 ));
             }
         }
@@ -377,6 +415,13 @@ pub fn post_items(pre: &State, actual: &State) -> Vec<Item> {
     if let Some((s, b)) = run {
         out.push(Item::Mem(s, b));
     }
+    for n in 0..32 {
+        if let Some(v) = actual.q[n]
+            && pre.q[n] != Some(v)
+        {
+            out.push(Item::Q(n as u8, v));
+        }
+    }
     out.sort_by_key(|i| i.key());
     out
 }
@@ -384,7 +429,8 @@ pub fn post_items(pre: &State, actual: &State) -> Vec<Item> {
 impl VecFile {
     pub fn write(&self) -> String {
         let mut s = String::new();
-        let _ = writeln!(s, "{MAGIC} {MAJOR} {MINOR}");
+        let uses_q = self.vectors.iter().flat_map(|v| v.pre.iter().chain(&v.post)).any(|i| matches!(i, Item::Q(..)));
+        let _ = writeln!(s, "{MAGIC} {MAJOR} {}", if uses_q { MINOR_Q } else { MINOR });
         let _ = writeln!(s, "SOURCE {}", self.source);
         let _ = writeln!(s, "CLASS {}", self.class);
         if let Some(seed) = self.seed {
@@ -577,6 +623,28 @@ mod tests {
         assert_eq!(VecFile::parse(&text).unwrap(), f);
         assert!(text.contains("PRE X2 ffffffffffffffff\n"));
         assert!(text.contains("PRE MEM 0000000800000000 0102030405060708\n"));
+    }
+
+    #[test]
+    fn q_items_round_trip_with_minor_1() {
+        let mut f = sample();
+        f.vectors[0].pre.push(Item::Q(31, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210));
+        f.vectors[0].post.push(Item::Q(3, 1));
+        let text = f.write();
+        assert!(text.starts_with("ARM64-VECTORS 1 1\n"));
+        assert!(text.contains("PRE Q31 0123456789abcdeffedcba9876543210\n"));
+        assert!(text.contains("POST Q3 00000000000000000000000000000001\n"));
+        assert_eq!(VecFile::parse(&text).unwrap(), f);
+        assert!(sample().write().starts_with("ARM64-VECTORS 1 0\n"));
+        for bad in ["PRE Q32 00000000000000000000000000000000", "PRE Q01 00000000000000000000000000000000", "PRE Q1 0000"] {
+            let t = text.replace("PRE Q31 0123456789abcdeffedcba9876543210", bad);
+            assert!(VecFile::parse(&t).is_err(), "{bad}");
+        }
+        let pre = f.vectors[0].pre_state(&[]);
+        let mut post = pre.clone();
+        post.q[3] = Some(1);
+        assert_eq!(post_items(&pre, &post), vec![Item::Q(3, 1)]);
+        assert_eq!(post.diff(&pre), vec!["Q3: expected 00000000000000000000000000000001, got ?".to_string()]);
     }
 
     #[test]

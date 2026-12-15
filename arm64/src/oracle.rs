@@ -63,6 +63,11 @@ pub fn generate(class: &str, seed: u64, count: usize, runner: Runner) -> Result<
             return Err(format!("class `{class}` runs at EL1 and needs --qemu"));
         }
         crate::sys::generate(class, seed, count)
+    } else if class == crate::fppair::CLASS {
+        if runner != Runner::Qemu {
+            return Err(format!("class `{class}` runs at EL1 and needs --qemu"));
+        }
+        crate::fppair::generate(seed, count)
     } else {
         Err(format!("unknown class `{class}`"))
     }
@@ -113,6 +118,12 @@ pub fn check_replay(f: &VecFile, runner: Runner) -> Result<Report, String> {
             return Err(format!("class `{}` replays only under QEMU", f.class));
         }
         return crate::sys::replay(f);
+    }
+    if f.class == crate::fppair::CLASS {
+        if runner != Runner::Qemu {
+            return Err(format!("class `{}` replays only under QEMU", f.class));
+        }
+        return crate::fppair::replay(f);
     }
     let cases: Vec<Case> = f.vectors.iter().map(|v| record::case_from_vector(f, v)).collect::<Result<_, _>>()?;
     let frames = run_int(&cases, runner)?;

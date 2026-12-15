@@ -322,8 +322,11 @@ PR #2), which the model follows.
 ## Not yet proved
 
 * The kernel's own instructions (EL1) as model steps: they are abstracted
-  by the `KStep` operations (items 1, 7 and 11), except `__pt_switch` and
-  the EL0 exception paths, proved on their bytes (sections below).
+  by the `KStep` operations (items 1, 7 and 11), except `__pt_switch`, the
+  EL0 exception paths and the EL1 vector entries and handlers, proved on
+  their bytes (sections below). The Rust functions those paths call
+  (`irq_stack_top`, `irq_dispatch`, `irq_exit`, `el0_irq_leave`,
+  `fatal_exception`, `syscall::dispatch`) are not.
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 
@@ -341,8 +344,8 @@ re-checked by `arm64/tests/extract.rs`). The proof assumes:
   form (and, since 2.5, the 128-bit `STP/LDP Qt` form). `Arm64.xstep_conservative` proves it is `step` (vector registers
   unchanged) on every word the core model does not decode as UNDEFINED and
   on every fetch fault (`decodeFpPair_undefined`: each word it executes is
-  UNDEFINED in the core model). The added form is not validated against
-  QEMU.
+  UNDEFINED in the core model). Both forms are validated against QEMU by
+  the `fppair` vectors (see "Q-register pairs" below).
 * **`SwitchPre`** (`PtOs/SwitchSpec.lean`): entered at the first word with
   the words in memory, EL1 on `SP_EL1` (`SPSel = 1`; `msr SP_EL0` is
   UNDEFINED otherwise), `PSTATE.IL = 0`, SP 16-aligned with room for the
@@ -386,17 +389,30 @@ segment; `PtOs/Trap.lean` composes them:
 * `trap_path_kstep`, `el0_paths_good`, `run_user_good`,
   `irq_resume_good`, `irq_leave_good`: each path is a `KStep.other`, so
   `Good` (and isolation) is preserved.
-* `vectors_layout`: the table is 2 KiB aligned and only entries 8 and 9
-  take the user path.
+* `vectors_layout` (now in `PtOs/El1.lean`, see the next section): every
+  one of the 16 entries is accounted for; only entries 8 and 9 take the
+  user path.
+* `syscall_resume`: the second half of `syscall_round_trip` on its own
+  (from `run_user`'s call with the result in the frame back to EL0).
 
 The proofs assume:
 
 * **Q-register pairs.** `__pt_eret_to_user` and `PT_SAVE_USER` use
   `ldp/stp q`, UNDEFINED in the core model (`Arm64.qPair_words_undefined`).
-  `Arm64.FpExt` now also executes the 128-bit signed-offset `STP/LDP Qt`
+  `Arm64.FpExt` also executes the 128-bit signed-offset `STP/LDP Qt`
   form; `xstep_conservative` (same statement) still proves the extension
   is `step` on every word the core model does not decode as UNDEFINED.
-  Not validated against QEMU.
+  Validated against QEMU like the core model: `arm64/vectors/fppair.vec`
+  holds 1,000 `STP`/`LDP` of `D` and `Q` pairs recorded under
+  `qemu-system-aarch64 -cpu cortex-a53` (`arm64-oracle gen --class fppair
+  --qemu`; format `arm64/VECTORS.md` 1.1, which adds `Q<n>` items), and
+  `Arm64.runFpVector` (`arm64/model/Arm64/FpVector.lean`, the words run
+  as `xstep` runs them after the fetch, `xstep_of_fetch_ok`) agrees with
+  every one of them (`ARM64_VECTORS=all cargo test --release -p
+  basalt-tactic --test arm64_model`; CI checks a 50-vector sample). What
+  the vectors do not cover: SP as the base register (SP is the harness's
+  anchor, as for every class), faulting pair accesses, and
+  `CPACR_EL1.FPEN` traps (not modelled; pt-os enables FP at boot).
 * **`VBAR_EL1 = __pt_vectors`.** Set once at boot (`src/arch/boot.rs:234-236`,
   `adrp`/`add`/`msr vbar_el1`); not modelled. The entry theorems take it
   as a hypothesis. EL0 cannot change it (`el0_step_confined`).
@@ -409,11 +425,8 @@ The proofs assume:
   the vector entry pushes `x0`, `x1` into), the 800-byte frame 16-aligned
   (`repr(C, align(16))`) and disjoint from both; for `Good`, none of them
   is a page-table frame (they are on the thread's kernel stack).
-* **Between the paths** (not chained formally): `Trapped` assumes that at
-  the vector entry `SP_EL1` is still at the `KCTX` block holding `k`.
-  `run_user_enter` leaves it there, and EL0 steps change neither
-  `SP_EL1` nor kernel memory (`el0_step_confined`), but the composition
-  through the EL0 steps (on `State`, not `XState`) is not done.
+* **Between the paths** is now proved (`PtOs/TrapChain.lean`, next
+  sections); what it adds as hypotheses is listed there.
 * **No interrupts** inside a path: the model's step takes none. Entry
   masks `DAIF` (proved; no path instruction changes `PSTATE`), and
   `run_user` calls `__pt_run_user` with IRQs masked (`irq_save`,
@@ -443,9 +456,6 @@ The proofs assume:
     44–48) are not proved.
   * `__pt_run_user` is called per AAPCS64 by `run_user` (`x0` the frame,
     `x30` the return address, `SP` 16-aligned, EL1h).
-* **Only the EL0 entries.** The EL1 vector entries (`__pt_sync_el1h`,
-  `__pt_irq_el1h`, `__pt_trap_return`) and the `__pt_fatal_*` handlers are
-  not proved.
 
 Findings: no bug in the vector code. One oddity: `__pt_el0_irq` tests the
 `bool` returned by `el0_irq_leave` with `cbnz w0`, i.e. all 32 bits, while
@@ -455,3 +465,132 @@ and the branch is right; `tbnz w0, #0` would not depend on the compiler.
 The frame holds neither `TPIDR_EL0` nor `TPIDRRO_EL0`; that is fine:
 `TPIDR_EL0` is per thread and switched by `__pt_switch`, and no
 instruction of these paths writes either.
+
+## From `run_user` through user code to the trap (`PtOs/TrapChain.lean`)
+
+The EL0 paths above are chained through the user's own instructions, on
+the extended state (`XState`, so the user may use `STP`/`LDP` of `D` and
+`Q` pairs too):
+
+* `xstep_el0`: one `xstep` at EL0 with a live address space loaded either
+  completes at EL0 having changed only the process's own frames
+  (`Frame0 (InP σ p)`: no system register EL0 cannot write, not
+  `SP_EL1`, not the TLB), or takes an exception from the state before it.
+  For core words it is `el0_step_confined`; for the SIMD&FP pairs it is
+  proved from `execFpPair` and `writesTo_el0` (two translated accesses).
+* `el0_run`: any number of user instructions (`xrun n`) keeps `Good`,
+  EL0 and `Frame0` from the state after `run_user`'s `eret`; a run that
+  ends in an exception ends with the exception entry
+  (`takeException`) of the last state reached.
+* `user_run_trapped`, `user_irq_trapped`: hence when the exception (or an
+  IRQ, `takeInterrupt`) arrives, `Trapped` holds: `SP_EL1` still points
+  at the `KCTX` block `__pt_run_user` pushed, that block and the trap
+  frame are unchanged, and the identity-map context of the trap paths
+  still holds. `Trapped` is no longer an assumption.
+* **`user_trap_exit`** (end to end): `__pt_run_user` called per AAPCS64
+  enters user mode in 53 steps (`run_user_enter`); then for every `n`, if
+  the user's `xrun n` ends in an exception, the trap path returns to
+  `run_user`'s caller in 60 more steps (`el0_sync_exit`) with the frame
+  holding the user's state at the exception (`x0`–`x30`, `ELR` = the
+  exception's return address, `SPSR` = the user's `PSTATE`, `FPCR`,
+  `FPSR`, `SP_EL0`, `q0`–`q31`), `x0 = 0`, the caller's `x19`–`x30`,
+  `d8`–`d15`, `SP` and `FPCR`.
+* `user_syscall_round_trip`: the same for an `svc`, followed by
+  `syscall_resume`: the user resumes after the `svc` with every register
+  as before except `x0`.
+* `user_irq_enter`: the same for an IRQ taken in user mode, up to the call
+  of `irq_stack_top` (47 steps).
+
+The hypotheses are those of the paths (`PushPre`, `RunArg`, `UserRun`:
+code in memory, identity map, the frame and `KCTX` layout; the `ERET`
+`SPSR` shape; `VBAR_EL1 = __pt_vectors`), `Good σ` with the process's
+tables in `TTBR0_EL1`, and one new layout assumption, `UserLayout`:
+
+* every byte of a frame the process owns is in `W`, the set of bytes the
+  trap paths' identity-map facts (`IdAt r W`) do not depend on: the
+  kernel's translation of its stack, code and the vector table does not
+  depend on what user code writes into its own frames. This holds
+  because the kernel's tables and code are kernel frames (`Good`), but it
+  is stated, not derived from `Good`;
+* the `KCTX` block and the trap frame are not in frames the process owns
+  (they are on the thread's kernel stack), and the `KCTX` block is not a
+  page-table frame.
+
+`user_syscall_round_trip` also assumes that the user's `PSTATE` at the
+`svc` is an EL0t `PSTATE` with `DAIF` and `IL` clear and only `NZCV`
+free (`userPState`). The state `run_user`'s `eret` enters is of this form;
+that EL0 code keeps it so (EL0 writes to `DAIF` trap while
+`SCTLR_EL1.UMA = 0`) is not proved and is carried as a hypothesis. As
+before, the Rust code between the halves is assumed.
+
+## EL1 vector entries and handlers (`PtOs/El1*.lean`)
+
+`__pt_sync_el1h`, `__pt_irq_el1h`, `__pt_trap_return` and the twelve
+`__pt_fatal_*` handlers are proved on their words as extracted from the
+same pinned ELF (`PtOs/Generated/{PtSyncEl1h,PtIrqEl1h,PtTrapReturn,PtFatal*}.lean`,
+re-checked by `arm64/tests/extract.rs`). `PtOs/El1Steps.lean` (generated
+by `tools/gen_el1_steps.py`, which reuses `gen_trap_steps.py`) proves
+every instruction; `PtOs/El1.lean` composes them:
+
+* `vectors_layout`: every one of the 16 entries is accounted for. Entries
+  8 and 9 take the EL0 paths; every other entry is `PT_ENTRY` (`sub sp,
+  sp, #0x320; stp x0, x1, [sp]; b handler`), proved to reach its handler
+  (`Entered`); entry 5 (IRQ, EL1h) is `__pt_irq_el1h`; the other 13
+  (`FatalEntry`: 0–4, 6, 7, 10–15) are `PT_SAVE_REST` followed by
+  `PT_FATAL e` (`mov x0, sp; mov x1, #e; bl fatal_exception; b .`).
+  `__pt_sync_el1h` is `PT_FATAL 4`: any synchronous exception taken at
+  EL1 is fatal, by design.
+* `fatal_path` (43 steps): from any fatal entry, `fatal_exception(frame,
+  e)` is called with the frame (800 bytes below `SP`) holding the
+  registers at the exception (`x0`–`x30`, `ELR`, `SPSR`, `FPCR`, `FPSR`,
+  `q0`–`q31`), nothing else written, `PSTATE`, every system register,
+  `SP_EL0`, the TLB and the SIMD&FP registers unchanged.
+* `el1_sync_fatal`: a faulting instruction at EL1 (`xstep x =
+  .exception`) enters entry 4 (EL1h) or 0 (EL1t), never entry 8, and
+  reaches `fatal_exception` at EL1 with `I`, `F` masked and `ELR`/`SPSR`
+  describing the fault.
+* `fatal_spin`: if `fatal_exception` returned, the handler's `b .` would
+  keep the core there for ever at EL1 (`xrun n z = .normal z` for every
+  `n`); with `I`, `F` masked no interrupt is taken
+  (`takeInterrupt_masked`). So **no fatal path returns to EL0**.
+* `fatal_keeps`: **no fatal path touches a user's frame**: any trap frame
+  or `KCTX` block outside the 800 bytes below `SP` is unchanged.
+* `el1_irq_enter` (43 steps to the call of `irq_stack_top`),
+  `el1_irq_dispatch`, `el1_irq_exit` (2 steps each, `mov sp, x0; bl
+  irq_dispatch` and `mov sp, x19; bl irq_exit`), `el1_irq_return` (41
+  steps of `__pt_trap_return`) and **`el1_irq_round_trip`**: an IRQ
+  taken at EL1h (`takeInterrupt`) is handled and returns to the
+  interrupted instruction with `x0`–`x30`, `q0`–`q31`, `FPCR`, `FPSR`,
+  `PC`, `PSTATE` and `SP` as they were.
+* `el1_paths_good`, `el1_irq_tail_good`: every piece is a
+  `KStep.other`, so `Good` (and isolation) is preserved.
+
+The proofs assume:
+
+* **The stack** (`El1Stack`): `SP_EL1` is 16-aligned with 800 free bytes
+  below it, mapped by the identity, and not a page-table frame (for
+  `Good`). `PT_ENTRY` has no dedicated exception stack: a fault caused
+  by a kernel stack overflow re-enters entry 4 another 800 bytes lower
+  (a robustness note, not a bug under this assumption).
+* **`VBAR_EL1 = __pt_vectors`** and the code in memory (as for EL0).
+* **The Rust calls** (`Returns`): `irq_stack_top`, `irq_dispatch` and
+  `irq_exit` return to `x30` at EL1h with `x19` and `SP` preserved,
+  without writing the frame, and with the identity map still mapping the
+  handler, `__pt_trap_return` and the frame. `irq_exit` may switch threads
+  (through `__pt_switch`, proved in 2.4) as long as this thread comes back
+  so. `el1_irq_round_trip` is stated in continuation style: for every
+  number of steps a call takes, if it returns this way, the path goes on.
+* **`fatal_exception` does not return** (a Rust `-> !`); `fatal_spin`
+  shows what happens if it did.
+* **Unreachable entries.** The model has no SError and no AArch32 state,
+  so entries 3, 7, 11, 15 (SError) and 12–15 (lower EL, AArch32) are
+  never taken in the model; they are proved from their first word all the
+  same. The EL1 paths do not save or restore the frame's `SP_EL0`
+  slot (unused at EL1).
+* As before: no interrupt inside a path (entry masks `DAIF`), single core.
+
+Findings: no bug. Entries 10 and 11 (FIQ and SError from EL0) run
+`PT_ENTRY` on the `SP_EL1` that `__pt_run_user` left at the `KCTX` block,
+so they write the 800 bytes below it (the scratch slot and beyond) before
+calling `fatal_exception`; this is harmless since the path is fatal, but
+it means the fatal frame overlaps the thread's kernel stack below `KCTX`.
