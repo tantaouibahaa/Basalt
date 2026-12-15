@@ -243,12 +243,12 @@ theorem uentry_upd2 {a j k : Nat} {pages : Nat → Nat → Option (Nat × Perms)
 /-- `TlbOk` carries over when the TLB is unchanged and each tag's
 conditions do. -/
 theorem tlbOk_of {σ σ' : Sys} {tlb : List TlbEntry} (h : TlbOk σ tlb)
-    (hu : ∀ (e : TlbEntry) (a : Nat), Mem e tlb → UTag σ e a → UTag σ' e a) : TlbOk σ' tlb := by
+    (hu : ∀ (e : TlbEntry) (a : Nat), Mem e tlb → e.nG = true → UTag σ e a → UTag σ' e a) : TlbOk σ' tlb := by
   intro e he
   refine ⟨(h e he).global, ?_⟩
   intro hn
   obtain ⟨a, ha⟩ := (h e he).user hn
-  exact ⟨a, hu e a he ha⟩
+  exact ⟨a, hu e a he hn ha⟩
 
 theorem wr_cases (r : WalkResult) : (∃ e, r = .ok e) ∨ ∃ ty l, r = .fault ty l := by
   cases r with
@@ -341,7 +341,7 @@ theorem create_good {σ : Sys} {s : State} {p a l1 l2 : Nat} (hg : Good σ s) (p
       rw [upd_ne _ _ e]
       exact hq
   · apply tlbOk_of hg.tlb
-    intro e a' _ u
+    intro e a' _ _ u
     have ha' : a' ≠ a := fun h => by
       have := u.used
       rw [h, pre.asid_free] at this
@@ -360,5 +360,301 @@ theorem create_good {σ : Sys} {s : State} {p a l1 l2 : Nat} (hg : Good σ s) (p
       · have hq' : upd σ.procs p (.some (Proc.empty a l1 l2)) q = .some Q := hq
         rw [upd_ne _ _ e] at hq'
         exact u.ok q Q hq' hQa
+
+theorem pages_none_of_l3 {σ : Sys} {p : Nat} {P : Proc} {j k : Nat} (ok : ProcOk σ p P) (h : P.l3 j = .none) :
+    P.pages j k = .none := by
+  rcases opt_cases (P.pages j k) with hn | ⟨⟨f, r⟩, hs⟩
+  · exact hn
+  · obtain ⟨t, ht⟩ := ok.page_tbl j k f r hs
+    rw [h] at ht
+    cases ht
+
+theorem allocL3_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j t : Nat} (hg : Good σ s) (pre : AllocL3Pre σ p P j t) :
+    Good (σ.allocL3 p P j t) { s with mem := writeSlot (writeTable s.mem t (fun _ => 0)) P.l2 j (l3TableDesc t) } := by
+  have hi := hg.inv
+  have ok := hi.procs p P pre.live
+  have hsm := hg.smem p P pre.live
+  have keep2 : ∀ t', t' < 2 ^ 36 → t' ≠ t → t' ≠ P.l2 →
+      SameFrame s.mem (writeSlot (writeTable s.mem t (fun _ => 0)) P.l2 j (l3TableDesc t)) t' :=
+    fun t' ht' n1 n2 => sameFrame_trans (sameFrame_writeTable _ _ ht' n1) (sameFrame_writeSlot _ _ ok.l2_lt pre.idx ht' n2)
+  have bl2 : (σ.owner P.l2).belongs p = true := by rw [ok.l2_own]; exact belongs_self_l2 p
+  have l2t : P.l2 ≠ t := ne_of_belongs_free bl2 pre.free
+  refine ⟨allocL3_inv hi pre, ctrlOk_congr hg.ctl rfl rfl, ?_, ?_, ttbrOk_upd hg.ttbr rfl rfl pre.live rfl rfl, ?_⟩
+  · exact kernelMem_keep (σ := σ) hi hg.kmem
+      (fun t' ht' hk => keep2 t' ht' (ne_of_kernel_free hk pre.free) (ne_of_kernel_belongs hk bl2))
+  · intro q Q hq
+    rcases procs_upd_cases rfl hq with ⟨e, hQ⟩ | ⟨e, hq'⟩
+    · subst hQ
+      have bl1 : (σ.owner P.l1).belongs p = true := by rw [ok.l1_own]; exact belongs_self_l1 p
+      have s1 := keep2 P.l1 ok.l1_lt (ne_of_belongs_free bl1 pre.free) (owner_ne ok.l1_own ok.l2_own (fun h => by cases h))
+      have h256 : USER_L1_INDEX < 512 := by decide
+      refine ⟨?_, ?_, ?_, ?_⟩
+      · have := s1 USER_L1_INDEX h256
+        rw [hsm.l1_user] at this
+        exact this
+      · intro i hi' hne
+        have := s1 i hi'
+        rw [hsm.l1_kernel i hi' hne] at this
+        exact this
+      · intro j' hj'
+        have e1 := readDesc_writeSlot (writeTable s.mem t (fun _ => 0)) (l3TableDesc t) ok.l2_lt pre.idx ok.l2_lt hj'
+        by_cases ej : j' = j
+        · rw [if_pos (⟨rfl, ej⟩ : P.l2 = P.l2 ∧ j' = j)] at e1
+          have e2 : l2DescOf (upd P.l3 j (.some t) j') = l3TableDesc t := by
+            rw [ej, upd_eq, l2DescOf_some]
+          exact e1.trans e2.symm
+        · rw [if_neg (fun (h : P.l2 = P.l2 ∧ j' = j) => ej h.2), readDesc_writeTable _ _ ok.l2_lt hj', if_neg l2t,
+            hsm.l2 j' hj'] at e1
+          have e2 : l2DescOf (upd P.l3 j (.some t) j') = l2DescOf (P.l3 j') := by rw [upd_ne _ _ ej]
+          exact e1.trans e2.symm
+      · intro j' t' ht' k hk
+        by_cases ej : j' = j
+        · have h' : upd P.l3 j (.some t) j' = .some t' := ht'
+          rw [ej, upd_eq] at h'
+          have et : t = t' := by injection h'
+          subst et
+          have e1 := readDesc_writeSlot (writeTable s.mem t (fun _ => 0)) (l3TableDesc t) ok.l2_lt pre.idx pre.lt hk
+          rw [if_neg (fun (h : t = P.l2 ∧ k = j) => l2t h.1.symm), readDesc_writeTable _ _ pre.lt hk,
+            if_pos (rfl : t = t)] at e1
+          have e2 : pteOf (P.pages j' k) = 0 := by rw [ej, pages_none_of_l3 ok pre.none, pteOf_none]
+          exact e1.trans e2.symm
+        · have h' : P.l3 j' = .some t' := by
+            have h0 : upd P.l3 j (.some t) j' = .some t' := ht'
+            rw [upd_ne _ _ ej] at h0
+            exact h0
+          have bt : (σ.owner t').belongs p = true := by rw [ok.l3_own j' t' h']; exact belongs_self_l3 p j'
+          have s3 := keep2 t' (ok.l3_lt j' t' h') (ne_of_belongs_free bt pre.free)
+            (owner_ne (ok.l3_own j' t' h') ok.l2_own (fun h => by cases h)) k hk
+          rw [hsm.l3 j' t' h' k hk] at s3
+          exact s3
+    · have okq := hi.procs q Q hq'
+      exact spaceMem_keep (σ := σ) okq (hg.smem q Q hq')
+        (fun t' ht' hb => keep2 t' ht' (ne_of_belongs_free hb pre.free) (ne_of_belongs hb bl2 e))
+  · apply tlbOk_of hg.tlb
+    intro e a _ _ u
+    refine ⟨u.pos, u.lt, u.tag, u.used, ?_⟩
+    intro q Q hq hQa
+    rcases procs_upd_cases rfl hq with ⟨e1, hQ⟩ | ⟨_, hq'⟩
+    · subst hQ
+      exact u.ok p P pre.live hQa
+    · exact u.ok q Q hq' hQa
+
+/-- Storing the descriptor of `v` for page `(j, k)` into its L3 table
+keeps every table in memory, with the page updated. -/
+theorem memParts_setPage {σ : Sys} {mem : BitVec 64 → BitVec 8} {p : Nat} {P : Proc} {j k t : Nat}
+    {v : Option (Nat × Perms)} (hi : Inv σ) (hp : σ.procs p = .some P) (hk : KernelMem mem σ.K)
+    (hs : ∀ (q : Nat) (Q : Proc), σ.procs q = .some Q → SpaceMem mem σ.K Q.l1 Q.l2 Q.l3 Q.pages)
+    (ht : P.l3 j = .some t) (hkk : k < 512) :
+    KernelMem (writeSlot mem t k (pteOf v)) σ.K ∧
+      ∀ (q : Nat) (Q : Proc), upd σ.procs p (.some (P.setPage j k v)) q = .some Q →
+        SpaceMem (writeSlot mem t k (pteOf v)) σ.K Q.l1 Q.l2 Q.l3 Q.pages := by
+  have ok := hi.procs p P hp
+  have htl := ok.l3_lt j t ht
+  have bt : (σ.owner t).belongs p = true := by rw [ok.l3_own j t ht]; exact belongs_self_l3 p j
+  have keep : ∀ t', t' < 2 ^ 36 → t' ≠ t → SameFrame mem (writeSlot mem t k (pteOf v)) t' :=
+    fun t' ht' hne => sameFrame_writeSlot _ _ htl hkk ht' hne
+  refine ⟨kernelMem_keep hi hk (fun t' ht' hk' => keep t' ht' (ne_of_kernel_belongs hk' bt)), ?_⟩
+  intro q Q hq
+  rcases procs_upd_cases rfl hq with ⟨e, hQ⟩ | ⟨e, hq'⟩
+  · subst hQ
+    have hsm := hs p P hp
+    have s1 := keep P.l1 ok.l1_lt (owner_ne ok.l1_own (ok.l3_own j t ht) (fun h => by cases h))
+    have s2 := keep P.l2 ok.l2_lt (owner_ne ok.l2_own (ok.l3_own j t ht) (fun h => by cases h))
+    have h256 : USER_L1_INDEX < 512 := by decide
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · have := s1 USER_L1_INDEX h256
+      rw [hsm.l1_user] at this
+      exact this
+    · intro i hi' hne
+      have := s1 i hi'
+      rw [hsm.l1_kernel i hi' hne] at this
+      exact this
+    · intro j' hj'
+      have := s2 j' hj'
+      rw [hsm.l2 j' hj'] at this
+      exact this
+    · intro j' t' ht' k' hk'
+      have h' : P.l3 j' = .some t' := ht'
+      have e1 := readDesc_writeSlot mem (pteOf v) htl hkk (ok.l3_lt j' t' h') hk'
+      by_cases c : t' = t ∧ k' = k
+      · rw [if_pos c] at e1
+        have own : Owner.l3 p j' = Owner.l3 p j := by
+          rw [← ok.l3_own j' t' h', ← ok.l3_own j t ht, c.1]
+        have ej : j' = j := by
+          injection own with h1 h2
+        have e2 : pteOf (upd2 P.pages j k v j' k') = pteOf v := by rw [ej, c.2, upd2_eq]
+        exact e1.trans e2.symm
+      · rw [if_neg c, hsm.l3 j' t' h' k' hk'] at e1
+        have ne : ¬(j' = j ∧ k' = k) := by
+          intro c'
+          apply c
+          refine ⟨?_, c'.2⟩
+          rw [c'.1, ht] at h'
+          have : t = t' := by injection h'
+          exact this.symm
+        have e2 : pteOf (upd2 P.pages j k v j' k') = pteOf (P.pages j' k') := by rw [upd2_ne _ _ ne]
+        exact e1.trans e2.symm
+  · have okq := hi.procs q Q hq'
+    exact spaceMem_keep okq (hs q Q hq') (fun t' ht' hb => keep t' ht' (ne_of_belongs hb bt e))
+
+theorem mapLeaf_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j k f t : Nat} {r : Perms} (hg : Good σ s)
+    (pre : MapLeafPre σ p P j k f r) (ht : P.l3 j = .some t) :
+    Good (σ.mapLeaf p P j k f r) { s with mem := writeSlot s.mem t k (pageDesc f r) } := by
+  have hi := hg.inv
+  have parts := memParts_setPage (v := .some (f, r)) hi pre.live hg.kmem hg.smem ht pre.kidx
+  refine ⟨mapLeaf_inv hi pre, ctrlOk_congr hg.ctl rfl rfl, parts.1, parts.2, ttbrOk_upd hg.ttbr rfl rfl pre.live rfl rfl, ?_⟩
+  apply tlbOk_of hg.tlb
+  intro e a _ _ u
+  refine ⟨u.pos, u.lt, u.tag, u.used, ?_⟩
+  intro q Q hq hQa
+  rcases procs_upd_cases rfl hq with ⟨e1, hQ⟩ | ⟨_, hq'⟩
+  · subst hQ
+    apply uentry_mono _ (u.ok p P pre.live hQa)
+    intro j' k' w hw
+    have ne : ¬(j' = j ∧ k' = k) := by
+      intro c
+      rw [c.1, c.2, pre.none] at hw
+      cases hw
+    show upd2 P.pages j k (.some (f, r)) j' k' = .some w
+    rw [upd2_ne _ _ ne]
+    exact hw
+  · exact u.ok q Q hq' hQa
+
+theorem unmap_good {σ : Sys} {s : State} {p : Nat} {P : Proc} {j k f t : Nat} {r : Perms} (hg : Good σ s)
+    (pre : UnmapPre σ p P j k f r) (ht : P.l3 j = .some t) :
+    Good (σ.unmap p P j k f) (tlbi .VAE1 (tlbiVal P.asid (pageNum j k)) { s with mem := writeSlot s.mem t k 0 }) := by
+  have hi := hg.inv
+  have ok := hi.procs p P pre.live
+  have hidx := ok.page_idx j k f r pre.mapped
+  have parts := memParts_setPage (v := .none) hi pre.live hg.kmem hg.smem ht hidx.2
+  have hctl : CtrlOk { s with mem := writeSlot s.mem t k 0 } := ctrlOk_congr hg.ctl rfl rfl
+  refine ⟨unmap_inv hi pre, ctrlOk_congr hg.ctl rfl rfl, parts.1, parts.2, ttbrOk_upd hg.ttbr rfl rfl pre.live rfl rfl, ?_⟩
+  apply tlbOk_of (tlbOk_tlbi (s := { s with mem := writeSlot s.mem t k 0 }) _ _ hg.tlb)
+  intro e a he hn u
+  refine ⟨u.pos, u.lt, u.tag, u.used, ?_⟩
+  intro q Q hq hQa
+  rcases procs_upd_cases rfl hq with ⟨e1, hQ⟩ | ⟨_, hq'⟩
+  · subst hQ
+    have ue := u.ok p P pre.live hQa
+    have htag : e.asid = BitVec.ofNat 16 P.asid := by
+      have h1 : P.asid = a := hQa
+      rw [h1]
+      exact u.tag
+    exact uentry_upd2 ue (tlbi_vae1_gone hctl ok.asid_lt hidx.1 hidx.2 he hn htag ue.level ue.in_window)
+  · exact u.ok q Q hq' hQa
+
+theorem destroy_procs {σ : Sys} {p q : Nat} {Q : Proc} (hq : (σ.destroy p).procs q = .some Q) :
+    q ≠ p ∧ σ.procs q = .some Q := by
+  by_cases e : q = p
+  · have h : upd σ.procs p .none q = .some Q := hq
+    rw [e, upd_eq] at h
+    cases h
+  · have h : upd σ.procs p .none q = .some Q := hq
+    rw [upd_ne _ _ e] at h
+    exact ⟨e, h⟩
+
+theorem destroy_good {σ : Sys} {s : State} {p : Nat} (hg : Good σ s) (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) :
+    Good (σ.destroy p) s := by
+  refine ⟨destroy_inv hg.inv, hg.ctl, hg.kmem, ?_, Or.inl ht, ?_⟩
+  · intro q Q hq
+    exact hg.smem q Q (destroy_procs hq).2
+  · apply tlbOk_of hg.tlb
+    intro e a _ _ u
+    exact ⟨u.pos, u.lt, u.tag, u.used, fun q Q hq hQa => u.ok q Q (destroy_procs hq).2 hQa⟩
+
+theorem freeAsid_good {σ : Sys} {s : State} {a : Nat} (hg : Good σ s) (ha : a < 256)
+    (hfree : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → P.asid ≠ a) :
+    Good (σ.freeAsid a) (tlbi .ASIDE1 (tlbiVal a 0) s) := by
+  refine ⟨freeAsid_inv hg.inv hfree, ctrlOk_congr hg.ctl rfl rfl, hg.kmem, hg.smem, hg.ttbr, ?_⟩
+  apply tlbOk_of (tlbOk_tlbi _ _ hg.tlb)
+  intro e a' he hn u
+  have ne : a' ≠ a := by
+    intro h
+    apply tlbi_aside1_gone hg.ctl ha he hn
+    rw [← h]
+    exact u.tag
+  exact ⟨u.pos, u.lt, u.tag, by show upd σ.asidUsed a false a' = true; rw [upd_ne _ _ ne]; exact u.used, u.ok⟩
+
+theorem tlbi_good {σ : Sys} {s : State} (hg : Good σ s) (op : TlbiOp) (val : BitVec 64) : Good σ (tlbi op val s) :=
+  ⟨hg.inv, ctrlOk_congr hg.ctl rfl rfl, hg.kmem, hg.smem, hg.ttbr, tlbOk_tlbi op val hg.tlb⟩
+
+theorem switchUser_good {σ : Sys} {s : State} {p : Nat} {P : Proc} (hg : Good σ s) (hp : σ.procs p = .some P) :
+    Good σ { s with sys := { s.sys with TTBR0_EL1 := ttbrOf P.l1 P.asid } } :=
+  ⟨hg.inv, ctrlOk_congr hg.ctl rfl rfl, hg.kmem, hg.smem, Or.inr ⟨p, P, hp, rfl⟩, hg.tlb⟩
+
+theorem switchKernel_good {σ : Sys} {s : State} (hg : Good σ s) :
+    Good σ { s with sys := { s.sys with TTBR0_EL1 := kernelTtbr σ.K } } :=
+  ⟨hg.inv, ctrlOk_congr hg.ctl rfl rfl, hg.kmem, hg.smem, Or.inl rfl, hg.tlb⟩
+
+theorem fill_good {σ : Sys} {s : State} (hg : Good σ s) (va : BitVec 64) : Good σ (tlbFill s va) := by
+  rcases wr_cases (walk s va) with ⟨e, hw⟩ | ⟨ty, l, hw⟩
+  · have h : tlbFill s va = { s with tlb := e :: s.tlb } := by
+      unfold tlbFill
+      rw [hw]
+    rw [h]
+    refine ⟨hg.inv, ctrlOk_congr hg.ctl rfl rfl, hg.kmem, hg.smem, hg.ttbr, ?_⟩
+    intro e' he'
+    rcases mem_cons he' with h1 | h1
+    · rw [h1]
+      exact walk_entryOk hg hw
+    · exact hg.tlb e' h1
+  · have h : tlbFill s va = s := by
+      unfold tlbFill
+      rw [hw]
+    rw [h]
+    exact hg
+
+theorem other_good {σ : Sys} {s s' : State} (hg : Good σ s) (httbr : s'.sys.TTBR0_EL1 = s.sys.TTBR0_EL1)
+    (htcr : s'.sys.TCR_EL1 = s.sys.TCR_EL1) (hsctlr : s'.sys.SCTLR_EL1 = s.sys.SCTLR_EL1) (htlb : s'.tlb = s.tlb)
+    (hmem : ∀ x : BitVec 64, Protected σ (x.toNat / 4096) → s'.mem x = s.mem x) : Good σ s' := by
+  have hi := hg.inv
+  refine ⟨hi, ctrlOk_congr hg.ctl htcr hsctlr, ?_, ?_, ?_, ?_⟩
+  · exact kernelMem_congr hg.kmem (sameFrame_bytes hi.kernel.l1f_lt (fun x hx => hmem x (Or.inl hx)))
+      (sameFrame_bytes hi.kernel.l2f_lt (fun x hx => hmem x (Or.inr (Or.inl hx))))
+  · intro p P hp
+    have ok := hi.procs p P hp
+    apply spaceMem_congr (hg.smem p P hp)
+    · apply sameFrame_bytes ok.l1_lt
+      intro x hx
+      apply hmem x (Or.inr (Or.inr _))
+      rw [hx, ok.l1_own]
+      rfl
+    · apply sameFrame_bytes ok.l2_lt
+      intro x hx
+      apply hmem x (Or.inr (Or.inr _))
+      rw [hx, ok.l2_own]
+      rfl
+    · intro j t ht
+      apply sameFrame_bytes (ok.l3_lt j t ht)
+      intro x hx
+      apply hmem x (Or.inr (Or.inr _))
+      rw [hx, ok.l3_own j t ht]
+      rfl
+  · have h := hg.ttbr
+    rw [← httbr] at h
+    exact h
+  · have h := hg.tlb
+    rw [← htlb] at h
+    exact h
+
+/-- Every step of the system keeps `Good`. -/
+theorem kstep_good {σ σ' : Sys} {s s' : State} (hg : Good σ s) (h : KStep σ s σ' s') : Good σ' s' := by
+  cases h with
+  | create pre => exact create_good hg pre
+  | allocL3 pre => exact allocL3_good hg pre
+  | mapLeaf pre ht => exact mapLeaf_good hg pre ht
+  | unmap pre ht => exact unmap_good hg pre ht
+  | destroy ht => exact destroy_good hg ht
+  | freeAsid ha hfree => exact freeAsid_good hg ha hfree
+  | tlbiAny op val => exact tlbi_good hg op val
+  | switchUser hp => exact switchUser_good hg hp
+  | switchKernel => exact switchKernel_good hg
+  | fill va => exact fill_good hg va
+  | other httbr htcr hsctlr htlb hmem => exact other_good hg httbr htcr hsctlr htlb hmem
+
+theorem steps_good {σ σ' : Sys} {s s' : State} (hg : Good σ s) (h : Steps σ s σ' s') : Good σ' s' := by
+  induction h with
+  | refl => exact hg
+  | step hs _ ih => exact ih (kstep_good hg hs)
 
 end PtOs
