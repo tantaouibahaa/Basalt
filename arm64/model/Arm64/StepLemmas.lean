@@ -427,11 +427,51 @@ def SizesOk : Instr → Prop
   | _ => True
 
 
-theorem exec_test {W : BitVec 64 → Prop} {fail : Bool} {tr : Translator} {s : State} (hel : s.PSTATE.EL = .EL0)
-    (hw : StoreIn tr W) (hex : ExclIn tr W)
-    (i : Instr) (hi : SizesOk i) : ResOk (Frame0 W s) (exec fail tr i s) := by
+theorem fld_lt {n : Nat} (w : BitVec n) (lo len : Nat) : fld w lo len < 2 ^ len := BitVec.isLt _
+
+theorem decodeLdStReg_sizes (w : BitVec 32) : SizesOk (decodeLdStReg w) := by
+  unfold decodeLdStReg
+  repeat (first | split | exact fld_lt w 30 2 | exact True.intro)
+
+
+
+theorem decodeLdSt_sizes (w : BitVec 32) : SizesOk (decodeLdSt w) := by
+  unfold decodeLdSt
+  repeat (first | split | exact fld_lt w 30 2 | exact decodeLdStReg_sizes w | exact True.intro | decide)
+
+theorem decodeDPImm_sizes (w : BitVec 32) : SizesOk (decodeDPImm w) := by
+  unfold decodeDPImm
+  repeat (first | split | exact True.intro)
+
+theorem decodeSystem_sizes (w : BitVec 32) : SizesOk (decodeSystem w) := by
+  unfold decodeSystem
+  repeat (first | split | exact True.intro)
+
+theorem decodeBranchSys_sizes (w : BitVec 32) : SizesOk (decodeBranchSys w) := by
+  unfold decodeBranchSys
+  repeat (first | split | exact decodeSystem_sizes w | exact True.intro)
+
+theorem decodeDPReg_sizes (w : BitVec 32) : SizesOk (decodeDPReg w) := by
+  unfold decodeDPReg
+  repeat (first | split | exact True.intro)
+
+/-- **Access sizes.** Every memory instruction the decoder produces
+accesses elements of 1, 2, 4 or 8 bytes. -/
+theorem decode_sizes (w : BitVec 32) : SizesOk (decode w) := by
+  unfold decode
+  repeat (first | split | exact decodeDPImm_sizes w | exact decodeBranchSys_sizes w | exact decodeLdSt_sizes w | exact decodeDPReg_sizes w | exact True.intro)
+
+
+/-! ## Every instruction -/
+
+/-- **One EL0 instruction.** If it completes, it keeps the exception
+level, `SP_EL1`, the EL1 system registers and the TLB, and writes memory
+only where the step's stores can (`W`). The cases are grouped by effect. -/
+theorem exec_el0 {W : BitVec 64 → Prop} {fail : Bool} {tr : Translator} {s : State} (hel : s.PSTATE.EL = .EL0)
+    (hw : StoreIn tr W) (hex : ExclIn tr W) (i : Instr) (hi : SizesOk i) : ResOk (Frame0 W s) (exec fail tr i s) := by
   have r := frame0_refl (W := W) s
   cases i with
+  -- data processing: registers and NZCV
   | ADD_SUB_IMM => exact frame0_next (frame0_ite (frame0_wX (frame0_setNZCV r)) (frame0_wXSP hel r))
   | ADD_SUB_SHIFT => exact frame0_next (frame0_ite (frame0_wX (frame0_setNZCV r)) (frame0_wX r))
   | ADD_SUB_EXT => exact frame0_next (frame0_ite (frame0_wX (frame0_setNZCV r)) (frame0_wXSP hel r))
@@ -453,6 +493,7 @@ theorem exec_test {W : BitVec 64 → Prop} {fail : Bool} {tr : Translator} {s : 
   | CSEL => exact frame0_next (frame0_wX r)
   | CCMP => exact resOk_ite (frame0_next (frame0_setNZCV r)) (frame0_next (frame0_setNZCVBits r))
   | ADR => exact frame0_next (frame0_wX r)
+  -- branches: PC and X30
   | B => exact frame0_pc (frame0_ite (frame0_wX r) r)
   | B_COND => exact frame0_ite (frame0_pc r) (frame0_next r)
   | BRANCH_REG kind n =>
@@ -462,20 +503,67 @@ theorem exec_test {W : BitVec 64 → Prop} {fail : Bool} {tr : Translator} {s : 
     | RET => exact frame0_pc r
   | CBZ => exact frame0_ite (frame0_pc r) (frame0_next r)
   | TBZ => exact frame0_ite (frame0_pc r) (frame0_next r)
+  -- hints, barriers, cache maintenance; the exclusive monitor
   | NOP => exact frame0_next r
   | CLREX => exact frame0_next (frame0_excl r)
+  -- loads and stores
   | LDST op size signed regsize t n am ordered => exact exec_ldst hel hw op size signed regsize t n am ordered hi
   | LDST_PAIR op size signed t t2 n off wback post => exact exec_ldst_pair hel hw op size signed t t2 n off wback post hi
   | LDR_LIT => exact resOk_bind (fun _ => frame0_next (frame0_wX r))
   | LDXR => exact exec_ldxr _ _ _
   | STXR size st t n => exact exec_stxr hex size st t n hi
+  -- exceptions
   | SVC => exact resOk_exc _
   | BRK => exact resOk_exc _
   | UNDEFINED => exact resOk_exc _
+  -- system instructions: MRS/MSR through `sysGate`; ERET and TLBI are UNDEFINED at EL0
   | MRS t key => exact exec_mrs hel t key
   | MSR_REG key t => exact exec_msr hel key t
   | MSR_IMM field imm => exact exec_msr_imm hel field imm
   | ERET => exact resOk_el0 hel True.intro
   | TLBI => exact resOk_el0 hel True.intro
+
+/-! ## The step -/
+
+theorem res_cases' {α : Type} (r : Res α) : (∃ a, r = .ok a) ∨ ∃ e, r = .exc e := by
+  cases r with
+  | ok a => exact Or.inl ⟨a, rfl⟩
+  | exc e => exact Or.inr ⟨e, rfl⟩
+
+/-- **One EL0 step.** Either the instruction completes and `Frame0`
+holds (in particular the CPU stays at EL0), or the step takes an
+exception: the fetch faults, the state is illegal, or the instruction
+traps, and the new state is the model's exception entry from the state
+before the instruction (`takeException`), whatever the instruction did
+before it faulted. -/
+theorem stepWith_el0 {W : BitVec 64 → Prop} {fail : Bool} {tr : Translator} {s : State} (hel : s.PSTATE.EL = .EL0)
+    (hw : StoreIn tr W) (hex : ExclIn tr W) :
+    (∃ s', stepWith fail tr s = .normal s' ∧ Frame0 W s s') ∨
+      ∃ e, stepWith fail tr s = .exception e (takeException s e) := by
+  unfold stepWith
+  rcases res_cases' (fetch tr s) with ⟨w, hf⟩ | ⟨e, hf⟩
+  · rw [hf]
+    unfold execWord
+    by_cases hIL : s.PSTATE.IL = true
+    · rw [if_pos hIL]
+      exact Or.inr ⟨_, rfl⟩
+    · rw [if_neg hIL]
+      have hx := exec_el0 (fail := fail) hel hw hex (decode w) (decode_sizes w)
+      rcases res_cases' (exec fail tr (decode w) s) with ⟨s', he⟩ | ⟨e, he⟩
+      · rw [he]
+        rw [he] at hx
+        exact Or.inl ⟨s', rfl, hx⟩
+      · rw [he]
+        exact Or.inr ⟨e, rfl⟩
+  · rw [hf]
+    exact Or.inr ⟨e, rfl⟩
+
+/-- Exception entry keeps memory, the TLB, `SP_EL1` and the translation
+registers, and enters EL1. -/
+theorem takeException_frame (s : State) (e : Exception) :
+    (takeException s e).mem = s.mem ∧ (takeException s e).tlb = s.tlb ∧ (takeException s e).SP_EL1 = s.SP_EL1 ∧
+      (takeException s e).sys.TTBR0_EL1 = s.sys.TTBR0_EL1 ∧ (takeException s e).sys.TCR_EL1 = s.sys.TCR_EL1 ∧
+      (takeException s e).sys.SCTLR_EL1 = s.sys.SCTLR_EL1 ∧ (takeException s e).PSTATE.EL = .EL1 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Arm64.Proofs
