@@ -25,12 +25,17 @@ these are statements about the runs that go on.
   `KStep.unmap` (clear the descriptor, `TLBI VAE1IS` of the page with the
   ASID) when it returns `true`, and changes nothing when it returns
   `false`, which it does only if the page is not mapped.
-* `map_refines`: `AddressSpace::map` is `KStep.allocL3` (when the L2 slot
-  is empty) and `KStep.mapLeaf` when it returns `Ok`, with the model's
-  preconditions (`AllocL3Pre`, `MapLeafPre`) derived from the concrete
-  state and the frame allocator's theorems; on `Err` the model does not
-  change (`AlreadyMapped` only if the page is mapped, `WriteExec` only for
-  W+X permissions).
+* `map_refines`: `AddressSpace::map` takes `KStep.allocL3` when `pte`
+  finds the L2 slot empty and gets an L3 frame, and then, when it returns
+  `Ok(pa)`, `KStep.mapLeaf` of the frame `pa / 4096` with the requested
+  permissions, after `dsb ishst`. `AllocL3Pre` and `MapLeafPre` are
+  derived from the concrete state and the frame allocator's theorems. On
+  `Err` no page is mapped (an L3 table `pte` created stays, as in pt-os)
+  and the error is one of `MapErr`: `WriteExec` only for W+X,
+  `BadAddress` only outside the user window or unaligned, `AlreadyMapped`
+  only if the model has the page mapped, or `OutOfMemory`.
+* `pte_alloc_rel`, `pte_read`: what `AddressSpace::pte` reads and, with
+  `alloc`, the model step it takes.
 
 Each is a run of `Steps` from `s` to `after ins s st'`, so `Good` holds
 afterwards (`steps_good`): the tables read through the walk agree with
@@ -926,5 +931,254 @@ theorem unmap_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : 
           rw [e2] at hy'
           exact absurd hy hy'
       exact Frame.free_coupled hc hp3 hcp htry (by rw [hpa, Nat.mul_div_left _ (by decide)]; exact upd_eq _ _ _)
+
+/-! ## `AddressSpace::map` -/
+
+/-- Why `map` may fail (`mmu.rs:455-487`). -/
+def MapErr (va : UInt64) (perms : PagePerms) (P : Proc) (e : VmError) : Prop :=
+  (e = .WriteExec ∧ (perms.write && perms.exec) = true) ∨
+  (e = .BadAddress ∧ (¬InWin va.toNat ∨ va.toNat % 4096 ≠ 0)) ∨
+  (e = .AlreadyMapped ∧ InWin va.toNat ∧ (∃ fr, P.pages (vaJ va.toNat) (vaK va.toNat) = .some fr)) ∨
+  e = .OutOfMemory
+
+/-- What `map` does to the model: first possibly `allocL3` (the L3 table
+`pte` creates stays even if `map` then fails), then, on success, `mapLeaf`
+of the returned frame. -/
+def MapPost (c : Ctx) (σ : Sys) (st : St) (s : State) (va : UInt64) (perms : PagePerms) (p : Nat) (P : Proc)
+    (r : Rust.Result UInt64 VmError) (self' : AddressSpace) (st' : St) : Prop :=
+  ∃ (σ1 : Sys) (P1 : Proc) (σ' : Sys) (P' : Proc) (ins : List Rust.Arm.Insn), st'.asm = st.asm ++ ins ∧
+    st'.ASIDS = st.ASIDS ∧ Steps σ s σ' (after ins s st') ∧ Rel c σ' st' (after ins s st') ∧ Handle σ' p P' self' ∧
+    P1.pages = P.pages ∧
+    ((σ1 = σ ∧ P1 = P) ∨ ∃ t, AllocL3Pre σ p P (vaJ va.toNat) t ∧ σ1 = σ.allocL3 p P (vaJ va.toNat) t ∧
+      P1 = P.setL3 (vaJ va.toNat) t) ∧
+    (∀ pa, r = .ok pa → ins = [.dsbIshst] ∧ InWin va.toNat ∧ va.toNat % 4096 = 0 ∧ ∃ f, pa.toNat = f * 4096 ∧
+      MapLeafPre σ1 p P1 (vaJ va.toNat) (vaK va.toNat) f ⟨perms.write, perms.exec⟩ ∧
+      σ' = σ1.mapLeaf p P1 (vaJ va.toNat) (vaK va.toNat) f ⟨perms.write, perms.exec⟩) ∧
+    (∀ e, r = .err e → ins = [] ∧ σ' = σ1 ∧ P' = P1 ∧ MapErr va perms P e)
+
+theorem mapPost_err {c : Ctx} {σ : Sys} {st : St} {s : State} {va : UInt64} {perms : PagePerms} {p : Nat} {P : Proc}
+    {σ1 : Sys} {P1 : Proc} {st1 : St} {self : AddressSpace} {e : VmError} (hasm : st1.asm = st.asm)
+    (hasids : st1.ASIDS = st.ASIDS) (hs : Steps σ s σ1 (after [] s st1)) (hr : Rel c σ1 st1 (after [] s st1))
+    (hh : Handle σ1 p P1 self) (hpg : P1.pages = P.pages)
+    (hcase : (σ1 = σ ∧ P1 = P) ∨ ∃ t, AllocL3Pre σ p P (vaJ va.toNat) t ∧ σ1 = σ.allocL3 p P (vaJ va.toNat) t ∧
+      P1 = P.setL3 (vaJ va.toNat) t)
+    (he : MapErr va perms P e) : MapPost c σ st s va perms p P (.err e) self st1 := by
+  refine ⟨σ1, P1, σ1, P1, [], by rw [hasm, List.append_nil], hasids, hs, hr, hh, hpg, hcase, (fun pa ee => by cases ee),
+    (fun e' ee => ?_)⟩
+  cases ee
+  exact ⟨rfl, rfl, rfl, he⟩
+
+theorem isMultiple_page (c : Ctx) (va : UInt64) :
+    Rust.isMultipleOf va (PAGE_SIZE c) = decide (va.toNat % 4096 = 0) := by
+  unfold Rust.isMultipleOf
+  have h2 : (PAGE_SIZE c).toNat = 4096 := rfl
+  rw [h2, if_neg (show ¬((4096 : Nat) = 0) from by decide)]
+
+theorem free_not_protected {σ : Sys} {f y : Nat} (hi : Inv σ) (hf : σ.owner f = .free) (hy : Protected σ y) : y ≠ f := by
+  intro e
+  rw [e] at hy
+  have hk : ∀ g, σ.owner g = .kernel → f ≠ g := fun g hg ef => by rw [ef, hg] at hf; cases hf
+  rcases hy with h1 | h1 | h1 | h1
+  · exact hk _ hi.kl1_own h1
+  · exact hk _ hi.kl2_own h1
+  · exact hk _ hi.kl3_own h1
+  · rw [hf] at h1
+    cases h1
+
+theorem outside_page {x a : Nat} (ha : a % 4096 = 0) (h : x / 4096 ≠ a / 4096) : x < a ∨ a + 4096 ≤ x := by omega
+
+/-- Writing `map`'s descriptor into an L3 slot is the model's `writeSlot`
+of `pageDesc`. -/
+theorem write_page {c : Ctx} {mem m : Rust.Mem} {a pa : UInt64} {t k f : Nat} (perms : PagePerms)
+    (hm : Rust.writeUsize mem a ((((((((pa ||| (VALID_PAGE c)) ||| (ATTR_NORMAL c)) ||| (SH_INNER c)) ||| (AF c)) |||
+      (NG c)) ||| (PXN c)) ||| (if perms.write = true then (AP_EL0_RW c) else (AP_EL0_RO c))) |||
+      (if perms.exec = true then (0 : UInt64) else (UXN c))) = .ok m)
+    (ha : a.toNat = t * 4096 + k * 8) (hk : k < 512) (hpa : pa.toNat = f * 4096) (hf : f < 2 ^ 36)
+    (hwx : (perms.write && perms.exec) = false) :
+    armMem m = writeSlot (armMem mem) t k (pageDesc f ⟨perms.write, perms.exec⟩) := by
+  rw [writeUsize_slot hm ha hk]
+  have e : BitVec.ofNat 64 ((((((((pa ||| (VALID_PAGE c)) ||| (ATTR_NORMAL c)) ||| (SH_INNER c)) ||| (AF c)) |||
+      (NG c)) ||| (PXN c)) ||| (if perms.write = true then (AP_EL0_RW c) else (AP_EL0_RO c))) |||
+      (if perms.exec = true then (0 : UInt64) else (UXN c))).toNat = pageDesc f ⟨perms.write, perms.exec⟩ := by
+    apply BitVec.eq_of_toNat_eq
+    rw [pageEntry_val perms hpa hf hwx, BitVec.toNat_ofNat_of_lt (pageDesc f ⟨perms.write, perms.exec⟩).isLt]
+  rw [e]
+
+
+/-- `map` past its argument checks. -/
+theorem map_aligned {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St} {s : State}
+    {self self' : AddressSpace} {va : UInt64} {perms : PagePerms} {r : Rust.Result UInt64 VmError} {p : Nat} {P : Proc}
+    (hr : Rel c σ st s) (hh : Handle σ p P self) (hwx : (perms.write && perms.exec) = false) (hal : va.toNat % 4096 = 0)
+    (h : AddressSpace.map c self va perms st = .ok (r, self', st')) :
+    MapPost c σ st s va perms p P r self' st' := by
+  unfold AddressSpace.map at h
+  rw [if_neg (fun e => by rw [hwx] at e; cases e), isMultiple_page, decide_eq_true hal, if_neg (fun e => by cases e)] at h
+  obtain ⟨t1, ht1, h1⟩ := Rust.bind_eq_ok h
+  obtain ⟨r1, st1⟩ := t1
+  obtain ⟨hasm1, hasids1, σ1, P1, hs1, hr1, hh1, hpg1, hcase1, hok1, herr1, hnone1⟩ := pte_alloc_rel hc hr hh ht1
+  cases r1 with
+  | err e2 =>
+    have e := Rust.ok_inj h1
+    have er : Rust.Result.err e2 = r := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e
+    have es : self = self' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.1) e
+    have est : st1 = st' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.2) e
+    subst er
+    subst es
+    subst est
+    refine mapPost_err hasm1 hasids1 hs1 hr1 hh1 hpg1 hcase1 ?_
+    rcases herr1 e2 rfl with ⟨eb, hw⟩ | eo
+    · exact Or.inr (Or.inl ⟨eb, Or.inl hw⟩)
+    · exact Or.inr (Or.inr (Or.inr eo))
+  | ok x =>
+    cases x with
+    | none => exact (hnone1 rfl).elim
+    | some a =>
+      obtain ⟨hw, t, hl3, ha⟩ := hok1 a rfl
+      have ok1 := hr1.good.inv.procs p P1 hh1.live
+      have hsm := hr1.good.smem p P1 hh1.live
+      obtain ⟨v, hv, h2⟩ := Rust.bind_eq_ok h1
+      have hd := (readUsize_desc hv).1
+      have hsm' : SpaceMem (armMem st1.mem) σ1.K P1.l1 P1.l2 P1.l3 P1.pages := hsm
+      rw [ha, hsm'.l3 _ t hl3 _ (vaK_lt _)] at hd
+      have hvn := toNat_of_bv hd
+      cases hpg : P1.pages (vaJ va.toNat) (vaK va.toNat) with
+      | some fr =>
+        obtain ⟨f, rr⟩ := fr
+        have hf36 := ok1.page_lt _ _ f rr hpg
+        rw [hpg, pteOf_some, pageDesc_toNat rr hf36] at hvn
+        have hne : (v &&& (1 : UInt64)) ≠ 0 := fun e => by
+          have e2 := congrArg UInt64.toNat e
+          rw [valid_val hvn (pageLo_lt rr), pageLo_valid] at e2
+          cases e2
+        rw [decide_eq_true hne, if_pos rfl] at h2
+        have e := Rust.ok_inj h2
+        have er : Rust.Result.err VmError.AlreadyMapped = r :=
+          congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e
+        have es : self = self' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.1) e
+        have est : st1 = st' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.2) e
+        subst er
+        subst es
+        subst est
+        exact mapPost_err hasm1 hasids1 hs1 hr1 hh1 hpg1 hcase1
+          (Or.inr (Or.inr (Or.inl ⟨rfl, hw, ⟨(f, rr), by rw [← hpg1]; exact hpg⟩⟩)))
+      | none =>
+        rw [hpg] at hvn
+        have hv0 : v = 0 := u64_eq hvn
+        subst hv0
+        have hc1 : decide (((0 : UInt64) &&& (1 : UInt64)) ≠ (0 : UInt64)) = false := rfl
+        rw [hc1, if_neg (fun e => by cases e)] at h2
+        obtain ⟨t4, ht4, h5⟩ := Rust.bind_eq_ok h2
+        obtain ⟨o, fs⟩ := t4
+        cases o with
+        | none =>
+          have hfs := (Frame.alloc_frame_none ht4).1
+          have e5 := Rust.ok_inj h5
+          have er : Rust.Result.err VmError.OutOfMemory = r :=
+            congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e5
+          have es : self = self' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.1) e5
+          have est : ({ st1 with POOL := fs.POOL, mem := fs.mem } : St) = st' :=
+            congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.2) e5
+          subst er
+          subst es
+          subst est
+          obtain ⟨hs2, hr2⟩ := rel_keep (st1 := { st1 with POOL := fs.POOL, mem := fs.mem }) hr1 (by rw [hfs]) (by rw [hfs])
+          exact mapPost_err hasm1 hasids1 (steps_trans hs1 hs2) hr2 hh1 hpg1 hcase1 (Or.inr (Or.inr (Or.inr rfl)))
+        | some pa =>
+          have hp1 : Frame.PoolInv c.frame ({ POOL := st1.POOL, mem := st1.mem } : Frame.St).POOL := hr1.pool
+          have hcp1 : Frame.Coupled c.frame ({ POOL := st1.POOL, mem := st1.mem } : Frame.St).POOL σ1 := hr1.coupled
+          obtain ⟨pre, hcp2⟩ := Frame.mapLeafPre_of_alloc (r := ⟨perms.write, perms.exec⟩) hc hp1 hcp1 ht4 hh1.live ⟨t, hl3⟩
+            hpg (vaJ_lt _) (vaK_lt _) hwx
+          obtain ⟨hfree, hf36, hpal, _⟩ := Frame.alloc_coupled hc hp1 hcp1 ht4
+          obtain ⟨hf1, hpost1⟩ := Frame.alloc_frame_some hc hp1 ht4
+          have hp2 := Frame.AllocPost.inv hp1 hf1 hpost1
+          have hpa : pa.toNat = pa.toNat / 4096 * 4096 := aligned_eq hpal
+          obtain ⟨m, hm, h6⟩ := Rust.bind_eq_ok h5
+          obtain ⟨t3, _, h7⟩ := Rust.bind_eq_ok h6
+          have hdesc := write_page perms hm ha (vaK_lt _) hpa hf36 hwx
+          have e7 := Rust.ok_inj h7
+          have er : Rust.Result.ok pa = r := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e7
+          have es : ({ self with pages := t3 } : AddressSpace) = self' :=
+            congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.1) e7
+          have est : ({ st1 with POOL := fs.POOL, mem := m, asm := st1.asm ++ [Rust.Arm.Insn.dsbIshst] } : St) = st' :=
+            congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.2) e7
+          subst er
+          subst es
+          subst est
+          -- Zeroing the fresh frame touches no table.
+          have kA : KStep σ1 (after [] s st1) σ1 (after [] s ({ st1 with POOL := fs.POOL, mem := fs.mem } : St)) :=
+            KStep.other rfl rfl rfl rfl (fun x hx => by
+              have hne := free_not_protected hr1.good.inv hfree hx
+              show armMem fs.mem x = armMem st1.mem x
+              unfold armMem
+              rw [Frame.alloc_frame_mem ht4 x.toNat (outside_page hpal hne)])
+          have kB := KStep.mapLeaf (s := after [] s ({ st1 with POOL := fs.POOL, mem := fs.mem } : St)) pre hl3
+          have eF : after [Rust.Arm.Insn.dsbIshst] s
+                ({ st1 with POOL := fs.POOL, mem := m, asm := st1.asm ++ [Rust.Arm.Insn.dsbIshst] } : St) =
+              { (after [] s ({ st1 with POOL := fs.POOL, mem := fs.mem } : St)) with
+                mem := (writeSlot (after [] s ({ st1 with POOL := fs.POOL, mem := fs.mem } : St)).mem t (vaK va.toNat)
+                  (pageDesc (pa.toNat / 4096) ⟨perms.write, perms.exec⟩)) } := by
+            show ({ s with mem := armMem m } : State) = _
+            rw [hdesc]
+            rfl
+          have hs : Steps σ s (σ1.mapLeaf p P1 (vaJ va.toNat) (vaK va.toNat) (pa.toNat / 4096) ⟨perms.write, perms.exec⟩)
+              (after [Rust.Arm.Insn.dsbIshst] s
+                ({ st1 with POOL := fs.POOL, mem := m, asm := st1.asm ++ [Rust.Arm.Insn.dsbIshst] } : St)) := by
+            rw [eF]
+            exact steps_trans hs1 (Steps.step kA (Steps.step kB (Steps.refl _ _)))
+          have hcp3 : Frame.Coupled c.frame fs.POOL
+              (σ1.mapLeaf p P1 (vaJ va.toNat) (vaK va.toNat) (pa.toNat / 4096) ⟨perms.write, perms.exec⟩) :=
+            coupled_take hc hp1 ht4 hcp2 (fun x hx => by
+              by_cases e : x = pa.toNat / 4096
+              · exact e
+              · exact absurd (upd_ne _ _ e) hx)
+          refine ⟨σ1, P1, _, P1.setPage (vaJ va.toNat) (vaK va.toNat) (.some (pa.toNat / 4096, ⟨perms.write, perms.exec⟩)),
+            [Rust.Arm.Insn.dsbIshst], by show st1.asm ++ _ = _; rw [hasm1], hasids1, hs,
+            ⟨steps_good hr.good hs, rfl, hp2, hcp3⟩, ⟨upd_eq _ _ _, hh1.l1, hh1.asid⟩, hpg1, hcase1,
+            (fun pa' ee => ⟨rfl, hw, hal, pa.toNat / 4096, ?_⟩), (fun e ee => by cases ee)⟩
+          have ea : pa = pa' := by cases ee; rfl
+          rw [← ea]
+          exact ⟨hpa, pre, rfl⟩
+
+/-- `AddressSpace::map` (`mmu.rs:455-487`) refines the model: on success
+the model takes `allocL3` if `pte` created the L3 table and then `mapLeaf`
+of the frame `map` returns, with `MapLeafPre` (and `AllocL3Pre`) following
+from the concrete state; the instructions issued are `dsb ishst`. On
+failure no page is mapped and the reason is one of `MapErr`. -/
+theorem map_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St} {s : State}
+    {self self' : AddressSpace} {va : UInt64} {perms : PagePerms} {r : Rust.Result UInt64 VmError} {p : Nat} {P : Proc}
+    (hr : Rel c σ st s) (hh : Handle σ p P self) (h : AddressSpace.map c self va perms st = .ok (r, self', st')) :
+    MapPost c σ st s va perms p P r self' st' := by
+  have h0 := h
+  unfold AddressSpace.map at h
+  by_cases hwx : (perms.write && perms.exec) = true
+  · rw [if_pos hwx] at h
+    have e := Rust.ok_inj h
+    have er : Rust.Result.err VmError.WriteExec = r := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e
+    have es : self = self' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.1) e
+    have est : st = st' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.2) e
+    subst er
+    subst es
+    subst est
+    obtain ⟨hs, hr'⟩ := rel_same hr
+    exact mapPost_err rfl rfl hs hr' hh rfl (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, hwx⟩)
+  rw [if_neg hwx] at h
+  have hwx' : (perms.write && perms.exec) = false := by
+    cases hb : (perms.write && perms.exec) with
+    | false => rfl
+    | true => exact absurd hb hwx
+  rw [isMultiple_page] at h
+  by_cases hal : va.toNat % 4096 = 0
+  · rw [decide_eq_true hal, if_neg (fun e => by cases e)] at h
+    exact map_aligned hc hr hh hwx' hal h0
+  · rw [decide_eq_false hal, if_pos (show (!false) = true from rfl)] at h
+    have e := Rust.ok_inj h
+    have er : Rust.Result.err VmError.BadAddress = r := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.1) e
+    have es : self = self' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.1) e
+    have est : st = st' := congrArg (fun x : Rust.Result UInt64 VmError × AddressSpace × St => x.2.2) e
+    subst er
+    subst es
+    subst est
+    obtain ⟨hs, hr'⟩ := rel_same hr
+    exact mapPost_err rfl rfl hs hr' hh rfl (Or.inl ⟨rfl, rfl⟩) (Or.inr (Or.inl ⟨rfl, Or.inr hal⟩))
 
 end PtOs.Mmu
