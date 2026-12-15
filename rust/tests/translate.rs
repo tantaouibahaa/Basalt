@@ -25,6 +25,12 @@ const T: Unit = Unit {
     only: &[],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
@@ -214,7 +220,11 @@ fn system_register_reads() {
     refused(&format!("{u}{read}"), "not a system register of the unit");
     let refused_ctr = |src: &str, msg: &str| refused_in(&CTR, &format!("{u}{src}"), msg);
     // Only a lone `mrs` has an output or `nomem`.
-    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"isb\", \"mrs {}, ctr_el0\", out(reg) x); } x }", "lone `mrs");
+    // An `isb` before the read is logged.
+    let t = translate_source(&CTR, &format!("{u}pub fn f() -> u64 {{ let x: u64; unsafe {{ asm!(\"isb\", \"mrs {{}}, ctr_el0\", out(reg) x); }} x }}"), &[], &[])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("asm := st.asm ++ [Rust.Arm.Insn.isb]") && t.contains("let x := c.CTR_EL0"), "{t}");
+    refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"dsb ish\", \"mrs {}, ctr_el0\", out(reg) x); } x }", "lone `mrs");
     refused_ctr("pub fn f() { unsafe { asm!(\"isb\", options(nomem)); } }", "lone `mrs");
     refused_ctr("pub fn f(a: u64) -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", in(reg) a, out(reg) x); } x }", "lone `mrs");
     refused_ctr("pub fn f() -> u64 { let x: u64; unsafe { asm!(\"mrs {}, ctr_el0\", inout(reg) x); } x }", "operands");

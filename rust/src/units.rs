@@ -1,6 +1,8 @@
 //! The pt-os translation units.
 
-use crate::translate::{Board, Dep, ExternConst, ExternFn, LoopHint, Object, Opaque, Skip, SysReg, Unit};
+use crate::translate::{
+    Board, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, Prim, Skip, SysReg, Unit, UnitFile,
+};
 
 /// pt-os's physical frame allocator, `src/mem/frame.rs`.
 pub const PTOS_FRAME: Unit = Unit {
@@ -35,6 +37,12 @@ pub const PTOS_FRAME: Unit = Unit {
     only: &[],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// pt-os's page tables, ASIDs and TLB maintenance, `src/arch/mmu.rs`.
@@ -75,6 +83,12 @@ pub const PTOS_MMU: Unit = Unit {
     only: &[],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// The units below translate a few items of larger files (`Unit::only`).
@@ -103,6 +117,12 @@ pub const PTOS_ARCH: Unit = Unit {
     only: &["IrqState", "irq_save", "irq_restore"],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// The per-core state, `src/sched/percpu.rs`: `this_cpu`, `irq_stack_top`.
@@ -129,6 +149,12 @@ pub const PTOS_PERCPU: Unit = Unit {
     only: &["IRQ_STACK_SIZE", "IrqStacks", "IRQ_STACKS", "this_cpu", "irq_stack_top"],
     objects: &[Object { name: "PerCpu", fields: &["id", "current", "need_resched", "ttbr0"] }],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// The scheduler's entry points on the exception paths, `src/sched/mod.rs`.
@@ -162,6 +188,153 @@ pub const PTOS_SCHED: Unit = Unit {
         reason: "the context switch: run queues and `Arc<Tcb>` reference counts, the stack canary, \
                  `switch_context` (assembly), reaping dead threads and IPIs",
     }],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
+};
+
+/// The scheduler core, `schedule_impl` (`src/sched/mod.rs`), with the
+/// helpers it calls in the run queue, per-core state, stack pool, timer and
+/// `arch` modules.
+pub const PTOS_SCHEDULE: Unit = Unit {
+    name: "ptos-schedule",
+    file: "src/sched/mod.rs",
+    namespace: "PtOs.Schedule",
+    output: "ptos-spec/PtOs/Generated/Schedule.lean",
+    extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
+    extern_fns: &[],
+    boards: &[],
+    lock_type: "crate::sync::spin::IrqSpinLock",
+    revision: REVISION,
+    copies: "rust/tests/ptos-src",
+    module: "PtOs.Generated.Schedule",
+    test: "rust/tests/ptos_schedule.rs",
+    deps: &[Dep { path: "crate::arch::mmu", unit: &PTOS_MMU, field: "mmu" }],
+    ignored_imports: &[],
+    skip: &[],
+    loop_hints: &[],
+    // `this_cpu` reads the core's `PerCpu` address, set once at boot;
+    // `timer::counter` reads the physical counter (a value of the run).
+    sys_regs: &[
+        SysReg { reg: "tpidr_el1", field: "TPIDR_EL1" },
+        SysReg { reg: "cntpct_el0", field: "CNTPCT_EL0" },
+    ],
+    rust_module: "crate::sched",
+    only: &[
+        "ThreadState",
+        "READY",
+        "RUNNING",
+        "BLOCKED",
+        "DEAD",
+        "ThreadId",
+        "src/sched/runqueue.rs:BANDS",
+        "src/sched/runqueue.rs:RunQueue",
+        "src/mem/stack.rs:CANARY",
+        "src/mem/stack.rs:STACK_ALIGN",
+        "src/mem/stack.rs:POOL_LIMIT",
+        "src/mem/stack.rs:Stack",
+        "src/sched/percpu.rs:PERCPU",
+        "STACKS",
+        "LIVE_THREADS",
+        "REAPED",
+        "TIME_SLICE",
+        "src/arch/mod.rs:IrqState",
+        "src/arch/mod.rs:irq_save",
+        "src/arch/mod.rs:irq_restore",
+        "src/arch/mod.rs:irqs_enabled",
+        "src/arch/timer.rs:counter",
+        "src/sched/percpu.rs:this_cpu",
+        "src/sched/runqueue.rs:band",
+        "src/mem/stack.rs:Stack::layout",
+        "src/mem/stack.rs:Stack::canary_ok",
+        "src/mem/stack.rs:StackPool::release",
+        "Tcb::priority",
+        "Tcb::set_state",
+        "Tcb::allowed_on",
+        "src/sched/runqueue.rs:RunQueue::push",
+        "src/sched/runqueue.rs:RunQueue::pop_where",
+        "should_preempt",
+        "kick",
+        "maybe_preempt",
+        "publish_current",
+        "try_steal_work",
+        "pick_next",
+        "reap",
+        "finish_switch",
+        "load_ttbr0",
+        "schedule_impl",
+        "schedule",
+    ],
+    objects: &[
+        Object {
+            name: "Tcb",
+            fields: &[
+                "id",
+                "prio",
+                "state",
+                "on_cpu",
+                "saved_sp",
+                "stack",
+                "affinity",
+                "last_cpu",
+                "rq_cpu",
+                "slice_left",
+                "cpus_ran",
+                "is_idle",
+                "ttbr0",
+                "run_ticks",
+                "switched_in",
+            ],
+        },
+        Object {
+            name: "PerCpu",
+            fields: &[
+                "id",
+                "online",
+                "current",
+                "idle",
+                "rq",
+                "nr_queued",
+                "need_resched",
+                "is_idle",
+                "current_prio",
+                "current_tid",
+                "ttbr0",
+                "switches",
+                "preemptions",
+                "steals",
+            ],
+        },
+        Object { name: "StackPool", fields: &["free", "in_use"] },
+    ],
+    opaque: &[],
+    files: &[
+        UnitFile { file: "src/sched/runqueue.rs", rust_module: "crate::sched::runqueue" },
+        UnitFile { file: "src/sched/percpu.rs", rust_module: "crate::sched::percpu" },
+        UnitFile { file: "src/mem/stack.rs", rust_module: "crate::mem::stack" },
+        UnitFile { file: "src/arch/timer.rs", rust_module: "crate::arch::timer" },
+        UnitFile { file: "src/arch/mod.rs", rust_module: "crate::arch" },
+    ],
+    features: &[],
+    prims: &[Prim {
+        path: "crate::platform::send_resched_ipi",
+        lean: "Rust.sendReschedIpi",
+        params: &["usize"],
+        ret: "()",
+        doc: "a write to the interrupt controller's MMIO registers (the GIC's `GICD_SGIR` on `virt`, \
+              the BCM2836 mailbox on `rpi`) that the model's memory does not contain",
+    }],
+    extern_opaque: &[ExternOpaque {
+        path: "crate::arch::context::switch_context",
+        sig: "fn switch_context(prev_sp: *mut usize, next_sp: usize, handoff: usize) -> usize",
+        reason: "the context switch (`__pt_switch`, assembly): its meaning is `pt_switch`'s contract \
+                 (`PtOs.Switch`), the hypothesis `SwitchOk` of the proofs",
+    }],
+    heap: true,
+    arcs: &["Tcb"],
 };
 
 /// `el0_irq_leave`, called by the EL0 IRQ vector, `src/arch/user.rs`.
@@ -187,6 +360,12 @@ pub const PTOS_USER: Unit = Unit {
     only: &["el0_irq_leave"],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// `irq_exit`, called by the IRQ vectors, `src/kernel.rs`.
@@ -212,7 +391,13 @@ pub const PTOS_KERNEL: Unit = Unit {
     only: &["irq_exit"],
     objects: &[],
     opaque: &[],
+    files: &[],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: false,
+    arcs: &[],
 };
 
 /// Every unit, by command-line name.
-pub const UNITS: &[&Unit] = &[&PTOS_FRAME, &PTOS_MMU, &PTOS_ARCH, &PTOS_PERCPU, &PTOS_SCHED, &PTOS_USER, &PTOS_KERNEL];
+pub const UNITS: &[&Unit] = &[&PTOS_FRAME, &PTOS_MMU, &PTOS_ARCH, &PTOS_PERCPU, &PTOS_SCHED, &PTOS_USER, &PTOS_KERNEL, &PTOS_SCHEDULE];
