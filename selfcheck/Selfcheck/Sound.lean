@@ -562,6 +562,14 @@ theorem etaCheck_sound (hr : Sound env U r) {Γ : Ctx} {A b f : Expr} (h : etaCh
       exact IsDefEq.trans (hr.isDefEq h) (IsDefEq.eta (HasType.conv (hr.infer hi) hw))
     | _ => rw [hs] at h; cases h
 
+theorem defEq_bvar {Γ : Ctx} {i j : Nat} (h : Nat.beq i j = true) : IsDefEq env U Γ (.bvar i) (.bvar j) := by
+  rw [Nat.eq_of_beq_eq_true i j h]
+  exact IsDefEq.refl _
+
+theorem defEq_lit {Γ : Ctx} {i j : Nat} (h : Nat.beq i j = true) : IsDefEq env U Γ (.lit i) (.lit j) := by
+  rw [Nat.eq_of_beq_eq_true i j h]
+  exact IsDefEq.refl _
+
 theorem defEq_sort {Γ : Ctx} {l l' : Level} (h : Level.equiv l l' = true) :
     IsDefEq env U Γ (.sort l) (.sort l') :=
   IsDefEq.sort (Level.equiv_sound h)
@@ -598,6 +606,8 @@ theorem defEqCore_sound (hr : Sound env U r) {Γ : Ctx} (a b : Expr) (h : defEqC
   cases a <;> cases b <;> unfold defEqCore at h <;> (try dsimp only at h) <;>
     first
     | cases h
+    | exact defEq_bvar h
+    | exact defEq_lit h
     | exact defEq_sort h
     | exact defEq_const h
     | exact defEq_app hr h

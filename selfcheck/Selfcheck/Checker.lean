@@ -235,6 +235,8 @@ def etaCheck (r : Fns) (Γ : Ctx) (A b f : Expr) : Bool :=
 
 /-- Comparison of weak head normal forms. -/
 def defEqCore (r : Fns) (Γ : Ctx) : Expr → Expr → Bool
+  | .bvar i, .bvar j => Nat.beq i j
+  | .lit n, .lit m => Nat.beq n m
   | .sort l, .sort l' => Level.equiv l l'
   | .const c ls, .const c' ls' => Nat.beq c c' && Level.equivs ls ls'
   | .app f a, .app g b => r.isDefEq Γ f g && r.isDefEq Γ a b
@@ -298,6 +300,12 @@ def checkDecls (n : Nat) : Env → List Decl → Bool
 def firstReject (n : Nat) : Env → List Decl → Nat → Option Nat
   | _, .nil, _ => .none
   | env, .cons d ds, i => if checkDecl n env d then firstReject n (Decl.add env d) ds (i + 1) else .some i
+
+/-- The checker rejects declaration `k` first. -/
+def rejectsAt (n : Nat) (env : Env) (ds : List Decl) (k : Nat) : Bool :=
+  match firstReject n env ds 0 with
+  | .some j => Nat.beq j k
+  | .none => false
 
 /-- The environment a list of declarations builds. -/
 def addDecls : Env → List Decl → Env

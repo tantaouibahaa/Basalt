@@ -17,13 +17,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match selfcheck::convert(&text, ns) {
-        Ok(c) => {
-            print!("{}", c.lean);
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("selfcheck-convert: {e}");
+    let c = selfcheck::convert(&text, ns);
+    print!("{}", c.lean);
+    match c.stop {
+        None => ExitCode::SUCCESS,
+        Some(e) => {
+            eprintln!("selfcheck-convert: stopped at {e}");
             ExitCode::FAILURE
         }
     }

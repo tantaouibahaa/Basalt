@@ -1,0 +1,297 @@
+//! The formalization (`selfcheck/Selfcheck/*.lean`) elaborates and round
+//! trips through both kernels, and the reference checker it defines agrees
+//! with `checker2` on a corpus of exports, evaluated inside Basalt.
+//!
+//! For each export of the corpus, `checker2` gives a verdict, the converter
+//! (`selfcheck::convert`) turns the file into the formal syntax, and Basalt
+//! proves, by `decide`, what the reference checker answers:
+//!
+//! * when `checker2` accepts, `checkDecls F .nil decls = true`, and then
+//!   `Replays .nil decls (addDecls .nil decls)` by `checkDecls_sound`;
+//! * when `checker2` rejects declaration `k`, `firstReject F .nil decls 0 =
+//!   .some k` (or the converter itself rejects the same line, for malformed
+//!   files and duplicate universe parameters).
+//!
+//! All these theorems are then exported and replayed by both kernels.
+//! Files the converter does not support yet (inductive types, quotients,
+//! string literals) and `UNSUPPORTED`/`RESOURCE` verdicts of `checker2` are
+//! counted, not compared.
+
+use elab::Frontend;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// Fuel for the reference checker (it only bounds recursion depth).
+const FUEL: u32 = 1_000_000;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(f)
+        .expect("spawn")
+        .join()
+        .expect("test thread panicked")
+}
+
+fn errors(src: &str, msgs: &[elab::Message]) -> Vec<String> {
+    let idx = syntax::LineIndex::new(src);
+    msgs.iter()
+        .filter(|m| m.is_error())
+        .map(|m| m.render(&idx))
+        .collect()
+}
+
+fn infos(src: &str, msgs: &[elab::Message]) -> Vec<String> {
+    let idx = syntax::LineIndex::new(src);
+    msgs.iter()
+        .filter(|m| !m.is_error())
+        .map(|m| m.render(&idx))
+        .collect()
+}
+
+/// A tactic frontend with the Prelude and the formalization loaded.
+fn selfcheck_frontend() -> Frontend {
+    let mut fe = tactic::frontend();
+    let prelude = std::fs::read_to_string(root().join("stdlib/Prelude.lean")).expect("Prelude");
+    let errs = errors(&prelude, &fe.process_source(&prelude));
+    assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
+    fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
+    fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
+    let src = "import Selfcheck.Sound\n";
+    let errs = errors(src, &fe.process_source(src));
+    assert!(errs.is_empty(), "Selfcheck:\n{}", errs.join("\n"));
+    fe
+}
+
+/// `export::replay` and `checker2` both accept the frontend's
+/// declarations, with standard axioms only.
+fn round_trip(fe: &Frontend, what: &str) {
+    let text = export::write(&fe.decls, Some(&fe.env));
+    let v = export::replay(&text);
+    assert!(v.is_accept(), "{what}: export::replay: {v:?}");
+    let r = checker2::check_export_report(&text);
+    assert!(
+        matches!(r.verdict, checker2::Verdict::Accept),
+        "{what}: checker2: {:?}",
+        r.verdict
+    );
+    assert!(
+        r.nonstandard_axioms.is_empty(),
+        "{what}: {:?}",
+        r.nonstandard_axioms
+    );
+    assert_eq!(r.declarations, fe.decls.len(), "{what}");
+}
+
+#[test]
+fn formalization_round_trip() {
+    big_stack(|| {
+        let fe = selfcheck_frontend();
+        for n in [
+            "Selfcheck.HasType",
+            "Selfcheck.IsDefEq",
+            "Selfcheck.Replays",
+            "Selfcheck.checkDecls",
+            "Selfcheck.fns_sound",
+            "Selfcheck.checkDecls_sound",
+        ] {
+            assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
+        }
+        round_trip(&fe, "selfcheck");
+    });
+}
+
+/// A corpus export: its name and text.
+struct Case {
+    name: String,
+    text: String,
+}
+
+fn sorted(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|d| d.map(|e| e.expect("dir entry").path()).collect())
+        .unwrap_or_default();
+    v.retain(|p| p.extension().is_some_and(|e| e == ext));
+    v.sort();
+    v
+}
+
+/// `selfcheck/corpus/*.lean`, elaborated without the Prelude and exported,
+/// plus `checker2`'s own hand-written cases.
+fn corpus() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for f in sorted(&root().join("selfcheck/corpus"), "lean") {
+        let src = std::fs::read_to_string(&f).expect("corpus file");
+        let mut fe = tactic::frontend();
+        let errs = errors(&src, &fe.process_source(&src));
+        assert!(errs.is_empty(), "{}:\n{}", f.display(), errs.join("\n"));
+        let text = export::write(&fe.decls, None);
+        cases.push(Case {
+            name: format!(
+                "selfcheck/corpus/{}",
+                f.file_name().unwrap().to_string_lossy()
+            ),
+            text,
+        });
+    }
+    for f in sorted(&root().join("checker2/tests/cases"), "export") {
+        let Ok(text) = String::from_utf8(std::fs::read(&f).expect("case")) else {
+            continue;
+        };
+        cases.push(Case {
+            name: format!(
+                "checker2/tests/cases/{}",
+                f.file_name().unwrap().to_string_lossy()
+            ),
+            text,
+        });
+    }
+    cases
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+    Accept,
+    Reject(usize),
+}
+
+/// The theorem stating the reference checker's answer on `decls`, given
+/// `checker2`'s verdict, and how the comparison counts.
+enum Plan {
+    /// Compare: prove this statement (and, for an accepted file, derive
+    /// `Replays` from it).
+    Compare { stmt: String, accepted: bool },
+    /// The converter stops at an unsupported line: only prove that the
+    /// declarations before it are accepted.
+    Prefix,
+    /// The verdicts cannot agree.
+    Disagree(String),
+}
+
+fn plan(c2v: Verdict, conv: &selfcheck::Converted) -> Plan {
+    let accept_all = format!("Selfcheck.checkDecls {FUEL} .nil decls = true");
+    if let Verdict::Reject(line) = c2v
+        && let Some(k) = conv.decl_lines.iter().position(|l| *l == line)
+    {
+        return Plan::Compare {
+            stmt: format!("Selfcheck.rejectsAt {FUEL} .nil decls {k} = true"),
+            accepted: false,
+        };
+    }
+    match (&conv.stop, c2v) {
+        (None, Verdict::Accept) => Plan::Compare {
+            stmt: accept_all,
+            accepted: true,
+        },
+        // The reader rejects the line `checker2` rejects; every declaration
+        // before it is accepted.
+        (
+            Some(selfcheck::Error::Malformed { line, .. } | selfcheck::Error::Invalid { line, .. }),
+            Verdict::Reject(l),
+        ) if *line == l => Plan::Compare {
+            stmt: accept_all,
+            accepted: false,
+        },
+        (Some(selfcheck::Error::Unsupported { line, .. }), Verdict::Reject(l)) if l < *line => {
+            Plan::Disagree(format!(
+                "checker2 rejects line {l}, which the converter reads"
+            ))
+        }
+        (Some(selfcheck::Error::Unsupported { .. }), _) => Plan::Prefix,
+        (stop, v) => Plan::Disagree(format!("checker2 {v:?}, converter stops at {stop:?}")),
+    }
+}
+
+#[test]
+fn corpus_agrees_with_checker2() {
+    let report = big_stack(|| {
+        let mut fe = selfcheck_frontend();
+        let mut report = String::new();
+        let (mut agree, mut prefix, mut skipped) = (0, 0, 0);
+        let mut failures = Vec::new();
+        for (i, case) in corpus().into_iter().enumerate() {
+            let c2 = checker2::check_export_report(&case.text);
+            let c2v = match &c2.verdict {
+                checker2::Verdict::Accept => Verdict::Accept,
+                checker2::Verdict::Reject { line, .. } => Verdict::Reject(*line),
+                other => {
+                    skipped += 1;
+                    let _ = writeln!(report, "skip {}: checker2 {other}", case.name);
+                    continue;
+                }
+            };
+            let ns = format!("SelfcheckCorpus.C{i}");
+            let conv = selfcheck::convert(&case.text, &ns);
+            let (stmt, accepted) = match plan(c2v, &conv) {
+                Plan::Compare { stmt, accepted } => (stmt, accepted),
+                Plan::Prefix => (
+                    format!("Selfcheck.checkDecls {FUEL} .nil decls = true"),
+                    false,
+                ),
+                Plan::Disagree(msg) => {
+                    failures.push(format!("{}: {msg}", case.name));
+                    continue;
+                }
+            };
+            let proof = if accepted {
+                format!(
+                    "theorem valid : Selfcheck.Replays .nil decls (Selfcheck.addDecls .nil decls) := \
+                     Selfcheck.checkDecls_sound {FUEL} .nil decls verdict\n"
+                )
+            } else {
+                String::new()
+            };
+            let body = conv.lean.replace("import Selfcheck.Typing\n", "");
+            let body = body
+                .trim_end()
+                .strip_suffix(&format!("end {ns}"))
+                .expect("namespace end");
+            let src = format!("{body}\ntheorem verdict : {stmt} := by decide\n{proof}\nend {ns}\n");
+            let errs = errors(&src, &fe.process_source(&src));
+            let stop = conv
+                .stop
+                .as_ref()
+                .map_or(String::new(), |e| format!(" (converter stops at {e})"));
+            if !errs.is_empty() {
+                // Show what the reference checker does answer.
+                let probe = format!("#reduce Selfcheck.firstReject {FUEL} .nil {ns}.decls 0\n");
+                let answer = infos(&probe, &fe.process_source(&probe)).join(" ");
+                failures.push(format!(
+                    "{}: checker2 {c2v:?}{stop}; reference: {answer}\n{}",
+                    case.name,
+                    errs.join("\n")
+                ));
+            } else if matches!(conv.stop, Some(selfcheck::Error::Unsupported { .. }))
+                && !stmt.contains("rejectsAt")
+            {
+                prefix += 1;
+                let _ = writeln!(
+                    report,
+                    "prefix {}: {} declarations accepted{stop}",
+                    case.name,
+                    conv.decl_lines.len()
+                );
+            } else {
+                agree += 1;
+                let _ = writeln!(report, "agree {}: {c2v:?}{stop}", case.name);
+            }
+        }
+        let _ = writeln!(
+            report,
+            "{agree} agree, {prefix} prefixes accepted, {skipped} skipped, {} disagree",
+            failures.len()
+        );
+        assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
+        assert!(agree >= 35, "only {agree} cases compared\n{report}");
+        round_trip(&fe, "corpus theorems");
+        report
+    });
+    println!("{report}");
+}

@@ -34,7 +34,11 @@ pub enum Error {
     Unsupported { line: usize, msg: String },
     /// A declaration the converter itself rejects (a check the formal
     /// syntax cannot express: duplicate universe parameters).
-    Invalid { line: usize, decl: usize, msg: String },
+    Invalid {
+        line: usize,
+        decl: usize,
+        msg: String,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -42,7 +46,9 @@ impl std::fmt::Display for Error {
         match self {
             Error::Malformed { line, msg } => write!(f, "line {line}: malformed: {msg}"),
             Error::Unsupported { line, msg } => write!(f, "line {line}: unsupported: {msg}"),
-            Error::Invalid { line, decl, msg } => write!(f, "line {line} (declaration {decl}): invalid: {msg}"),
+            Error::Invalid { line, decl, msg } => {
+                write!(f, "line {line} (declaration {decl}): invalid: {msg}")
+            }
         }
     }
 }
@@ -56,6 +62,9 @@ pub struct Converted {
     pub decl_lines: Vec<usize>,
     /// The constant numbering: `names[i]` is constant `i`.
     pub names: Vec<String>,
+    /// The first line that could not be read, if any: the declarations
+    /// above are those before it.
+    pub stop: Option<Error>,
 }
 
 #[derive(Clone)]
@@ -83,7 +92,13 @@ enum Ex {
 /// What a declaration line becomes.
 enum DeclOut {
     /// `ctor c U T [v]`.
-    Simple { ctor: &'static str, name: usize, lparams: Vec<usize>, ty: usize, val: Option<usize> },
+    Simple {
+        ctor: &'static str,
+        name: usize,
+        lparams: Vec<usize>,
+        ty: usize,
+        val: Option<usize>,
+    },
 }
 
 struct Reader {
@@ -102,17 +117,28 @@ struct Reader {
 }
 
 fn nat(tok: &str, line: usize) -> Result<usize, Error> {
-    let ok = tok == "0" || (!tok.is_empty() && !tok.starts_with('0') && tok.bytes().all(|b| b.is_ascii_digit()));
+    let ok = tok == "0"
+        || (!tok.is_empty() && !tok.starts_with('0') && tok.bytes().all(|b| b.is_ascii_digit()));
     if !ok {
-        return Err(Error::Malformed { line, msg: format!("not a number: {tok}") });
+        return Err(Error::Malformed {
+            line,
+            msg: format!("not a number: {tok}"),
+        });
     }
-    tok.parse().map_err(|_| Error::Unsupported { line, msg: format!("number too large: {tok}") })
+    tok.parse().map_err(|_| Error::Unsupported {
+        line,
+        msg: format!("number too large: {tok}"),
+    })
 }
 
 fn big(tok: &str, line: usize) -> Result<String, Error> {
-    let ok = tok == "0" || (!tok.is_empty() && !tok.starts_with('0') && tok.bytes().all(|b| b.is_ascii_digit()));
+    let ok = tok == "0"
+        || (!tok.is_empty() && !tok.starts_with('0') && tok.bytes().all(|b| b.is_ascii_digit()));
     if !ok {
-        return Err(Error::Malformed { line, msg: format!("not a number: {tok}") });
+        return Err(Error::Malformed {
+            line,
+            msg: format!("not a number: {tok}"),
+        });
     }
     Ok(tok.to_string())
 }
@@ -133,13 +159,19 @@ impl Reader {
     }
 
     fn name(&self, id: usize, line: usize) -> Result<&Vec<String>, Error> {
-        self.names.get(id).ok_or(Error::Malformed { line, msg: format!("unknown name {id}") })
+        self.names.get(id).ok_or(Error::Malformed {
+            line,
+            msg: format!("unknown name {id}"),
+        })
     }
 
     fn nonanon(&self, id: usize, line: usize) -> Result<Vec<String>, Error> {
         let n = self.name(id, line)?;
         if n.is_empty() {
-            return Err(Error::Malformed { line, msg: "anonymous name".into() });
+            return Err(Error::Malformed {
+                line,
+                msg: "anonymous name".into(),
+            });
         }
         Ok(n.clone())
     }
@@ -155,16 +187,33 @@ impl Reader {
     }
 
     fn level(&self, id: usize, line: usize) -> Result<usize, Error> {
-        if id < self.levels.len() { Ok(id) } else { Err(Error::Malformed { line, msg: format!("unknown level {id}") }) }
+        if id < self.levels.len() {
+            Ok(id)
+        } else {
+            Err(Error::Malformed {
+                line,
+                msg: format!("unknown level {id}"),
+            })
+        }
     }
 
     fn expr(&self, id: usize, line: usize) -> Result<usize, Error> {
-        if id < self.exprs.len() { Ok(id) } else { Err(Error::Malformed { line, msg: format!("unknown expression {id}") }) }
+        if id < self.exprs.len() {
+            Ok(id)
+        } else {
+            Err(Error::Malformed {
+                line,
+                msg: format!("unknown expression {id}"),
+            })
+        }
     }
 
     fn push_level(&mut self, id: usize, l: Lvl, p: bool, line: usize) -> Result<(), Error> {
         if id != self.levels.len() {
-            return Err(Error::Malformed { line, msg: format!("level id {id} out of sequence") });
+            return Err(Error::Malformed {
+                line,
+                msg: format!("level id {id} out of sequence"),
+            });
         }
         self.levels.push(l);
         self.level_param.push(p);
@@ -173,7 +222,10 @@ impl Reader {
 
     fn push_expr(&mut self, id: usize, e: Ex, p: bool, line: usize) -> Result<(), Error> {
         if id != self.exprs.len() {
-            return Err(Error::Malformed { line, msg: format!("expression id {id} out of sequence") });
+            return Err(Error::Malformed {
+                line,
+                msg: format!("expression id {id} out of sequence"),
+            });
         }
         self.exprs.push(e);
         self.expr_param.push(p);
@@ -182,15 +234,34 @@ impl Reader {
 
     /// `count x₁ … xₙ` at `toks[i..]`; returns the items and the next index.
     fn list(toks: &[&str], i: usize, line: usize) -> Result<(Vec<usize>, usize), Error> {
-        let n = nat(toks.get(i).ok_or(Error::Malformed { line, msg: "missing list".into() })?, line)?;
-        let items = toks.get(i + 1..i + 1 + n).ok_or(Error::Malformed { line, msg: "short list".into() })?;
-        let v = items.iter().map(|t| nat(t, line)).collect::<Result<Vec<_>, _>>()?;
+        let n = nat(
+            toks.get(i).ok_or(Error::Malformed {
+                line,
+                msg: "missing list".into(),
+            })?,
+            line,
+        )?;
+        let items = toks.get(i + 1..i + 1 + n).ok_or(Error::Malformed {
+            line,
+            msg: "short list".into(),
+        })?;
+        let v = items
+            .iter()
+            .map(|t| nat(t, line))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok((v, i + 1 + n))
     }
 
     fn table_line(&mut self, toks: &[&str], line: usize) -> Result<bool, Error> {
         let arity = |n: usize| -> Result<(), Error> {
-            if toks.len() == n { Ok(()) } else { Err(Error::Malformed { line, msg: format!("{} expects {} fields", toks[0], n - 1) }) }
+            if toks.len() == n {
+                Ok(())
+            } else {
+                Err(Error::Malformed {
+                    line,
+                    msg: format!("{} expects {} fields", toks[0], n - 1),
+                })
+            }
         };
         let n = |i: usize| nat(toks[i], line);
         match toks[0] {
@@ -198,19 +269,18 @@ impl Reader {
                 arity(4)?;
                 let id = n(1)?;
                 if id != self.names.len() {
-                    return Err(Error::Malformed { line, msg: format!("name id {id} out of sequence") });
+                    return Err(Error::Malformed {
+                        line,
+                        msg: format!("name id {id} out of sequence"),
+                    });
                 }
                 let mut full = self.name(n(2)?, line)?.clone();
+                // Strings stay escaped: they are only compared and
+                // displayed, and the escaping is canonical (EXPORT.md §2).
                 let part = if toks[0] == "NI" {
-                    nat(toks[3], line)?.to_string()
+                    big(toks[3], line)?
                 } else {
-                    let t = toks[3];
-                    if t.len() < 2 || !t.starts_with('"') || !t.ends_with('"') {
-                        return Err(Error::Malformed { line, msg: "bad string".into() });
-                    }
-                    // Kept escaped: only used for display and for equality,
-                    // and the escaping is canonical (EXPORT.md §2).
-                    t[1..t.len() - 1].to_string()
+                    string_token(toks[3], line)?
                 };
                 full.push(part);
                 self.names.push(full);
@@ -224,7 +294,11 @@ impl Reader {
                 arity(4)?;
                 let a = self.level(n(2)?, line)?;
                 let b = self.level(n(3)?, line)?;
-                let l = if toks[0] == "LM" { Lvl::Max(a, b) } else { Lvl::IMax(a, b) };
+                let l = if toks[0] == "LM" {
+                    Lvl::Max(a, b)
+                } else {
+                    Lvl::IMax(a, b)
+                };
                 self.push_level(n(1)?, l, self.level_param[a] || self.level_param[b], line)?;
             }
             "LP" => {
@@ -236,6 +310,12 @@ impl Reader {
             "EV" => {
                 arity(3)?;
                 let i = n(2)?;
+                if i > 4_294_967_294 {
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "number out of range".into(),
+                    });
+                }
                 self.push_expr(n(1)?, Ex::BVar(i.to_string()), false, line)?;
             }
             "ES" => {
@@ -247,31 +327,53 @@ impl Reader {
                 let c = self.constant(n(2)?, line)?;
                 let (ls, end) = Self::list(toks, 3, line)?;
                 if end != toks.len() {
-                    return Err(Error::Malformed { line, msg: "trailing fields".into() });
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "trailing fields".into(),
+                    });
                 }
-                let ls = ls.into_iter().map(|l| self.level(l, line)).collect::<Result<Vec<_>, _>>()?;
+                let ls = ls
+                    .into_iter()
+                    .map(|l| self.level(l, line))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let p = ls.iter().any(|l| self.level_param[*l]);
                 self.push_expr(n(1)?, Ex::Const(c, ls), p, line)?;
             }
             "EA" => {
                 arity(4)?;
                 let (f, a) = (self.expr(n(2)?, line)?, self.expr(n(3)?, line)?);
-                self.push_expr(n(1)?, Ex::App(f, a), self.expr_param[f] || self.expr_param[a], line)?;
+                self.push_expr(
+                    n(1)?,
+                    Ex::App(f, a),
+                    self.expr_param[f] || self.expr_param[a],
+                    line,
+                )?;
             }
             "EL" | "EP" => {
                 arity(6)?;
                 if !matches!(toks[2], "d" | "i" | "s" | "c") {
-                    return Err(Error::Malformed { line, msg: "bad binder info".into() });
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "bad binder info".into(),
+                    });
                 }
                 self.name(n(3)?, line)?;
                 let (a, b) = (self.expr(n(4)?, line)?, self.expr(n(5)?, line)?);
-                let e = if toks[0] == "EL" { Ex::Lam(a, b) } else { Ex::Pi(a, b) };
+                let e = if toks[0] == "EL" {
+                    Ex::Lam(a, b)
+                } else {
+                    Ex::Pi(a, b)
+                };
                 self.push_expr(n(1)?, e, self.expr_param[a] || self.expr_param[b], line)?;
             }
             "EZ" => {
                 arity(6)?;
                 self.name(n(2)?, line)?;
-                let (t, v, b) = (self.expr(n(3)?, line)?, self.expr(n(4)?, line)?, self.expr(n(5)?, line)?);
+                let (t, v, b) = (
+                    self.expr(n(3)?, line)?,
+                    self.expr(n(4)?, line)?,
+                    self.expr(n(5)?, line)?,
+                );
                 let p = self.expr_param[t] || self.expr_param[v] || self.expr_param[b];
                 self.push_expr(n(1)?, Ex::Let(t, v, b), p, line)?;
             }
@@ -280,7 +382,12 @@ impl Reader {
                 let v = big(toks[2], line)?;
                 self.push_expr(n(1)?, Ex::Lit(v), false, line)?;
             }
-            "ET" => return Err(Error::Unsupported { line, msg: "string literal".into() }),
+            "ET" => {
+                return Err(Error::Unsupported {
+                    line,
+                    msg: "string literal".into(),
+                });
+            }
             "EJ" => {
                 arity(5)?;
                 let s = self.constant(n(2)?, line)?;
@@ -293,15 +400,24 @@ impl Reader {
         Ok(true)
     }
 
-    fn decl_line(&mut self, toks: &[&str], line: usize) -> Result<bool, Error> {
+    fn decl_line(&mut self, toks: &[&str], line: usize) -> Result<(), Error> {
         let ctor = match toks[0] {
             "AX" => "ax",
             "DEF" => "defn",
             "THM" => "thm",
             "OPQ" => "opq",
-            "IND" => return Err(Error::Unsupported { line, msg: "inductive declaration".into() }),
-            "QUOT" => return Err(Error::Unsupported { line, msg: "quotients".into() }),
-            _ => return Ok(false),
+            "IND" => {
+                return Err(Error::Unsupported {
+                    line,
+                    msg: "inductive declaration".into(),
+                });
+            }
+            _ => {
+                return Err(Error::Unsupported {
+                    line,
+                    msg: "quotients".into(),
+                });
+            }
         };
         let decl = self.decls.len();
         let name = self.constant(nat(toks.get(1).copied().unwrap_or(""), line)?, line)?;
@@ -310,7 +426,11 @@ impl Reader {
         for l in &lps {
             let n = self.nonanon(*l, line)?;
             if seen.contains(&n) {
-                return Err(Error::Invalid { line, decl, msg: "duplicate universe parameter".into() });
+                return Err(Error::Invalid {
+                    line,
+                    decl,
+                    msg: "duplicate universe parameter".into(),
+                });
             }
             seen.push(n);
         }
@@ -320,16 +440,32 @@ impl Reader {
             _ => i + 2,
         };
         if toks.len() != want {
-            return Err(Error::Malformed { line, msg: format!("{} has the wrong number of fields", toks[0]) });
+            return Err(Error::Malformed {
+                line,
+                msg: format!("{} has the wrong number of fields", toks[0]),
+            });
         }
         let ty = self.expr(nat(toks[i], line)?, line)?;
-        let val = if ctor == "ax" { None } else { Some(self.expr(nat(toks[i + 1], line)?, line)?) };
+        let val = if ctor == "ax" {
+            None
+        } else {
+            Some(self.expr(nat(toks[i + 1], line)?, line)?)
+        };
         if ctor == "defn" && !matches!(toks[i + 2], "R" | "A" | "O") {
-            return Err(Error::Malformed { line, msg: "bad hint".into() });
+            return Err(Error::Malformed {
+                line,
+                msg: "bad hint".into(),
+            });
         }
-        self.decls.push(DeclOut::Simple { ctor, name, lparams: lps, ty, val });
+        self.decls.push(DeclOut::Simple {
+            ctor,
+            name,
+            lparams: lps,
+            ty,
+            val,
+        });
         self.decl_lines.push(line);
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -355,7 +491,14 @@ impl Emitter<'_> {
 
     /// The Lean name of level `id` under parameter list `ctx`.
     fn level(&mut self, id: usize, ctx: usize) -> String {
-        let key = (id, if self.r.level_param[id] { ctx } else { usize::MAX });
+        let key = (
+            id,
+            if self.r.level_param[id] {
+                ctx
+            } else {
+                usize::MAX
+            },
+        );
         if let Some(s) = self.level_done.get(&key) {
             return s.clone();
         }
@@ -368,18 +511,32 @@ impl Emitter<'_> {
                 let ps = &self.ctxs[ctx];
                 // An undeclared parameter gets a position past the list, so
                 // `Level.wf` rejects it.
-                let pos = ps.iter().position(|p| *p == self.r.names[n]).unwrap_or(ps.len());
+                let pos = ps
+                    .iter()
+                    .position(|p| *p == self.r.names[n])
+                    .unwrap_or(ps.len());
                 format!(".param {pos}")
             }
         };
-        let name = if key.1 == usize::MAX { format!("l{id}") } else { format!("l{id}_{ctx}") };
+        let name = if key.1 == usize::MAX {
+            format!("l{id}")
+        } else {
+            format!("l{id}_{ctx}")
+        };
         let _ = writeln!(self.out, "def {name} : Level := {body}");
         self.level_done.insert(key, name.clone());
         name
     }
 
     fn expr(&mut self, id: usize, ctx: usize) -> String {
-        let key = (id, if self.r.expr_param[id] { ctx } else { usize::MAX });
+        let key = (
+            id,
+            if self.r.expr_param[id] {
+                ctx
+            } else {
+                usize::MAX
+            },
+        );
         if let Some(s) = self.expr_done.get(&key) {
             return s.clone();
         }
@@ -393,78 +550,278 @@ impl Emitter<'_> {
             Ex::App(f, a) => format!(".app {} {}", self.expr(f, ctx), self.expr(a, ctx)),
             Ex::Lam(a, b) => format!(".lam {} {}", self.expr(a, ctx), self.expr(b, ctx)),
             Ex::Pi(a, b) => format!(".pi {} {}", self.expr(a, ctx), self.expr(b, ctx)),
-            Ex::Let(t, v, b) => format!(".letE {} {} {}", self.expr(t, ctx), self.expr(v, ctx), self.expr(b, ctx)),
+            Ex::Let(t, v, b) => format!(
+                ".letE {} {} {}",
+                self.expr(t, ctx),
+                self.expr(v, ctx),
+                self.expr(b, ctx)
+            ),
             Ex::Lit(v) => format!(".lit {v}"),
             Ex::Proj(s, i, e) => format!(".proj {s} {i} {}", self.expr(e, ctx)),
         };
-        let name = if key.1 == usize::MAX { format!("e{id}") } else { format!("e{id}_{ctx}") };
+        let name = if key.1 == usize::MAX {
+            format!("e{id}")
+        } else {
+            format!("e{id}_{ctx}")
+        };
         let _ = writeln!(self.out, "def {name} : Expr := {body}");
         self.expr_done.insert(key, name.clone());
         name
     }
 }
 
-/// Convert an export file. `namespace` is the namespace of the output
-/// (opened after `import Selfcheck.Typing`).
-pub fn convert(text: &str, namespace: &str) -> Result<Converted, Error> {
-    let mut r = Reader::new();
-    let mut lines = text.split('\n').enumerate();
-    let (_, header) = lines.next().ok_or(Error::Malformed { line: 1, msg: "empty file".into() })?;
+/// Characters that must be written as `\u{h}` (EXPORT.md §2 rule 7).
+fn needs_hex(c: char) -> bool {
+    matches!(c as u32, 0..=0x1f | 0x7f..=0x9f)
+}
+
+/// Check a string token's escaping (EXPORT.md §2 rule 7); returns its
+/// contents, still escaped (the escaping is canonical, so equality of
+/// escaped strings is equality of strings).
+fn string_token(tok: &str, line: usize) -> Result<String, Error> {
+    let bad = |msg: &str| Error::Malformed {
+        line,
+        msg: msg.to_string(),
+    };
+    let inner = tok
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .filter(|_| tok.len() >= 2)
+        .ok_or(bad("bad string"))?;
+    let mut it = inner.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' | ' ' => return Err(bad("raw character in string")),
+            '\\' => match it.next() {
+                Some('\\' | '"' | 's' | 'n' | 't' | 'r') => {}
+                Some('u') => {
+                    if it.next() != Some('{') {
+                        return Err(bad("bad escape"));
+                    }
+                    let mut hex = String::new();
+                    loop {
+                        match it.next() {
+                            Some('}') => break,
+                            Some(h @ ('0'..='9' | 'a'..='f')) if hex.len() < 2 => hex.push(h),
+                            _ => return Err(bad("bad escape")),
+                        }
+                    }
+                    if hex.is_empty() || (hex.len() > 1 && hex.starts_with('0')) {
+                        return Err(bad("bad escape"));
+                    }
+                    let ch = u32::from_str_radix(&hex, 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .ok_or(bad("bad escape"))?;
+                    if !needs_hex(ch) || matches!(ch, '\n' | '\t' | '\r') {
+                        return Err(bad("non-canonical escape"));
+                    }
+                }
+                _ => return Err(bad("bad escape")),
+            },
+            c if needs_hex(c) => return Err(bad("unescaped character in string")),
+            _ => {}
+        }
+    }
+    Ok(inner.to_string())
+}
+
+/// A line kind: `[A-Z][A-Z0-9-]*` (EXPORT.md Changelog 5).
+fn is_kind(tok: &str) -> bool {
+    let mut b = tok.bytes();
+    b.next().is_some_and(|c| c.is_ascii_uppercase())
+        && b.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// Read the file into `r`, up to the first line that cannot be read.
+///
+/// The lexical rules of EXPORT.md §2 and the ordering rules of §6 are
+/// checked, so that a malformed file is reported at the line `checker2`
+/// reports.
+fn read_all(text: &str, r: &mut Reader) -> Result<(), Error> {
+    if text.starts_with('\u{feff}') {
+        return Err(Error::Malformed {
+            line: 1,
+            msg: "byte-order mark".into(),
+        });
+    }
+    let body = text.strip_suffix('\n');
+    let all: Vec<&str> = body.unwrap_or(text).split('\n').collect();
+    let header = all[0];
+    if header.contains('\r') {
+        return Err(Error::Malformed {
+            line: 1,
+            msg: "CR".into(),
+        });
+    }
     let h: Vec<&str> = header.split(' ').collect();
     if h.len() != 3 || h[0] != "PROVER-EXPORT" {
-        return Err(Error::Malformed { line: 1, msg: "bad header".into() });
+        return Err(Error::Malformed {
+            line: 1,
+            msg: "bad header".into(),
+        });
     }
-    if h[1] != "1" {
-        return Err(Error::Unsupported { line: 1, msg: format!("major version {}", h[1]) });
+    let (major, _minor) = (nat(h[1], 1)?, nat(h[2], 1)?);
+    if major != 1 {
+        return Err(Error::Unsupported {
+            line: 1,
+            msg: format!("major version {major}"),
+        });
     }
-    let mut ended = false;
-    let mut expected = false;
-    for (i, l) in lines {
+    #[derive(PartialEq)]
+    enum Sec {
+        Feat,
+        Body,
+        Expected,
+        End,
+    }
+    let mut sec = Sec::Feat;
+    for (i, l) in all.iter().enumerate().skip(1) {
         let line = i + 1;
-        if ended {
-            if l.is_empty() && text.ends_with("END\n") {
-                continue;
-            }
-            return Err(Error::Malformed { line, msg: "text after END".into() });
+        if sec == Sec::End {
+            return Err(Error::Malformed {
+                line,
+                msg: "content after END".into(),
+            });
+        }
+        if l.contains('\r') {
+            return Err(Error::Malformed {
+                line,
+                msg: "CR in line".into(),
+            });
         }
         if l.starts_with('#') {
             continue;
         }
+        if l.is_empty() {
+            return Err(Error::Malformed {
+                line,
+                msg: "blank line".into(),
+            });
+        }
         let toks: Vec<&str> = l.split(' ').collect();
-        match toks[0] {
+        if toks.iter().any(|t| t.is_empty()) {
+            return Err(Error::Malformed {
+                line,
+                msg: "bad spacing".into(),
+            });
+        }
+        for t in &toks {
+            if t.starts_with('"') {
+                string_token(t, line)?;
+            } else if t.chars().any(|c| needs_hex(c) || c == '"' || c == '\\') {
+                return Err(Error::Malformed {
+                    line,
+                    msg: "bad token".into(),
+                });
+            }
+        }
+        let kind = toks[0];
+        if !is_kind(kind) {
+            return Err(Error::Malformed {
+                line,
+                msg: "bad line kind".into(),
+            });
+        }
+        match kind {
+            "FEAT" => {
+                if sec != Sec::Feat {
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "FEAT after the body".into(),
+                    });
+                }
+                return Err(Error::Unsupported {
+                    line,
+                    msg: format!("feature {l}"),
+                });
+            }
             "END" => {
-                ended = true;
+                if toks.len() != 1 {
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "extra fields".into(),
+                    });
+                }
+                sec = Sec::End;
                 continue;
             }
             "EXPECTED" => {
-                expected = true;
+                if sec == Sec::Expected || toks.len() != 1 {
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "second EXPECTED".into(),
+                    });
+                }
+                sec = Sec::Expected;
                 continue;
             }
-            "FEAT" => return Err(Error::Unsupported { line, msg: format!("feature {}", l) }),
             _ => {}
         }
-        if expected {
-            // The untrusted EXPECTED section is not read, except for its
-            // table lines (which later X lines would use).
-            if toks[0].starts_with('X') {
-                continue;
-            }
+        if sec == Sec::Feat {
+            sec = Sec::Body;
         }
         if r.table_line(&toks, line)? {
             continue;
         }
-        if !expected && r.decl_line(&toks, line)? {
+        if matches!(kind, "XIND" | "XCTOR" | "XREC" | "XQUOT") {
+            if sec != Sec::Expected {
+                return Err(Error::Malformed {
+                    line,
+                    msg: "expected-section line before EXPECTED".into(),
+                });
+            }
+            // The untrusted EXPECTED section is not compared.
             continue;
         }
-        return Err(Error::Unsupported { line, msg: format!("line kind {}", toks[0]) });
+        if matches!(kind, "AX" | "DEF" | "THM" | "OPQ" | "IND" | "QUOT") {
+            if sec == Sec::Expected {
+                return Err(Error::Malformed {
+                    line,
+                    msg: "declaration after EXPECTED".into(),
+                });
+            }
+            r.decl_line(&toks, line)?;
+            continue;
+        }
+        return Err(Error::Unsupported {
+            line,
+            msg: format!("unknown line kind {kind}"),
+        });
     }
-    if !ended {
-        return Err(Error::Malformed { line: text.split('\n').count(), msg: "missing END".into() });
+    if body.is_none() {
+        return Err(Error::Malformed {
+            line: all.len(),
+            msg: "last line does not end with LF".into(),
+        });
     }
+    if sec != Sec::End {
+        return Err(Error::Malformed {
+            line: all.len() + 1,
+            msg: "missing END".into(),
+        });
+    }
+    Ok(())
+}
 
-    let mut em =
-        Emitter { r: &r, out: String::new(), ctxs: vec![], level_done: HashMap::new(), expr_done: HashMap::new() };
-    let _ = writeln!(em.out, "import Selfcheck.Typing\n\nnamespace {namespace}\n\nopen Selfcheck\n");
+/// Convert an export file. `namespace` is the namespace of the output
+/// (opened after `import Selfcheck.Typing`). The declarations before the
+/// first line that cannot be read are converted; that line's error is
+/// [`Converted::stop`].
+pub fn convert(text: &str, namespace: &str) -> Converted {
+    let mut r = Reader::new();
+    let stop = read_all(text, &mut r).err();
+    let mut em = Emitter {
+        r: &r,
+        out: String::new(),
+        ctxs: vec![],
+        level_done: HashMap::new(),
+        expr_done: HashMap::new(),
+    };
+    let _ = writeln!(
+        em.out,
+        "import Selfcheck.Typing\n\nnamespace {namespace}\n\nopen Selfcheck\n"
+    );
     let _ = writeln!(em.out, "/-! Constants:");
     for (i, n) in r.const_names.iter().enumerate() {
         let _ = writeln!(em.out, "  {i}: {}", n.replace("-/", "-\\/"));
@@ -472,7 +829,13 @@ pub fn convert(text: &str, namespace: &str) -> Result<Converted, Error> {
     let _ = writeln!(em.out, "-/\n");
     let mut items = Vec::new();
     for d in &r.decls {
-        let DeclOut::Simple { ctor, name, lparams, ty, val } = d;
+        let DeclOut::Simple {
+            ctor,
+            name,
+            lparams,
+            ty,
+            val,
+        } = d;
         let ctx = em.ctx(lparams);
         let t = em.expr(*ty, ctx);
         let v = val.map(|v| em.expr(v, ctx));
@@ -482,6 +845,15 @@ pub fn convert(text: &str, namespace: &str) -> Result<Converted, Error> {
         };
         items.push(item);
     }
-    let _ = writeln!(em.out, "\ndef decls : List Decl := [\n  {}]\n\nend {namespace}", items.join(",\n  "));
-    Ok(Converted { lean: em.out, decl_lines: r.decl_lines.clone(), names: r.const_names.clone() })
+    let _ = writeln!(
+        em.out,
+        "\ndef decls : List Decl := [\n  {}]\n\nend {namespace}",
+        items.join(",\n  ")
+    );
+    Converted {
+        lean: em.out,
+        decl_lines: r.decl_lines.clone(),
+        names: r.const_names.clone(),
+        stop,
+    }
 }
