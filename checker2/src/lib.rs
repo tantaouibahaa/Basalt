@@ -10,7 +10,9 @@
 //! levels use a zero-set/monotonicity decision procedure. Lazy delta unfolds
 //! by the exported reducibility hints (abbreviations first, then regular
 //! definitions by computed height, opaque-hinted ones last, as in Lean);
-//! hints only order unfolding, never decide it. Nat operations
+//! hints only order unfolding, never decide it. When the same-head shortcut
+//! of lazy delta runs out of depth or of its share of the work budget, it
+//! counts as failed and both sides are unfolded (DESIGN.md §8). Nat operations
 //! are evaluated on literals (`nat`) only where DESIGN.md §9a allows it:
 //! their definitions must be the reference bodies.
 
