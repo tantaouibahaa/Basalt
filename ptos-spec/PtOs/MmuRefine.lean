@@ -334,20 +334,12 @@ theorem inWin_align {x : Nat} : InWin (4096 * (x / 4096)) ↔ InWin x := by
   · intro h; constructor <;> omega
   · intro h; constructor <;> omega
 
-/-- `omega` on `x - 274877906944` with the literal makes a proof the kernel
-rejects (recursion depth); with the constant abstracted it does not. -/
-theorem base_var : ∃ B : Nat, B = 274877906944 := ⟨_, rfl⟩
-
 theorem vaJ_align (x : Nat) : vaJ (4096 * (x / 4096)) = vaJ x := by
   unfold vaJ
-  obtain ⟨B, hB⟩ := base_var
-  rw [← hB]
   omega
 
 theorem vaK_align (x : Nat) : vaK (4096 * (x / 4096)) = vaK x := by
   unfold vaK
-  obtain ⟨B, hB⟩ := base_var
-  rw [← hB]
   omega
 
 theorem u8ToU64_toNat (x : UInt8) : (Rust.u8ToU64 x).toNat = x.toNat :=
@@ -379,8 +371,6 @@ theorem flushArg_val {asid : UInt8} {va : UInt64} (hw : InWin va.toNat) (ha : va
     have p48 : (2 : Nat) ^ 48 = 281474976710656 := rfl
     have hu : PtOs.USER_L1_INDEX = 256 := rfl
     rw [p9, p12, p44, p48, hu]
-    obtain ⟨B, hB⟩ := base_var
-    rw [← hB] at hw ⊢
     omega
   show (((Rust.u8ToU64 asid) <<< (48 : UInt64)).toNat ||| ((va >>> (12 : UInt64)) &&& (17592186044415 : UInt64)).toNat) = _
   have hlt : pageNum (vaJ va.toNat) (vaK va.toNat) < 2 ^ 48 :=

@@ -309,12 +309,18 @@ impl Normalizer {
                 return Normed { lin: Lin { mons: vec![], k: k.clone() }, e: lit(&k), pf };
             }
         }
-        // An atom: `x = 1 * x + 0`.
+        // An atom: `x = 1 * x + 0`, proved as `(1 * x + 0 = 1 * x = x)⁻¹`
+        // rather than by `1 * x ≡ 1 * x + 0`: the kernel decides that
+        // definitional equation by unfolding `Nat.mul` first, which puts
+        // `x` in weak head normal form, and for an atom such as `y - 5000`
+        // that is thousands of unary `Nat.pred` steps.
         let i = self.atom(e);
         let one = BigUint::one();
         let lin = Lin { mons: vec![(i, one.clone())], k: BigUint::zero() };
         let c = self.canon(&lin);
-        let pf = symm(&mul(lit(&one), e.clone()), e, lem("Nat.one_mul", &[e]));
+        let m = mul(lit(&one), e.clone());
+        let fwd = trans(&c, &m, e, Some(lem("Nat.add_zero", &[&m])), Some(lem("Nat.one_mul", &[e])));
+        let pf = symm(&c, e, fwd.expect("both steps are proofs"));
         Normed { lin, e: c, pf: Some(pf) }
     }
 
