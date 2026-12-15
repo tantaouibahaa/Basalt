@@ -303,4 +303,393 @@ theorem prefix_slot_halves {m : BitVec 64 → BitVec 8} {F : Nat} {vals : Nat �
     exact shift_hi a b j ha hb hj)
   exact h2
 
+/-- `readLE` of `n + k` bytes in two parts. -/
+theorem readLE_add (m : BitVec 64 → BitVec 8) (n k : Nat) :
+    ∀ A, readLE m (BitVec.ofNat 64 A) (n + k) =
+      readLE m (BitVec.ofNat 64 A) n + 2 ^ (8 * n) * readLE m (BitVec.ofNat 64 (A + n)) k := by
+  induction n with
+  | zero =>
+    intro A
+    show readLE m (BitVec.ofNat 64 A) (0 + k) = 0 + 1 * readLE m (BitVec.ofNat 64 (A + 0)) k
+    rw [Nat.zero_add, Nat.zero_add, Nat.one_mul, Nat.add_zero]
+  | succ n ih =>
+    intro A
+    rw [Nat.succ_add, readLE_succ, readLE_succ, ofNat_add_one, ih (A + 1)]
+    have e : A + 1 + n = A + (n + 1) := by omega
+    rw [e]
+    have e2 : (2 : Nat) ^ (8 * (n + 1)) = 256 * 2 ^ (8 * n) := by
+      rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
+    rw [e2, Nat.left_distrib, Nat.mul_assoc, Nat.add_assoc]
+
+theorem readLE_lt (m : BitVec 64 → BitVec 8) (n : Nat) : ∀ a, readLE m a n < 2 ^ (8 * n) := by
+  induction n with
+  | zero => intro a; exact Nat.succ_pos 0
+  | succ n ih =>
+    intro a
+    rw [readLE_succ]
+    have h1 := (m a).isLt
+    have h2 := ih (a + 1)
+    have e2 : (2 : Nat) ^ (8 * (n + 1)) = 256 * 2 ^ (8 * n) := by
+      rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
+    rw [e2]
+    have h3 : 256 * readLE m (a + 1) n + 256 ≤ 256 * 2 ^ (8 * n) := by
+      rw [← Nat.mul_succ]
+      exact Nat.mul_le_mul_left 256 h2
+    have h1' : (m a).toNat < 256 := h1
+    omega
+
+/-- The two 32-bit halves of a 64-bit read. -/
+theorem readLE_halves (m : BitVec 64 → BitVec 8) (A v : Nat) (h : readLE m (BitVec.ofNat 64 A) 8 = v) :
+    readLE m (BitVec.ofNat 64 A) 4 = v % 2 ^ 32 ∧ readLE m (BitVec.ofNat 64 (A + 4)) 4 = v / 2 ^ 32 := by
+  have e := readLE_add m 4 4 A
+  rw [h] at e
+  have l1 := readLE_lt m 4 (BitVec.ofNat 64 A)
+  have q := Nat.div_mod_unique (n := v) (m := 2 ^ 32) (q := readLE m (BitVec.ofNat 64 (A + 4)) 4)
+    (r := readLE m (BitVec.ofNat 64 A) 4) l1 (by rw [e, Nat.mul_comm]; exact Nat.add_comm _ _)
+  exact ⟨q.2.symm, q.1.symm⟩
+
+/-! ## Memory outside a written region; identity translation -/
+
+/-- `m` agrees with `m0` outside the addresses `W` (by value). -/
+def Agree (m m0 : BitVec 64 → BitVec 8) (W : Nat → Prop) : Prop := ∀ x : BitVec 64, ¬ W x.toNat → m x = m0 x
+
+theorem agree_refl (m : BitVec 64 → BitVec 8) (W : Nat → Prop) : Agree m m W := fun _ _ => rfl
+
+/-- A write inside `W` keeps the agreement. -/
+theorem agree_write {m m0 : BitVec 64 → BitVec 8} {W : Nat → Prop} (h : Agree m m0 W) (A v n : Nat)
+    (hA : A + n ≤ 2 ^ 64) (hW : ∀ y, A ≤ y → y < A + n → W y) : Agree (writeLE m (BitVec.ofNat 64 A) v n) m0 W := by
+  intro x hx
+  rw [writeLE_out m A v n x hA (by
+    by_cases h1 : x.toNat < A
+    · exact Or.inl h1
+    · by_cases h2 : A + n ≤ x.toNat
+      · exact Or.inr h2
+      · exact absurd (hW x.toNat (by omega) (by omega)) hx)]
+  exact h x hx
+
+/-- Bytes outside `W` read as in `m0`. -/
+theorem readLE_of_agree {m m0 : BitVec 64 → BitVec 8} {W : Nat → Prop} (h : Agree m m0 W) (B k : Nat)
+    (hB : B + k ≤ 2 ^ 64) (hW : ∀ y, B ≤ y → y < B + k → ¬ W y) :
+    readLE m (BitVec.ofNat 64 B) k = readLE m0 (BitVec.ofNat 64 B) k :=
+  readLE_agree m0 m B k (fun x h1 h2 => h x (hW x.toNat h1 h2)) hB
+
+/-- `acc` at `va` translates to `va` in every state that agrees with `s0` on
+the registers translation reads (`SCTLR_EL1`, `TCR_EL1`, `TTBR0_EL1`,
+`MAIR_EL1`, the EL) and on memory outside `W`: the identity map of
+`va`, with the page tables outside `W`. -/
+def IdAt (s0 : State) (W : Nat → Prop) (acc : AccType) (va : BitVec 64) : Prop :=
+  ∀ s : State, s.sys.SCTLR_EL1 = s0.sys.SCTLR_EL1 → s.sys.TCR_EL1 = s0.sys.TCR_EL1 →
+    s.sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 → s.sys.MAIR_EL1 = s0.sys.MAIR_EL1 → s.PSTATE.EL = s0.PSTATE.EL →
+    Agree s.mem s0.mem W → ∃ d, translate s acc va = .ok va d
+
+/-- With the MMU off every address below `2 ^ 48` is the identity: `IdAt`
+is satisfiable. -/
+theorem idAt_mmu_off (s0 : State) (W : Nat → Prop) (acc : AccType) (va : BitVec 64)
+    (hM : bit s0.sys.SCTLR_EL1 0 = false) (hva : va.toNat < 2 ^ 48) : IdAt s0 W acc va := by
+  intro s h1 _ _ _ _ _
+  have hs : va.toNat >>> 48 = 0 := by
+    rw [Nat.shiftRight_eq]
+    exact Nat.div_eq_of_lt hva
+  refine ⟨acc != .FETCH, ?_⟩
+  unfold translate translateUsing
+  rw [h1, hM, hs]
+  rfl
+
+/-! ## Registers -/
+
+theorem rXSP_31 (s : State) (hEL : s.PSTATE.EL = .EL1) (hSP : s.PSTATE.SPSel = true) : s.rXSP 31 = s.SP_EL1 := by
+  unfold State.rXSP State.rSP
+  rw [hEL]
+  show (if s.PSTATE.SPSel then s.SP_EL1 else s.SP_EL0) = _
+  rw [hSP]
+  rfl
+
+theorem wXSP_31 (s : State) (v : BitVec 64) (hEL : s.PSTATE.EL = .EL1) (hSP : s.PSTATE.SPSel = true) :
+    s.wXSP 31 v = { s with SP_EL1 := v } := by
+  unfold State.wXSP State.wSP
+  rw [hEL]
+  show (if s.PSTATE.SPSel then { s with SP_EL1 := v } else { s with SP_EL0 := v }) = _
+  rw [hSP]
+  rfl
+
+theorem rXSP_lt (s : State) (n : Nat) (h : n < 31) : s.rXSP n = s.rX n := by
+  unfold State.rXSP State.rX
+  rw [dif_pos h, dif_pos h]
+
+theorem wXSP_lt (s : State) (n : Nat) (v : BitVec 64) (h : n < 31) : s.wXSP n v = s.wX n v := by
+  unfold State.wXSP
+  exact if_pos h
+
+theorem rX_wX_same (s : State) (n : Nat) (v : BitVec 64) (h : n < 31) : (s.wX n v).rX n = v := by
+  unfold State.wX State.rX
+  rw [dif_pos h, dif_pos h]
+  exact if_pos rfl
+
+theorem rX_wX_ne (s : State) (n j : Nat) (v : BitVec 64) (h : j ≠ n) : (s.wX n v).rX j = s.rX j := by
+  unfold State.wX
+  by_cases hn : n < 31
+  · rw [dif_pos hn]
+    unfold State.rX
+    by_cases hj : j < 31
+    · rw [dif_pos hj, dif_pos hj]
+      exact if_neg (fun e => h (congrArg (fun (f : Fin 31) => f.val) e))
+    · rw [dif_neg hj, dif_neg hj]
+  · rw [dif_neg hn]
+
+theorem storeVal_8 (s : State) (t : Nat) : storeVal s t 8 = (s.rX t).toNat := BitVec.toNat_mod (s.rX t)
+
+theorem loadExt_8 (v : BitVec 64) : loadExt 8 false 64 v.toNat = v := by
+  show BitVec.ofNat 64 (v.toNat % 2 ^ 64) = v
+  rw [BitVec.toNat_mod, BitVec.ofNat_toNat]
+
+theorem loadExt_4 (r : Nat) (h : r < 2 ^ 32) : loadExt 4 false 32 r = BitVec.ofNat 64 r := by
+  show BitVec.ofNat 64 (r % 2 ^ 32) = _
+  rw [Nat.mod_eq_of_lt h]
+
+/-- `ORR Xd, XZR, Xm` (`MOV Xd, Xm`) moves `Xm`. -/
+theorem orr_mov (v : BitVec 64) : (0 : BitVec 64) ||| BitVec.ofNat 64 (shiftW 64 v.toNat .LSL 0) = v := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_or, BitVec.toNat_zero, Nat.zero_lor, BitVec.toNat_ofNat]
+  show (BitVec.ofNat 64 v.toNat <<< (0 : Nat)).toNat % 2 ^ 64 = v.toNat
+  rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_zero, BitVec.toNat_ofNat, BitVec.toNat_mod, BitVec.toNat_mod,
+    BitVec.toNat_mod]
+
+/-! ## Memory accesses under the identity -/
+
+theorem alignFault_none (s : State) (va : BitVec 64) (bytes : Nat) (acc : AccType) (h : va.toNat % bytes = 0) :
+    alignFault s va bytes false acc = .none := by
+  unfold alignFault
+  rw [h]
+  cases bit s.sys.SCTLR_EL1 1 <;> rfl
+
+theorem memWrite_id (tr : Translator) (s : State) (va : BitVec 64) (bytes v : Nat) (hal : va.toNat % bytes = 0)
+    (ht : ∃ d, tr .WRITE va = .ok va d) :
+    memWrite tr s va bytes v false = .ok { s with mem := writeLE s.mem va v bytes } := by
+  obtain ⟨d, hd⟩ := ht
+  unfold memWrite
+  rw [alignFault_none s va bytes .WRITE hal, hal, hd]
+  rfl
+
+theorem memRead_id (tr : Translator) (s : State) (va : BitVec 64) (bytes : Nat) (hal : va.toNat % bytes = 0)
+    (ht : ∃ d, tr .READ va = .ok va d) : memRead tr s va bytes false = .ok (readLE s.mem va bytes) := by
+  obtain ⟨d, hd⟩ := ht
+  unfold memRead
+  rw [alignFault_none s va bytes .READ hal, hal, hd]
+  rfl
+
+/-! ## The fetch -/
+
+theorem fetch_id (s : State) (w : BitVec 32) (hal : s.PC.toNat % 4 = 0) (ht : ∃ d, translate s .FETCH s.PC = .ok s.PC d)
+    (hw : readLE s.mem s.PC 4 = w.toNat) : fetch (translate s) s = .ok w := by
+  obtain ⟨d, hd⟩ := ht
+  unfold fetch
+  rw [hal]
+  show (match translate s .FETCH s.PC with
+    | .fault f => .exc (.INSTR_ABORT f)
+    | .ok pa _ => .ok (BitVec.ofNat 32 (readLE s.mem pa 4)) : Res (BitVec 32)) = _
+  rw [hd]
+  show Res.ok (BitVec.ofNat 32 (readLE s.mem s.PC 4)) = _
+  rw [hw, BitVec.ofNat_toNat]
+
+/-- The fetch of a code word at `pc`, in a state whose translation and
+code agree with `s0`'s. -/
+theorem fetch_of (s0 s : State) (W : Nat → Prop) (pc : BitVec 64) (w : BitVec 32) (hpc : s.PC = pc)
+    (h1 : s.sys.SCTLR_EL1 = s0.sys.SCTLR_EL1) (h2 : s.sys.TCR_EL1 = s0.sys.TCR_EL1)
+    (h3 : s.sys.TTBR0_EL1 = s0.sys.TTBR0_EL1) (h4 : s.sys.MAIR_EL1 = s0.sys.MAIR_EL1) (h5 : s.PSTATE.EL = s0.PSTATE.EL)
+    (hag : Agree s.mem s0.mem W) (htr : IdAt s0 W .FETCH pc) (hal : pc.toNat % 4 = 0)
+    (hW : ∀ y, pc.toNat ≤ y → y < pc.toNat + 4 → ¬ W y) (hpc64 : pc.toNat + 4 ≤ 2 ^ 64)
+    (hcode : readLE s0.mem pc 4 = w.toNat) : fetch (translate s) s = .ok w := by
+  apply fetch_id
+  · rw [hpc]; exact hal
+  · rw [hpc]; exact htr s h1 h2 h3 h4 h5 hag
+  · rw [hpc, ← BitVec.ofNat_toNat pc, readLE_of_agree hag pc.toNat 4 hpc64 hW, BitVec.ofNat_toNat]
+    exact hcode
+
+/-! ## Steps -/
+
+/-- A core instruction: `xstep` is the model's execution of the decoded word. -/
+theorem xstep_exec (x : XState) (w : BitVec 32) (i : Instr) (s' : State) (hf : fetch (translate x.core) x.core = .ok w)
+    (hIL : x.core.PSTATE.IL = false) (hfp : decodeFpPair w = .none) (hd : decode w = i)
+    (he : exec false (translate x.core) i x.core = .ok s') : xstep x = .normal ⟨s', x.V⟩ := by
+  rw [xstep_of_core x w hf hfp]
+  unfold step stepWith
+  rw [hf]
+  unfold execWord
+  rw [hIL]
+  show XStepResult.ofCore (match exec false (translate x.core) (decode w) x.core with
+    | .ok s' => .normal s'
+    | .exc e => .exception e (takeException x.core e)) x.V = _
+  rw [hd, he]
+  rfl
+
+/-- A SIMD&FP pair. -/
+theorem xstep_fp (x : XState) (w : BitVec 32) (i : FpPair) (x' : XState) (hf : fetch (translate x.core) x.core = .ok w)
+    (hIL : x.core.PSTATE.IL = false) (hd : decodeFpPair w = .some i)
+    (he : execFpPair (translate x.core) i x = .ok x') : xstep x = .normal x' := by
+  unfold xstep
+  rw [hf]
+  show (match decodeFpPair w with
+    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .some i =>
+      if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execFpPair (translate x.core) i x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
+  rw [hd]
+  show (if x.core.PSTATE.IL then XStepResult.exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execFpPair (translate x.core) i x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
+  rw [hIL]
+  show (match execFpPair (translate x.core) i x with
+        | .ok x' => XStepResult.normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
+  rw [he]
+
+/-! ## Instruction forms
+
+Each lemma gives the result of one instruction form as a record update
+whose new values are parameters (`v`, `a`, …) tied to the state by
+hypotheses, so that a chain of steps describes its states by explicit
+terms. -/
+
+theorem exec_subSP (tr : Translator) (s : State) (imm : BitVec 64) (hEL : s.PSTATE.EL = .EL1)
+    (hSP : s.PSTATE.SPSel = true) :
+    exec false tr (.ADD_SUB_IMM true true false 31 31 imm) s = .ok { s with SP_EL1 := s.SP_EL1 - imm, PC := s.PC + 4 } := by
+  show Res.ok (State.next (s.wXSP 31 (BitVec.adc (s.rXSP 31) (~~~imm) true).1)) = _
+  rw [rXSP_31 s hEL hSP, wXSP_31 s _ hEL hSP, BitVec.adc_sub_fst]
+  rfl
+
+theorem exec_addSP (tr : Translator) (s : State) (imm : BitVec 64) (hEL : s.PSTATE.EL = .EL1)
+    (hSP : s.PSTATE.SPSel = true) :
+    exec false tr (.ADD_SUB_IMM true false false 31 31 imm) s = .ok { s with SP_EL1 := s.SP_EL1 + imm, PC := s.PC + 4 } := by
+  show Res.ok (State.next (s.wXSP 31 (BitVec.adc (s.rXSP 31) imm false).1)) = _
+  rw [rXSP_31 s hEL hSP, wXSP_31 s _ hEL hSP, BitVec.adc_false_fst]
+  rfl
+
+/-- `MOV Xd, SP`. -/
+theorem exec_movFromSP (tr : Translator) (s : State) (d : Nat) (hd : d < 31) (hEL : s.PSTATE.EL = .EL1)
+    (hSP : s.PSTATE.SPSel = true) :
+    exec false tr (.ADD_SUB_IMM true false false d 31 0) s = .ok (s.wX d s.SP_EL1).next := by
+  show Res.ok (State.next (s.wXSP d (BitVec.adc (s.rXSP 31) 0 false).1)) = _
+  rw [rXSP_31 s hEL hSP, wXSP_lt s d _ hd, BitVec.adc_false_fst, BitVec.add_zero]
+
+/-- `MOV SP, Xn`. -/
+theorem exec_movToSP (tr : Translator) (s : State) (n : Nat) (hn : n < 31) (hEL : s.PSTATE.EL = .EL1)
+    (hSP : s.PSTATE.SPSel = true) :
+    exec false tr (.ADD_SUB_IMM true false false 31 n 0) s = .ok { s with SP_EL1 := s.rX n, PC := s.PC + 4 } := by
+  show Res.ok (State.next (s.wXSP 31 (BitVec.adc (s.rXSP n) 0 false).1)) = _
+  rw [rXSP_lt s n hn, wXSP_31 s _ hEL hSP, BitVec.adc_false_fst, BitVec.add_zero]
+  rfl
+
+/-- `MOV Xd, Xm` (`ORR Xd, XZR, Xm`). -/
+theorem exec_movReg (tr : Translator) (s : State) (d m : Nat) :
+    exec false tr (.LOGICAL_SHIFT true .ORR false false d 31 m .LSL 0) s = .ok (s.wX d (s.rX m)).next := by
+  show Res.ok (State.next (s.wX d ((0 : BitVec 64) ||| BitVec.ofNat 64 (shiftW 64 (s.rX m).toNat .LSL 0)))) = _
+  rw [orr_mov]
+
+/-- `STP Xt, Xt2, [Xn|SP, #off]` and `STP Wt, Wt2, …` (`size` 3 or 2). -/
+theorem exec_stp (tr : Translator) (s : State) (size t t2 n : Nat) (off a a2 : BitVec 64)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 (2 ^ size) = a2)
+    (hal : a.toNat % 2 ^ size = 0) (hal2 : a2.toNat % 2 ^ size = 0)
+    (ht : ∃ d, tr .WRITE a = .ok a d) (ht2 : ∃ d, tr .WRITE a2 = .ok a2 d) :
+    exec false tr (.LDST_PAIR .STORE size false t t2 n off false false) s =
+      .ok { s with mem := writeLE (writeLE s.mem a (storeVal s t (2 ^ size)) (2 ^ size)) a2 (storeVal s t2 (2 ^ size)) (2 ^ size),
+                   PC := s.PC + 4 } := by
+  show ((memWrite tr s (s.rXSP n + off) (2 ^ size) (storeVal s t (2 ^ size)) false).bind fun s1 =>
+    (memWrite tr s1 (s.rXSP n + off + BitVec.ofNat 64 (2 ^ size)) (2 ^ size) (storeVal s t2 (2 ^ size)) false).bind
+      fun s2 => Res.ok (State.next (if false then s2.wXSP n (s.rXSP n + off) else s2))) = _
+  rw [ha, ha2, memWrite_id tr s a _ _ hal ht]
+  show ((memWrite tr { s with mem := writeLE s.mem a (storeVal s t (2 ^ size)) (2 ^ size) } a2 (2 ^ size)
+      (storeVal s t2 (2 ^ size)) false).bind fun s2 => Res.ok (State.next s2)) = _
+  rw [memWrite_id tr _ a2 _ _ hal2 ht2]
+  rfl
+
+/-- `STR Xt, [Xn|SP, #off]`. -/
+theorem exec_str (tr : Translator) (s : State) (t n : Nat) (off a : BitVec 64) (ha : s.rXSP n + off = a)
+    (hal : a.toNat % 8 = 0) (ht : ∃ d, tr .WRITE a = .ok a d) :
+    exec false tr (.LDST .STORE 3 false 64 t n (.imm off false false) false) s =
+      .ok { s with mem := writeLE s.mem a (storeVal s t 8) 8, PC := s.PC + 4 } := by
+  show ((memWrite tr s (s.rXSP n + off) 8 (storeVal s t 8) false).bind fun s1 => Res.ok (State.next s1)) = _
+  rw [ha, memWrite_id tr s a _ _ hal ht]
+  rfl
+
+/-- `LDP Xt, Xt2, [Xn|SP, #off]` (`size` 3, 64-bit) or `LDP Wt, Wt2, …`
+(`size` 2, zero-extended). -/
+theorem exec_ldp (tr : Translator) (s : State) (size t t2 n : Nat) (off a a2 : BitVec 64)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 (2 ^ size) = a2)
+    (hal : a.toNat % 2 ^ size = 0) (hal2 : a2.toNat % 2 ^ size = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) :
+    exec false tr (.LDST_PAIR .LOAD size false t t2 n off false false) s =
+      .ok ((s.wX t (loadExt (2 ^ size) false (if size == 3 then 64 else 32) (readLE s.mem a (2 ^ size)))).wX t2
+        (loadExt (2 ^ size) false (if size == 3 then 64 else 32) (readLE s.mem a2 (2 ^ size)))).next := by
+  show ((memRead tr s (s.rXSP n + off) (2 ^ size) false).bind fun v1 =>
+    (memRead tr s (s.rXSP n + off + BitVec.ofNat 64 (2 ^ size)) (2 ^ size) false).bind fun v2 =>
+      Res.ok (State.next ((s.wX t (loadExt (2 ^ size) false (if size == 3 || false then 64 else 32) v1)).wX t2
+        (loadExt (2 ^ size) false (if size == 3 || false then 64 else 32) v2)))) = _
+  rw [ha, ha2, memRead_id tr s a _ hal ht, memRead_id tr s a2 _ hal2 ht2]
+  cases size == 3 <;> rfl
+
+/-- `LDR Xt, [Xn|SP, #off]` with `n ≠ t`. -/
+theorem exec_ldr (tr : Translator) (s : State) (t n : Nat) (off a : BitVec 64) (hnt : (n == t && n != 31) = false)
+    (ha : s.rXSP n + off = a) (hal : a.toNat % 8 = 0) (ht : ∃ d, tr .READ a = .ok a d) :
+    exec false tr (.LDST .LOAD 3 false 64 t n (.imm off false false) false) s =
+      .ok (s.wX t (loadExt 8 false 64 (readLE s.mem a 8))).next := by
+  show ((memRead tr s (s.rXSP n + off) 8 false).bind fun v =>
+    Res.ok (State.next (if (n == t && n != 31) = true then s.wX t (loadExt 8 false 64 v) else s.wX t (loadExt 8 false 64 v)))) = _
+  rw [ha, memRead_id tr s a _ hal ht]
+  cases (n == t && n != 31) <;> rfl
+
+/-- `MRS Xt, <reg>` at EL1. -/
+theorem exec_mrs (tr : Translator) (s : State) (t key : Nat) (v : BitVec 64) (hEL : s.PSTATE.EL = .EL1)
+    (hv : sysRead s key = .some v) : exec false tr (.MRS t key) s = .ok (s.wX t v).next := by
+  unfold exec sysGate
+  rw [hEL]
+  show (match sysRead s key with
+    | .some v => Res.ok (s.wX t v).next
+    | .none => .exc .UNDEFINED : Res State) = _
+  rw [hv]
+
+/-- `MSR <reg>, Xt` at EL1. -/
+theorem exec_msr (tr : Translator) (s s' : State) (t key : Nat) (hEL : s.PSTATE.EL = .EL1)
+    (hv : sysWrite s key (s.rX t) = .some s') : exec false tr (.MSR_REG key t) s = .ok s'.next := by
+  unfold exec sysGate
+  rw [hEL]
+  show (match sysWrite s key (s.rX t) with
+    | .some s' => Res.ok s'.next
+    | .none => .exc .UNDEFINED : Res State) = _
+  rw [hv]
+
+/-- `RET` (`RET X30`). -/
+theorem exec_ret (tr : Translator) (s : State) : exec false tr (.BRANCH_REG .RET 30) s = .ok { s with PC := s.rX 30 } := rfl
+
+/-! ## SIMD&FP pairs -/
+
+theorem execFp_stp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64)
+    (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .WRITE a = .ok a d) (ht2 : ∃ d, tr .WRITE a2 = .ok a2 d) :
+    execFpPair tr { load := false, t := t, t2 := t2, n := n, off := off } x =
+      .ok ⟨{ x.core with mem := writeLE (writeLE x.core.mem a (x.rD t).toNat 8) a2 (x.rD t2).toNat 8,
+                         PC := x.core.PC + 4 }, x.V⟩ := by
+  show ((memWrite tr x.core (x.core.rXSP n + off) 8 (x.rD t).toNat false).bind fun s1 =>
+    (memWrite tr s1 (x.core.rXSP n + off + BitVec.ofNat 64 8) 8 (x.rD t2).toNat false).bind fun s2 =>
+      Res.ok ({ core := s2.next, V := x.V } : XState)) = _
+  rw [ha, ha2, memWrite_id tr x.core a _ _ hal ht]
+  show ((memWrite tr { x.core with mem := writeLE x.core.mem a (x.rD t).toNat 8 } a2 8 (x.rD t2).toNat false).bind
+    fun s2 => Res.ok ({ core := s2.next, V := x.V } : XState)) = _
+  rw [memWrite_id tr _ a2 _ _ hal2 ht2]
+  rfl
+
+theorem execFp_ldp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64)
+    (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) :
+    execFpPair tr { load := true, t := t, t2 := t2, n := n, off := off } x =
+      .ok { core := x.core.next,
+            V := ((x.wD t (BitVec.ofNat 64 (readLE x.core.mem a 8))).wD t2 (BitVec.ofNat 64 (readLE x.core.mem a2 8))).V } := by
+  show ((memRead tr x.core (x.core.rXSP n + off) 8 false).bind fun v1 =>
+    (memRead tr x.core (x.core.rXSP n + off + BitVec.ofNat 64 8) 8 false).bind fun v2 =>
+      Res.ok ({ core := x.core.next, V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = _
+  rw [ha, ha2, memRead_id tr x.core a _ hal ht, memRead_id tr x.core a2 _ hal2 ht2]
+  rfl
+
 end Arm64
