@@ -2761,6 +2761,9 @@ struct Fcx<'a> {
     joins: Vec<String>,
 }
 
+/// What runs after the drops at the end of a scope.
+type DropK<'a> = Box<dyn FnOnce(&mut Fcx<'a>, Env) -> R<String> + 'a>;
+
 type Saved = (HashMap<String, u32>, Vec<(String, (String, Ty))>, Vec<(String, String)>, usize);
 
 /// The names a Lean term uses (the first component of each identifier).
@@ -3409,7 +3412,7 @@ impl<'a> Fcx<'a> {
 
     /// Leave a scope: drop the variables declared after `mark`, writing
     /// back the lock guards among them, then `k`.
-    fn drop_scope(&mut self, mut env: Env, mark: usize, k: Box<dyn FnOnce(&mut Self, Env) -> R<String> + 'a>) -> R<String> {
+    fn drop_scope(&mut self, mut env: Env, mark: usize, k: DropK<'a>) -> R<String> {
         let mut pre = String::new();
         while env.vars.len() > mark {
             let var = env.vars.last().expect("var").clone();
