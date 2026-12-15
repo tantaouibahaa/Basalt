@@ -1,5 +1,5 @@
-//! The checked-in `ptos-spec/PtOs/Generated/PtSwitch.lean` is exactly what
-//! `arm64-oracle extract` produces from the ELF it records (skipped when
+//! The checked-in `ptos-spec/PtOs/Generated/{PtSwitch,PtThreadEntry}.lean`
+//! are exactly what `arm64-oracle extract` produces from the ELF they record (skipped when
 //! that ELF is not present; `PTOS_ELF` overrides where to read it, the
 //! recorded path must still match). Its disassembly comments agree with
 //! `llvm-objdump` when LLVM is installed.
@@ -8,10 +8,14 @@ use prover_arm64::extract::{extract, recorded_elf_path, render_lean};
 use prover_arm64::tools;
 use std::path::PathBuf;
 
-fn generated() -> (PathBuf, String) {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ptos-spec/PtOs/Generated/PtSwitch.lean");
-    let t = std::fs::read_to_string(&p).expect("PtSwitch.lean");
+fn generated_file(name: &str) -> (PathBuf, String) {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ptos-spec/PtOs/Generated").join(name);
+    let t = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     (p, t)
+}
+
+fn generated() -> (PathBuf, String) {
+    generated_file("PtSwitch.lean")
 }
 
 fn elf_bytes(recorded: &str) -> Option<Vec<u8>> {
@@ -40,6 +44,9 @@ fn pt_switch_reextracts_identically() {
     );
     assert_eq!(x.words.len(), 43);
     assert_eq!(*x.words.last().unwrap(), 0xd65f03c0, "ends in `ret`");
+    let (p, text) = generated_file("PtThreadEntry.lean");
+    let x = extract(&data, "__pt_thread_entry").expect("extract");
+    assert!(render_lean(&x, &recorded, "PtOs", "ptThreadEntry") == text, "{} is stale", p.display());
 }
 
 #[test]

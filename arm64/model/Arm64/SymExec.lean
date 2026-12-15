@@ -663,6 +663,68 @@ theorem exec_msr (tr : Translator) (s s' : State) (t key : Nat) (hEL : s.PSTATE.
 /-- `RET` (`RET X30`). -/
 theorem exec_ret (tr : Translator) (s : State) : exec false tr (.BRANCH_REG .RET 30) s = .ok { s with PC := s.rX 30 } := rfl
 
+theorem loadExt_8' (r : Nat) : loadExt 8 false 64 r = BitVec.ofNat 64 r := by
+  apply BitVec.eq_of_toNat_eq
+  show r % 2 ^ 64 % 2 ^ 64 = r % 2 ^ 64
+  rw [Nat.mod_mod]
+
+/-- `STP Xt, Xt2, [Xn|SP, #off]` storing the values `v1`, `v2`. -/
+theorem exec_stpX (tr : Translator) (s : State) (t t2 n : Nat) (off a a2 v1 v2 : BitVec 64)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .WRITE a = .ok a d) (ht2 : ∃ d, tr .WRITE a2 = .ok a2 d) (hv1 : s.rX t = v1) (hv2 : s.rX t2 = v2) :
+    exec false tr (.LDST_PAIR .STORE 3 false t t2 n off false false) s =
+      .ok { s with mem := writeLE (writeLE s.mem a v1.toNat 8) a2 v2.toNat 8, PC := s.PC + 4 } := by
+  rw [exec_stp tr s 3 t t2 n off a a2 ha ha2 hal hal2 ht ht2]
+  show Res.ok { s with mem := writeLE (writeLE s.mem a (storeVal s t 8) 8) a2 (storeVal s t2 8) 8, PC := s.PC + 4 } = _
+  rw [storeVal_8, storeVal_8, hv1, hv2]
+
+/-- `STP Wt, Wt2, [Xn|SP, #off]` storing the values `v1`, `v2`. -/
+theorem exec_stpW (tr : Translator) (s : State) (t t2 n : Nat) (off a a2 : BitVec 64) (v1 v2 : Nat)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 4 = a2) (hal : a.toNat % 4 = 0) (hal2 : a2.toNat % 4 = 0)
+    (ht : ∃ d, tr .WRITE a = .ok a d) (ht2 : ∃ d, tr .WRITE a2 = .ok a2 d) (hv1 : storeVal s t 4 = v1)
+    (hv2 : storeVal s t2 4 = v2) :
+    exec false tr (.LDST_PAIR .STORE 2 false t t2 n off false false) s =
+      .ok { s with mem := writeLE (writeLE s.mem a v1 4) a2 v2 4, PC := s.PC + 4 } := by
+  rw [exec_stp tr s 2 t t2 n off a a2 ha ha2 hal hal2 ht ht2]
+  show Res.ok { s with mem := writeLE (writeLE s.mem a (storeVal s t 4) 4) a2 (storeVal s t2 4) 4, PC := s.PC + 4 } = _
+  rw [hv1, hv2]
+
+/-- `STR Xt, [Xn|SP, #off]` storing the value `v`. -/
+theorem exec_strX (tr : Translator) (s : State) (t n : Nat) (off a v : BitVec 64) (ha : s.rXSP n + off = a)
+    (hal : a.toNat % 8 = 0) (ht : ∃ d, tr .WRITE a = .ok a d) (hv : s.rX t = v) :
+    exec false tr (.LDST .STORE 3 false 64 t n (.imm off false false) false) s =
+      .ok { s with mem := writeLE s.mem a v.toNat 8, PC := s.PC + 4 } := by
+  rw [exec_str tr s t n off a ha hal ht, storeVal_8, hv]
+
+/-- `LDP Xt, Xt2, [Xn|SP, #off]` loading the 8-byte values `r1`, `r2`. -/
+theorem exec_ldpX (tr : Translator) (s : State) (t t2 n : Nat) (off a a2 : BitVec 64) (r1 r2 : Nat)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE s.mem a 8 = r1)
+    (hr2 : readLE s.mem a2 8 = r2) :
+    exec false tr (.LDST_PAIR .LOAD 3 false t t2 n off false false) s =
+      .ok ((s.wX t (BitVec.ofNat 64 r1)).wX t2 (BitVec.ofNat 64 r2)).next := by
+  rw [exec_ldp tr s 3 t t2 n off a a2 ha ha2 hal hal2 ht ht2]
+  show Res.ok ((s.wX t (loadExt 8 false 64 (readLE s.mem a 8))).wX t2 (loadExt 8 false 64 (readLE s.mem a2 8))).next = _
+  rw [loadExt_8', loadExt_8', hr1, hr2]
+
+/-- `LDP Wt, Wt2, [Xn|SP, #off]` loading the 4-byte values `r1`, `r2`. -/
+theorem exec_ldpW (tr : Translator) (s : State) (t t2 n : Nat) (off a a2 : BitVec 64) (r1 r2 : Nat)
+    (ha : s.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 4 = a2) (hal : a.toNat % 4 = 0) (hal2 : a2.toNat % 4 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE s.mem a 4 = r1)
+    (hr2 : readLE s.mem a2 4 = r2) :
+    exec false tr (.LDST_PAIR .LOAD 2 false t t2 n off false false) s =
+      .ok ((s.wX t (BitVec.ofNat 64 r1)).wX t2 (BitVec.ofNat 64 r2)).next := by
+  rw [exec_ldp tr s 2 t t2 n off a a2 ha ha2 hal hal2 ht ht2]
+  show Res.ok ((s.wX t (loadExt 4 false 32 (readLE s.mem a 4))).wX t2 (loadExt 4 false 32 (readLE s.mem a2 4))).next = _
+  rw [loadExt_4 _ (readLE_lt s.mem 4 a), loadExt_4 _ (readLE_lt s.mem 4 a2), hr1, hr2]
+
+/-- `LDR Xt, [Xn|SP, #off]` (`n ≠ t`) loading the 8-byte value `r`. -/
+theorem exec_ldrX (tr : Translator) (s : State) (t n : Nat) (off a : BitVec 64) (r : Nat)
+    (hnt : (n == t && n != 31) = false) (ha : s.rXSP n + off = a) (hal : a.toNat % 8 = 0)
+    (ht : ∃ d, tr .READ a = .ok a d) (hr : readLE s.mem a 8 = r) :
+    exec false tr (.LDST .LOAD 3 false 64 t n (.imm off false false) false) s = .ok (s.wX t (BitVec.ofNat 64 r)).next := by
+  rw [exec_ldr tr s t n off a hnt ha hal ht, loadExt_8', hr]
+
 /-! ## SIMD&FP pairs -/
 
 theorem execFp_stp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64)
@@ -680,16 +742,24 @@ theorem execFp_stp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : Bit
   rw [memWrite_id tr _ a2 _ _ hal2 ht2]
   rfl
 
-theorem execFp_ldp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64)
+theorem execFp_ldp (tr : Translator) (x : XState) (t t2 n : Nat) (off a a2 : BitVec 64) (r1 r2 : Nat)
     (ha : x.core.rXSP n + off = a) (ha2 : a + BitVec.ofNat 64 8 = a2) (hal : a.toNat % 8 = 0) (hal2 : a2.toNat % 8 = 0)
-    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) :
+    (ht : ∃ d, tr .READ a = .ok a d) (ht2 : ∃ d, tr .READ a2 = .ok a2 d) (hr1 : readLE x.core.mem a 8 = r1)
+    (hr2 : readLE x.core.mem a2 8 = r2) :
     execFpPair tr { load := true, t := t, t2 := t2, n := n, off := off } x =
-      .ok { core := x.core.next,
-            V := ((x.wD t (BitVec.ofNat 64 (readLE x.core.mem a 8))).wD t2 (BitVec.ofNat 64 (readLE x.core.mem a2 8))).V } := by
+      .ok { core := x.core.next, V := ((x.wD t (BitVec.ofNat 64 r1)).wD t2 (BitVec.ofNat 64 r2)).V } := by
   show ((memRead tr x.core (x.core.rXSP n + off) 8 false).bind fun v1 =>
     (memRead tr x.core (x.core.rXSP n + off + BitVec.ofNat 64 8) 8 false).bind fun v2 =>
       Res.ok ({ core := x.core.next, V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = _
-  rw [ha, ha2, memRead_id tr x.core a _ hal ht, memRead_id tr x.core a2 _ hal2 ht2]
+  rw [ha, ha2, memRead_id tr x.core a _ hal ht, memRead_id tr x.core a2 _ hal2 ht2, hr1, hr2]
   rfl
+
+/-- `Xn|SP` (as SP at EL1h) plus an offset, as a `Nat` address. -/
+theorem addr_sp (s : State) (B o : Nat) (off : BitVec 64) (hEL : s.PSTATE.EL = .EL1) (hSP : s.PSTATE.SPSel = true)
+    (hs : s.SP_EL1 = BitVec.ofNat 64 B) (ho : off = BitVec.ofNat 64 o) : s.rXSP 31 + off = BitVec.ofNat 64 (B + o) := by
+  rw [rXSP_31 s hEL hSP, hs, ho, ofNat_add_ofNat]
+
+theorem addr_add (B o k : Nat) : BitVec.ofNat 64 (B + o) + BitVec.ofNat 64 k = BitVec.ofNat 64 (B + (o + k)) := by
+  rw [ofNat_add_ofNat, Nat.add_assoc]
 
 end Arm64
