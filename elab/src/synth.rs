@@ -69,6 +69,20 @@ impl<'a> Elab<'a> {
         Err(ElabError::new(span, "elaboration did not terminate"))
     }
 
+    /// `synthesize` short of its final pass for instances: postponed terms
+    /// are elaborated (forced if need be: numerals default to `Nat`), but
+    /// instance problems whose goal still has metavariables stay pending
+    /// (no default instances, no approximations, no tactic blocks), for a
+    /// later unification to determine them; `synthesize(true, …)` finishes.
+    pub fn synthesize_keeping_instances(&mut self, span: Span) -> EResult<()> {
+        loop {
+            self.synthesize(false, span)?;
+            if !self.resume_postponed(true)? {
+                return Ok(());
+            }
+        }
+    }
+
     fn drop_failed_instances(&mut self) {
         let failed: Vec<_> = self.origins.iter().filter(|o| o.2 == Origin::Error).map(|o| o.0).collect();
         self.inst_problems.retain(|p| !failed.contains(&p.mvar));

@@ -67,10 +67,19 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     fn kabs(&mut self, e: &Expr, p: &Expr, ph: &Expr, pn: usize, off: u32, count: &mut usize) -> EResult<Expr> {
         if !e.has_loose_bvars() && e.get_app_num_args() == pn && same_head(e.get_app_fn(), ph) {
+            // A candidate matches now or not at all: a constraint stuck on
+            // a pending instance (`2 ^ ?n =?= 4096` while `?n`'s type is
+            // unknown) must not be postponed and accepted tentatively.
             let ok = self
                 .el
                 .meta
-                .with_transparency(Transparency::Instances, |m| m.is_def_eq(e, p))
+                .with_transparency(Transparency::Instances, |m| {
+                    let saved = m.config.postpone;
+                    m.config.postpone = false;
+                    let r = m.is_def_eq(e, p);
+                    m.config.postpone = saved;
+                    r
+                })
                 .map_err(|x| self.el.merr(self.span, x))?;
             if ok {
                 *count += 1;
@@ -363,7 +372,17 @@ impl<'e, 'a> TacM<'e, 'a> {
             return Ok(());
         }
         // A bare local or constant is used as is; other terms are elaborated.
-        let rule = self.elab_in(g, &r.term, None)?;
+        // Instance arguments that are not determined yet (`if_pos rfl`:
+        // `Decidable (?a = ?a)`) come from unifying with the goal, as in
+        // Lean (`Term.withSynthesize` around elaboration and rewrite).
+        let rule = self.elab_in_postponing(g, &r.term)?;
+        let res = self.rewrite_rule_with(r, loc, g, &rule);
+        res?;
+        self.finish_elab(r.span)
+    }
+
+    fn rewrite_rule_with(&mut self, r: &RwRule, loc: Option<&Location>, g: MVarId, rule: &Expr) -> EResult<()> {
+        let rule = rule.clone();
         let (hyps, goal, wildcard) = match loc {
             None => (Vec::new(), true, false),
             Some(l) => (l.hyps.iter().map(|h| h.dotted()).collect::<Vec<_>>(), l.goal, l.wildcard),

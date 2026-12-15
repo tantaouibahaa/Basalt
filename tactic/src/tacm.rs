@@ -435,6 +435,42 @@ impl<'e, 'a> TacM<'e, 'a> {
         Ok(self.instantiate(&e))
     }
 
+    /// Elaborate `t` in goal `g`'s context, leaving instance problems that
+    /// still have metavariables pending (and tactic blocks unrun), as Lean's
+    /// `elabTerm (mayPostpone := true)` inside `withSynthesize`: a later
+    /// unification (the rewrite's, for `rw`) may determine them. [`Self::finish_elab`]
+    /// completes them.
+    pub fn elab_in_postponing(&mut self, g: MVarId, t: &Term) -> EResult<Expr> {
+        let lctx = self.goal_lctx(g)?;
+        self.in_lctx(lctx, |tm| {
+            let nerr = tm.el.errors.len();
+            let r = (|| {
+                let e = tm.el.elab_term(t, None)?;
+                tm.el.synthesize_keeping_instances(t.span)?;
+                Ok(e)
+            })();
+            if tm.el.errors.len() > nerr {
+                let first = tm.el.errors[nerr].clone();
+                tm.el.errors.truncate(nerr);
+                return Err(first);
+            }
+            let e = r?;
+            Ok(tm.instantiate(&e))
+        })
+    }
+
+    /// Complete the problems left by [`Self::elab_in_postponing`].
+    pub fn finish_elab(&mut self, span: Span) -> EResult<()> {
+        let nerr = self.el.errors.len();
+        let r = self.el.synthesize(true, span);
+        if self.el.errors.len() > nerr {
+            let first = self.el.errors[nerr].clone();
+            self.el.errors.truncate(nerr);
+            return Err(first);
+        }
+        r
+    }
+
     /// Elaborate a type in goal `g`'s context.
     pub fn elab_type_in(&mut self, g: MVarId, t: &Term) -> EResult<Expr> {
         let lctx = self.goal_lctx(g)?;

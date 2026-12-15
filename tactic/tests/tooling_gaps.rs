@@ -108,3 +108,51 @@ fn omega_unit_equalities_and_literal_powers() {
          theorem p5 : ∃ x < 5, x > 3 := ⟨4, by decide, by decide⟩",
     );
 }
+
+// ------------------------------------------------- structure instances
+
+/// `{ x := …, y := … }` takes its structure from the expected type wherever
+/// the positional `⟨…⟩` does: definitions, aliases, arguments of generic
+/// functions, list literals, `refine`, structures in `Prop`.
+#[test]
+fn structure_instances_use_the_expected_type() {
+    accepts(
+        "structure Pt where\n  x : Nat\n  y : Nat\n\
+         structure Box (α : Type) where\n  val : α\n\
+         structure Good (p : Pt) : Prop where\n  hx : p.x = 1\n  hy : p.y = 2\n\
+         def Pt2 := Pt\n\
+         def T (b : Bool) : Type := if b then Pt else Nat\n\
+         def f {α : Type} (b : Box α) : α := b.val\n\
+         def g {α : Type} (b : Box α) (a : α) : Box α := b\n\
+         example : Pt2 := { x := 1, y := 2 }\n\
+         example : T true := { x := 1, y := 2 }\n\
+         example : Box _ := { val := 1 }\n\
+         example : f { val := 3 } = 3 := rfl\n\
+         example (n : Nat) := g { val := n } 4\n\
+         example : List (Box Nat) := [{ val := 1 }, ⟨2⟩]\n\
+         example (p : Pt) : { x := p.x, y := p.y } = p := rfl\n\
+         example (p : Pt) (h : p = ⟨1, 2⟩) : p = { x := 1, y := 2 } := h\n\
+         example (p : Pt) (h1 : p.x = 1) (h2 : p.y = 2) : Good p := id { hx := h1, hy := h2 }\n\
+         example : Good ⟨1, 2⟩ := by\n  refine { hx := ?_, hy := ?_ }\n  · rfl\n  · rfl",
+    );
+}
+
+// ------------------------------------------------------- if_pos / dif_pos
+
+/// In `rw [if_pos rfl]` the `Decidable` instance comes from unifying the
+/// rule with the goal: it used to be synthesized before the rewrite with
+/// the proposition's type still unknown (`Decidable (?a = ?a)`, settled at
+/// `Nat`), so the pattern missed an `if` on `Bool`. Matching never accepts
+/// a candidate tentatively (`2 ^ ?n =?= 4096`).
+#[test]
+fn if_pos_instances_come_from_the_goal() {
+    accepts(
+        "def k (b : Bool) : Nat := if b = true then 1 else 2\n\
+         example : k true = 1 := by\n  unfold k\n  rw [if_pos rfl]\n\
+         def g (n : Nat) : Nat := if h : n = 3 then 1 else 2\n\
+         example : g 3 = 1 := by\n  unfold g\n  rw [dif_pos rfl]\n\
+         example (a : Nat) : (@ite Nat (a = a) (Nat.decEq a a) 1 2) = 1 := by\n  rw [if_pos rfl]\n\
+         example (a b : Nat) (h : a ≤ b) : (if a ≤ b then 1 else 2) = 1 := by\n  rw [if_pos h]\n\
+         example (l : Nat) : 4096 * l = l * 2 ^ 12 := by\n  rw [Nat.mul_comm (2 ^ 12)]",
+    );
+}
