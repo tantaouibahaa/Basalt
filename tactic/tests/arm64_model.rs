@@ -4,7 +4,9 @@
 //! well-founded recursion (which would not compute in the kernel); and a
 //! deterministic sample of the recorded test vectors (`arm64/vectors/*.vec`,
 //! format `arm64/VECTORS.md`) is turned into
-//! `example : runVector ⟨…⟩ = true := by decide` and checked.
+//! `example : runVector ⟨…⟩ = true := by decide` and checked (for the
+//! SIMD&FP pairs of the `fppair` class, `runFpVector` of
+//! `Arm64/FpVector.lean`, the evaluator of the `FpExt` extension).
 //!
 //! `ARM64_VECTORS=all` runs every vector instead of the sample (use a
 //! release build: `cargo test --release -p basalt-tactic --test arm64_model
@@ -20,13 +22,14 @@ use kernel::env::Declaration;
 use basalt_arm64::vectors::{Item, VecFile, Vector};
 use std::fmt::Write as _;
 
-const MODULES: [&str; 9] = [
+const MODULES: [&str; 10] = [
     "Arm64.Bits",
     "Arm64.State",
     "Arm64.Decode",
     "Arm64.MMU",
     "Arm64.Exec",
     "Arm64.Vector",
+    "Arm64.FpVector",
     "Arm64.Examples",
     "Arm64.Proofs",
     "Arm64.StepLemmas",
@@ -136,6 +139,18 @@ fn lean_vector(v: &Vector, reserved: &[String], class: &str) -> String {
             let bs: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
             format!(".MEM {} [{}]", hex(*a), bs.join(", "))
         }
+        Item::Q(..) => unreachable!("Q items are listed separately"),
+    };
+    let is_q = |i: &&Item| matches!(i, Item::Q(..));
+    let qs = |l: &[Item]| -> String {
+        let v: Vec<String> = l
+            .iter()
+            .filter_map(|i| match i {
+                Item::Q(n, x) => Some(format!("({n}, 0x{x:x})")),
+                _ => None,
+            })
+            .collect();
+        v.join(", ")
     };
     let name = |n: &str| -> String {
         if let Some(r) = n.strip_prefix("SYS ") {
@@ -151,21 +166,30 @@ fn lean_vector(v: &Vector, reserved: &[String], class: &str) -> String {
         .iter()
         .filter_map(|r| r.strip_prefix('X').map(str::to_string))
         .collect();
-    let pre: Vec<String> = v.pre.iter().map(item).collect();
-    let post: Vec<String> = v.post.iter().map(item).collect();
+    let pre: Vec<String> = v.pre.iter().filter(|i| !is_q(i)).map(item).collect();
+    let post: Vec<String> = v.post.iter().filter(|i| !is_q(i)).map(item).collect();
     let unchecked: Vec<String> = v.unchecked.iter().map(|(n, _)| name(n)).collect();
     let text: Vec<&str> = v.insns.iter().map(|(_, t)| t.as_str()).collect();
     let mut s = String::new();
     let _ = writeln!(s, "-- {class} {}: {}", v.index, text.join("; "));
-    let _ = writeln!(
-        s,
-        "example : runVector {{ insns := [{}], reserved := [{}], pre := [{}], post := [{}], unchecked := [{}] }} = true := by decide",
+    let base = format!(
+        "{{ insns := [{}], reserved := [{}], pre := [{}], post := [{}], unchecked := [{}] }}",
         insns.join(", "),
         res.join(", "),
         pre.join(", "),
         post.join(", "),
         unchecked.join(", ")
     );
+    if class == "fppair" {
+        let _ = writeln!(
+            s,
+            "example : runFpVector {{ base := {base}, preQ := [{}], postQ := [{}] }} = true := by decide",
+            qs(&v.pre),
+            qs(&v.post)
+        );
+    } else {
+        let _ = writeln!(s, "example : runVector {base} = true := by decide");
+    }
     s
 }
 
@@ -197,14 +221,14 @@ fn vectors() {
     let dump = std::env::var("ARM64_VECTOR_DUMP").ok();
     big_stack(move || {
         let mut fe = with_model();
-        load(&mut fe, "import Arm64.Vector\nopen Arm64\n");
+        load(&mut fe, "import Arm64.Vector\nimport Arm64.FpVector\nopen Arm64\n");
         let mut failures = Vec::new();
         let mut total = 0;
         let t = std::time::Instant::now();
         for path in vector_files() {
             let text = std::fs::read_to_string(&path).expect("read");
             let f = VecFile::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let mut src = String::from("import Arm64.Vector\nopen Arm64\n\n");
+            let mut src = String::from("import Arm64.Vector\nimport Arm64.FpVector\nopen Arm64\n\n");
             let tc = std::time::Instant::now();
             let picked = sample(f.vectors.len(), per_class);
             for &i in &picked {

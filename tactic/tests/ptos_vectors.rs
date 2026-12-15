@@ -48,7 +48,7 @@ const THEOREMS: [&str; 22] = [
     "PtOs.syscall_round_trip",
     "PtOs.trap_path_kstep",
     "PtOs.el0_paths_good",
-    "PtOs.vectors_layout",
+    "PtOs.syscall_resume",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

@@ -21,7 +21,8 @@
 //! Translation uses pt-os's configuration: 4 KiB granule, T0SZ=25 (39-bit
 //! VA, walks start at level 1), TCR_EL1 and MAIR_EL1 as in pt-os's `mmu.rs`,
 //! block and page descriptors with AP/UXN/PXN. SCTLR_EL1 is pt-os's value
-//! plus UMA (so the EL0 landing pad may read DAIF).
+//! plus UMA (so the EL0 landing pad may read DAIF). CPACR_EL1.FPEN = 0b11,
+//! so SIMD&FP instructions do not trap.
 //!
 //! # Case stubs
 //!
@@ -30,7 +31,9 @@
 //!        b    next           // resume point after an exception or landing
 //!        ldr  x30, [sp, #240]
 //!        [eret]              // mode 1: drop to EL0 at the next instruction
+//!        [ldr qt, [sp, #F_Q1]; ldr qt2, [sp, #F_Q2]]   // `fppair` cases
 //!        <test instructions>
+//!        [str qt, [sp, #P_Q1]; str qt2, [sp, #P_Q2]]   // `fppair` cases
 //!        [b   el0_land]      // mode 1: dump at EL0
 //!        str  x30, [sp, #P_X+240]   // mode 0
 //!        bl   h_post                // mode 0
@@ -265,6 +268,8 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     s.push_str("    msr ttbr0_el1, x0\n    dsb sy\n    tlbi vmalle1\n    ic iallu\n    dsb sy\n    isb\n");
     movx(&mut s, "x0", SCTLR);
     s.push_str("    msr sctlr_el1, x0\n    isb\n");
+    // SIMD&FP at EL1 and EL0 (CPACR_EL1.FPEN = 0b11), for the `fppair` cases.
+    s.push_str("    mov x0, #0x300000\n    msr cpacr_el1, x0\n    isb\n");
     movx(&mut s, "x0", FRAMES);
     movx(&mut s, "x1", G_CUR);
     s.push_str("    str x0, [x1]\n    b stubs\n\n");
@@ -282,7 +287,7 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     let _ = writeln!(
         s,
         "    clrex\n    ldr x0, [sp, #{F_TPIDR}]\n    msr tpidr_el1, x0\n    ldr x0, [sp, #{F_MODE}]\n    cbnz x0, 1f\n\
-    add x1, x30, #8\n    str x1, [sp, #{P_PC0}]\n\
+    add x1, x30, #8\n    ldr x2, [sp, #{F_PC0ADJ}]\n    add x1, x1, x2\n    str x1, [sp, #{P_PC0}]\n\
     ldr x0, [sp, #{F_ELR}]\n    msr elr_el1, x0\n    ldr x0, [sp, #{F_SPSR}]\n    msr spsr_el1, x0\n\
     ldr x0, [sp, #{F_DAIF}]\n    msr daif, x0\n    b 2f\n\
 1:  add x1, x30, #12\n    str x1, [sp, #{P_PC0}]\n    msr elr_el1, x1\n    ldr x0, [sp, #{F_SPSR}]\n    msr spsr_el1, x0\n\
@@ -379,12 +384,20 @@ pub fn program(cases: &[Case], frames: &Path) -> String {
     s.push_str("stubs:\n");
     for (i, c) in cases.iter().enumerate() {
         let mode = c.frame.get(F_MODE);
+        let q = c.frame.get(F_QREGS);
+        let (t, t2) = (q & 31, (q >> 8) & 31);
         let _ = writeln!(s, "// case {i}\n    bl h_pre\n    b 9f\n    ldr x30, [sp, #240]");
         if mode == 1 {
             s.push_str("    eret\n");
         }
+        if q >> 16 & 1 == 1 {
+            let _ = writeln!(s, "    ldr q{t}, [sp, #{F_Q1}]\n    ldr q{t2}, [sp, #{F_Q2}]");
+        }
         for insn in &c.insns {
             let _ = writeln!(s, "    .inst {:#010x} // {}", insn.encode(), insn.text());
+        }
+        if q >> 16 & 1 == 1 {
+            let _ = writeln!(s, "    str q{t}, [sp, #{P_Q1}]\n    str q{t2}, [sp, #{P_Q2}]");
         }
         if mode == 1 {
             s.push_str("    b el0_land\n");
@@ -441,7 +454,7 @@ pub fn run(cases: &[Case]) -> Result<Vec<Frame>, String> {
     std::fs::write(&src, program(cases, &frames)).map_err(|e| e.to_string())?;
     let obj = dir.join("image.o");
     let o = Command::new(&mc)
-        .args(["-triple=aarch64", "-mattr=+v8a", "-filetype=obj", "-o"])
+        .args(["-triple=aarch64", "-mattr=+v8a,+fp-armv8", "-filetype=obj", "-o"])
         .arg(&obj)
         .arg(&src)
         .output()

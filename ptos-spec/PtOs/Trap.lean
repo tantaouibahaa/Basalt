@@ -206,12 +206,13 @@ theorem run_user_enter {f : TrapFrame} (p : PState) (h : PushPre r W y) (ha : Ru
       TrapAt z.core.mem (y.core.rX 0).toNat f ∧ Agree z.core.mem y.core.mem (kcW (puK y)) ∧
       z.core.tlb = y.core.tlb ∧ z.core.sys.TTBR0_EL1 = y.core.sys.TTBR0_EL1 ∧
       z.core.sys.TCR_EL1 = y.core.sys.TCR_EL1 ∧ z.core.sys.SCTLR_EL1 = y.core.sys.SCTLR_EL1 ∧
-      z.core.sys.TPIDR_EL0 = y.core.sys.TPIDR_EL0 := by
+      z.core.sys.TPIDR_EL0 = y.core.sys.TPIDR_EL0 ∧ z.core.sys.MAIR_EL1 = y.core.sys.MAIR_EL1 ∧
+      z.core.sys.VBAR_EL1 = y.core.sys.VBAR_EL1 := by
   have hr := pu_restore h ha
   obtain ⟨s1, s2, s3, s4, s5, s6, s7⟩ := re_same hr
   have e : reF (pu13 y) = (y.core.rX 0).toNat := congrArg BitVec.toNat pu_x0
   refine ⟨re40 (pu13 y) f, xrun_comp (pu_run h) (re_run hr), re_restored hr, re_pstate hr p hp, ?_, ?_, ?_, ?_,
-    s3, s4, s5, s6, s7⟩
+    s3, s4, s5, s6, s7, rfl, rfl⟩
   · rw [s1, pu_sp]
     exact push_sub y h
   · rw [s2]
@@ -586,6 +587,48 @@ clear unchanged). -/
 def syscallFrame (f : TrapFrame) (v : BitVec 64) : TrapFrame :=
   { f with x := fun i => if i = 0 then v else f.x i }
 
+/-- **Back into user code after a system call**: `__pt_run_user` called
+again with the frame holding the state saved at the `svc` with the result
+`v` in `x0` resumes the user code at the instruction after the `svc` (53
+steps) with every general register, `SP`, `PSTATE`, `FPCR`, `FPSR` and
+SIMD&FP register as it was, except `x0 = v`. -/
+theorem syscall_resume {W' : Nat → Prop} {r' : State} (x x' y : XState) (imm : BitVec 16) (v : BitVec 64)
+    (hel : x.core.PSTATE.EL = .EL0) (hp : x.core.PSTATE = userPState x.core.PSTATE)
+    (hvbar : x.core.sys.VBAR_EL1 = ptVectorsAddr) (hx : xstep x = .exception (.SVC imm) x')
+    (hy : PushPre r' W' y) (ha : RunArg r' W' y (syscallFrame (savedFrame x') v)) :
+    ∃ z, xrun 53 y = .normal z ∧ (∀ i, 1 ≤ i → i < 31 → z.core.rX i = x.core.rX i) ∧ z.core.rX 0 = v ∧
+      z.core.PC = x.core.PC + 4 ∧ z.core.PSTATE = x.core.PSTATE ∧ z.core.SP_EL0 = x.core.SP_EL0 ∧
+      (∀ i, i < 32 → z.rQ i = x.rQ i) ∧ z.core.sys.FPCR = x.core.sys.FPCR ∧ z.core.sys.FPSR = x.core.sys.FPSR := by
+  obtain ⟨_, _, e3, e4, _, e6, e7, _, e9, _, _, e12, e13, _⟩ := el0_exception_entry x x' (.SVC imm) hel hvbar hx
+  have hsp' : (syscallFrame (savedFrame x') v).spsr = spsrOf (userPState x.core.PSTATE) :=
+    e4.trans (congrArg spsrOf hp)
+  obtain ⟨z, hz, hR, hps, _⟩ := run_user_enter x.core.PSTATE hy ha hsp'
+  have hrx : ∀ i, x'.core.rX i = x.core.rX i := fun i => by
+    unfold State.rX
+    rw [e6]
+  have hrq : ∀ i, x'.rQ i = x.rQ i := fun i => by
+    unfold XState.rQ
+    rw [e9]
+  refine ⟨z, hz, ?_, ?_, ?_, hps.trans hp.symm, ?_, ?_, ?_, ?_⟩
+  · intro i h1 h2
+    rw [hR.x i h2]
+    show (if i = 0 then v else x'.core.rX i) = _
+    rw [if_neg (by omega)]
+    exact hrx i
+  · rw [hR.x 0 (by decide)]
+    rfl
+  · rw [hR.pc]
+    exact e3
+  · rw [hR.spEl0]
+    exact e7
+  · intro i hi
+    rw [hR.q i hi]
+    exact hrq i
+  · rw [hR.fpcr]
+    exact e12
+  · rw [hR.fpsr]
+    exact e13
+
 /-- **A system call round trip.** User code at EL0 (in an EL0t `PSTATE`
 with `DAIF` clear, as `run_user` leaves it) executes `svc #imm` with
 `VBAR_EL1` at `__pt_vectors` and `SP_EL1` at the `KCTX` block of its
@@ -594,8 +637,7 @@ returns from `__pt_run_user` with `LEAVE_SYNC` (`el0_sync_exit`, 60 steps
 after the exception entry). When the kernel calls `__pt_run_user` again
 with the frame holding the saved state with the result `v` in `x0`
 (the assumption on the Rust code), the user code resumes at the
-instruction after the `svc` (53 steps) with every general register, `SP`,
-`PSTATE`, `FPCR`, `FPSR` and SIMD&FP register as it was, except `x0 = v`. -/
+instruction after the `svc` (`syscall_resume`). -/
 theorem syscall_round_trip {W W' : Nat → Prop} {r' : State} {C : Nat} {k : Kctx} (x x' y : XState)
     (imm : BitVec 16) (v : BitVec 64) (hel : x.core.PSTATE.EL = .EL0) (hp : x.core.PSTATE = userPState x.core.PSTATE)
     (hvbar : x.core.sys.VBAR_EL1 = ptVectorsAddr) (hx : xstep x = .exception (.SVC imm) x')
@@ -606,7 +648,7 @@ theorem syscall_round_trip {W W' : Nat → Prop} {r' : State} {C : Nat} {k : Kct
     ∃ z, xrun 53 y = .normal z ∧ (∀ i, 1 ≤ i → i < 31 → z.core.rX i = x.core.rX i) ∧ z.core.rX 0 = v ∧
       z.core.PC = x.core.PC + 4 ∧ z.core.PSTATE = x.core.PSTATE ∧ z.core.SP_EL0 = x.core.SP_EL0 ∧
       (∀ i, i < 32 → z.rQ i = x.rQ i) ∧ z.core.sys.FPCR = x.core.sys.FPCR ∧ z.core.sys.FPSR = x.core.sys.FPSR := by
-  obtain ⟨e1, e2, e3, e4, _, e6, e7, e8, e9, e10, _, e12, e13, _⟩ := el0_exception_entry x x' (.SVC imm) hel hvbar hx
+  obtain ⟨e1, e2, _, _, _, _, _, e8, _, e10, _⟩ := el0_exception_entry x x' (.SVC imm) hel hvbar hx
   have ht : Trapped x'.core W x' C k vecSyncIdx := by
     refine ⟨ctx_refl _ _, e1, ?_, ?_, ?_, ?_, ?_⟩
     · rw [e2]
@@ -616,37 +658,9 @@ theorem syscall_round_trip {W W' : Nat → Prop} {r' : State} {C : Nat} {k : Kct
       exact hsp
     · rw [e10]
       exact hk
-  refine ⟨?_, ?_⟩
-  · obtain ⟨z, hz, hf, hpc, h0, _⟩ := el0_sync_exit hu ht
-    exact ⟨z, hz, hf, hpc, h0⟩
-  · have hsp' : (syscallFrame (savedFrame x') v).spsr = spsrOf (userPState x.core.PSTATE) :=
-      e4.trans (congrArg spsrOf hp)
-    obtain ⟨z, hz, hR, hps, _⟩ := run_user_enter x.core.PSTATE hy ha hsp'
-    have hrx : ∀ i, x'.core.rX i = x.core.rX i := fun i => by
-      unfold State.rX
-      rw [e6]
-    have hrq : ∀ i, x'.rQ i = x.rQ i := fun i => by
-      unfold XState.rQ
-      rw [e9]
-    refine ⟨z, hz, ?_, ?_, ?_, hps.trans hp.symm, ?_, ?_, ?_, ?_⟩
-    · intro i h1 h2
-      rw [hR.x i h2]
-      show (if i = 0 then v else x'.core.rX i) = _
-      rw [if_neg (by omega)]
-      exact hrx i
-    · rw [hR.x 0 (by decide)]
-      rfl
-    · rw [hR.pc]
-      exact e3
-    · rw [hR.spEl0]
-      exact e7
-    · intro i hi
-      rw [hR.q i hi]
-      exact hrq i
-    · rw [hR.fpcr]
-      exact e12
-    · rw [hR.fpsr]
-      exact e13
+  refine ⟨?_, syscall_resume x x' y imm v hel hp hvbar hx hy ha⟩
+  obtain ⟨z, hz, hf, hpc, h0, _⟩ := el0_sync_exit hu ht
+  exact ⟨z, hz, hf, hpc, h0⟩
 
 /-! ## The paths preserve `Good` -/
 
@@ -698,39 +712,5 @@ theorem irq_leave_good {σ : Sys} {r : State} {W : Nat → Prop} {y : XState} {C
     rw [hm]
     exact agree_self _
   exact ⟨z, hz', kstep_good hg (trap_path_kstep (fun _ hv => False.elim hv) hag h1 h2 h3 h4)⟩
-
-/-! ## The vector table -/
-
-/-- `__pt_vectors` is 2 KiB aligned (what `VBAR_EL1` requires) and only its
-entries 8 and 9 (lower EL, AArch64, synchronous and IRQ) take the user
-path: every other entry starts with `PT_ENTRY`'s `sub sp, sp, #0x320;
-stp x0, x1, [sp]` into a kernel handler (`__pt_fatal_*`, or the EL1
-handlers for entries 4 and 5). -/
-theorem vectors_layout :
-    ptVectorsAddr.toNat % 2048 = 0 ∧
-    (∀ e, e < 16 → e ≠ 8 → e ≠ 9 →
-      wordAt ptVectorsCode (32 * e) = 0xd10c83ff ∧ wordAt ptVectorsCode (32 * e + 1) = 0xa90007e0) := by
-  refine ⟨by decide, fun e he h8 h9 => ?_⟩
-  have h : (e == 8 || e == 9 ||
-      ((wordAt ptVectorsCode (32 * e)).toNat == 0xd10c83ff && (wordAt ptVectorsCode (32 * e + 1)).toNat == 0xa90007e0)) =
-      true := forallBelow_spec (fun e => e == 8 || e == 9 ||
-    ((wordAt ptVectorsCode (32 * e)).toNat == 0xd10c83ff && (wordAt ptVectorsCode (32 * e + 1)).toNat == 0xa90007e0))
-    16 (by decide) e he
-  have h8' : (e == 8) = false := by
-    cases hb : (e == 8)
-    · rfl
-    · exact absurd (Nat.eq_of_beq_eq_true _ _ hb) h8
-  have h9' : (e == 9) = false := by
-    cases hb : (e == 9)
-    · rfl
-    · exact absurd (Nat.eq_of_beq_eq_true _ _ hb) h9
-  rw [h8', h9'] at h
-  cases ha : ((wordAt ptVectorsCode (32 * e)).toNat == 0xd10c83ff)
-  · rw [ha] at h
-    cases h
-  · cases hb : ((wordAt ptVectorsCode (32 * e + 1)).toNat == 0xa90007e0)
-    · rw [ha, hb] at h
-      cases h
-    · exact ⟨BitVec.eq_of_toNat_eq (Nat.eq_of_beq_eq_true _ _ ha), BitVec.eq_of_toNat_eq (Nat.eq_of_beq_eq_true _ _ hb)⟩
 
 end PtOs

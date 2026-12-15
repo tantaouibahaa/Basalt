@@ -3,7 +3,7 @@
 
 use basalt_arm64::oracle::{self, Runner};
 use basalt_arm64::vectors::{Item, VecFile};
-use basalt_arm64::{cases, isa, native, qemu, refsim, sys};
+use basalt_arm64::{cases, fppair, isa, native, qemu, refsim, sys};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -31,7 +31,7 @@ fn files() -> Vec<(String, String, VecFile)> {
 fn checked_in_vectors_parse_and_are_canonical() {
     let fs = files();
     let classes: BTreeSet<&str> = fs.iter().map(|(n, _, _)| n.as_str()).collect();
-    for c in cases::INT_CLASSES.iter().chain(sys::CLASSES.iter()) {
+    for c in cases::INT_CLASSES.iter().chain(sys::CLASSES.iter()).chain([fppair::CLASS].iter()) {
         assert!(classes.contains(c), "no vectors for class {c}");
     }
     let mut total = 0;
@@ -52,8 +52,9 @@ fn checked_in_vectors_parse_and_are_canonical() {
 #[test]
 fn refsim_agrees_with_checked_in_vectors() {
     for (name, _, f) in files() {
-        // refsim models everything but translated memory.
-        let strict = name != "mmu";
+        // refsim models everything but translated memory and the SIMD&FP
+        // registers.
+        let strict = name != "mmu" && name != fppair::CLASS;
         let r = oracle::check_refsim(&f, strict);
         assert!(r.ok(), "{name}: {} disagreements, e.g.\n{}", r.failures.len(), r.failures[..r.failures.len().min(10)].join("\n"));
         if strict {
@@ -137,7 +138,7 @@ fn qemu_replays_every_vector_and_regenerates_system_vectors() {
         // comparison.
         let r = oracle::check_replay(&f, Runner::Qemu).unwrap();
         assert!(r.ok(), "{name}: {} mismatches, e.g. {:?}", r.failures.len(), &r.failures[..r.failures.len().min(5)]);
-        if sys::CLASSES.contains(&name.as_str()) {
+        if sys::CLASSES.contains(&name.as_str()) || name == fppair::CLASS {
             let g = oracle::generate(&name, f.seed.unwrap(), f.vectors.len(), Runner::Qemu).unwrap();
             same_vectors(&g, &f);
         }

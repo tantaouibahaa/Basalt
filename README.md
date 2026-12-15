@@ -53,9 +53,10 @@ interrupts arrive, as long as pt-os flushes the TLB the way it does.
 simplifies the Rust code, and what is assumed about the hardware (single
 core, no caches, no DMA, and so on).
 
-The ARM64 model itself (`arm64/model/`) was checked against 21,000 test
-vectors recorded on real hardware (Apple M4) and on QEMU's Cortex-A53, and
-it agrees with all of them. Building the oracle turned up a QEMU bug:
+The ARM64 model itself (`arm64/model/`) was checked against 22,000 test
+vectors recorded on real hardware (Apple M4) and on QEMU's Cortex-A53
+(including 1,000 for the SIMD&FP register pairs pt-os's context switch and
+vectors use), and it agrees with all of them. Building the oracle turned up a QEMU bug:
 QEMU clears NZCV on exception entry, and the architecture says it must not.
 
 ## How it is built
@@ -154,10 +155,12 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
 - **Done:** the kernel, the second checker, the export format, the parser,
   the elaborator, tactics, the language server, the machine-integer
   library, the ARM64 model and its oracle, pt-os address-space isolation,
-  and pt-os's context switch (`__pt_switch`) and EL0 exception entry and
-  exit (the vectors, `run_user` and the syscall path) verified on the
-  actual bytes of the compiled kernel, so those proofs do not depend on
-  trusting rustc or LLVM.
+  and pt-os's context switch (`__pt_switch`), its exception vectors (all
+  16 entries, the EL0 entry and exit, `run_user` and the syscall path,
+  the EL1 IRQ path and the fatal handlers) and the chain from entering
+  user mode through any number of user instructions back to the kernel,
+  verified on the actual bytes of the compiled kernel, so those proofs do
+  not depend on trusting rustc or LLVM.
 - **Next:**
   - a translation of safe Rust into the logic for the scheduler's data
     structures;

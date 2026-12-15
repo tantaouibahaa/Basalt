@@ -2,11 +2,11 @@
 # The test-vector evaluator
 
 `runVector : Vector → Bool` evaluates one test vector in the format of
-`arm64/VECTORS.md` (version 1.0) against the model: it builds the
-pre-state (§6.1), runs the vector's instructions with `execWord` (the
-words are given, not fetched, §4), stops after the last one, at an
-exception or at an `ERET` (§5), and compares the result with the expected
-post-state (§6.2) on every specified item that is not `UNCHECKED`.
+`arm64/VECTORS.md` (version 1.0; vectors with the `Q` items of 1.1 are
+evaluated by `FpVector.lean`) against the model: it builds the pre-state
+(§6.1), runs the vector's instructions with `execWord` (the words are
+given, not fetched, §4), stops after the last one, at an exception or at
+an `ERET` (§5), and compares the result with the expected post-state (§6.2) on every specified item that is not `UNCHECKED`.
 
 Conventions of the evaluator (where VECTORS.md leaves a choice):
 

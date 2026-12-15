@@ -11,7 +11,7 @@
 
 use basalt_arm64::oracle::{self, Runner};
 use basalt_arm64::vectors::VecFile;
-use basalt_arm64::{cases, sys};
+use basalt_arm64::{cases, fppair, sys};
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         Some("classes") => {
             println!("integer (native or --qemu): {}", cases::INT_CLASSES.join(" "));
             println!("system (--qemu only): {}", sys::CLASSES.join(" "));
+            println!("SIMD&FP pairs (--qemu only): {}", fppair::CLASS);
             ExitCode::SUCCESS
         }
         _ => usage(),

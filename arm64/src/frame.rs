@@ -45,6 +45,17 @@ pub const P_MARK_SPSR: usize = 792; // SPSR of the EL0 landing trampoline's SVC
 /// TCR_EL1, MAIR_EL1, TTBR0_EL1 (8 bytes each, in this order).
 pub const P_CONFIG: usize = 824;
 pub const CONFIG_REGS: [&str; 5] = ["VBAR_EL1", "SCTLR_EL1", "TCR_EL1", "MAIR_EL1", "TTBR0_EL1"];
+/// SIMD&FP pair cases (`fppair`, QEMU only): `t | t2 << 8 | 1 << 16`, the
+/// two registers the stub loads from F_Q1/F_Q2 before the instruction and
+/// stores to P_Q1/P_Q2 after it; 0 for every other case.
+pub const F_QREGS: usize = 864;
+/// Bytes of stub code between the harness's return and the first test
+/// instruction beyond the usual (the `fppair` register loads).
+pub const F_PC0ADJ: usize = 872;
+pub const F_Q1: usize = 880;
+pub const F_Q2: usize = 896;
+pub const P_Q1: usize = 912;
+pub const P_Q2: usize = 928;
 // Scratch used by the exception handler.
 pub const S_X0: usize = 800;
 pub const S_X1: usize = 808;
@@ -112,5 +123,11 @@ impl Frame {
     }
     pub fn post_nzcv(&self) -> u8 {
         (self.get(P_NZCV) >> 28) as u8 & 15
+    }
+    pub fn get128(&self, off: usize) -> u128 {
+        u128::from_le_bytes(self.0[off..off + 16].try_into().unwrap())
+    }
+    pub fn set128(&mut self, off: usize, v: u128) {
+        self.0[off..off + 16].copy_from_slice(&v.to_le_bytes());
     }
 }

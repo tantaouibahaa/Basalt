@@ -23,6 +23,7 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 | `Arm64/Examples.lean` | about 170 `decide`/`rfl` examples over every instruction class |
 | `Arm64/Proofs.lean` | ADDS/SUBS flags via `BitVec.adc`, isolation, TLBI lemmas |
 | `Arm64/FpExt.lean` | `XState`: the core state plus `V0`–`V31`, executing the `STP/LDP` D and Q pairs pt-os uses; `xstep_conservative` |
+| `Arm64/FpVector.lean` | `runFpVector` for the `fppair` vectors (with `Q<n>` items), evaluated by `xexec`, which is `xstep` after the fetch (`xstep_of_fetch_ok`) |
 | `Arm64/SymExec.lean` | symbolic execution lemmas for straight-line code on extracted words (`__pt_switch`) |
 | `Arm64/SymTrap.lean` | more of them for the exception paths: code regions, translation contexts, pre/post-index pairs, `ERET`, exception entry from EL0 |
 
@@ -88,7 +89,8 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 
 `tactic/tests/arm64_model.rs` turns vectors from `arm64/vectors/*.vec`
 into `example : runVector ⟨…⟩ = true := by decide` (50 per class by
-default, all 21,000 with `ARM64_VECTORS=all`). Evaluator conventions
+default, all 22,000 with `ARM64_VECTORS=all`; the `fppair` class, which
+checks the SIMD&FP pair extension against QEMU, through `runFpVector`). Evaluator conventions
 beyond VECTORS.md are listed in `Arm64/Vector.lean` (unspecified items are
 0; after a final taken branch under translation the fetch at the target
 is performed, which is how the recorded `mmu` runs observe instruction

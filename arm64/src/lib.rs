@@ -5,7 +5,7 @@
 //! trusted base:
 //!
 //! - [`encode`] encodes the integer subset (cross-checked against `llvm-mc`)
-//!   and [`cases`]/[`sys`] generate edge-biased test cases from a seed;
+//!   and [`cases`]/[`sys`]/[`fppair`] generate edge-biased test cases from a seed;
 //! - [`native`] runs integer cases at EL0 on an AArch64 macOS host, and
 //!   [`qemu`] runs any case at EL1/EL0 in a bare-metal image for
 //!   `qemu-system-aarch64 -M virt -cpu cortex-a53`;
@@ -36,6 +36,7 @@ pub mod disasm;
 pub mod elf;
 pub mod extract;
 pub mod encode;
+pub mod fppair;
 pub mod frame;
 pub mod native;
 pub mod oracle;
