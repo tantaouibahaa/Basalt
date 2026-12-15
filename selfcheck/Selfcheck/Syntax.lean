@@ -21,14 +21,52 @@ instantiation of universe parameters (DESIGN.md §4).
 
 namespace Selfcheck
 
-/-- The larger of two numbers (the meaning of `max` on levels). -/
-def nmax (a b : Nat) : Nat := if a ≤ b then b else a
+/-- The first `n` elements. -/
+def ltake {α : Type} : Nat → List α → List α
+  | 0, _ => .nil
+  | _ + 1, .nil => .nil
+  | n + 1, .cons x xs => .cons x (ltake n xs)
 
-/-- `List.get?` (the Prelude has no indexing). -/
-def nth? {α : Type} : List α → Nat → Option α
-  | .nil, _ => .none
-  | .cons x _, 0 => .some x
-  | .cons _ xs, n + 1 => nth? xs n
+/-- All but the first `n` elements. -/
+def ldrop {α : Type} : Nat → List α → List α
+  | 0, xs => xs
+  | _ + 1, .nil => .nil
+  | n + 1, .cons _ xs => ldrop n xs
+
+/-- Every element satisfies `p`. -/
+def lall {α : Type} (p : α → Bool) : List α → Bool
+  | .nil => true
+  | .cons x xs => p x && lall p xs
+
+/-- Some element satisfies `p`. -/
+def lany {α : Type} (p : α → Bool) : List α → Bool
+  | .nil => false
+  | .cons x xs => p x || lany p xs
+
+/-- `n` occurs in `ns`. -/
+def memNat (n : Nat) : List Nat → Bool
+  | .nil => false
+  | .cons m ms => Nat.beq n m || memNat n ms
+
+/-- The position of `n` in `ns`. -/
+def indexOf (n : Nat) : List Nat → Option Nat
+  | .nil => .none
+  | .cons m ms =>
+    if Nat.beq n m then .some 0
+    else
+      (match indexOf n ms with
+       | .some i => .some (i + 1)
+       | .none => .none)
+
+/-- No number occurs twice. -/
+def nodupNat : List Nat → Bool
+  | .nil => true
+  | .cons n ns => !memNat n ns && nodupNat ns
+
+/-- `[0, 1, …, n-1]`, shifted by `k`. -/
+def rangeFrom (k : Nat) : Nat → List Nat
+  | 0 => .nil
+  | n + 1 => .cons k (rangeFrom (k + 1) n)
 
 /-! ## Universe levels (DESIGN.md §3) -/
 
@@ -46,8 +84,8 @@ if `b` is `0`, else `max a b` (DESIGN.md §3). -/
 def eval (σ : Nat → Nat) : Level → Nat
   | zero => 0
   | succ l => eval σ l + 1
-  | max a b => nmax (eval σ a) (eval σ b)
-  | imax a b => if eval σ b = 0 then 0 else nmax (eval σ a) (eval σ b)
+  | max a b => Nat.max (eval σ a) (eval σ b)
+  | imax a b => if eval σ b = 0 then 0 else Nat.max (eval σ a) (eval σ b)
   | param i => σ i
 
 /-- Level equivalence is equality of values under every assignment
@@ -82,7 +120,7 @@ def inst (ls : List Level) : Level → Level
   | succ l => succ (inst ls l)
   | max a b => max (inst ls a) (inst ls b)
   | imax a b => imax (inst ls a) (inst ls b)
-  | param i => (nth? ls i).getD zero
+  | param i => (List.get? ls i).getD zero
 
 /-- Structural equality. -/
 def beq : Level → Level → Bool
@@ -93,7 +131,34 @@ def beq : Level → Level → Bool
   | param i, param j => Nat.beq i j
   | _, _ => false
 
+/-- `alwaysZero l` decides `l ≡ 0`: `max` is zero iff both sides are,
+`imax a b` iff `b` is (DESIGN.md §3, "in Prop means provably zero"). -/
+def alwaysZero : Level → Bool
+  | zero => true
+  | succ _ => false
+  | max a b => alwaysZero a && alwaysZero b
+  | imax _ b => alwaysZero b
+  | param _ => false
+
+/-- `l` is `≥ 1` under every assignment (Lean's `is_not_zero`; it is
+complete, since levels are monotone in their parameters). -/
+def neverZero : Level → Bool
+  | zero => false
+  | succ _ => true
+  | max a b => neverZero a || neverZero b
+  | imax _ b => neverZero b
+  | param _ => false
+
+/-- `l ≤ l'` under every assignment. -/
+def Le (l l' : Level) : Prop := ∀ σ : Nat → Nat, eval σ l ≤ eval σ l'
+
 end Level
+
+/-- `[param k, …, param (k+n-1)]`: the universe parameters of a declaration
+with `n` parameters, starting at position `k`. -/
+def lvlsFrom (k : Nat) : Nat → List Level
+  | 0 => .nil
+  | n + 1 => .cons (Level.param k) (lvlsFrom (k + 1) n)
 
 /-- Pointwise structural equality of level lists. -/
 def levelsBeq : List Level → List Level → Bool
@@ -186,6 +251,110 @@ def apps (f : Expr) : List Expr → Expr
   | .nil => f
   | .cons a as => apps (app f a) as
 
+/-- `(x₁ : A₁) → … → (xₙ : Aₙ) → b`, each `Aᵢ` under the binders before it. -/
+def pis : List Expr → Expr → Expr
+  | .nil, b => b
+  | .cons A As, b => pi A (pis As b)
+
+/-- `fun (x₁ : A₁) … (xₙ : Aₙ) => b`. -/
+def lams : List Expr → Expr → Expr
+  | .nil, b => b
+  | .cons A As, b => lam A (lams As b)
+
+/-- `[bvar (k+n-1), …, bvar k]`: `n` consecutive variables, outermost first,
+seen from `k` binders further in. -/
+def vars : Nat → Nat → List Expr
+  | 0, _ => .nil
+  | n + 1, k => .cons (bvar (k + n)) (vars n k)
+
+/-- Lift a telescope: element `i` refers to the `i` elements before it, and
+its other variables are lifted by `n`. -/
+def liftTele (n : Nat) : Nat → List Expr → List Expr
+  | _, .nil => .nil
+  | k, .cons A As => .cons (liftN n k A) (liftTele n (k + 1) As)
+
+/-- Instantiate universe parameters in every element. -/
+def instLs (ls : List Level) : List Expr → List Expr
+  | .nil => .nil
+  | .cons e es => .cons (instL ls e) (instLs ls es)
+
+/-- The term mentions one of the constants `cs`. -/
+def mentions (cs : List Nat) : Expr → Bool
+  | bvar _ => false
+  | sort _ => false
+  | const c _ => memNat c cs
+  | app f a => mentions cs f || mentions cs a
+  | lam A b => mentions cs A || mentions cs b
+  | pi A b => mentions cs A || mentions cs b
+  | letE T v b => mentions cs T || mentions cs v || mentions cs b
+  | lit _ => false
+  | proj _ _ e => mentions cs e
+
+/-- The term has the loose bound variable `k`. -/
+def looseBVar (k : Nat) : Expr → Bool
+  | bvar i => Nat.beq i k
+  | sort _ => false
+  | const _ _ => false
+  | app f a => looseBVar k f || looseBVar k a
+  | lam A b => looseBVar k A || looseBVar (k + 1) b
+  | pi A b => looseBVar k A || looseBVar (k + 1) b
+  | letE T v b => looseBVar k T || looseBVar k v || looseBVar (k + 1) b
+  | lit _ => false
+  | proj _ _ e => looseBVar k e
+
+/-- Head and arguments of an application spine, with an accumulator. -/
+def spineAux : Expr → List Expr → Prod Expr (List Expr)
+  | app f a, as => spineAux f (.cons a as)
+  | e, as => (e, as)
+
+/-- `e = apps h as` with `h` not an application. -/
+def spine (e : Expr) : Prod Expr (List Expr) := spineAux e .nil
+
+/-- `[proj s k e, …, proj s (k+n-1) e]`. -/
+def projs (s : Nat) (e : Expr) : Nat → Nat → List Expr
+  | _, 0 => .nil
+  | k, n + 1 => .cons (proj s k e) (projs s e (k + 1) n)
+
 end Expr
+
+/-! ## Well-known constants
+
+The export format names constants; the formal syntax numbers them. The
+converter (`selfcheck/src/lib.rs`) gives the names below these fixed
+numbers, so that the rules that depend on names (literals, quotients) can
+refer to them. Every other name gets a number from 32 on. -/
+
+namespace WK
+def nat : Nat := 0
+def natZero : Nat := 1
+def natSucc : Nat := 2
+def eq : Nat := 3
+def eqRefl : Nat := 4
+def quot : Nat := 5
+def quotMk : Nat := 6
+def quotLift : Nat := 7
+def quotInd : Nat := 8
+def bool : Nat := 9
+def boolFalse : Nat := 10
+def boolTrue : Nat := 11
+def natRec : Nat := 12
+def boolRec : Nat := 13
+def natAdd : Nat := 14
+def natSub : Nat := 15
+def natMul : Nat := 16
+def natPow : Nat := 17
+def natPred : Nat := 18
+def natBeq : Nat := 19
+def natBle : Nat := 20
+def natMod : Nat := 21
+def natDiv : Nat := 22
+def natGcd : Nat := 23
+def natLog2 : Nat := 24
+def natLand : Nat := 25
+def natLor : Nat := 26
+def natXor : Nat := 27
+def natShiftLeft : Nat := 28
+def natShiftRight : Nat := 29
+end WK
 
 end Selfcheck

@@ -435,6 +435,23 @@ def bind {α : Type u} {β : Type v} : Option α → (α → Option β) → Opti
   | none, _ => none
   | some a, f => f a
 
+theorem some.inj {α : Type u} {a b : α} (h : some a = some b) : a = b :=
+  congrArg (fun o => getD o a) h
+
+theorem none_ne_some {α : Type u} {a : α} : none ≠ some a :=
+  fun h => Bool.false_ne_true (congrArg isSome h)
+
+theorem some_ne_none {α : Type u} {a : α} : some a ≠ none :=
+  fun h => Bool.true_ne_false (congrArg isSome h)
+
+instance decEq {α : Type u} [DecidableEq α] : (a b : Option α) → Decidable (a = b)
+  | none, none => Decidable.isTrue rfl
+  | none, some _ => Decidable.isFalse none_ne_some
+  | some _, none => Decidable.isFalse some_ne_none
+  | some a, some b =>
+    if h : a = b then Decidable.isTrue (congrArg some h)
+    else Decidable.isFalse (fun e => h (some.inj e))
+
 end Option
 
 /-! ## Monads
@@ -1078,6 +1095,28 @@ instance decLt (n m : Nat) : Decidable (n < m) := decLe (succ n) m
 attribute [simp] add_zero zero_add mul_zero zero_mul mul_one one_mul succ_ne_zero succ.injEq zero_le le_refl lt_irrefl
   add_one_ne_zero add_right_cancel_iff add_left_cancel_iff add_sub_cancel succ_sub_one
 
+/-- The larger of two numbers. -/
+def max (n m : Nat) : Nat := if n ≤ m then m else n
+
+theorem le_max_left (n m : Nat) : n ≤ max n m :=
+  Decidable.byCases (p := n ≤ m)
+    (fun h => Eq.subst (motive := fun x => n ≤ x) (Eq.symm (if_pos h)) h)
+    (fun h => Eq.subst (motive := fun x => n ≤ x) (Eq.symm (if_neg h)) (le_refl n))
+
+theorem le_max_right (n m : Nat) : m ≤ max n m :=
+  Decidable.byCases (p := n ≤ m)
+    (fun h => Eq.subst (motive := fun x => m ≤ x) (Eq.symm (if_pos h)) (le_refl m))
+    (fun h => Eq.subst (motive := fun x => m ≤ x) (Eq.symm (if_neg h)) (le_trans (le_succ m) (lt_of_not_le h)))
+
+theorem max_le {n m k : Nat} (h₁ : n ≤ k) (h₂ : m ≤ k) : max n m ≤ k :=
+  Decidable.byCases (p := n ≤ m)
+    (fun h => Eq.subst (motive := fun x => x ≤ k) (Eq.symm (if_pos h)) h₂)
+    (fun h => Eq.subst (motive := fun x => x ≤ k) (Eq.symm (if_neg h)) h₁)
+
+theorem max_eq_right {n m : Nat} (h : n ≤ m) : max n m = m := if_pos h
+
+theorem max_eq_left {n m : Nat} (h : ¬n ≤ m) : max n m = n := if_neg h
+
 end Nat
 
 /-! ## Well-founded recursion
@@ -1335,6 +1374,35 @@ theorem map_cons {α : Type u} {β : Type v} (f : α → β) (x : α) (xs : List
 
 attribute [simp] nil_append cons_append append_nil append_assoc length_append map_append length_map
   length_nil length_cons map_nil map_cons
+
+/-- `a ∈ l`: `a` is an element of `l`. -/
+inductive Mem {α : Type u} (a : α) : List α → Prop where
+  | head (as : List α) : Mem a (cons a as)
+  | tail (b : α) {as : List α} : Mem a as → Mem a (cons b as)
+
+/-- The element at position `n`, if any. -/
+def get? {α : Type u} : List α → Nat → Option α
+  | nil, _ => .none
+  | cons a _, 0 => .some a
+  | cons _ as, n + 1 => get? as n
+
+theorem get?_nil {α : Type u} (n : Nat) : get? (nil : List α) n = .none := rfl
+
+theorem get?_cons_zero {α : Type u} (a : α) (as : List α) : get? (cons a as) 0 = .some a := rfl
+
+theorem get?_cons_succ {α : Type u} (a : α) (as : List α) (n : Nat) : get? (cons a as) (n + 1) = get? as n := rfl
+
+/-- An element found by `get?` is a member. -/
+theorem mem_of_get? {α : Type u} {a : α} : (l : List α) → (n : Nat) → get? l n = .some a → Mem a l
+  | nil, _, h => absurd h Option.none_ne_some
+  | cons b _, 0, h => Eq.subst (motive := fun x => Mem a (cons x _)) (Option.some.inj (Eq.symm h)) (Mem.head _)
+  | cons b as, n + 1, h => Mem.tail b (mem_of_get? as n h)
+
+theorem get?_map {α : Type u} {β : Type v} (f : α → β) :
+    (l : List α) → (n : Nat) → get? (map f l) n = Option.map f (get? l n)
+  | nil, _ => rfl
+  | cons _ _, 0 => rfl
+  | cons _ as, n + 1 => get?_map f as n
 
 example : [1, 2] ++ [3] = [1, 2, 3] := rfl
 example : length [1, 2, 3] = 3 := rfl

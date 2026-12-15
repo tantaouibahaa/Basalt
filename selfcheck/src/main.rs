@@ -1,5 +1,5 @@
 //! `selfcheck-convert FILE.pexp [NAMESPACE]`: print the export as Basalt
-//! source in the formal syntax of `selfcheck/Selfcheck/Typing.lean`.
+//! source in the formal syntax of `selfcheck/Selfcheck/Decls.lean`.
 
 use std::process::ExitCode;
 

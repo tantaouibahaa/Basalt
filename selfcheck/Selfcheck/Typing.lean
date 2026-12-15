@@ -41,13 +41,57 @@ abbrev Ctx := List LocalDecl
 
 /-! ## Environments (DESIGN.md §5) -/
 
+/-- An iota rule (EXPORT.md §7.1): the constructor it fires on, its number
+of fields, and the closed right-hand side
+`fun params motives minors fields => minor fields ihs`. -/
+structure RecRule where
+  ctor : Nat
+  nfields : Nat
+  rhs : Expr
+
+/-- What iota reduction needs to know about a recursor (DESIGN.md §7).
+`prop` is set when the inductive type may be a proposition (its level is
+not provably `≥ 1`); iota for such a recursor is typed, see `IsDefEq.iota`. -/
+structure RecInfo where
+  induct : Nat
+  nparams : Nat
+  nmotives : Nat
+  nminors : Nat
+  nindices : Nat
+  k : Bool
+  prop : Bool
+  rules : List RecRule
+
+/-- The four constants of `QUOT` (DESIGN.md §10a). -/
+inductive QuotKind where
+  | type : QuotKind
+  | mk : QuotKind
+  | lift : QuotKind
+  | ind : QuotKind
+
+/-- The kind of a constant (DESIGN.md §5). An inductive type records its
+number of parameters and indices, the types of its block, its
+constructors, whether a constructor argument mentions the block
+(`isRec`), and whether it may be a proposition. -/
+inductive ConstKind where
+  | ax : ConstKind
+  | defn : ConstKind
+  | thm : ConstKind
+  | opq : ConstKind
+  | induct (nparams nindices : Nat) (all ctors : List Nat) (isRec prop : Bool) : ConstKind
+  | ctor (induct cidx nparams nfields : Nat) : ConstKind
+  | recursor (ri : RecInfo) : ConstKind
+  | quot (k : QuotKind) : ConstKind
+
 /-- What the type theory needs to know about a constant: its number of
-universe parameters, its type, and its value if delta may unfold it
-(definitions and theorems; not axioms or opaque constants, DESIGN.md §5). -/
+universe parameters, its type, its value if delta may unfold it
+(definitions and theorems; not axioms or opaque constants, DESIGN.md §5),
+and its kind. -/
 structure ConstInfo where
   lparams : Nat
   type : Expr
   value : Option Expr
+  kind : ConstKind
 
 /-- An environment: constants by number, the most recent first. -/
 abbrev Env := List (Prod Nat ConstInfo)
@@ -55,6 +99,122 @@ abbrev Env := List (Prod Nat ConstInfo)
 def Env.find : Env → Nat → Option ConstInfo
   | .nil, _ => .none
   | .cons p env, c => if Nat.beq p.1 c then .some p.2 else Env.find env c
+
+/-- A recursor's iota data. -/
+def Env.recInfo (env : Env) (c : Nat) : Option RecInfo :=
+  match Env.find env c with
+  | .some ci =>
+    (match ci.kind with
+     | .recursor ri => .some ri
+     | _ => .none)
+  | .none => .none
+
+/-- A constructor's inductive type, number of parameters and of fields. -/
+def Env.ctorOf (env : Env) (c : Nat) : Option (Prod Nat (Prod Nat Nat)) :=
+  match Env.find env c with
+  | .some ci =>
+    (match ci.kind with
+     | .ctor ind _ np nf => .some (ind, (np, nf))
+     | _ => .none)
+  | .none => .none
+
+/-- Whether the inductive type `S` may be a proposition (`true` for
+anything that is not an inductive type, to be safe). -/
+def Env.indProp (env : Env) (S : Nat) : Bool :=
+  match Env.find env S with
+  | .some ci =>
+    (match ci.kind with
+     | .induct _ _ _ _ _ p => p
+     | _ => true)
+  | .none => true
+
+/-- A structure (DESIGN.md §6 `Proj`): one type in its block, one
+constructor, no indices; its number of parameters, its constructor, and
+whether it is recursive. -/
+def Env.structInfo (env : Env) (S : Nat) : Option (Prod Nat (Prod Nat Bool)) :=
+  match Env.find env S with
+  | .some ci =>
+    (match ci.kind with
+     | .induct np ni all cs r _ =>
+       (match all, cs with
+        | .cons a .nil, .cons c .nil => if Nat.beq a S && Nat.beq ni 0 then .some (np, (c, r)) else .none
+        | _, _ => .none)
+     | _ => .none)
+  | .none => .none
+
+/-- A structure-like type (DESIGN.md §8 step 9: not recursive either): its
+number of parameters, its constructor and the constructor's number of
+fields. -/
+def Env.structLike (env : Env) (S : Nat) : Option (Prod Nat (Prod Nat Nat)) :=
+  match Env.structInfo env S with
+  | .some (np, (c, r)) =>
+    if r then .none
+    else
+      (match Env.ctorOf env c with
+       | .some (_, (_, nf)) => .some (np, (c, nf))
+       | .none => .none)
+  | .none => .none
+
+/-- The iota rule of a constructor. -/
+def findRule : List RecRule → Nat → Option RecRule
+  | .nil, _ => .none
+  | .cons r rs, c => if Nat.beq r.ctor c then .some r else findRule rs c
+
+/-- `Nat` has exactly the standard shape (DESIGN.md §9, EXPORT.md §7.2):
+`Nat : Sort 1`, no universe or ordinary parameters, no indices, alone in
+its block, constructors `Nat.zero : Nat` and `Nat.succ : Nat → Nat` in
+this order. Nat literals are available only then. -/
+def natStd (env : Env) : Bool :=
+  match Env.find env WK.nat, Env.find env WK.natZero, Env.find env WK.natSucc with
+  | .some n, .some z, .some s =>
+    (match n.kind, z.kind, s.kind with
+     | .induct np ni all cs _ _, .ctor zi _ _ _, .ctor si _ _ _ =>
+       Nat.beq n.lparams 0 && Nat.beq np 0 && Nat.beq ni 0 &&
+         Expr.beq n.type (.sort (.succ .zero)) &&
+         (match all, cs with
+          | .cons a .nil, .cons c₁ (.cons c₂ .nil) =>
+            Nat.beq a WK.nat && Nat.beq c₁ WK.natZero && Nat.beq c₂ WK.natSucc
+          | _, _ => false) &&
+         Nat.beq zi WK.nat && Nat.beq si WK.nat &&
+         Nat.beq z.lparams 0 && Nat.beq s.lparams 0 &&
+         Expr.beq z.type (.const WK.nat .nil) &&
+         Expr.beq s.type (.pi (.const WK.nat .nil) (.const WK.nat .nil))
+     | _, _, _ => false)
+  | _, _, _ => false
+
+/-- `QUOT` has been declared (DESIGN.md §10a). -/
+def quotOn (env : Env) : Bool :=
+  match Env.find env WK.quotMk with
+  | .some ci =>
+    (match ci.kind with
+     | .quot .mk => true
+     | _ => false)
+  | .none => false
+
+/-- Instantiate the first binders of a constructor type with the
+parameters. -/
+def instParams : Expr → List Expr → Option Expr
+  | t, .nil => .some t
+  | .pi _ b, .cons a as => instParams (Expr.inst b a) as
+  | _, _ => .none
+
+/-- The type of field `i` of `e : S params`, from the constructor type
+with the parameters instantiated, each earlier field `j` instantiated by
+`proj S j e` (DESIGN.md §6 `Proj`). It also returns the field types that
+must be propositions when `S` is a proposition: field `i`, and every
+earlier field that a later type depends on. -/
+def projWalk (S : Nat) (e : Expr) : Nat → Nat → Expr → Option (Prod Expr (List Expr))
+  | _, 0, .pi A _ => .some (A, .cons A .nil)
+  | j, i + 1, .pi A b =>
+    (match projWalk S e (j + 1) i (Expr.inst b (.proj S j e)) with
+     | .some (T, ps) => .some (T, if Expr.looseBVar 0 b then .cons A ps else ps)
+     | .none => .none)
+  | _, _, _ => .none
+
+/-- The iota reduct's arguments: the recursor's parameters, motives and
+minors, then the constructor's fields. -/
+def iotaArgs (ri : RecInfo) (args cargs : List Expr) : List Expr :=
+  ltake (ri.nparams + ri.nmotives + ri.nminors) args ++ ldrop ri.nparams cargs
 
 /-! ## The judgments -/
 
@@ -64,7 +224,7 @@ inductive HasType (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   /-- A local's type, lifted over the locals introduced after it
   (DESIGN.md §4, locally nameless: the kernel's fvars). -/
   | bvar {Γ : Ctx} {i : Nat} {d : LocalDecl} :
-      nth? Γ i = .some d → HasType env U Γ (.bvar i) (Expr.liftN (i + 1) 0 d.type)
+      List.get? Γ i = .some d → HasType env U Γ (.bvar i) (Expr.liftN (i + 1) 0 d.type)
   /-- `Sort l : Sort (l+1)`, for a level whose parameters are declared
   (DESIGN.md §3 non-cumulativity, §6). -/
   | sort {Γ : Ctx} {l : Level} :
@@ -93,6 +253,24 @@ inductive HasType (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       HasType env U Γ T (.sort u) → HasType env U Γ v T →
       HasType env U (LocalDecl.mk T (.some v) :: Γ) b B →
       HasType env U Γ (.letE T v b) (Expr.inst B v)
+  /-- A Nat literal has type `Nat`, once `Nat` has the standard shape
+  (DESIGN.md §6, §9). -/
+  | lit {Γ : Ctx} {n : Nat} : natStd env = true → HasType env U Γ (.lit n) (.const WK.nat .nil)
+  /-- Projection out of a structure (DESIGN.md §6 `Proj`): `e : S params`,
+  and the field's type comes from the constructor's type. If `S params` is
+  a proposition, the field and every earlier field a later one depends on
+  must be propositions too. -/
+  | proj {Γ : Ctx} {e : Expr} {S i np c : Nat} {r : Bool} {ls : List Level} {ps : List Expr}
+      {ci : ConstInfo} {l : Level} {t T : Expr} {needs : List Expr} :
+      HasType env U Γ e (Expr.apps (.const S ls) ps) →
+      Env.structInfo env S = .some (np, (c, r)) → Env.find env c = .some ci →
+      List.length ps = np →
+      instParams (Expr.instL ls ci.type) ps = .some t →
+      projWalk S e 0 i t = .some (T, needs) →
+      HasType env U Γ (Expr.apps (.const S ls) ps) (.sort l) →
+      (Level.alwaysZero l = true → ∀ (k : Nat) (A : Expr), List.get? needs k = .some A →
+        HasType env U Γ A (.sort .zero)) →
+      HasType env U Γ (.proj S i e) T
   /-- Conversion (DESIGN.md §6: "`a : A'` with `A' ≡ A`"). -/
   | conv {Γ : Ctx} {e A B : Expr} :
       HasType env U Γ e A → IsDefEq env U Γ A B → HasType env U Γ e B
@@ -127,7 +305,7 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   | zeta {Γ : Ctx} {T v b : Expr} : IsDefEq env U Γ (.letE T v b) (Expr.inst b v)
   /-- Zeta-delta: a let-bound local is its value (DESIGN.md §7). -/
   | zetaDelta {Γ : Ctx} {i : Nat} {T v : Expr} :
-      nth? Γ i = .some (LocalDecl.mk T (.some v)) → IsDefEq env U Γ (.bvar i) (Expr.liftN (i + 1) 0 v)
+      List.get? Γ i = .some (LocalDecl.mk T (.some v)) → IsDefEq env U Γ (.bvar i) (Expr.liftN (i + 1) 0 v)
   /-- Delta: a definition or theorem is its value, with the universe
   parameters instantiated; the level count must match (DESIGN.md §5, §7). -/
   | delta {Γ : Ctx} {c : Nat} {ls : List Level} {ci : ConstInfo} {v : Expr} :
@@ -143,49 +321,67 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   | proofIrrel {Γ : Ctx} {p h h' : Expr} :
       HasType env U Γ p (.sort .zero) → HasType env U Γ h p → HasType env U Γ h' p →
       IsDefEq env U Γ h h'
+  /-- Projection congruence (DESIGN.md §8 step 5). -/
+  | proj {Γ : Ctx} {s i : Nat} {e e' : Expr} :
+      IsDefEq env U Γ e e' → IsDefEq env U Γ (.proj s i e) (.proj s i e')
+  /-- Iota (DESIGN.md §7): a recursor applied to its parameters, motives,
+  minors and indices and to a constructor application of `nparams +
+  nfields` arguments is the rule's right-hand side, instantiated with the
+  recursor's levels, applied to the parameters, motives and minors and to
+  the constructor's fields. The level count must match, as for delta.
+
+  When the inductive type may be a proposition, the redex must be well
+  typed. Untyped iota would be inconsistent with proof irrelevance and the
+  congruence rules: `Or.inl h ≡ Or.inr h'` (two proofs of `a ∨ b`), so
+  `Or.rec (fun _ => Nat) (fun _ => 0) (fun _ => 1)` applied to either
+  would make `0 ≡ 1`. Typing forbids that motive (`Or` eliminates only
+  into `Prop`). A K-like major premise (DESIGN.md §7) needs no rule of its
+  own: it is a proof, equal by proof irrelevance to the constructor. -/
+  | iota {Γ : Ctx} {c k : Nat} {ls ls' : List Level} {ci : ConstInfo} {ri : RecInfo} {rule : RecRule}
+      {args cargs : List Expr} {T : Expr} :
+      Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
+      List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
+      findRule ri.rules k = .some rule → List.length cargs = ri.nparams + rule.nfields →
+      (ri.prop = true →
+        HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
+      IsDefEq env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
+        (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri args cargs))
+  /-- Projection of a constructor application (DESIGN.md §7). Typed when
+  the structure may be a proposition, for the reason given at `iota`. -/
+  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr} :
+      Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
+      List.get? args (np + i) = .some a →
+      (Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
+      IsDefEq env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
+  /-- Structure eta (DESIGN.md §8 step 9): a value of a structure-like
+  type is the constructor applied to its projections. Unit-like types
+  (step 10) are the case of no fields. -/
+  | structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level} {ps : List Expr} :
+      HasType env U Γ t (Expr.apps (.const S ls) ps) →
+      Env.structLike env S = .some (np, (c, nf)) → List.length ps = np →
+      IsDefEq env U Γ t (Expr.apps (.const c ls) (ps ++ Expr.projs S t 0 nf))
+  /-- Nat literals are constructor applications (DESIGN.md §9,
+  EXPORT.md §7.2). -/
+  | litZero {Γ : Ctx} : natStd env = true → IsDefEq env U Γ (.lit 0) (.const WK.natZero .nil)
+  | litSucc {Γ : Ctx} {n : Nat} :
+      natStd env = true → IsDefEq env U Γ (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
+  /-- `Quot.lift f h (Quot.mk r a) ≡ f a` (DESIGN.md §10a). -/
+  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} :
+      quotOn env = true →
+      IsDefEq env U Γ
+        (Expr.apps (.const WK.quotLift ls)
+          (.cons α (.cons r (.cons β (.cons f (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
+        (.app f a)
+  /-- `Quot.ind h (Quot.mk r a) ≡ h a` (DESIGN.md §10a). -/
+  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} :
+      quotOn env = true →
+      IsDefEq env U Γ
+        (Expr.apps (.const WK.quotInd ls)
+          (.cons α (.cons r (.cons β (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))
+        (.app h a)
 
 end
-
-/-! ## Declarations (EXPORT.md §5) and well-formed environments -/
-
-/-- A declaration line: `AX`, `DEF`, `THM`, `OPQ`, with its name, number of
-universe parameters, type and value. -/
-inductive Decl where
-  | ax (c U : Nat) (T : Expr) : Decl
-  | defn (c U : Nat) (T v : Expr) : Decl
-  | thm (c U : Nat) (T v : Expr) : Decl
-  | opq (c U : Nat) (T v : Expr) : Decl
-
-/-- The constant a declaration adds (DESIGN.md §5: theorems unfold, opaque
-constants never do). -/
-def Decl.add (env : Env) : Decl → Env
-  | .ax c U T => (c, ConstInfo.mk U T .none) :: env
-  | .defn c U T v => (c, ConstInfo.mk U T (.some v)) :: env
-  | .thm c U T v => (c, ConstInfo.mk U T (.some v)) :: env
-  | .opq c U T _ => (c, ConstInfo.mk U T .none) :: env
-
-/-- What replay checks for each declaration (DESIGN.md §5, per-declaration
-checks): the name is fresh, the type is a type, the value has the type, and
-a theorem's type is a proposition. (Distinct universe parameters are
-automatic: parameters are positions.) -/
-inductive DeclOK (env : Env) : Decl → Prop where
-  | ax {c U : Nat} {T : Expr} {u : Level} :
-      Env.find env c = .none → HasType env U .nil T (.sort u) → DeclOK env (.ax c U T)
-  | defn {c U : Nat} {T v : Expr} {u : Level} :
-      Env.find env c = .none → HasType env U .nil T (.sort u) → HasType env U .nil v T →
-      DeclOK env (.defn c U T v)
-  | thm {c U : Nat} {T v : Expr} :
-      Env.find env c = .none → HasType env U .nil T (.sort .zero) → HasType env U .nil v T →
-      DeclOK env (.thm c U T v)
-  | opq {c U : Nat} {T v : Expr} {u : Level} :
-      Env.find env c = .none → HasType env U .nil T (.sort u) → HasType env U .nil v T →
-      DeclOK env (.opq c U T v)
-
-/-- Replaying a list of declarations, in order, from `env`: every
-declaration is checked in the environment built by the ones before it. -/
-inductive Replays : Env → List Decl → Env → Prop where
-  | nil {env : Env} : Replays env .nil env
-  | cons {env env' : Env} {d : Decl} {ds : List Decl} :
-      DeclOK env d → Replays (Decl.add env d) ds env' → Replays env (d :: ds) env'
 
 end Selfcheck

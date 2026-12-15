@@ -1,5 +1,5 @@
 //! Conversion of an export file (`EXPORT.md`) into the formal syntax of
-//! `selfcheck/Selfcheck/Syntax.lean` and `Typing.lean`, as Basalt source.
+//! `selfcheck/Selfcheck/Syntax.lean` and `Decls.lean`, as Basalt source.
 //!
 //! The output defines, in a namespace of the caller's choice,
 //!
@@ -10,7 +10,9 @@
 //! ```
 //!
 //! so the table sharing of the export survives. Constant names become
-//! numbers, in order of first appearance; universe parameters become their
+//! numbers: the well-known names ([`WELL_KNOWN`]) have fixed numbers, the
+//! others are numbered from [`FIRST_FREE`] in order of first appearance;
+//! an inductive type `T`'s recursor is `T.rec`. Universe parameters become their
 //! position in the declaration's parameter list (EXPORT.md §4.2). Binder
 //! names and binder infos are dropped (they are irrelevant to checking).
 //!
@@ -89,6 +91,14 @@ enum Ex {
     Proj(usize, String, usize),
 }
 
+/// One type of an `IND` line: name, type, constructors, recursor.
+struct IndTypeOut {
+    name: usize,
+    ty: usize,
+    ctors: Vec<(usize, usize)>,
+    rec: usize,
+}
+
 /// What a declaration line becomes.
 enum DeclOut {
     /// `ctor c U T [v]`.
@@ -99,7 +109,53 @@ enum DeclOut {
         ty: usize,
         val: Option<usize>,
     },
+    /// `.ind L np [types]`.
+    Ind {
+        lparams: Vec<usize>,
+        nparams: String,
+        types: Vec<IndTypeOut>,
+    },
+    /// `.quot`.
+    Quot,
 }
+
+/// The names with fixed numbers (`Selfcheck.WK` in `Syntax.lean`), in
+/// order; every other constant is numbered from [`FIRST_FREE`] on.
+pub const WELL_KNOWN: &[&str] = &[
+    "Nat",
+    "Nat.zero",
+    "Nat.succ",
+    "Eq",
+    "Eq.refl",
+    "Quot",
+    "Quot.mk",
+    "Quot.lift",
+    "Quot.ind",
+    "Bool",
+    "Bool.false",
+    "Bool.true",
+    "Nat.rec",
+    "Bool.rec",
+    "Nat.add",
+    "Nat.sub",
+    "Nat.mul",
+    "Nat.pow",
+    "Nat.pred",
+    "Nat.beq",
+    "Nat.ble",
+    "Nat.mod",
+    "Nat.div",
+    "Nat.gcd",
+    "Nat.log2",
+    "Nat.land",
+    "Nat.lor",
+    "Nat.xor",
+    "Nat.shiftLeft",
+    "Nat.shiftRight",
+];
+
+/// The first number of an ordinary constant.
+pub const FIRST_FREE: usize = 32;
 
 struct Reader {
     /// Full name of each name-table entry (`None` for the anonymous name 0).
@@ -151,8 +207,14 @@ impl Reader {
             level_param: vec![false],
             exprs: vec![],
             expr_param: vec![],
-            consts: HashMap::new(),
-            const_names: vec![],
+            consts: WELL_KNOWN
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.split('.').map(str::to_string).collect(), i))
+                .collect(),
+            const_names: (0..FIRST_FREE)
+                .map(|i| WELL_KNOWN.get(i).map_or(String::new(), |s| s.to_string()))
+                .collect(),
             decls: vec![],
             decl_lines: vec![],
         }
@@ -178,12 +240,17 @@ impl Reader {
 
     fn constant(&mut self, id: usize, line: usize) -> Result<usize, Error> {
         let n = self.nonanon(id, line)?;
-        let next = self.consts.len();
+        Ok(self.number(n))
+    }
+
+    /// The number of a full name.
+    fn number(&mut self, n: Vec<String>) -> usize {
+        let next = self.const_names.len();
         let c = *self.consts.entry(n.clone()).or_insert(next);
         if c == next {
             self.const_names.push(n.join("."));
         }
-        Ok(c)
+        c
     }
 
     fn level(&self, id: usize, line: usize) -> Result<usize, Error> {
@@ -406,34 +473,22 @@ impl Reader {
             "DEF" => "defn",
             "THM" => "thm",
             "OPQ" => "opq",
-            "IND" => {
-                return Err(Error::Unsupported {
-                    line,
-                    msg: "inductive declaration".into(),
-                });
-            }
+            "IND" => return self.ind_line(toks, line),
             _ => {
-                return Err(Error::Unsupported {
-                    line,
-                    msg: "quotients".into(),
-                });
+                if toks.len() != 1 {
+                    return Err(Error::Malformed {
+                        line,
+                        msg: "QUOT has no fields".into(),
+                    });
+                }
+                self.decls.push(DeclOut::Quot);
+                self.decl_lines.push(line);
+                return Ok(());
             }
         };
-        let decl = self.decls.len();
         let name = self.constant(nat(toks.get(1).copied().unwrap_or(""), line)?, line)?;
         let (lps, i) = Self::list(toks, 2, line)?;
-        let mut seen = Vec::new();
-        for l in &lps {
-            let n = self.nonanon(*l, line)?;
-            if seen.contains(&n) {
-                return Err(Error::Invalid {
-                    line,
-                    decl,
-                    msg: "duplicate universe parameter".into(),
-                });
-            }
-            seen.push(n);
-        }
+        self.lparams(&lps, line)?;
         let want = match ctor {
             "ax" => i + 1,
             "defn" => i + 3,
@@ -463,6 +518,84 @@ impl Reader {
             lparams: lps,
             ty,
             val,
+        });
+        self.decl_lines.push(line);
+        Ok(())
+    }
+}
+
+impl Reader {
+    /// The universe parameters of a declaration; duplicates make it invalid.
+    fn lparams(&self, lps: &[usize], line: usize) -> Result<(), Error> {
+        let decl = self.decls.len();
+        let mut seen = Vec::new();
+        for l in lps {
+            let n = self.nonanon(*l, line)?;
+            if seen.contains(&n) {
+                return Err(Error::Invalid {
+                    line,
+                    decl,
+                    msg: "duplicate universe parameter".into(),
+                });
+            }
+            seen.push(n);
+        }
+        Ok(())
+    }
+
+    /// `IND lparams nparams types` (EXPORT.md §3).
+    fn ind_line(&mut self, toks: &[&str], line: usize) -> Result<(), Error> {
+        let short = || Error::Malformed {
+            line,
+            msg: "IND has the wrong number of fields".into(),
+        };
+        let (lps, mut i) = Self::list(toks, 1, line)?;
+        let np = big(toks.get(i).ok_or_else(short)?, line)?;
+        i += 1;
+        let ntypes = nat(toks.get(i).ok_or_else(short)?, line)?;
+        i += 1;
+        let mut raw = Vec::new();
+        for _ in 0..ntypes {
+            let name = nat(toks.get(i).ok_or_else(short)?, line)?;
+            let ty = nat(toks.get(i + 1).ok_or_else(short)?, line)?;
+            let nc = nat(toks.get(i + 2).ok_or_else(short)?, line)?;
+            i += 3;
+            let mut ctors = Vec::new();
+            for _ in 0..nc {
+                let cn = nat(toks.get(i).ok_or_else(short)?, line)?;
+                let ct = nat(toks.get(i + 1).ok_or_else(short)?, line)?;
+                i += 2;
+                ctors.push((cn, ct));
+            }
+            raw.push((name, ty, ctors));
+        }
+        if i != toks.len() {
+            return Err(short());
+        }
+        self.lparams(&lps, line)?;
+        let mut types = Vec::new();
+        for (name, ty, ctors) in raw {
+            let full = self.nonanon(name, line)?;
+            let name = self.number(full.clone());
+            let ty = self.expr(ty, line)?;
+            let mut cs = Vec::new();
+            for (cn, ct) in ctors {
+                cs.push((self.constant(cn, line)?, self.expr(ct, line)?));
+            }
+            let mut rec = full;
+            rec.push("rec".into());
+            let rec = self.number(rec);
+            types.push(IndTypeOut {
+                name,
+                ty,
+                ctors: cs,
+                rec,
+            });
+        }
+        self.decls.push(DeclOut::Ind {
+            lparams: lps,
+            nparams: np,
+            types,
         });
         self.decl_lines.push(line);
         Ok(())
@@ -805,7 +938,7 @@ fn read_all(text: &str, r: &mut Reader) -> Result<(), Error> {
 }
 
 /// Convert an export file. `namespace` is the namespace of the output
-/// (opened after `import Selfcheck.Typing`). The declarations before the
+/// (opened after `import Selfcheck.Decls`). The declarations before the
 /// first line that cannot be read are converted; that line's error is
 /// [`Converted::stop`].
 pub fn convert(text: &str, namespace: &str) -> Converted {
@@ -820,7 +953,7 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
     };
     let _ = writeln!(
         em.out,
-        "import Selfcheck.Typing\n\nnamespace {namespace}\n\nopen Selfcheck\n"
+        "import Selfcheck.Decls\n\nnamespace {namespace}\n\nopen Selfcheck\n"
     );
     let _ = writeln!(em.out, "/-! Constants:");
     for (i, n) in r.const_names.iter().enumerate() {
@@ -829,19 +962,42 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
     let _ = writeln!(em.out, "-/\n");
     let mut items = Vec::new();
     for d in &r.decls {
-        let DeclOut::Simple {
-            ctor,
-            name,
-            lparams,
-            ty,
-            val,
-        } = d;
-        let ctx = em.ctx(lparams);
-        let t = em.expr(*ty, ctx);
-        let v = val.map(|v| em.expr(v, ctx));
-        let item = match v {
-            None => format!(".{ctor} {name} {} {t}", lparams.len()),
-            Some(v) => format!(".{ctor} {name} {} {t} {v}", lparams.len()),
+        let item = match d {
+            DeclOut::Simple {
+                ctor,
+                name,
+                lparams,
+                ty,
+                val,
+            } => {
+                let ctx = em.ctx(lparams);
+                let t = em.expr(*ty, ctx);
+                match val.map(|v| em.expr(v, ctx)) {
+                    None => format!(".{ctor} {name} {} {t}", lparams.len()),
+                    Some(v) => format!(".{ctor} {name} {} {t} {v}", lparams.len()),
+                }
+            }
+            DeclOut::Ind {
+                lparams,
+                nparams,
+                types,
+            } => {
+                let ctx = em.ctx(lparams);
+                let ts: Vec<String> = types
+                    .iter()
+                    .map(|t| {
+                        let ty = em.expr(t.ty, ctx);
+                        let cs: Vec<String> = t
+                            .ctors
+                            .iter()
+                            .map(|(c, ct)| format!("({c}, {})", em.expr(*ct, ctx)))
+                            .collect();
+                        format!("IndType.mk {} {ty} [{}] {}", t.name, cs.join(", "), t.rec)
+                    })
+                    .collect();
+                format!(".ind {} {nparams} [{}]", lparams.len(), ts.join(", "))
+            }
+            DeclOut::Quot => ".quot".to_string(),
         };
         items.push(item);
     }
