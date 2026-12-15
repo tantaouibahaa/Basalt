@@ -291,4 +291,125 @@ theorem pte_read {c : Ctx} {self : AddressSpace} {st st' : St} {va : UInt64} {r 
     have e := Rust.ok_inj h
     exact ⟨(congrArg Prod.snd e).symm, Or.inl ⟨hw, (congrArg Prod.fst e).symm⟩⟩
 
+/-! ## Facts for `unmap` -/
+
+/-- `va & !(PAGE_SIZE - 1)` (`mmu.rs:490`). -/
+theorem pageAlign_val {c : Ctx} {t va : UInt64} (ht : Rust.sub c.ov (PAGE_SIZE c) (1 : UInt64) = .ok t) :
+    (va &&& ~~~t).toNat = 4096 * (va.toNat / 4096) := by
+  have e : t = PAGE_SIZE c - 1 := sub_ok_eq ht
+  have et : t.toNat = 4095 := by
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    have h2 : (PAGE_SIZE c).toNat = 4096 := rfl
+    rw [e, PtOs.Frame.u64_sub (by rw [h1, h2]; decide), h1, h2]
+  show va.toNat &&& (UInt64.size - 1 - t.toNat) = _
+  rw [et]
+  have hm : UInt64.size - 1 - 4095 = 0 + 2 ^ 12 * (2 ^ 52 - 1) := by decide
+  have hv : va.toNat = va.toNat % 2 ^ 12 + 2 ^ 12 * (va.toNat / 2 ^ 12) := (Nat.mod_add_div _ _).symm
+  have hlt : va.toNat / 2 ^ 12 < 2 ^ 52 := by
+    have : va.toNat < 2 ^ 64 := va.toBitVec.isLt
+    have e64 : (2 : Nat) ^ 64 = 2 ^ 12 * 2 ^ 52 := Nat.pow_add 2 12 52
+    rw [e64] at this
+    exact Nat.div_lt_of_lt_mul this
+  rw [hm, hv, land_split (Nat.mod_lt _ (Nat.two_pow_pos 12)) (Nat.two_pow_pos 12), Nat.land_zero, Nat.zero_add,
+    land_low_mask hlt, ← hv]
+
+theorem inWin_align {x : Nat} : InWin (4096 * (x / 4096)) ↔ InWin x := by
+  unfold InWin
+  constructor
+  · intro h; constructor <;> omega
+  · intro h; constructor <;> omega
+
+/-- `omega` on `x - 274877906944` with the literal makes a proof the kernel
+rejects (recursion depth); with the constant abstracted it does not. -/
+theorem base_var : ∃ B : Nat, B = 274877906944 := ⟨_, rfl⟩
+
+theorem vaJ_align (x : Nat) : vaJ (4096 * (x / 4096)) = vaJ x := by
+  unfold vaJ
+  obtain ⟨B, hB⟩ := base_var
+  rw [← hB]
+  omega
+
+theorem vaK_align (x : Nat) : vaK (4096 * (x / 4096)) = vaK x := by
+  unfold vaK
+  obtain ⟨B, hB⟩ := base_var
+  rw [← hB]
+  omega
+
+theorem u8ToU64_toNat (x : UInt8) : (Rust.u8ToU64 x).toNat = x.toNat :=
+  Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.toNat_lt (by decide))
+
+/-- The operand of `tlbi vae1is` in `tlb_flush_page` (`mmu.rs:244`) is the
+model's `tlbiVal` of the page. -/
+theorem flushArg_val {asid : UInt8} {va : UInt64} (hw : InWin va.toNat) (ha : va.toNat % 4096 = 0) :
+    Rust.Arm.bv (((Rust.u8ToU64 asid) <<< (48 : UInt64)) ||| ((va >>> (12 : UInt64)) &&& (17592186044415 : UInt64))) =
+      tlbiVal asid.toNat (pageNum (vaJ va.toNat) (vaK va.toNat)) := by
+  unfold Rust.Arm.bv tlbiVal
+  apply congrArg (BitVec.ofNat 64)
+  have h1 : ((Rust.u8ToU64 asid) <<< (48 : UInt64)).toNat = 0 + 2 ^ 48 * asid.toNat := by
+    rw [UInt64.toNat_shiftLeft, u8ToU64_toNat]
+    show asid.toNat * 2 ^ 48 % 2 ^ 64 = _
+    have := asid.toNat_lt
+    have hs : UInt8.size = 256 := rfl
+    rw [hs] at this
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h2 : ((va >>> (12 : UInt64)) &&& (17592186044415 : UInt64)).toNat = pageNum (vaJ va.toNat) (vaK va.toNat) + 2 ^ 48 * 0 := by
+    show (va.toNat >>> 12) &&& (2 ^ 44 - 1) = _
+    rw [land_mod, Nat.shiftRight_eq]
+    unfold InWin at hw
+    unfold pageNum vaJ vaK
+    have p9 : (2 : Nat) ^ 9 = 512 := rfl
+    have p12 : (2 : Nat) ^ 12 = 4096 := rfl
+    have p44 : (2 : Nat) ^ 44 = 17592186044416 := rfl
+    have p48 : (2 : Nat) ^ 48 = 281474976710656 := rfl
+    have hu : PtOs.USER_L1_INDEX = 256 := rfl
+    rw [p9, p12, p44, p48, hu]
+    obtain ⟨B, hB⟩ := base_var
+    rw [← hB] at hw ⊢
+    omega
+  show (((Rust.u8ToU64 asid) <<< (48 : UInt64)).toNat ||| ((va >>> (12 : UInt64)) &&& (17592186044415 : UInt64)).toNat) = _
+  have hlt : pageNum (vaJ va.toNat) (vaK va.toNat) < 2 ^ 48 :=
+    Nat.lt_of_lt_of_le (pageNum_lt (vaJ_lt _) (vaK_lt _)) (Nat.pow_le_pow_right (by decide))
+  rw [h1, h2, lor_split (Nat.two_pow_pos 48) hlt, Nat.zero_lor, Nat.lor_zero]
+
+/-- `free_frame` returns only for a frame that was live; it frees it and
+writes only its first word (the free-list link). -/
+theorem free_frame_spec {c : Frame.Ctx} (hc : Frame.CtxOk c) {st st' : Frame.St} {pa : UInt64} {u : Unit}
+    (hp : Frame.PoolInv c st.POOL) (h : Frame.free_frame c pa st = .ok (u, st')) :
+    Frame.FreePost c st.POOL st'.POOL pa.toNat ∧ (∀ x, x < pa.toNat ∨ pa.toNat + 8 ≤ x → st'.mem x = st.mem x) ∧
+      ∃ r, Frame.try_free_frame c pa st = .ok (r, st') := by
+  cases u
+  have hpost := (Frame.free_frame_ok hc hp h).2
+  unfold Frame.free_frame at h
+  obtain ⟨x, h1, h2⟩ := Rust.bind_eq_ok h
+  obtain ⟨r, st1⟩ := x
+  have hst : st1 = st' := by
+    cases r with
+    | ok u => exact congrArg Prod.snd (Rust.ok_inj h2)
+    | err e => cases e <;> exact (Rust.ok_ne_panic h2.symm).elim
+  rw [hst] at h1
+  exact ⟨hpost, fun x hx => Frame.try_free_frame_mem h1 x (Or.inr hx), r, h1⟩
+
+/-- A frame `Sys.unmap` frees is not one translation depends on. -/
+theorem unmap_not_protected {σ : Sys} {p : Nat} {P : Proc} {j k f y : Nat} (hi : Inv σ) (hf : σ.owner f = .user p)
+    (hy : Protected (σ.unmap p P j k f) y) : y ≠ f := by
+  intro e
+  rw [e] at hy
+  have hk : ∀ g, σ.owner g = .kernel → f ≠ g := fun g hg ef => by rw [ef, hg] at hf; cases hf
+  rcases hy with h1 | h1 | h1 | h1
+  · exact hk _ hi.kl1_own h1
+  · exact hk _ hi.kl2_own h1
+  · exact hk _ hi.kl3_own h1
+  · have e2 : (σ.unmap p P j k f).owner f = .free := upd_eq _ _ _
+    rw [e2] at h1
+    cases h1
+
+/-- Nothing changes: the state relation still holds of the machine state
+`after [] s st`. -/
+theorem rel_same {c : Ctx} {σ : Sys} {st : St} {s : State} (hr : Rel c σ st s) :
+    Steps σ s σ (after [] s st) ∧ Rel c σ st (after [] s st) := by
+  have hs : Steps σ s σ (after [] s st) :=
+    Steps.step (KStep.other (s' := after [] s st) rfl rfl rfl rfl (fun x _ => by rw [hr.mem]; rfl)) (Steps.refl _ _)
+  exact ⟨hs, ⟨steps_good hr.good hs, rfl, hr.pool, hr.coupled⟩⟩
+
 end PtOs.Mmu
