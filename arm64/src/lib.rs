@@ -14,7 +14,10 @@
 //! - [`refsim`] is an independent reference interpreter written from the Arm
 //!   ARM pseudocode; every checked-in vector it models must agree with it;
 //! - [`isa`] annotates `tools/isa-subset.sh` output with coverage
-//!   (`arm64/isa/ptos-subset.txt`).
+//!   (`arm64/isa/ptos-subset.txt`);
+//! - [`extract`] pulls a function's words out of an ELF image ([`elf`],
+//!   [`sha256`], [`disasm`] are its hand-written helpers) and renders them as
+//!   a `.lean` file for binary-level proofs.
 //!
 //! Harness conventions (both runners): SP is the anchor pointing at the
 //! case's frame and is never an operand; X18 is reserved (Apple's platform
@@ -29,6 +32,9 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod cases;
+pub mod disasm;
+pub mod elf;
+pub mod extract;
 pub mod encode;
 pub mod frame;
 pub mod native;
@@ -36,6 +42,7 @@ pub mod oracle;
 pub mod qemu;
 pub mod record;
 pub mod refsim;
+pub mod sha256;
 pub mod sys;
 pub mod tools;
 pub mod vectors;

@@ -6,6 +6,7 @@
 //! arm64-oracle check (--refsim | --native | --qemu) FILE...
 //! arm64-oracle classes
 //! arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]
+//! arm64-oracle extract --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]
 //! ```
 
 use prover_arm64::oracle::{self, Runner};
@@ -17,7 +18,8 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  arm64-oracle gen --class CLASS --seed N --count N --out FILE [--qemu]\n  \
          arm64-oracle check (--refsim | --native | --qemu) FILE...\n  arm64-oracle classes\n  \
-         arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]"
+         arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]\n  \
+         arm64-oracle extract --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]"
     );
     ExitCode::from(2)
 }
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
         Some("gen") => cmd_gen(&args[1..]),
         Some("check") => check(&args[1..]),
         Some("subset") => cmd_subset(&args[1..]),
+        Some("extract") => cmd_extract(&args[1..]),
         Some("classes") => {
             println!("integer (native or --qemu): {}", cases::INT_CLASSES.join(" "));
             println!("system (--qemu only): {}", sys::CLASSES.join(" "));
@@ -161,6 +164,51 @@ fn cmd_subset(args: &[String]) -> ExitCode {
             }
         }
         None => print!("{rendered}"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// Extract a function's instruction words from an ELF image as a `.lean`
+/// file (`def <BASE>Code`, `def <BASE>Addr`, `def <BASE>Len`).
+fn cmd_extract(args: &[String]) -> ExitCode {
+    let (mut elf, mut symbol, mut ns, mut name, mut out) = (None, None, String::from("PtOs"), None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--elf" => elf = it.next().cloned(),
+            "--symbol" => symbol = it.next().cloned(),
+            "--namespace" => ns = it.next().cloned().unwrap_or(ns),
+            "--name" => name = it.next().cloned(),
+            "--out" => out = it.next().cloned(),
+            _ => return usage(),
+        }
+    }
+    let (Some(elf), Some(symbol)) = (elf, symbol) else { return usage() };
+    let data = match std::fs::read(&elf) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{elf}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let x = match prover_arm64::extract::extract(&data, &symbol) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("{elf}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let base = name.unwrap_or_else(|| prover_arm64::extract::lean_base_name(&symbol));
+    let text = prover_arm64::extract::render_lean(&x, &elf, &ns, &base);
+    match out {
+        Some(p) => {
+            if let Err(e) = std::fs::write(&p, &text) {
+                eprintln!("{p}: {e}");
+                return ExitCode::FAILURE;
+            }
+            eprintln!("wrote {} words of `{symbol}` at {:#x} to {p}", x.words.len(), x.start);
+        }
+        None => print!("{text}"),
     }
     ExitCode::SUCCESS
 }
