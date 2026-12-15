@@ -1,0 +1,130 @@
+# Basalt
+
+**Basalt is a proof assistant written from scratch in Rust, in the style of
+Lean 4.** It is built to verify real systems code: first
+[pt-os](https://github.com/tantaouibahaa/preemptive-threads), a bare-metal
+multicore ARM64 kernel, and eventually Basalt's own kernel.
+
+```lean
+import BitVec
+
+theorem add_comm' (a b : Nat) : a + b = b + a := by omega
+
+example : (0xdeadbeefcafebabe : BitVec 64) + 0x1234 = 0xdeadbeefcafeccf2 := by decide
+```
+
+Every proof is checked twice, by two kernels written independently of each
+other.
+
+## What is proved so far
+
+In the ARM64 model, with real stale-TLB behaviour, **pt-os isolates its
+processes from each other and from the kernel.** Code running in user mode
+can only ever touch memory owned by its own process. That stays true while
+the kernel creates, maps, unmaps and destroys address spaces and while
+interrupts arrive, as long as pt-os flushes the TLB the way it does.
+
+- `ptos-spec/PtOs/Isolation.lean`: `reachable_isolation`. Every user-mode
+  access that the MMU allows, through a fresh page-table walk or through
+  any stale TLB entry the architecture permits, lands in a frame owned by
+  the running process. This holds in every state reachable from boot.
+- `ptos-spec/PtOs/El0Step.lean`: `el0_step_confined`. Every single
+  user-mode instruction either changes only the process's own memory and
+  EL0 registers, or traps into the kernel exactly as the architecture
+  specifies. `run_isolation` extends this to any mix of kernel operations,
+  user instructions and interrupts.
+- A counterexample, also checked: if `unmap` skipped its TLB flush, one
+  process could write another's memory.
+- pt-os's real boot page tables and control-register values, transcribed
+  from the Rust source with file and line references, are checked against
+  the model.
+
+`ptos-spec/ASSUMPTIONS.md` lists every assumption: where the model
+simplifies the Rust code, and what is assumed about the hardware (single
+core, no caches, no DMA, and so on).
+
+The ARM64 model itself (`arm64/model/`) was checked against 21,000 test
+vectors recorded on real hardware (Apple M4) and on QEMU's Cortex-A53, and
+it agrees with all of them. Building the oracle turned up a QEMU bug:
+QEMU clears NZCV on exception entry, and the architecture says it must not.
+
+## How it is built
+
+| Crate | What it is |
+|---|---|
+| `kernel/` | The trusted kernel: Lean-4-style dependent type theory with universes, inductive families (mutual and nested), quotients, proof irrelevance, eta, and big-integer Nat arithmetic. No `unsafe`. About 7k lines. |
+| `checker2/` | A second, independent kernel, written from the export spec alone without reading `kernel/`. Every proof is replayed through it. |
+| `export/` | The proof export format (`EXPORT.md`), a writer, a reader, and `prover-replay`. |
+| `difftest/` | Differential tests: both kernels must agree on every corpus file and on thousands of mutated proofs. |
+| `syntax/` | Lean-like parser with user notation, layout, error recovery and a round-tripping printer. |
+| `elab/` | Elaborator: unification, implicit arguments, type classes, `match`, structural, course-of-values, mutual and well-founded recursion. |
+| `tactic/` | Tactics: `intro`, `apply`, `cases`, `induction`, `rw`, `simp`, `omega` (complete for linear Nat/Int arithmetic), `decide`, `ring`, `calc`, and more. Also the `prover` command-line tool. |
+| `lsp/` | Language server: diagnostics, hover, goal view, go-to-definition. |
+| `stdlib/` | Prelude, `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
+| `arm64/` | ARM64 test oracle (native and QEMU runners, test vectors, a reference simulator) and the semantic model in `arm64/model/`. |
+| `ptos-spec/` | The pt-os specification and proofs. |
+| `sexp/` | The s-expression input format used during bootstrapping. |
+
+Soundness design:
+- Tactics are untrusted. Every proof becomes a term that the kernel checks.
+- The only axioms are Lean's `propext` and `Quot.sound`. `Classical.choice`
+  is authorized but not used yet.
+- Each kernel design decision is written down in `DESIGN.md`. Decisions
+  that matter for soundness are flagged.
+
+## Using it
+
+You need a Rust toolchain (stable, edition 2024).
+
+```sh
+cargo build --release
+
+# Check a file against the standard library (imports resolve from stdlib/).
+cargo run --release -p prover-tactic --bin prover -- stdlib/Prelude.lean my.lean
+
+# Export the proofs and check them with both kernels.
+cargo run --release -p prover-tactic --bin prover -- stdlib/Prelude.lean my.lean --export my.export
+cargo run --release -p prover-export --bin prover-replay -- my.export
+cargo run --release -p prover-checker2 --bin checker2 -- my.export
+
+# Run everything: unit tests, both corpora, differential tests, the pt-os proofs.
+cargo test --workspace
+```
+
+`lsp/README.md` explains how to set up the language server for VS Code or
+Neovim.
+
+The command-line tools and crates still use the working name `prover`. They
+will be renamed to `basalt`.
+
+## Roadmap
+
+- **Done:** the kernel, the second checker, the export format, the parser,
+  the elaborator, tactics, the language server, the machine-integer
+  library, the ARM64 model and its oracle, and pt-os address-space
+  isolation.
+- **In progress:** verifying pt-os's context switch (`__pt_switch`) on the
+  actual bytes of the compiled kernel, so the proof does not depend on
+  trusting rustc or LLVM.
+- **Next:**
+  - exception entry and exit, and the syscall path;
+  - a translation of safe Rust into the logic for the scheduler's data
+    structures;
+  - multicore behaviour against the Armv8 memory model;
+  - self-verification: Basalt's type theory formalized in Basalt, with a
+    reference checker proved sound.
+
+See `PHASE1.md` and `PHASE2.md` for the detailed plans.
+
+## Documentation
+
+- `DESIGN.md`: every kernel decision, with soundness-relevant ones flagged.
+- `EXPORT.md`: the proof export format.
+- `PHASE1.md`, `PHASE2.md`: plans and status.
+- `ptos-spec/ASSUMPTIONS.md`: what the pt-os proofs assume.
+- `arm64/model/README.md`, `arm64/VECTORS.md`: the ARM64 model and the
+  test-vector format.
+
+## License
+
+Apache-2.0.
