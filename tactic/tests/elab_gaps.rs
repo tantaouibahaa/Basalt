@@ -375,3 +375,40 @@ fn contradiction_on_empty_indexed_families() {
         "contradiction failed",
     );
 }
+
+// ---------------------------------------------------------------- include / omit
+
+#[test]
+fn include_and_omit() {
+    // An included variable is a parameter even when unused.
+    accepts(
+        "section\nvariable (n : Nat) (h : n = 3)\ninclude h\ntheorem t : True := trivial\nend\n\
+         example : t 3 rfl = True.intro := rfl",
+    );
+    // Without `include`, it is not.
+    accepts("section\nvariable (n : Nat) (h : n = 3)\ntheorem t : True := trivial\nend\nexample : t = True.intro := rfl");
+    // `omit` undoes it.
+    accepts(
+        "section\nvariable (n : Nat)\ninclude n\ntheorem t1 : True := trivial\nomit n\ntheorem t2 : True := trivial\nend\n\
+         example : t1 0 = t2 := rfl",
+    );
+    // `include` is scoped to its section.
+    accepts(
+        "section\nvariable (n : Nat)\nsection\ninclude n\ntheorem t1 : True := trivial\nend\n\
+         theorem t2 : True := trivial\nend\nexample : t1 0 = t2 := rfl",
+    );
+    rejects("section\nvariable (n : Nat)\ninclude m\nend", "invalid 'include', variable 'm' has not been declared");
+    rejects("omit n", "invalid 'omit', variable 'n' has not been declared");
+}
+
+#[test]
+fn trivial_term_and_postponed_patterns() {
+    accepts("example : True := trivial\nexample : True ∧ True := ⟨trivial, trivial⟩");
+    accepts(
+        "structure Pt where\n  x : Nat\n  y : Nat\n\
+         def f (l : List Pt) : List Nat := l.map fun ⟨a, b⟩ => a + b\n\
+         example : f [⟨1, 2⟩] = [3] := rfl",
+    );
+    // The type never becomes known: still an error, not a hang.
+    rejects("def g := fun ⟨a, b⟩ => a + b", "");
+}

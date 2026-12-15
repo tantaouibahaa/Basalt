@@ -81,10 +81,32 @@ impl<'a> Elab<'a> {
             }
             None => self.fresh_type(),
         };
+        // A discriminant that is a local of a type not known yet (`l.map
+        // fun p => match p with | ⟨a, b⟩ => …`): wait for the type, as Lean
+        // does, so that the patterns can be read against it.
+        if self.may_postpone
+            && let Some(e) = expected
+            && discrs.iter().any(|d| self.discr_type_stuck(d))
+        {
+            return Ok(self.postpone(t, e));
+        }
         let len = self.meta.num_locals();
         let r = self.elab_match_core(discrs, alts, goal, t.span);
         self.meta.pop_locals_to(len);
         r
+    }
+
+    /// Is `d` a local whose type is an unassigned metavariable?
+    fn discr_type_stuck(&mut self, d: &Discr) -> bool {
+        let syntax::TermKind::Ident { name, univs: None } = &d.term.kind else { return false };
+        if name.parts.len() != 1 {
+            return false;
+        }
+        let k = kname(name);
+        let Some(ty) = self.meta.lctx().decls().iter().rev().find(|x| x.name == k).map(|x| x.ty.clone()) else {
+            return false;
+        };
+        self.is_stuck_type(&ty)
     }
 
     fn elab_match_core(&mut self, discrs: &[Discr], alts: &[MatchAlt], goal: Expr, span: Span) -> EResult<Expr> {

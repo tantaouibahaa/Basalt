@@ -752,6 +752,12 @@ pub enum CommandKind {
     },
     End(Option<Name>),
     Variable(Vec<Binder>),
+    /// `include x y`: the section variables `x`, `y` are parameters of every
+    /// following declaration of the section, used or not.
+    Include(Vec<Name>),
+    /// `omit x y`: undo `include x y` (and, for an instance-implicit
+    /// variable, its inclusion because its type's variables are used).
+    Omit(Vec<Name>),
     Universe(Vec<Name>),
     Open(Vec<Name>),
     SetOption {

@@ -176,7 +176,29 @@ pub struct Normed {
 }
 
 impl Normalizer {
+    /// The atom standing for `e`: `a / d` and `a % d` with a divisor that
+    /// is a constant but not a numeral (`a % 2 ^ 12`) are the atoms
+    /// `a / k`, `a % k` for its value `k` (`a % 4096`), as in Lean's
+    /// `omega`, so that they get the facts of division by a literal and
+    /// meet the same atom written with the literal. The two are
+    /// definitionally equal: the kernel compares the divisors, which are
+    /// closed, by evaluation.
+    fn atom_form(&mut self, e: &Expr) -> Expr {
+        let (f, args) = e.get_app_fn_args();
+        if args.len() == 2
+            && (f.is_const_named(&Name::from("Nat.div")) || f.is_const_named(&Name::from("Nat.mod")))
+            && nat_lit_value(&args[1]).is_none()
+        {
+            let d = self.lin_of(&args[1]);
+            if d.mons.is_empty() {
+                return Expr::apps(f.clone(), [args[0].clone(), lit(&d.k)]);
+            }
+        }
+        e.clone()
+    }
+
     pub fn atom(&mut self, e: &Expr) -> usize {
+        let e = &self.atom_form(e);
         if let Some(i) = self.atoms.iter().position(|a| a == e) {
             return i;
         }
@@ -318,8 +340,10 @@ impl Normalizer {
         let one = BigUint::one();
         let lin = Lin { mons: vec![(i, one.clone())], k: BigUint::zero() };
         let c = self.canon(&lin);
-        let m = mul(lit(&one), e.clone());
-        let fwd = trans(&c, &m, e, Some(lem("Nat.add_zero", &[&m])), Some(lem("Nat.one_mul", &[e])));
+        // `a` is `e` or, by definition, equal to it (`atom_form`).
+        let a = self.atoms[i].clone();
+        let m = mul(lit(&one), a.clone());
+        let fwd = trans(&c, &m, e, Some(lem("Nat.add_zero", &[&m])), Some(lem("Nat.one_mul", &[&a])));
         let pf = symm(&c, e, fwd.expect("both steps are proofs"));
         Normed { lin, e: c, pf: Some(pf) }
     }

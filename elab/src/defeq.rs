@@ -120,13 +120,18 @@ impl<'a> Meta<'a> {
             return self.def_eq_core(t, s);
         }
         let key = (self.config.transparency, t, s);
-        if let Some(r) = self.defeq_cache.get(&key) {
+        if let Some((r, open)) = self.defeq_cache.get(&key) {
+            if *open {
+                crate::depth::count_open_nat_eval();
+            }
             return Ok(*r);
         }
         let trips = crate::depth::trips();
+        let soft = crate::depth::soft_trips();
+        let evals = crate::depth::open_nat_evals();
         let r = self.def_eq_core(key.1.clone(), key.2.clone())?;
-        if crate::depth::trips() == trips && !crate::depth::aborting() {
-            self.defeq_cache.insert(key, r);
+        if crate::depth::trips() == trips && crate::depth::soft_trips() == soft && !crate::depth::aborting() {
+            self.defeq_cache.insert(key, (r, crate::depth::open_nat_evals() != evals));
         }
         Ok(r)
     }
@@ -619,7 +624,10 @@ impl<'a> Meta<'a> {
     /// peeling them one at a time (which for a big literal recurses once
     /// per unit). Not with metavariables in `a`, whose assignments would
     /// see the unfolding, nor with a closed `a`, which literal arithmetic
-    /// evaluates. The caller checks that the head may be unfolded.
+    /// evaluates. An `a` with locals that reduces to a numeral `n` (as
+    /// `(q b).pc` with `q b := ⟨0x40080004, b⟩`) gives the literal `n + k`
+    /// (with the budget of `reduce_nat` for open applications). The caller
+    /// checks that the head may be unfolded.
     pub(crate) fn unfold_offset(&mut self, e: &Expr) -> Option<Expr> {
         if !self.env.extensions().nat || e.get_app_fn().is_const_named(&names::nat_succ()) {
             return None;
@@ -627,6 +635,9 @@ impl<'a> Meta<'a> {
         let (Some(a), k) = self.nat_offset(e)? else { return None };
         if k == BigUint::from(0u32) || crate::util::has_expr_mvar(&a) || self.nat_closed(&a, 0) {
             return None;
+        }
+        if let Some(n) = self.open_nat(e, |m| m.whnf_numeral(&a)) {
+            return Some(Expr::nat_lit(n + k));
         }
         let rest = self.mk_offset(a, k - 1u32);
         Some(Expr::app(Expr::cnst(names::nat_succ(), Vec::<Level>::new()), rest))

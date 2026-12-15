@@ -1244,6 +1244,14 @@ impl Printer {
                 self.w("variable ");
                 self.binders(bs);
             }
+            CommandKind::Include(ns) => {
+                self.w("include ");
+                self.names(ns);
+            }
+            CommandKind::Omit(ns) => {
+                self.w("omit ");
+                self.names(ns);
+            }
             CommandKind::Universe(ns) => {
                 self.w("universe ");
                 self.names(ns);

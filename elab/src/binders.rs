@@ -107,6 +107,35 @@ impl<'a> Elab<'a> {
         }
     }
 
+    /// Does a pattern binder without a type ascription have, in `exp`, a
+    /// domain that is an unassigned metavariable? Only non-dependent
+    /// arrows are followed.
+    fn pattern_domain_stuck(&mut self, binders: &[FunBinder], exp: &Expr) -> bool {
+        let mut exp = exp.clone();
+        for fb in binders {
+            let n = match fb {
+                FunBinder::Binder(b) => b.names.len().max(1),
+                FunBinder::Pattern(_) => 1,
+            };
+            for _ in 0..n {
+                let w = self.whnf(&exp);
+                let ExprKind::Pi(_, _, d, b) = w.kind() else { return false };
+                if let FunBinder::Pattern(p) = fb
+                    && pattern_ascription(p).is_none()
+                    && !d.has_loose_bvars()
+                    && self.is_stuck_type(d)
+                {
+                    return true;
+                }
+                if b.has_loose_bvars() {
+                    return false;
+                }
+                exp = b.clone();
+            }
+        }
+        false
+    }
+
     pub(crate) fn elab_fun(
         &mut self,
         t: &Term,
@@ -122,6 +151,15 @@ impl<'a> Elab<'a> {
             && untyped
             && let Some(exp) = expected
             && self.is_stuck_type(exp)
+        {
+            return Ok(self.postpone(t, exp));
+        }
+        // `fun ⟨a, b⟩ => …` against `?α → β` (as in `l.map fun ⟨a, b⟩ => …`,
+        // where `List.map`'s function comes before the list that fixes
+        // `?α`): the pattern needs its type, so wait for it, as Lean does.
+        if self.may_postpone
+            && let Some(exp) = expected
+            && self.pattern_domain_stuck(binders, exp)
         {
             return Ok(self.postpone(t, exp));
         }

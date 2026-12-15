@@ -285,7 +285,7 @@ verdict proved in Basalt by `decide` and re-checked by both kernels:
   violations, mutual blocks with mismatched levels or parameters, nested
   inductives without the feature, `QUOT` without or with a wrong `Eq`,
   `Quot.lift` misuse, large elimination of propositions, redeclarations, …);
-- the Prelude (412 declarations) is accepted in full; it takes about 100 s,
+- the Prelude (413 declarations) is accepted in full; it takes about 100 s,
   so it runs only with `SELFCHECK_HEAVY=1`;
 - 28 files are not compared because they need Nat acceleration
   (`nat_arith`, `nat_accel_*`, `nat_wrong_*`, `whnf_cache_*`,

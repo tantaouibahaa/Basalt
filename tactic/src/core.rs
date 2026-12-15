@@ -999,8 +999,28 @@ impl<'e, 'a> TacM<'e, 'a> {
         let target = self.goal_type(g)?;
         let target = self.instantiate(&target);
         let trips = elab::depth::trips();
+        let evals = elab::depth::open_nat_evals();
+        let s0 = self.save();
         match self.rfl_on(g, &target, tr) {
-            Ok(()) => Ok(()),
+            Ok(()) if elab::depth::open_nat_evals() == evals || !target.has_fvar() => Ok(()),
+            Ok(()) => {
+                // The comparison evaluated arithmetic on terms with locals,
+                // which the kernels would redo in unary: prefer the target
+                // with the subterms that mention locals only where it does
+                // not matter closed, if that works too.
+                let closed = if tr != elab::Transparency::Reducible && !elab::util::has_expr_mvar(&target) {
+                    self.in_goal(g, |tm| Ok(tm.close_consts(&target)))?
+                } else {
+                    None
+                };
+                let Some(t2) = closed else { return Ok(()) };
+                let s1 = self.save();
+                self.restore(&s0);
+                if self.rfl_on(g, &t2, tr).is_err() {
+                    self.restore(&s1);
+                }
+                Ok(())
+            }
             Err(e) => {
                 // If the comparison ran out of depth, retry with the
                 // subterms that mention locals only where it does not matter

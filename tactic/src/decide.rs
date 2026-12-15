@@ -13,9 +13,12 @@
 //! with big integers only on terms without free variables (DESIGN.md §9a,
 //! as in Lean). A proposition such as `(PAGE_SIZE c - 1).toNat = 4095`,
 //! with `PAGE_SIZE c := (4096 : UInt64)` ignoring its argument, is about
-//! numerals but mentions the local `c`, so it would be evaluated in unary
-//! by both the elaborator and the kernel. When the direct attempt fails and
-//! the proposition has free variables, `decide` (and `rfl`) try again on
+//! numerals but mentions the local `c`, so the kernels would evaluate it in
+//! unary. (The elaborator evaluates it with big integers,
+//! `elab/src/whnf.rs`, `reduce_nat`, and counts that in
+//! `elab::depth::open_nat_evals`.) When the direct attempt fails, or
+//! succeeds only through such an evaluation, and the proposition has free
+//! variables, `decide` (and `rfl`, and `cases` on an equation) try again on
 //! [`TacM::close_consts`] of it, where such applications are unfolded to
 //! the closed terms they are equal to by definition; the proof is of the
 //! closed proposition, which the kernel compares with the goal by
@@ -39,8 +42,22 @@ impl<'e, 'a> TacM<'e, 'a> {
             let s = self.pp_g(g, &p);
             return err(self.span, format!("decide: the proposition contains metavariables\n  {s}"));
         }
+        let evals = elab::depth::open_nat_evals();
         let pf = match self.decide_prop(g, &p) {
-            Ok(pf) => pf,
+            // Evaluated without arithmetic on open terms: the kernels can
+            // follow.
+            Ok(pf) if elab::depth::open_nat_evals() == evals || !p.has_fvar() => pf,
+            // Evaluated with arithmetic on terms with locals, which the
+            // kernels would only redo in unary: prefer the proposition with
+            // the applications that ignore their local arguments unfolded,
+            // if that is decided too (see the module documentation).
+            Ok(pf) => {
+                let closed = self.in_goal(g, |tm| Ok(tm.close_consts(&p)))?;
+                match closed {
+                    Some(p2) => self.decide_prop(g, &p2).unwrap_or(pf),
+                    None => pf,
+                }
+            }
             Err(e) => {
                 // Retry with the applications that ignore their local
                 // arguments unfolded (see the module documentation).

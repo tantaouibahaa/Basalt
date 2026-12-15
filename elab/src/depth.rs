@@ -50,6 +50,18 @@ thread_local! {
     static TRIPS: Cell<u64> = const { Cell::new(0) };
     /// A hub refused since the outermost hub was entered.
     static ABORTING: Cell<bool> = const { Cell::new(false) };
+    /// Nesting of open Nat evaluations ([`enter_open_nat`]).
+    static OPEN_NAT_NESTING: Cell<u32> = const { Cell::new(0) };
+    /// The depth the hubs may not reach during an open Nat evaluation
+    /// (0: none is running).
+    static OPEN_NAT_LIMIT: Cell<u32> = const { Cell::new(0) };
+    /// A hub refused because of `OPEN_NAT_LIMIT`; the open evaluation is
+    /// being abandoned.
+    static OPEN_NAT_ABORTING: Cell<bool> = const { Cell::new(false) };
+    /// Open Nat evaluations since the outermost hub was entered.
+    static OPEN_NAT_WORK: Cell<u32> = const { Cell::new(0) };
+    static SOFT_TRIPS: Cell<u64> = const { Cell::new(0) };
+    static OPEN_NAT_EVALS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Held while inside a hub; leaving the hub (also by unwinding) gives the
@@ -64,6 +76,7 @@ impl Drop for DepthGuard {
         });
         if d == 0 {
             ABORTING.with(|a| a.set(false));
+            OPEN_NAT_WORK.with(|w| w.set(0));
         }
     }
 }
@@ -74,6 +87,13 @@ impl Drop for DepthGuard {
 #[inline]
 pub(crate) fn enter() -> Option<DepthGuard> {
     let d = DEPTH.with(Cell::get);
+    let open_limit = OPEN_NAT_LIMIT.with(Cell::get).min(MAX_DEPTH.with(Cell::get));
+    if open_limit != 0 && (d >= open_limit || OPEN_NAT_ABORTING.with(Cell::get)) && !ABORTING.with(Cell::get) {
+        // Only the open Nat evaluation is abandoned (`enter_open_nat`).
+        SOFT_TRIPS.with(|t| t.set(t.get() + 1));
+        OPEN_NAT_ABORTING.with(|a| a.set(true));
+        return None;
+    }
     if d >= MAX_DEPTH.with(Cell::get) || ABORTING.with(Cell::get) {
         TRIPS.with(|t| t.set(t.get() + 1));
         ABORTING.with(|a| a.set(true));
@@ -116,6 +136,95 @@ pub fn max_rec_depth() -> u32 {
 /// Set the budget of the current thread (at least 1).
 pub fn set_max_rec_depth(n: u32) {
     MAX_DEPTH.with(|m| m.set(n.max(1)));
+}
+
+/// How much deeper than where the outermost open Nat evaluation started
+/// the evaluation of its arguments may go (see [`enter_open_nat`]).
+pub const OPEN_NAT_MAX_DEPTH: u32 = 1024;
+/// Most open Nat evaluations in one outermost operation.
+pub const OPEN_NAT_MAX_WORK: u32 = 4096;
+
+/// Held while the arguments of an accelerated Nat operation that mentions
+/// free variables (or metavariables) are put in weak head normal form.
+pub(crate) struct OpenNatGuard(());
+
+impl Drop for OpenNatGuard {
+    fn drop(&mut self) {
+        let n = OPEN_NAT_NESTING.with(|n| {
+            n.set(n.get() - 1);
+            n.get()
+        });
+        if n == 0 {
+            OPEN_NAT_LIMIT.with(|l| l.set(0));
+            OPEN_NAT_ABORTING.with(|a| a.set(false));
+        }
+    }
+}
+
+/// Start evaluating an open application of an accelerated Nat operation
+/// (`whnf.rs`, `reduce_nat`): `None` while an open evaluation is being
+/// abandoned or once the operation has done [`OPEN_NAT_MAX_WORK`] of them.
+///
+/// Why a budget of its own: the arguments of an open application need not
+/// reduce to numerals, and putting them in weak head normal form can be
+/// deep where the old behaviour (unfold the operation, get stuck on the
+/// local) was shallow: `va - 274877906944` peels the literal one `Nat.pred`
+/// at a time, and `y * 1000000` unfolds into `y * 999999 + y`, whose first
+/// argument is again an open application, once per unit. The general
+/// budget would stop that only by aborting the whole command. So while the
+/// outermost open evaluation runs, the hubs ([`enter`]) refuse to go more
+/// than [`OPEN_NAT_MAX_DEPTH`] deeper than where it started; after such a
+/// refusal every hub refuses until it returns (as after an ordinary
+/// refusal, so that one failed attempt costs one descent), it reports
+/// failure ([`open_nat_aborting`]), and the caller falls back to ordinary
+/// unfolding, as before open applications were evaluated. Such refusals
+/// are counted by [`soft_trips`], not [`trips`]: they abort nothing but the
+/// open evaluation. Results computed after one are not cached.
+#[inline]
+pub(crate) fn enter_open_nat() -> Option<OpenNatGuard> {
+    if OPEN_NAT_ABORTING.with(Cell::get) {
+        return None;
+    }
+    let w = OPEN_NAT_WORK.with(Cell::get);
+    if w >= OPEN_NAT_MAX_WORK {
+        SOFT_TRIPS.with(|t| t.set(t.get() + 1));
+        return None;
+    }
+    OPEN_NAT_WORK.with(|c| c.set(w + 1));
+    let n = OPEN_NAT_NESTING.with(Cell::get);
+    if n == 0 {
+        let d = DEPTH.with(Cell::get);
+        OPEN_NAT_LIMIT.with(|l| l.set(d.saturating_add(OPEN_NAT_MAX_DEPTH)));
+    }
+    OPEN_NAT_NESTING.with(|c| c.set(n + 1));
+    Some(OpenNatGuard(()))
+}
+
+/// Is the current open Nat evaluation being abandoned (its depth budget
+/// ran out)? Its result must then be ignored.
+pub(crate) fn open_nat_aborting() -> bool {
+    OPEN_NAT_ABORTING.with(Cell::get)
+}
+
+/// Count one open Nat application evaluated to a numeral.
+pub(crate) fn count_open_nat_eval() {
+    OPEN_NAT_EVALS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many open Nat applications this thread evaluated (monotone). The
+/// kernels do not evaluate them (DESIGN.md §9a): a proof found with their
+/// help may be one the kernels can only check by unary reduction, so the
+/// tactics that can also prove the goal another way (`decide`, `rfl`,
+/// `cases` on literals) compare this count before and after.
+pub fn open_nat_evals() -> u64 {
+    OPEN_NAT_EVALS.with(Cell::get)
+}
+
+/// How many times a hub refused because of the budget of open Nat
+/// evaluation, or that evaluation was refused (monotone). Results computed
+/// after such a refusal are not cached.
+pub fn soft_trips() -> u64 {
+    SOFT_TRIPS.with(Cell::get)
 }
 
 /// The message of a resource-limit error.

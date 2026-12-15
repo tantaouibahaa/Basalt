@@ -275,6 +275,14 @@ limit, not a verdict: export replay maps it to `RESOURCE` (EXPORT.md §9.1).
   the term unreduced, inference and unification fail with a resource error,
   and everything aborts back to the outermost call; a command that fails
   after that gets a `resource limit` error. `decide` reports it as such.
+  The elaborator (not the kernels, §9a) also evaluates accelerated `Nat`
+  operations whose arguments mention locals but reduce to numerals. Putting
+  such arguments in whnf can be deep where unfolding the operation was not
+  (`va - 274877906944`, `y * 1000000`), so it runs under a budget of its
+  own (`depth::enter_open_nat`): at most 1024 units deeper than where the
+  outermost such evaluation started; past that only that evaluation is
+  abandoned (the operation is then unfolded as usual) and the application
+  is not tried again.
 - Tests: `kernel/tests/deep.rs` builds 10⁵–10⁶-deep applications, `succ`
   towers, lets, lambdas, Pi telescopes, levels and names, on an 8 MiB
   thread, and checks that each gives a verdict or `DeepRecursion`.

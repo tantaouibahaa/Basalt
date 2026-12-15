@@ -440,7 +440,7 @@ fn err<T>(s: Span, file: &str, msg: impl std::fmt::Display) -> R<T> {
 /// Lean keywords that may not be used as identifiers.
 const LEAN_KEYWORDS: &[&str] = &[
     "def", "theorem", "lemma", "axiom", "abbrev", "opaque", "example", "inductive", "structure", "class", "instance",
-    "namespace", "section", "end", "variable", "universe", "open", "import", "mutual", "notation", "fun", "let",
+    "namespace", "section", "end", "variable", "include", "omit", "universe", "open", "import", "mutual", "notation", "fun", "let",
     "have", "show", "from", "if", "then", "else", "match", "with", "by", "calc", "do", "where", "extends", "deriving",
     "Type", "Sort", "Prop", "sorry", "forall", "in", "at", "private", "protected", "partial", "unsafe", "local",
 ];

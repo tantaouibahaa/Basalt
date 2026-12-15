@@ -18,6 +18,12 @@ pub struct Scope {
     pub opens: Vec<Name>,
     pub universes: Vec<Name>,
     pub variables: Vec<Binder>,
+    /// Section variables named by `include`: parameters of every
+    /// declaration, used or not.
+    pub included: Vec<Name>,
+    /// Instance-implicit section variables named by `omit`: not included
+    /// just because the variables their types mention are.
+    pub omitted: Vec<Name>,
 }
 
 impl Scope {
@@ -29,6 +35,8 @@ impl Scope {
             opens: Vec::new(),
             universes: Vec::new(),
             variables: Vec::new(),
+            included: Vec::new(),
+            omitted: Vec::new(),
         }
     }
 }
