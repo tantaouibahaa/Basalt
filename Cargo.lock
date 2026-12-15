@@ -86,7 +86,6 @@ version = "0.0.1"
 dependencies = [
  "basalt-arm64",
  "proc-macro2",
- "quote",
  "syn",
 ]
 

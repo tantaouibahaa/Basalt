@@ -22,6 +22,8 @@ pub const PTOS_FRAME: Unit = Unit {
         Board { name: "rpi", file: "src/platform/rpi.rs", module: "memory_map" },
     ],
     lock_type: "crate::sync::IrqSpinLock",
+    revision: "pt-os 057160f (`main`, PR #2 merged)",
+    copies: "rust/tests/ptos-src",
 };
 
 /// Every unit, by command-line name.

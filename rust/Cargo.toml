@@ -9,7 +9,6 @@ description = "Translates a small subset of safe Rust into Basalt definitions."
 basalt-arm64 = { path = "../arm64" }
 syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit", "clone-impls"] }
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
-quote = { version = "1", default-features = false }
 
 [[bin]]
 name = "basalt-rust"
