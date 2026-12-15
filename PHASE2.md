@@ -168,6 +168,6 @@ There are two routes, and both are used:
 | 2.1 (**model done**; checked against all 21k vectors, the 10^5-per-opcode bar is not met yet) | ARM64 state, instruction subset, exceptions | model matches QEMU on 10^5 random instruction executions per opcode |
 | 2.2 (**done**) | translation model, TLB as stale cache | the pt-os page-table layout is proved to give the documented permissions |
 | 2.3 (**done**: translation, stores and every EL0 instruction step) | isolation theorem on the modelled page tables | target 1 proved; ASSUMPTIONS.md lists every gap |
-| 2.4 | decompiler plus `__pt_switch` | target 3 proved on the actual bytes of `kernel8.img` |
+| 2.4 (**done**: `pt_switch` on the 43 words extracted from the SHA-256-pinned ELF; SIMD&FP pair extension proved conservative) | decompiler plus `__pt_switch` | target 3 proved on the actual bytes of `kernel8.img` |
 | 2.5 | vectors and the syscall entry/exit path | target 4 |
 | 2b | formalized typing and the reference checker | the reference checker is proved sound and agrees with `checker2` on the corpus |
