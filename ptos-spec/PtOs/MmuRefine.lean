@@ -416,6 +416,8 @@ theorem unmap_not_protected {σ : Sys} {p : Nat} {P : Proc} {j k f y : Nat} (hi 
 
 theorem same_frame {a b : Nat} (ha : a % 4096 = 0) (hb : b % 4096 = 0) (h : b / 4096 = a / 4096) : b = a := by omega
 
+theorem aligned_eq {a : Nat} (h : a % 4096 = 0) : a = a / 4096 * 4096 := by omega
+
 theorem mul_page_aligned (x : Nat) : 4096 * (x / 4096) % 4096 = 0 := by omega
 
 theorem outside_frame {x f : Nat} (h : x / 4096 ≠ f) : x < f * 4096 ∨ f * 4096 + 8 ≤ x := by omega
@@ -540,6 +542,160 @@ theorem coupled_take {c : Frame.Ctx} (hc : Frame.CtxOk c) {st st' : Frame.St} {a
     exact same_frame hal hbl e
   rw [eb] at hb
   exact Frame.Live.not_free hl hb
+
+/-! ## `AddressSpace::pte` with `alloc` -/
+
+/-- `l3 | VALID_TABLE` for an aligned `l3` is the model's table
+descriptor. -/
+theorem tableEntry_val {c : Ctx} {l3 : UInt64} {t : Nat} (hl : l3.toNat = t * 4096) (ht : t < 2 ^ 36) :
+    (l3 ||| VALID_TABLE c).toNat = 3 + 2 ^ 12 * (t + 2 ^ 36 * 0) := by
+  show l3.toNat ||| 3 = _
+  have e : (3 : Nat) = 3 + 2 ^ 12 * (2 ^ 36 * 0) := rfl
+  rw [hl, Nat.mul_comm, e, or_desc ht (by decide)]
+
+/-- `pte(va, true)` (`mmu.rs:428-450`): as `pte_read`, except that an
+empty L2 entry gets a fresh L3 table from `alloc_frame` (the model's step
+`allocL3`), or `OutOfMemory` if there is none. -/
+theorem pte_alloc_rel {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st1 : St} {s : State} {self : AddressSpace}
+    {va : UInt64} {r : Rust.Result (Option UInt64) VmError} {p : Nat} {P : Proc}
+    (hr : Rel c σ st s) (hh : Handle σ p P self) (h : AddressSpace.pte c self va true st = .ok (r, st1)) :
+    st1.asm = st.asm ∧ st1.ASIDS = st.ASIDS ∧ ∃ (σ1 : Sys) (P1 : Proc), Steps σ s σ1 (after [] s st1) ∧
+      Rel c σ1 st1 (after [] s st1) ∧ Handle σ1 p P1 self ∧ P1.pages = P.pages ∧
+      ((σ1 = σ ∧ P1 = P) ∨ ∃ t, AllocL3Pre σ p P (vaJ va.toNat) t ∧ σ1 = σ.allocL3 p P (vaJ va.toNat) t ∧
+        P1 = P.setL3 (vaJ va.toNat) t) ∧
+      (∀ a, r = .ok (.some a) → InWin va.toNat ∧ ∃ t, P1.l3 (vaJ va.toNat) = .some t ∧
+        a.toNat = t * 4096 + vaK va.toNat * 8) ∧
+      (∀ e, r = .err e → (e = .BadAddress ∧ ¬InWin va.toNat) ∨ e = .OutOfMemory) ∧
+      (r = .ok .none → False) := by
+  have ok := hr.good.inv.procs p P hh.live
+  have hsm := hr.good.smem p P hh.live
+  rw [hr.mem] at hsm
+  unfold AddressSpace.pte at h
+  rw [win_check] at h
+  by_cases hw : InWin va.toNat
+  · rw [win_true hw, if_neg (fun e => by cases e)] at h
+    obtain ⟨off, hoff, h1⟩ := Rust.bind_eq_ok h
+    have hoffv : off.toNat = va.toNat - 274877906944 := by
+      rw [sub_ok_eq hoff, PtOs.Frame.u64_sub (by rw [userBase_toNat]; exact hw.1), userBase_toNat]
+    obtain ⟨x2, hx, h2⟩ := Rust.bind_eq_ok h1
+    obtain ⟨r2, st2⟩ := x2
+    obtain ⟨hst2, hr2⟩ := l2_spec hsm hh.l1 ok.l2_lt hx
+    rw [hst2] at h2
+    obtain ⟨l2e, hl2e, h3⟩ := Rust.bind_eq_ok h2
+    have hl2e' := ptrAdd_ok hl2e
+    rw [hr2, l2i_val hoffv] at hl2e'
+    obtain ⟨v, hv, h4⟩ := Rust.bind_eq_ok h3
+    have hd := (readUsize_desc hv).1
+    have ea : P.l2 * 4096 + 8 * vaJ va.toNat = P.l2 * 4096 + vaJ va.toNat * 8 := by rw [Nat.mul_comm 8]
+    rw [hl2e', ea, hsm.l2 _ (vaJ_lt _)] at hd
+    have hvn := toNat_of_bv hd
+    cases hj : P.l3 (vaJ va.toNat) with
+    | some t =>
+      have ht36 := ok.l3_lt _ _ hj
+      rw [hj, l2DescOf_some, l3TableDesc_toNat ht36] at hvn
+      have hne : ¬((v &&& (1 : UInt64)) = 0) := fun e => by
+        have e2 := congrArg UInt64.toNat e
+        rw [valid_val hvn (by decide)] at e2
+        cases e2
+      rw [decide_eq_false hne, if_neg (fun e => by cases e)] at h4
+      obtain ⟨tb, htb, h5⟩ := Rust.bind_eq_ok h4
+      obtain ⟨a, ha, h6⟩ := Rust.bind_eq_ok h5
+      have htb' : tb.toNat = t * 4096 := by
+        unfold table at htb
+        rw [← Rust.ok_inj htb]
+        exact table_val hvn (by decide) ht36
+      have ha' := ptrAdd_ok ha
+      rw [htb', l3i_val hoffv, Nat.mul_comm 8] at ha'
+      have e6 := Rust.ok_inj h6
+      have er : Rust.Result.ok (Option.some a) = r := congrArg Prod.fst e6
+      have est : st = st1 := congrArg Prod.snd e6
+      subst er
+      subst est
+      obtain ⟨hs, hr'⟩ := rel_keep hr rfl rfl
+      refine ⟨rfl, rfl, σ, P, hs, hr', hh, rfl, Or.inl ⟨rfl, rfl⟩, (fun a' ea' => ⟨hw, t, hj, ?_⟩), (fun e ee => by cases ee),
+        (fun ee => by cases ee)⟩
+      have ea2 : a = a' := by cases ea'; rfl
+      rw [← ea2]
+      exact ha'
+    | none =>
+      rw [hj] at hvn
+      have hv0 : v = 0 := u64_eq hvn
+      subst hv0
+      have hc1 : decide (((0 : UInt64) &&& (1 : UInt64)) = 0) = true := rfl
+      rw [if_pos hc1, if_neg (fun e => by cases e)] at h4
+      obtain ⟨t4, ht4, h5⟩ := Rust.bind_eq_ok h4
+      obtain ⟨o, fs⟩ := t4
+      cases o with
+      | none =>
+        have hfs := (Frame.alloc_frame_none ht4).1
+        have e5 := Rust.ok_inj h5
+        have er : Rust.Result.err VmError.OutOfMemory = r := congrArg Prod.fst e5
+        have est : ({ st with POOL := fs.POOL, mem := fs.mem } : St) = st1 := congrArg Prod.snd e5
+        subst er
+        subst est
+        obtain ⟨hs, hr'⟩ := rel_keep (st1 := { st with POOL := fs.POOL, mem := fs.mem }) hr (by rw [hfs]) (by rw [hfs])
+        exact ⟨rfl, rfl, σ, P, hs, hr', hh, rfl, Or.inl ⟨rfl, rfl⟩, (fun a ea => by cases ea), (fun e ee => Or.inr (by cases ee; rfl)),
+          (fun ee => by cases ee)⟩
+      | some l3a =>
+        have hp0 : Frame.PoolInv c.frame ({ POOL := st.POOL, mem := st.mem } : Frame.St).POOL := hr.pool
+        have hcp0 : Frame.Coupled c.frame ({ POOL := st.POOL, mem := st.mem } : Frame.St).POOL σ := hr.coupled
+        obtain ⟨hfree, ht36, hal, hcp1⟩ := Frame.alloc_coupled hc hp0 hcp0 ht4
+        have pre := (Frame.allocL3Pre_of_alloc hc hp0 hcp0 ht4 hh.live hj (vaJ_lt _)).1
+        obtain ⟨hf1, hpost1⟩ := Frame.alloc_frame_some hc hp0 ht4
+        have hp1 := Frame.AllocPost.inv hp0 hf1 hpost1
+        have hl3a : l3a.toNat = l3a.toNat / 4096 * 4096 := aligned_eq hal
+        obtain ⟨m, hm, h6⟩ := Rust.bind_eq_ok h5
+        obtain ⟨tb, htb, h7⟩ := Rust.bind_eq_ok h6
+        obtain ⟨a, ha, h8⟩ := Rust.bind_eq_ok h7
+        have he1 := tableEntry_val (c := c) hl3a ht36
+        have htb' : tb.toNat = l3a.toNat / 4096 * 4096 := by
+          unfold table at htb
+          rw [← Rust.ok_inj htb]
+          exact table_val he1 (by decide) ht36
+        have ha' := ptrAdd_ok ha
+        rw [htb', l3i_val hoffv, Nat.mul_comm 8] at ha'
+        have hbv : BitVec.ofNat 64 (l3a ||| VALID_TABLE c).toNat = l3TableDesc (l3a.toNat / 4096) := by
+          apply BitVec.eq_of_toNat_eq
+          rw [l3TableDesc_toNat ht36, BitVec.toNat_ofNat_of_lt (show (l3a ||| VALID_TABLE c).toNat < 2 ^ 64 from
+            (l3a ||| VALID_TABLE c).toBitVec.isLt), he1]
+        have hmem : armMem m = writeSlot (writeTable s.mem (l3a.toNat / 4096) (fun _ => 0)) P.l2 (vaJ va.toNat)
+            (l3TableDesc (l3a.toNat / 4096)) := by
+          rw [writeUsize_slot hm (hl2e'.trans ea) (vaJ_lt _), alloc_frame_table ht4 hl3a, hbv, hr.mem]
+        have e8 := Rust.ok_inj h8
+        have er : Rust.Result.ok (Option.some a) = r := congrArg Prod.fst e8
+        have est : ({ st with POOL := fs.POOL, mem := m } : St) = st1 := congrArg Prod.snd e8
+        subst er
+        subst est
+        have hs : Steps σ s (σ.allocL3 p P (vaJ va.toNat) (l3a.toNat / 4096))
+            (after [] s ({ st with POOL := fs.POOL, mem := m } : St)) := by
+          have e : after [] s ({ st with POOL := fs.POOL, mem := m } : St) =
+              { s with mem := (writeSlot (writeTable s.mem (l3a.toNat / 4096) (fun _ => 0)) P.l2 (vaJ va.toNat)
+                (l3TableDesc (l3a.toNat / 4096))) } := by
+            show ({ s with mem := armMem m } : State) = _
+            rw [hmem]
+          rw [e]
+          exact Steps.step (KStep.allocL3 pre) (Steps.refl _ _)
+        have hcp2 : Frame.Coupled c.frame fs.POOL (σ.allocL3 p P (vaJ va.toNat) (l3a.toNat / 4096)) :=
+          coupled_take hc hp0 ht4 hcp1 (fun x hx => by
+            by_cases e : x = l3a.toNat / 4096
+            · exact e
+            · exact absurd (upd_ne _ _ e) hx)
+        refine ⟨rfl, rfl, σ.allocL3 p P (vaJ va.toNat) (l3a.toNat / 4096), P.setL3 (vaJ va.toNat) (l3a.toNat / 4096), hs,
+          ⟨steps_good hr.good hs, rfl, hp1, hcp2⟩, ⟨upd_eq _ _ _, hh.l1, hh.asid⟩, rfl,
+          Or.inr ⟨_, pre, rfl, rfl⟩, fun a' ea' => ⟨hw, l3a.toNat / 4096, upd_eq _ _ _, ?_⟩, (fun e ee => by cases ee),
+          (fun ee => by cases ee)⟩
+        have ea2 : a = a' := by cases ea'; rfl
+        rw [← ea2]
+        exact ha'
+  · rw [win_false hw, if_pos rfl] at h
+    have e := Rust.ok_inj h
+    have er : Rust.Result.err VmError.BadAddress = r := congrArg Prod.fst e
+    have est : st = st1 := congrArg Prod.snd e
+    subst er
+    subst est
+    obtain ⟨hs, hr'⟩ := rel_keep hr rfl rfl
+    exact ⟨rfl, rfl, σ, P, hs, hr', hh, rfl, Or.inl ⟨rfl, rfl⟩, (fun a ea => by cases ea),
+      (fun e ee => Or.inl ⟨by cases ee; rfl, hw⟩), (fun ee => by cases ee)⟩
 
 /-! ## `AddressSpace::unmap` -/
 
