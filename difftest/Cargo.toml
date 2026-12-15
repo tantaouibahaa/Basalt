@@ -13,3 +13,4 @@ basalt-kernel.workspace = true
 basalt-sexp = { path = "../sexp" }
 basalt-export = { path = "../export" }
 basalt-checker2 = { path = "../checker2" }
+basalt-tactic = { path = "../tactic" }
