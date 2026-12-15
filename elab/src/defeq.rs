@@ -107,6 +107,31 @@ impl<'a> Meta<'a> {
         if t == s {
             return Ok(true);
         }
+        // Pairs without metavariables are decided once (both verdicts), as
+        // in Lean's `isDefEq` cache: a failing comparison deep inside
+        // nested applications is otherwise repeated by every alternative of
+        // every enclosing level (same-head arguments, unfolding, then
+        // congruence on the stuck terms), exponentially in the nesting.
+        // Such a pair assigns and postpones nothing, and its verdict
+        // depends only on the transparency (the local context only grows).
+        // A verdict reached after a refusal of the recursion budget may be
+        // incomplete and is not cached.
+        if t.has_mvar() || s.has_mvar() {
+            return self.def_eq_core(t, s);
+        }
+        let key = (self.config.transparency, t, s);
+        if let Some(r) = self.defeq_cache.get(&key) {
+            return Ok(*r);
+        }
+        let trips = crate::depth::trips();
+        let r = self.def_eq_core(key.1.clone(), key.2.clone())?;
+        if crate::depth::trips() == trips && !crate::depth::aborting() {
+            self.defeq_cache.insert(key, r);
+        }
+        Ok(r)
+    }
+
+    fn def_eq_core(&mut self, t: Expr, s: Expr) -> MetaResult<bool> {
         if let Some(r) = self.quick(&t, &s)? {
             return Ok(r);
         }
