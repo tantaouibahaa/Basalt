@@ -179,7 +179,7 @@ theorem sw_Fal (h : SwitchPre x0) : swF x0 % 16 = 0 := by
   have := h.sp_al
   omega
 
-theorem sw_sub (h : SwitchPre x0) : x0.core.SP_EL1 - 0xc0 = BitVec.ofNat 64 (swF x0) :=
+theorem sw_sub (h : SwitchPre x0) : x0.core.SP_EL1 - BitVec.ofNat 64 192 = BitVec.ofNat 64 (swF x0) :=
   sub_ofNat_of_le x0.core.SP_EL1 192 h.sp_ge
 
 theorem toNat_F (h : SwitchPre x0) (o : Nat) (ho : o < 192) : (BitVec.ofNat 64 (swF x0 + o)).toNat = swF x0 + o :=
@@ -258,6 +258,23 @@ theorem sw_fetch (h : SwitchPre x0) (s : State) (k : Nat) (hk : k < 43) (w : Bit
   · rw [ht]; omega
   · exact hw
 
+/-- `str x9, [x0]`: the address is `prev_sp`. -/
+theorem sw_addrP (s : State) (hs : s.rX 0 = x0.core.rX 0) : s.rXSP 0 + BitVec.ofNat 64 0 = BitVec.ofNat 64 (swP x0) := by
+  rw [rXSP_lt s 0 (by decide), hs]
+  show x0.core.rX 0 + 0 = BitVec.ofNat 64 (x0.core.rX 0).toNat
+  rw [BitVec.add_zero, BitVec.ofNat_toNat]
+
+theorem sw_x1 (s : State) (hs : s.rX 1 = x0.core.rX 1) : s.rX 1 = BitVec.ofNat 64 (swN x0) := by
+  rw [hs]
+  exact (BitVec.ofNat_toNat _).symm
+
 end
+
+/-- `msr SP_EL0, Xt` at `SPSel = 1`. -/
+theorem sysWrite_spEl0 (s : State) (v : BitVec 64) (h : s.PSTATE.SPSel = true) :
+    sysWrite s 0xc208 v = .some { s with SP_EL0 := v } := by
+  show (if s.PSTATE.SPSel then Option.some { s with SP_EL0 := v } else Option.none) = _
+  rw [h]
+  rfl
 
 end PtOs
