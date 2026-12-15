@@ -20,9 +20,9 @@ is a proposition, `Level.alwaysZero l` for its sort `l`, as the kernel
 does. That premise is not stable under instantiating universe parameters:
 `l = param 0` is not always zero, but `l[0 := zero]` is, so the
 instantiated derivation needs propositions the original never checked.
-In an arbitrary environment the lemma is then false (a structure
-`S.{u} : Sort u` with a field of type `Nat`, projected at `S.{u}` and then
-at `S.{0}`). In an environment built by valid replay it should hold,
+In an arbitrary environment the lemma is not expected to hold (a
+structure `S.{u} : Sort u` with a field of type `Nat`: its projection is
+typed at `S.{u}`, but at `S.{0}` the rule asks for `Nat : Prop`). In an environment built by valid replay it should hold,
 because admission requires every field of a structure in `Sort u` to have
 a sort `≤ u` (`FieldsOK`). Proving that needs to relate the sort `l` of
 the derivation to the declared level, that is sort injectivity

@@ -9,6 +9,10 @@ The first metatheory milestone (see `selfcheck/README.md`):
   weakening (`HasType.extend`);
 * `Substitution.lean`: substitution (`HasType.subst`) and universe
   instantiation (`HasType.instL`);
+* `CtxConv.lean`: context conversion (`HasType.ctxConv`);
+* `Inversion.lean`: inversion (`HasType.gen`), subject reduction for zeta
+  (`HasType.zeta_sr`) and, given Π-injectivity, for beta
+  (`HasType.beta_sr`);
 * this file: each declaration replay checks only adds constants with
   fresh names (`DeclOK.extends`), so replaying a list extends the
   environment (`Replays.extends`) and everything derivable before a
@@ -16,7 +20,8 @@ The first metatheory milestone (see `selfcheck/README.md`):
   `Replays.isDefEq`).
 -/
 
-import Selfcheck.Substitution
+import Selfcheck.Inversion
+import Selfcheck.CtxConv
 import Selfcheck.Nested
 
 namespace Selfcheck

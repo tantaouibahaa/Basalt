@@ -1,5 +1,6 @@
 //! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
-//! `Weakening.lean`, `Substitution.lean`, `Metatheory.lean`) elaborates and
+//! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
+//! `Metatheory.lean`) elaborates and
 //! round trips through both kernels with standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
@@ -56,6 +57,10 @@ fn metatheory_round_trip() {
                 "Selfcheck.HasType.subst1",
                 "Selfcheck.HasType.instL",
                 "Selfcheck.IsDefEq.instL",
+                "Selfcheck.HasType.ctxConv",
+                "Selfcheck.HasType.gen",
+                "Selfcheck.HasType.zeta_sr",
+                "Selfcheck.HasType.beta_sr",
                 "Selfcheck.Replays.extends",
                 "Selfcheck.Replays.hasType",
             ] {
