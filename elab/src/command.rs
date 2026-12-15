@@ -35,8 +35,12 @@ pub struct Frontend {
     pub messages: Vec<Message>,
     pub tactics: Option<Box<dyn TacticRunner>>,
     /// Roots searched by `import Foo.Bar` (for `Foo/Bar.lean`). With no
-    /// roots, `import` is ignored.
+    /// roots and no embedded modules, `import` is ignored.
     pub search_path: Vec<std::path::PathBuf>,
+    /// Modules available without a file, by dotted name, with their source
+    /// (the standard library compiled into the command-line tool). Searched
+    /// after `search_path`.
+    pub embedded_modules: Vec<(String, String)>,
     /// Modules already imported (or marked loaded), by dotted name.
     pub imported: FxHashSet<String>,
     /// Modules being imported (to report cycles).
@@ -78,6 +82,7 @@ impl Frontend {
             messages: Vec::new(),
             tactics: None,
             search_path: Vec::new(),
+            embedded_modules: Vec::new(),
             imported: FxHashSet::default(),
             importing: Vec::new(),
         }
@@ -142,10 +147,11 @@ impl Frontend {
     }
 
     /// `import Foo.Bar`: elaborate `Foo/Bar.lean` from the first search
-    /// root that has it, once, at the root scope. Errors in the imported
-    /// file are reported at the `import` with their location.
+    /// root that has it (else the embedded module `Foo.Bar`), once, at the
+    /// root scope. Errors in the imported file are reported at the `import`
+    /// with their location.
     fn import(&mut self, span: Span, module: &str) {
-        if self.search_path.is_empty() || self.imported.contains(module) {
+        if (self.search_path.is_empty() && self.embedded_modules.is_empty()) || self.imported.contains(module) {
             return;
         }
         if self.importing.iter().any(|m| m == module) {
@@ -153,16 +159,21 @@ impl Frontend {
             return;
         }
         let rel: std::path::PathBuf = module.split('.').collect::<std::path::PathBuf>().with_extension("lean");
-        let Some(path) = self.search_path.iter().map(|r| r.join(&rel)).find(|p| p.is_file()) else {
-            self.error(span, format!("unknown module `{module}` (searched for {})", rel.display()));
-            return;
-        };
-        let src = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) => {
-                self.error(span, format!("{}: {e}", path.display()));
-                return;
-            }
+        let (path, src) = match self.search_path.iter().map(|r| r.join(&rel)).find(|p| p.is_file()) {
+            Some(path) => match std::fs::read_to_string(&path) {
+                Ok(s) => (path, s),
+                Err(e) => {
+                    self.error(span, format!("{}: {e}", path.display()));
+                    return;
+                }
+            },
+            None => match self.embedded_modules.iter().find(|(m, _)| m == module) {
+                Some((_, s)) => (std::path::Path::new("<stdlib>").join(&rel), s.clone()),
+                None => {
+                    self.error(span, format!("unknown module `{module}` (searched for {})", rel.display()));
+                    return;
+                }
+            },
         };
         self.imported.insert(module.to_string());
         self.importing.push(module.to_string());

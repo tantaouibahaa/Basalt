@@ -11,7 +11,8 @@
 //! * [`decide`]: `decide` (kernel evaluation of a `Decidable` instance);
 //! * [`linnorm`], [`omega`]: linear arithmetic over `Nat` with
 //!   certificate-based proofs; [`omega_int`]: `Int` goals, translated to
-//!   `Nat` when the `Int` library is loaded.
+//!   `Nat` when the `Int` library is loaded;
+//! * [`stdlib`]: the standard library sources, embedded in the binary.
 //!
 //! Tactics are untrusted: they only assign goal metavariables, and the
 //! resulting proof term is checked by the kernel when the declaration is
@@ -32,6 +33,7 @@ pub mod raw;
 pub mod ring;
 pub mod rewrite;
 pub mod simp;
+pub mod stdlib;
 pub mod tacm;
 
 use elab::{EResult, Elab, ElabError, Frontend, TacticRunner};

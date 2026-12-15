@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      # The workspace uses edition 2024 and let chains: a recent stable toolchain.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Test
+        run: cargo test --release --workspace
+      - name: Install the command-line tool and check a file outside the repository
+        run: |
+          cargo install --locked --path tactic --root "$RUNNER_TEMP/basalt"
+          cd "$RUNNER_TEMP"
+          printf 'import BitVec\n\ntheorem t (a b : Nat) : a + b = b + a := by omega\n\nexample : (0xff : BitVec 8) + 1 = 0 := by decide\n' > check.lean
+          "$RUNNER_TEMP/basalt/bin/basalt" check.lean
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
