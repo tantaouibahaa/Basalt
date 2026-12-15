@@ -1,0 +1,191 @@
+/-!
+# The syntax of Basalt's type theory
+
+Universe levels and terms, mirroring the export format (EXPORT.md §3–§4):
+
+* level lines `LS`/`LM`/`LI`/`LP` and the predefined `zero` are the
+  constructors of `Level`; a universe parameter is its *position* in the
+  declaration's parameter list (EXPORT.md §4.2: "matched by position");
+* expression lines `EV`/`ES`/`EC`/`EA`/`EL`/`EP`/`EZ`/`EN`/`EJ` are the
+  constructors of `Expr`. Binder names and binder infos are dropped: they
+  are irrelevant to checking (EXPORT.md §4.2, DESIGN.md §4). Constant names
+  are natural numbers; the converter (`selfcheck/src/lib.rs`) numbers the
+  names of an export. String literals (`ET`) are not represented: both
+  checkers report `UNSUPPORTED` for them on export replay.
+
+Terms use de Bruijn indices (`bvar 0` is the innermost binder), as in
+the export format. The operations below are the ones the typing rules
+mention: lifting, instantiation of the outermost bound variable, and
+instantiation of universe parameters (DESIGN.md §4).
+-/
+
+namespace Selfcheck
+
+/-- The larger of two numbers (the meaning of `max` on levels). -/
+def nmax (a b : Nat) : Nat := if a ≤ b then b else a
+
+/-- `List.get?` (the Prelude has no indexing). -/
+def nth? {α : Type} : List α → Nat → Option α
+  | .nil, _ => .none
+  | .cons x _, 0 => .some x
+  | .cons _ xs, n + 1 => nth? xs n
+
+/-! ## Universe levels (DESIGN.md §3) -/
+
+inductive Level where
+  | zero : Level
+  | succ (l : Level) : Level
+  | max (a b : Level) : Level
+  | imax (a b : Level) : Level
+  | param (i : Nat) : Level
+
+namespace Level
+
+/-- The value of a level when parameter `i` is `σ i`. `imax a b` is `0`
+if `b` is `0`, else `max a b` (DESIGN.md §3). -/
+def eval (σ : Nat → Nat) : Level → Nat
+  | zero => 0
+  | succ l => eval σ l + 1
+  | max a b => nmax (eval σ a) (eval σ b)
+  | imax a b => if eval σ b = 0 then 0 else nmax (eval σ a) (eval σ b)
+  | param i => σ i
+
+/-- Level equivalence is equality of values under every assignment
+(DESIGN.md §3: the kernel's decision procedure is complete for it). -/
+def Equiv (l l' : Level) : Prop := ∀ σ : Nat → Nat, eval σ l = eval σ l'
+
+/-- Every parameter of the level is one of the `U` parameters of the
+declaration being checked (DESIGN.md §5: "every universe param used is
+declared"). -/
+def wf (U : Nat) : Level → Bool
+  | zero => true
+  | succ l => wf U l
+  | max a b => wf U a && wf U b
+  | imax a b => wf U a && wf U b
+  | param i => Nat.ble (i + 1) U
+
+/-- `wf` for every level of a list. -/
+def allWf (U : Nat) : List Level → Bool
+  | .nil => true
+  | .cons l ls => wf U l && allWf U ls
+
+/-- Pointwise equivalence of level lists of the same length. -/
+inductive Equivs : List Level → List Level → Prop where
+  | nil : Equivs .nil .nil
+  | cons {a b : Level} {as bs : List Level} : Equiv a b → Equivs as bs → Equivs (a :: as) (b :: bs)
+
+/-- Substitution of parameters by position: parameter `i` becomes the
+`i`-th level of `ls` (`zero` if there is none, which well-formed levels
+never need). -/
+def inst (ls : List Level) : Level → Level
+  | zero => zero
+  | succ l => succ (inst ls l)
+  | max a b => max (inst ls a) (inst ls b)
+  | imax a b => imax (inst ls a) (inst ls b)
+  | param i => (nth? ls i).getD zero
+
+/-- Structural equality. -/
+def beq : Level → Level → Bool
+  | zero, zero => true
+  | succ a, succ b => beq a b
+  | max a b, max c d => beq a c && beq b d
+  | imax a b, imax c d => beq a c && beq b d
+  | param i, param j => Nat.beq i j
+  | _, _ => false
+
+end Level
+
+/-- Pointwise structural equality of level lists. -/
+def levelsBeq : List Level → List Level → Bool
+  | .nil, .nil => true
+  | .cons a as, .cons b bs => Level.beq a b && levelsBeq as bs
+  | _, _ => false
+
+/-! ## Terms (DESIGN.md §4) -/
+
+inductive Expr where
+  /-- `EV`: a bound variable (de Bruijn index). -/
+  | bvar (i : Nat) : Expr
+  /-- `ES`: `Sort l`. -/
+  | sort (l : Level) : Expr
+  /-- `EC`: a constant with universe arguments. -/
+  | const (c : Nat) (ls : List Level) : Expr
+  /-- `EA`: application. -/
+  | app (f a : Expr) : Expr
+  /-- `EL`: `fun (x : A) => b`. -/
+  | lam (A b : Expr) : Expr
+  /-- `EP`: `(x : A) → b`. -/
+  | pi (A b : Expr) : Expr
+  /-- `EZ`: `let x : T := v; b`. -/
+  | letE (T v b : Expr) : Expr
+  /-- `EN`: a Nat literal. -/
+  | lit (n : Nat) : Expr
+  /-- `EJ`: field `i` of `e`, a value of the structure `s`. -/
+  | proj (s i : Nat) (e : Expr) : Expr
+
+namespace Expr
+
+/-- Add `n` to every bound variable `≥ k` (the loose ones under `k`
+binders). -/
+def liftN (n : Nat) : Nat → Expr → Expr
+  | k, bvar i => if i < k then bvar i else bvar (i + n)
+  | _, sort l => sort l
+  | _, const c ls => const c ls
+  | k, app f a => app (liftN n k f) (liftN n k a)
+  | k, lam A b => lam (liftN n k A) (liftN n (k + 1) b)
+  | k, pi A b => pi (liftN n k A) (liftN n (k + 1) b)
+  | k, letE T v b => letE (liftN n k T) (liftN n k v) (liftN n (k + 1) b)
+  | _, lit m => lit m
+  | k, proj s i e => proj s i (liftN n k e)
+
+/-- Replace bound variable `k` by `s` (lifted over the `k` binders it moves
+under) and lower the variables above it. -/
+def instN (s : Expr) : Nat → Expr → Expr
+  | k, bvar i => if i < k then bvar i else if i = k then liftN k 0 s else bvar (i - 1)
+  | _, sort l => sort l
+  | _, const c ls => const c ls
+  | k, app f a => app (instN s k f) (instN s k a)
+  | k, lam A b => lam (instN s k A) (instN s (k + 1) b)
+  | k, pi A b => pi (instN s k A) (instN s (k + 1) b)
+  | k, letE T v b => letE (instN s k T) (instN s k v) (instN s (k + 1) b)
+  | _, lit m => lit m
+  | k, proj p i e => proj p i (instN s k e)
+
+/-- `b[0 := s]`: the body of a binder instantiated with `s`. -/
+def inst (b s : Expr) : Expr := instN s 0 b
+
+/-- Instantiate universe parameters by position (DESIGN.md §5,
+`instantiate_lparams`). -/
+def instL (ls : List Level) : Expr → Expr
+  | bvar i => bvar i
+  | sort l => sort (Level.inst ls l)
+  | const c us => const c (List.map (Level.inst ls) us)
+  | app f a => app (instL ls f) (instL ls a)
+  | lam A b => lam (instL ls A) (instL ls b)
+  | pi A b => pi (instL ls A) (instL ls b)
+  | letE T v b => letE (instL ls T) (instL ls v) (instL ls b)
+  | lit m => lit m
+  | proj s i e => proj s i (instL ls e)
+
+/-- Structural equality (alpha-equivalence, since binder names are not
+represented: DESIGN.md §4). -/
+def beq : Expr → Expr → Bool
+  | bvar i, bvar j => Nat.beq i j
+  | sort l, sort l' => Level.beq l l'
+  | const c ls, const c' ls' => Nat.beq c c' && levelsBeq ls ls'
+  | app f a, app g b => beq f g && beq a b
+  | lam A b, lam B c => beq A B && beq b c
+  | pi A b, pi B c => beq A B && beq b c
+  | letE T v b, letE T' v' b' => beq T T' && beq v v' && beq b b'
+  | lit n, lit m => Nat.beq n m
+  | proj s i e, proj s' i' e' => Nat.beq s s' && Nat.beq i i' && beq e e'
+  | _, _ => false
+
+/-- `f a₁ … aₙ`. -/
+def apps (f : Expr) : List Expr → Expr
+  | .nil => f
+  | .cons a as => apps (app f a) as
+
+end Expr
+
+end Selfcheck
