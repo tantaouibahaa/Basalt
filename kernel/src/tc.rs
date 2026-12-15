@@ -1174,11 +1174,23 @@ impl<'a> TypeChecker<'a> {
                     std::cmp::Ordering::Greater => s = self.whnf_core(&self.unfold_definition(&s).unwrap())?,
                     std::cmp::Ordering::Equal => {
                         // Same head: try argument congruence before unfolding.
+                        // This is only a shortcut (`f as ≡ f bs` if `as ≡ bs`);
+                        // when it does not succeed, unfolding decides. That
+                        // includes running out of depth: comparing the
+                        // arguments can be much deeper than comparing the
+                        // unfolded terms (`({ p with a := p.a + 4096 }).b`
+                        // against `p.b` compares `p.a + 4096` with `p.a`
+                        // through `UInt64`, `BitVec` and unary `Nat`), so a
+                        // resource error here falls back to unfolding as a
+                        // `false` does. DESIGN.md §8.
                         if t.is_app() && s.is_app() && self.same_head_const(&t, &s)? {
                             let key = (t.clone(), s.clone());
                             if !self.failure_cache.contains(&key) {
-                                if self.is_def_eq_args(&t, &s)? {
-                                    return Ok(LazyDelta::Done(true));
+                                match self.is_def_eq_args(&t, &s) {
+                                    Ok(true) => return Ok(LazyDelta::Done(true)),
+                                    Ok(false) => {}
+                                    Err(e) if e.is_resource() => {}
+                                    Err(e) => return Err(e),
                                 }
                                 self.failure_cache.insert(key);
                             }

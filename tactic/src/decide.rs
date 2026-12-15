@@ -2,6 +2,12 @@
 //! inst` to `true` (default transparency; the kernel re-checks it with its
 //! `Nat` acceleration), and close the goal with
 //! `of_decide_eq_true p inst (Eq.refl true)`.
+//!
+//! It fails with an error, as Lean's "failed to reduce to true/false", when
+//! the instance reduces to something else (typically a term stuck on a
+//! free variable), and with a resource-limit error when the reduction runs
+//! into the elaborator's recursion budget (`elab::depth`), e.g. unary
+//! evaluation of a large numeral that is not closed.
 
 use crate::tacm::{TacM, c0, err};
 use elab::EResult;
@@ -32,7 +38,18 @@ impl<'e, 'a> TacM<'e, 'a> {
                 }
             };
             let d = Expr::apps(c0("Decidable.decide"), [p.clone(), inst.clone()]);
+            let trips = elab::depth::trips();
             let v = tm.el.meta.whnf(&d);
+            if elab::depth::trips() != trips {
+                // The reduction gave up part way (`elab::depth`): whatever it
+                // returned is not the instance's normal form.
+                let s = tm.el.pp(&p);
+                let limit = elab::depth::limit_message();
+                return err(
+                    tm.span,
+                    format!("decide failed: reducing the `Decidable` instance for\n  {s}\nto `true` or `false` hit a {limit}"),
+                );
+            }
             if v.is_const_named(&Name::from("Bool.true")) {
                 let refl = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![Level::one()]), [c0("Bool"), c0("Bool.true")]);
                 return Ok(Expr::apps(c0("of_decide_eq_true"), [p.clone(), inst, refl]));

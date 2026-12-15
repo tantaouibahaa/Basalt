@@ -11,10 +11,14 @@
 //! operations the kernel accelerates (`Nat.succ` on numerals and the
 //! operations listed in `Extensions::nat_ops`).
 //!
+//! Both give up (return the term as far as it was reduced) once the
+//! recursion budget of `depth.rs` is exhausted.
+//!
 //! Reduction is *stuck* on an unassigned metavariable at the head, or in
 //! the major premise / projected structure / quotient argument. Callers can
 //! ask `get_stuck_mvar` which metavariable blocks progress, e.g. to postpone.
 
+use crate::depth;
 use crate::meta::{Meta, ReducibilityStatus, Transparency};
 use crate::util::beta;
 use kernel::env::{ConstantInfo, RecursorVal, ReducibilityHint, names};
@@ -47,8 +51,23 @@ impl<'a> Meta<'a> {
         }
     }
 
-    /// Weak-head normal form without delta (see the module docs).
+    /// Weak-head normal form without delta (see the module docs). Once the
+    /// recursion budget is exhausted (`depth.rs`), returns `e` unreduced.
     pub fn whnf_core(&mut self, e: &Expr) -> Expr {
+        match e.kind() {
+            ExprKind::BVar(_)
+            | ExprKind::Sort(_)
+            | ExprKind::Pi(..)
+            | ExprKind::Lam(..)
+            | ExprKind::Lit(_)
+            | ExprKind::Const(..) => return e.clone(),
+            _ => {}
+        }
+        let Some(_guard) = depth::enter() else { return e.clone() };
+        self.whnf_core_step(e)
+    }
+
+    fn whnf_core_step(&mut self, e: &Expr) -> Expr {
         match e.kind() {
             ExprKind::BVar(_)
             | ExprKind::Sort(_)
@@ -109,6 +128,8 @@ impl<'a> Meta<'a> {
         if cacheable && let Some(r) = self.whnf_cache.get(&key) {
             return r.clone();
         }
+        let Some(_guard) = depth::enter() else { return e.clone() };
+        let trips = depth::trips();
         let mut t = e.clone();
         let r = loop {
             let t1 = self.whnf_core(&t);
@@ -123,7 +144,8 @@ impl<'a> Meta<'a> {
                 None => break t1,
             }
         };
-        if cacheable {
+        // A result computed after a refusal may be incomplete: don't cache it.
+        if cacheable && depth::trips() == trips {
             self.whnf_cache.insert(key, r.clone());
         }
         r

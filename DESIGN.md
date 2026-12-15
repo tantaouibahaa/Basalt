@@ -265,7 +265,16 @@ limit, not a verdict: export replay maps it to `RESOURCE` (EXPORT.md §9.1).
 - **Errors are not swallowed.** Where an ordinary error means "don't reduce"
   (structure eta and K-like reduction in iota), a resource error still
   propagates, and the recursor self-check reports it as itself rather than
-  as an internal error. Caches only ever store completed results.
+  as an internal error. Caches only ever store completed results. The one
+  place a resource error is caught is the same-head shortcut of lazy delta,
+  which can only conclude `true` and falls back to unfolding (§8).
+- **The elaborator** is outside the TCB but must not crash either. Its
+  `whnf`, `whnf_core`, `infer_type` and unification count against a
+  per-thread budget (`elab/src/depth.rs`, default 20000; the test suite
+  peaks near 3000 at ~0.5 KiB of stack per unit). Past it, reduction returns
+  the term unreduced, inference and unification fail with a resource error,
+  and everything aborts back to the outermost call; a command that fails
+  after that gets a `resource limit` error. `decide` reports it as such.
 - Tests: `kernel/tests/deep.rs` builds 10⁵–10⁶-deep applications, `succ`
   towers, lets, lambdas, Pi telescopes, levels and names, on an 8 MiB
   thread, and checks that each gives a verdict or `DeepRecursion`.
@@ -288,6 +297,43 @@ Order, following Lean's `is_def_eq_core`:
      first, Opaque-hinted last), or both sides when the heights are equal.
      With equal heights and the same head constant, first try argument-wise
      congruence, and record failures in a failure cache.
+   - **The same-head shortcut falls back to unfolding when it runs out of
+     depth** **[completeness]**. Comparing the arguments can be far deeper
+     than comparing the unfolded terms: in
+     `({ p with a := p.a + 4096 }).b ≡ p.b` both sides are `P.b _`, and the
+     shortcut compares `P.mk (p.a + 4096) p.b` with `p`, i.e. (by structure
+     eta) `p.a + 4096` with `p.a`, a false equation that is only refuted
+     after unfolding `UInt64`, `BitVec` and unary `Nat` arithmetic thousands
+     of levels deep, while unfolding `P.b` gives `p.b ≡ p.b` at once. A
+     `DeepRecursion` from the argument comparison is therefore treated like
+     `false`: the pair goes into the failure cache and both sides are
+     unfolded. Any other error still propagates, and so does a resource
+     error from the unfolding itself. Lean 4 has no depth budget, so it
+     never meets this case; it also takes the shortcut only for regular
+     definitions (projection functions are abbreviations), which we don't
+     copy, because our `whnf_core` reduces a projection's structure with
+     full `whnf`, so unfolding a projection function first can cost more.
+
+     *Why this is sound.* The shortcut contributes a verdict only when the
+     argument comparison returns `true`. On `false` the algorithm already
+     unfolds both sides, which is valid whatever the arguments are
+     (`f as ≡ unfold(f) as` by delta), so treating an aborted comparison as
+     `false` adds no new way to conclude `true`: every `true` still comes
+     from a completed derivation. The aborted computation leaves no trace
+     that could later be mistaken for a result: the depth counter is
+     restored by every `enter`/`leave` pair on the error path, the
+     `whnf`/`infer` caches and the union-find store only completed results,
+     only proven equalities enter the union-find, and a failure-cache entry
+     only ever skips the shortcut. Locals it created are fresh and
+     unreferenced. Tests: `kernel/tests/lazy_delta.rs` makes the arguments
+     deeper than the budget while unfolding is shallow, and checks the true
+     equation is accepted, that false ones are still rejected (as a type
+     mismatch when unfolding decides, as `DeepRecursion` when unfolding is
+     as deep), with regular and abbreviation heads and projection
+     functions, and that the checker is reusable afterwards;
+     `tests/lean/stdlib/structure_update.lean` and
+     `tests/lean/stdlib/reject/structure_update.lean` cover the surface
+     shapes.
 5. If stuck: the same constant with equivalent levels; the same free
    variable; the same projection with defeq structures.
 6. **Application congruence** (same arity, defeq heads and arguments).

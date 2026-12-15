@@ -17,6 +17,8 @@ impl<'a> Meta<'a> {
         if cacheable && let Some(t) = self.infer_cache.get(e) {
             return Ok(t.clone());
         }
+        let Some(_guard) = crate::depth::enter() else { return Err(MetaError::DeepRecursion) };
+        let trips = crate::depth::trips();
         let r = match e.kind() {
             ExprKind::BVar(_) => return Err(MetaError::LooseBVar(e.clone())),
             ExprKind::FVar(id) => self.lctx.get(*id).ok_or(MetaError::UnknownFVar(*id))?.ty.clone(),
@@ -54,7 +56,7 @@ impl<'a> Meta<'a> {
             ExprKind::Lit(Literal::Str(_)) => return Err(MetaError::InvalidLiteral(e.clone())),
             ExprKind::Proj(s, i, x) => self.infer_proj(e, s, *i, x)?,
         };
-        if cacheable {
+        if cacheable && crate::depth::trips() == trips {
             self.infer_cache.insert(e.clone(), r.clone());
         }
         Ok(r)

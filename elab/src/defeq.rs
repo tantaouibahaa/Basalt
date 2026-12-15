@@ -18,7 +18,8 @@
 //! 5. `whnf_core` both sides, then lazy delta: at each step Nat offsets,
 //!    Nat literal evaluation, then unfold the side with the greater height
 //!    (both if equal, after trying argument-wise unification when the head
-//!    constants agree), re-running 1–3 on the new pair;
+//!    constants agree; if that runs out of depth, unfolding still decides,
+//!    as in the kernel), re-running 1–3 on the new pair;
 //! 6. stuck: same constant (levels unified), same local, same projection,
 //!    application congruence, η (`fun x => f x =?= g`), structure η
 //!    (`p =?= S.mk a b` ⇐ `p.1 =?= a`, `p.2 =?= b`), unit-like types;
@@ -100,6 +101,7 @@ impl<'a> Meta<'a> {
         if t == s {
             return Ok(true);
         }
+        let Some(_guard) = crate::depth::enter() else { return Err(MetaError::DeepRecursion) };
         let t = self.instantiate_head(t);
         let s = self.instantiate_head(s);
         if t == s {
@@ -547,8 +549,24 @@ impl<'a> Meta<'a> {
                                 (Some((n1, _)), Some((n2, _))) => n1 == n2,
                                 _ => false,
                             };
-                            if same && self.attempt(|me| me.def_eq_app(&t, &s))? {
-                                return Ok(true);
+                            if same {
+                                // A shortcut: when it does not succeed,
+                                // unfolding decides. The arguments can be
+                                // much deeper to compare than the unfolded
+                                // terms (`({ p with a := p.a + 4096 }).b =?=
+                                // p.b`), so running out of depth here falls
+                                // back to unfolding too, as in the kernel.
+                                let was_aborting = crate::depth::aborting();
+                                let trips = crate::depth::trips();
+                                match self.attempt(|me| me.def_eq_app(&t, &s)) {
+                                    Ok(true) => return Ok(true),
+                                    Ok(false) => {}
+                                    Err(MetaError::DeepRecursion) if !was_aborting => {}
+                                    Err(e) => return Err(e),
+                                }
+                                if !was_aborting {
+                                    crate::depth::resume(trips);
+                                }
                             }
                         }
                         t = self.unfold_step(&t);

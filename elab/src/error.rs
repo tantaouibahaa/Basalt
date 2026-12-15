@@ -33,6 +33,9 @@ pub enum MetaError {
     Kernel(KernelError),
     /// The kernel inferred a type that is not defeq to the expected one.
     KernelTypeMismatch { term: Expr, expected: Expr, got: Expr },
+    /// The elaborator's recursion budget (`depth.rs`) is exhausted: a
+    /// resource limit, not a verdict.
+    DeepRecursion,
 }
 
 pub type MetaResult<T> = Result<T, MetaError>;
@@ -80,6 +83,7 @@ impl fmt::Display for MetaError {
             KernelTypeMismatch { term, expected, got } => {
                 write!(f, "kernel: {term} has type {got} but is expected to have type {expected}")
             }
+            DeepRecursion => write!(f, "{}", crate::depth::limit_message()),
         }
     }
 }
