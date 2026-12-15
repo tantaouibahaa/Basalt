@@ -1,0 +1,21 @@
+[package]
+name = "basalt-selfcheck"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Basalt's type theory formalized in Basalt, a reference checker proved sound, and a converter from exports to its syntax."
+
+[lib]
+name = "selfcheck"
+
+[[bin]]
+name = "selfcheck-convert"
+path = "src/main.rs"
+
+[dev-dependencies]
+basalt-kernel.workspace = true
+basalt-syntax = { path = "../syntax" }
+basalt-elab = { path = "../elab" }
+basalt-tactic = { path = "../tactic" }
+basalt-export = { path = "../export" }
+basalt-checker2 = { path = "../checker2" }

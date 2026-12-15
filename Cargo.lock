@@ -90,6 +90,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "basalt-selfcheck"
+version = "0.0.1"
+dependencies = [
+ "basalt-checker2",
+ "basalt-elab",
+ "basalt-export",
+ "basalt-kernel",
+ "basalt-syntax",
+ "basalt-tactic",
+]
+
+[[package]]
 name = "basalt-sexp"
 version = "0.0.1"
 dependencies = [
