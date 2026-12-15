@@ -6,8 +6,8 @@ This file lists everything that connects them to pt-os's Rust source
 (`src/arch/mmu.rs`, `src/mem/frame.rs`, `os/src/mm.rs`,
 `src/platform/{rpi,virt}.rs`, `src/arch/boot.rs`, the linker scripts
 `qemu_virt.ld`/`rpi0w2.ld`) and to real hardware that is assumed, not
-proved. Line numbers refer to branch `fix/kernel-pxn-double-free`
-(commit d8c8d3b) of pt-os, which the model follows.
+proved. Line numbers refer to pt-os commit d8c8d3b (on `main` since pt-os
+PR #2), which the model follows.
 
 ## What is proved
 
@@ -197,8 +197,8 @@ proved. Line numbers refer to branch `fix/kernel-pxn-double-free`
   frame is freed), `Drop` and `asid_free` (with `TLBI ASIDE1IS` before the
   ASID is reused) follow the discipline the proof needs. The negative
   example shows the `TLBI` in `unmap` is necessary.
-* Fixed on branch `fix/kernel-pxn-double-free`: on `main` (commit
-  868e531) the kernel's RAM blocks (`normal_block`) had no PXN and
+* Fixed in pt-os PR #2 (commit d8c8d3b, merged into `main`): before it
+  (commit 868e531) the kernel's RAM blocks (`normal_block`) had no PXN and
   `SCTLR_EL1.WXN = 0`, so all RAM, including user frames through the
   identity alias, was writable and executable at EL1 (a "ret2dir"-style
   surface; `el1_no_user_exec` covered user-window VAs only). Now every

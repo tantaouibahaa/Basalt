@@ -2,8 +2,8 @@
 # pt-os's page-table layout
 
 Every constant below cites the Rust source of pt-os
-(`/Users/bahaa/preemptive-threads`) as `file:line`. The model now follows
-branch `fix/kernel-pxn-double-free` (commit d8c8d3b), where the kernel
+(`/Users/bahaa/preemptive-threads`) as `file:line`. The model follows
+pt-os `main` from commit d8c8d3b (merged in pt-os PR #2), where the kernel
 executes only its own code: every other kernel mapping is PXN, the 2 MiB
 block holding the code is mapped in 4 KiB pages by `BOOT_L3`, and
 `SCTLR_EL1.WXN` is set. (The tables of `main`, commit 868e531, mapped all
