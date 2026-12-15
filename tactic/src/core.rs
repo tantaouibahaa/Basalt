@@ -1026,7 +1026,7 @@ impl<'e, 'a> TacM<'e, 'a> {
                     }
                 }
                 if step == 0 {
-                    t = tm.whnf(&t);
+                    t = tm.el.meta.with_transparency(tr, |m| m.whnf(&t));
                 }
             }
             let p = tm.el.pp(&target);
@@ -1295,14 +1295,32 @@ impl<'e, 'a> TacM<'e, 'a> {
                 let t = raw::parse_term(h)?;
                 let g = self.main_goal()?;
                 let e = self.elab_in(g, &t, None)?;
+                let old: Vec<FVarId> = self.hyps(g)?.iter().map(|d| d.fvar).collect();
                 let ng = self.injection(g, &e, &with)?;
                 self.replace_main(ng.into_iter().collect());
-                // Like Lean, close the goal if it is now an assumption.
-                if let Ok(g2) = self.main_goal() {
+                // Close the goal if it is one of the new equations (so
+                // `have h : _ := by injection h'` works). Only those, and at
+                // reducible transparency: the goal may contain terms that
+                // are expensive to unfold.
+                if let Some(g2) = ng {
+                    let target = self.goal_type(g2)?;
+                    let new: Vec<_> = self.hyps(g2)?.into_iter().filter(|d| !old.contains(&d.fvar)).collect();
+                    let lctx = self.goal_lctx(g2)?;
                     let s = self.save();
-                    match self.assumption(g2) {
-                        Ok(()) => self.replace_main(vec![]),
-                        Err(_) => self.restore(&s),
+                    let found = self.in_lctx(lctx, |tm| {
+                        for d in new.iter().rev() {
+                            if tm.is_def_eq_r(&d.ty, &target)? {
+                                return Ok(Some(d.fvar));
+                            }
+                        }
+                        Ok(None)
+                    });
+                    match found {
+                        Ok(Some(x)) => {
+                            self.assign(g2, Expr::fvar(x));
+                            self.replace_main(vec![]);
+                        }
+                        _ => self.restore(&s),
                     }
                 }
                 Ok(())
