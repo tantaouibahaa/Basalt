@@ -539,6 +539,7 @@ theorem exec_el0 {W : BitVec 64 → Prop} {fail : Bool} {tr : Translator} {s : S
   | TBZ => exact frame0_ite (frame0_pc r) (frame0_next r)
   -- hints, barriers, cache maintenance; the exclusive monitor
   | NOP => exact frame0_next r
+  | WFX => exact resOk_ite (resOk_exc _) (frame0_next r)
   | CLREX => exact frame0_next (frame0_excl r)
   -- loads and stores
   | LDST op size signed regsize t n am ordered => exact exec_ldst hel hw op size signed regsize t n am ordered hi

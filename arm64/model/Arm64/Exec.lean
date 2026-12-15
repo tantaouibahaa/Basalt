@@ -18,7 +18,9 @@ with the state after exception entry (`AArch64.TakeException`).
   oracle argument `fail` asks for the architecturally permitted spurious
   failure. `step` uses `fail = false` (always succeed when the monitor
   matches). Every store-exclusive and `CLREX` and `ERET` clear the monitor.
-* Barriers, hints and cache maintenance are no-ops.
+* Barriers, hints and cache maintenance are no-ops, except that WFI at
+  EL0 traps to EL1 (EC 0x01) when `SCTLR_EL1.nTWI` is 0. WFE completes
+  as when the (unmodelled) event register is set, so it never traps.
 * An exception discards the partial effects of the instruction (e.g. the
   first write of an `STP` whose second write faults: the Arm ARM leaves
   that memory UNKNOWN, and "unchanged" is one allowed value).
@@ -45,6 +47,8 @@ inductive Exception where
   | DATA_ABORT (f : Fault)
   | PC_ALIGN (va : BitVec 64)
   | ILLEGAL_STATE
+  /-- A trapped WFE (`wfe`) or WFI (EC 0x01). -/
+  | WFX (wfe : Bool)
 
 /-- Partial results inside one instruction. -/
 inductive Res (α : Type) where
@@ -79,6 +83,7 @@ def Exception.ec (e : Exception) (fromEL0 : Bool) : Nat :=
   | .DATA_ABORT _ => if fromEL0 then 0x24 else 0x25
   | .PC_ALIGN _ => 0x22
   | .ILLEGAL_STATE => 0x0e
+  | .WFX _ => 0x01
 
 /-- The instruction-specific syndrome. Data aborts report ISV = 0 (as for
 every stage-1 abort taken to EL1), WnR and the DFSC. -/
@@ -88,6 +93,8 @@ def Exception.iss : Exception → Nat
   | .SYSTRAP iss => iss
   | .INSTR_ABORT f => f.fsc
   | .DATA_ABORT f => (if f.acc == .WRITE then 64 else 0) + f.fsc
+  -- CV = 1, COND = 0b1110, TI = 1 for WFE
+  | .WFX wfe => 0x1e00000 + b2n wfe
   | _ => 0
 
 /-- `ESR_ELx`: EC, IL = 1 (32-bit instructions), ISS. -/
@@ -588,6 +595,12 @@ def exec (fail : Bool) (tr : Translator) (i : Instr) (s : State) : Res State :=
     let base := if page then BitVec.ofNat 64 (fld s.PC 12 52 * 4096) else s.PC
     .ok (s.wX d (base + imm)).next
   | .NOP => .ok s.next
+  | .WFX wfe =>
+    -- WFI: AArch64.CheckForWFxTrap, EL0 traps when SCTLR_EL1.nTWI (bit 16)
+    -- is 0. WFE: the event register is not modelled; WFE behaves as when
+    -- it is set (it is cleared and WFE completes, without a trap check).
+    if !wfe && s.PSTATE.EL == .EL0 && !bit s.sys.SCTLR_EL1 16 then .exc (.WFX false)
+    else .ok s.next
   | .CLREX => .ok { s with excl := .none }.next
   | .MRS t key =>
     (sysGate s key t false fun _ =>
