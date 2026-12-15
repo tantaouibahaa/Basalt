@@ -421,6 +421,59 @@ def isSome {α : Type u} : Option α → Bool
 
 end Option
 
+/-! ## Sums -/
+
+/-- `α ⊕ β`: a value of `α` or a value of `β`. -/
+inductive Sum (α : Type u) (β : Type v) where
+  | inl (val : α) : Sum α β
+  | inr (val : β) : Sum α β
+
+/-- `α ⊕' β`: `Sum` for arbitrary sorts. -/
+inductive PSum (α : Sort u) (β : Sort v) : Sort (max (max 1 u) v) where
+  | inl (val : α) : PSum α β
+  | inr (val : β) : PSum α β
+
+namespace Sum
+
+/-- Case analysis on a sum, with a function for each side. -/
+def elim {α : Type u} {β : Type v} {γ : Sort w} (f : α → γ) (g : β → γ) : α ⊕ β → γ
+  | inl a => f a
+  | inr b => g b
+
+theorem elim_inl {α : Type u} {β : Type v} {γ : Sort w} (f : α → γ) (g : β → γ) (a : α) :
+    Sum.elim f g (inl a) = f a := rfl
+
+theorem elim_inr {α : Type u} {β : Type v} {γ : Sort w} (f : α → γ) (g : β → γ) (b : β) :
+    Sum.elim f g (inr b) = g b := rfl
+
+theorem inl.inj {α : Type u} {β : Type v} {a b : α} (h : (inl a : α ⊕ β) = inl b) : a = b :=
+  congrArg (Sum.elim (fun x => x) (fun _ => a)) h
+
+theorem inr.inj {α : Type u} {β : Type v} {a b : β} (h : (inr a : α ⊕ β) = inr b) : a = b :=
+  congrArg (Sum.elim (fun _ => a) (fun x => x)) h
+
+theorem inl_ne_inr {α : Type u} {β : Type v} {a : α} {b : β} : inl a ≠ (inr b : α ⊕ β) :=
+  fun h => Bool.true_ne_false (congrArg (Sum.elim (fun _ => true) (fun _ => false)) h)
+
+theorem inr_ne_inl {α : Type u} {β : Type v} {a : α} {b : β} : inr b ≠ (inl a : α ⊕ β) :=
+  fun h => inl_ne_inr (Eq.symm h)
+
+end Sum
+
+attribute [simp] Sum.elim_inl Sum.elim_inr Sum.inl_ne_inr Sum.inr_ne_inl
+
+instance instDecidableEqSum {α : Type u} {β : Type v} [DecidableEq α] [DecidableEq β] : DecidableEq (α ⊕ β) :=
+  fun x y =>
+    match x, y with
+    | .inl a, .inl b =>
+      if h : a = b then Decidable.isTrue (congrArg Sum.inl h)
+      else Decidable.isFalse (fun e => h (Sum.inl.inj e))
+    | .inl _, .inr _ => Decidable.isFalse Sum.inl_ne_inr
+    | .inr _, .inl _ => Decidable.isFalse Sum.inr_ne_inl
+    | .inr a, .inr b =>
+      if h : a = b then Decidable.isTrue (congrArg Sum.inr h)
+      else Decidable.isFalse (fun e => h (Sum.inr.inj e))
+
 /-! ## Natural numbers -/
 
 inductive Nat where

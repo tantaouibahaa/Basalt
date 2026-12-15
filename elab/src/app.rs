@@ -479,6 +479,40 @@ impl<'a> Elab<'a> {
         Err(ElabError::new(span, "invalid field notation"))
     }
 
+    /// The field names of structure `sname` (constructor `ctor` with
+    /// `nparams` parameters) in constructor order, from the structure info
+    /// or else the constructor's binder names, and its `(toB, B)` parents.
+    pub(crate) fn struct_fields_and_parents(
+        &self,
+        sname: &Name,
+        ctor: &Name,
+        nparams: usize,
+    ) -> (Vec<String>, Vec<(String, Name)>) {
+        let field_names: Vec<String> = match self.st.structures.get(sname) {
+            Some(si) => si.fields.iter().map(|f| f.to_string()).collect(),
+            None => {
+                let mut v = Vec::new();
+                let mut ty = self.env().get(ctor).map(|c| c.ty().clone()).unwrap_or_else(Expr::prop);
+                let mut i = 0;
+                while let ExprKind::Pi(n, _, _, b) = ty.kind() {
+                    if i >= nparams {
+                        v.push(n.to_string());
+                    }
+                    i += 1;
+                    ty = b.clone();
+                }
+                v
+            }
+        };
+        let parents: Vec<(String, Name)> = self
+            .st
+            .structures
+            .get(sname)
+            .map(|si| si.parents.iter().map(|(f, p)| (f.to_string(), p.clone())).collect())
+            .unwrap_or_default();
+        (field_names, parents)
+    }
+
     pub(crate) fn struct_has_field(&self, s: &Name, f: &str) -> bool {
         let Some(si) = self.st.structures.get(s) else {
             return self.env().contains(&s.append(&Name::from_dotted(f)));
@@ -727,29 +761,7 @@ impl<'a> Elab<'a> {
                 ));
             }
         };
-        // Field names: from the structure info, or the constructor binders.
-        let field_names: Vec<String> = match self.st.structures.get(&sname) {
-            Some(si) => si.fields.iter().map(|f| f.to_string()).collect(),
-            None => {
-                let mut v = Vec::new();
-                let mut ty = env.get(&ctor).map(|c| c.ty().clone()).unwrap_or_else(Expr::prop);
-                let mut i = 0;
-                while let ExprKind::Pi(n, _, _, b) = ty.kind() {
-                    if i >= nparams {
-                        v.push(n.to_string());
-                    }
-                    i += 1;
-                    ty = b.clone();
-                }
-                v
-            }
-        };
-        let parents: Vec<(String, Name)> = self
-            .st
-            .structures
-            .get(&sname)
-            .map(|si| si.parents.iter().map(|(f, p)| (f.to_string(), p.clone())).collect())
-            .unwrap_or_default();
+        let (field_names, parents) = self.struct_fields_and_parents(&sname, &ctor, nparams);
         // Unknown fields.
         for fv in fields {
             let fname = fv.name.dotted();

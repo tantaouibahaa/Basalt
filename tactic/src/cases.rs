@@ -37,6 +37,10 @@ use num_traits::Zero;
 use std::sync::Arc;
 use syntax::{InductionAlt, InductionKind, Term, TermKind};
 
+/// Nested case splits tried by `contradiction` on hypotheses of indexed
+/// families (Lean's `Contradiction.Config.searchFuel`).
+const CONTRADICTION_SEARCH_FUEL: usize = 16;
+
 /// One goal produced by an elimination.
 #[derive(Clone, Debug)]
 pub struct CaseGoal {
@@ -826,6 +830,12 @@ impl<'e, 'a> TacM<'e, 'a> {
 
     // ------------------------------------------------------------------
     // contradiction
+    //
+    // As Lean's default `contradiction`: `False` (or an empty inductive
+    // type), `¬p` next to `p`, `a ≠ a`, an equation between different
+    // constructors or literals, and indexed families with no matching
+    // constructor. Closed decidable hypotheses are not evaluated (Lean's
+    // `useDecide := false`); use `decide` or `simp at h` for those.
 
     pub fn contradiction(&mut self, g: MVarId) -> EResult<()> {
         let hyps = self.hyps(g)?;
@@ -870,21 +880,6 @@ impl<'e, 'a> TacM<'e, 'a> {
                         return Ok(Some(Expr::app(h.clone(), refl)));
                     }
                 }
-                // A closed decidable proposition that evaluates to `false`.
-                if !d.ty.has_fvar() && !elab::util::has_expr_mvar(&d.ty) && tm.has_const("of_decide_eq_false") {
-                    let dty = Expr::app(c0("Decidable"), d.ty.clone());
-                    let mut steps = 0;
-                    let s = tm.save();
-                    if let Some(inst) = tm.el.synth_instance(&dty, 0, &mut steps) {
-                        let inst = tm.instantiate(&inst);
-                        let dec = Expr::apps(c0("Decidable.decide"), [d.ty.clone(), inst.clone()]);
-                        if tm.el.meta.whnf(&dec).is_const_named(&Name::from("Bool.false")) {
-                            let refl = Expr::apps(Expr::cnst(Name::from("Eq.refl"), vec![Level::one()]), [c0("Bool"), c0("Bool.false")]);
-                            return Ok(Some(Expr::app(Expr::apps(c0("of_decide_eq_false"), [d.ty.clone(), inst, refl]), h.clone())));
-                        }
-                    }
-                    tm.restore(&s);
-                }
                 // Constructor mismatch / different literals.
                 let tw = tm.whnf_r(&d.ty);
                 let (f, args) = tw.get_app_fn_args();
@@ -909,11 +904,64 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
             Ok(None)
         })?;
-        match pf {
-            Some(p) => self.close_with_false(g, p),
-            None => {
-                let s = self.pp_goal(g);
-                err(self.span, format!("contradiction failed: no contradictory hypotheses\n{s}"))
+        if let Some(p) = pf {
+            return self.close_with_false(g, p);
+        }
+        // Hypotheses of an empty inductive type, or of an indexed family
+        // none of whose constructors can produce the indices.
+        for d in hyps.iter().rev() {
+            if matches!(self.elim_empty_inductive(g, d.fvar, CONTRADICTION_SEARCH_FUEL), Ok(true)) {
+                return Ok(());
+            }
+        }
+        let s = self.pp_goal(g);
+        err(self.span, format!("contradiction failed: no contradictory hypotheses\n{s}"))
+    }
+
+    /// Lean's `elimEmptyInductive`: if `x` has an inductive type with no
+    /// constructors or with indices, case on it and require every
+    /// remaining case to be closed the same way through one of its fields
+    /// (within `fuel` nested case splits). On success `g` is solved;
+    /// otherwise the state is unchanged.
+    fn elim_empty_inductive(&mut self, g: MVarId, x: FVarId, fuel: usize) -> EResult<bool> {
+        if fuel == 0 {
+            return Ok(false);
+        }
+        let lctx = self.goal_lctx(g)?;
+        let Some(d) = lctx.get(x).cloned() else { return Ok(false) };
+        if d.is_let() {
+            return Ok(false);
+        }
+        let ty = self.instantiate(&d.ty);
+        let candidate = self.in_lctx(lctx, |tm| {
+            Ok(tm.inductive_app(&ty).is_some_and(|(iv, _, _)| iv.ctors.is_empty() || iv.nindices > 0))
+        })?;
+        if !candidate {
+            return Ok(false);
+        }
+        let s = self.save();
+        let ok = (|| -> EResult<bool> {
+            let cases = self.eliminate(g, x, false, &[], &|_| Vec::new())?;
+            for c in cases {
+                let Some(cg) = c.goal else { continue };
+                let mut found = false;
+                for f in c.fields {
+                    if self.elim_empty_inductive(cg, f, fuel - 1)? {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })();
+        match ok {
+            Ok(true) => Ok(true),
+            _ => {
+                self.restore(&s);
+                Ok(false)
             }
         }
     }

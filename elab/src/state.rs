@@ -88,6 +88,8 @@ pub fn default_notations() -> FxHashMap<NotationKey, Expansion> {
         ("↔", "Iff"),
         ("<->", "Iff"),
         ("×", "Prod"),
+        ("⊕", "Sum"),
+        ("⊕'", "PSum"),
         ("::", "List.cons"),
         ("∘", "Function.comp"),
         ("&&", "and"),

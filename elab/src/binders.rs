@@ -108,7 +108,7 @@ impl<'a> Elab<'a> {
     ) -> EResult<Expr> {
         let untyped = binders.iter().any(|b| match b {
             FunBinder::Binder(b) => b.ty.is_none(),
-            FunBinder::Pattern(_) => true,
+            FunBinder::Pattern(p) => pattern_ascription(p).is_none(),
         });
         if self.may_postpone
             && untyped
@@ -174,7 +174,29 @@ impl<'a> Elab<'a> {
                 }
                 FunBinder::Pattern(p) => {
                     let (de, rest) = self.split_pi(&exp);
-                    let dom = de.unwrap_or_else(|| self.fresh_type());
+                    // `fun (p : T) => …`: the ascription gives the domain.
+                    let given = match &pattern_ascription(p) {
+                        Some(ty) => Some(self.elab_type(ty)?),
+                        None => None,
+                    };
+                    let dom = match (given, de) {
+                        (Some(g), Some(de)) => {
+                            if !self.is_def_eq(&g, &de, p.span)? {
+                                return Err(ElabError::new(
+                                    p.span,
+                                    format!(
+                                        "type mismatch in pattern: given type\n  {}\nexpected\n  {}",
+                                        self.pp(&g),
+                                        self.pp(&de)
+                                    ),
+                                ));
+                            }
+                            g
+                        }
+                        (Some(g), None) => g,
+                        (None, Some(de)) => de,
+                        (None, None) => self.fresh_type(),
+                    };
                     let y = self.meta.push_local(Name::from("x✝"), BinderInfo::Default, dom);
                     let goal = match rest {
                         Some(r) => r.instantiate1(&y),
@@ -251,5 +273,14 @@ impl<'a> Elab<'a> {
         self.meta.pop_locals_to(len);
         let r = r?;
         Ok(if is_have { Expr::app(r, v) } else { r })
+    }
+}
+
+/// The type `T` of a parenthesized pattern `(p : T)`.
+fn pattern_ascription(p: &Term) -> Option<&Term> {
+    match &p.kind {
+        TermKind::Paren(q) => pattern_ascription(q),
+        TermKind::Ascription { ty, .. } => Some(ty),
+        _ => None,
     }
 }

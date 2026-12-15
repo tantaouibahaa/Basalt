@@ -39,7 +39,7 @@
 //! | 50   | `∈` `∉` (both sides at 50, as in Lean) | |
 //! | 35   | `∧` `/\`, `×` `×'` | right |
 //! | 35   | `&&` | left |
-//! | 30   | `∨` `\/` | right |
+//! | 30   | `∨` `\/` `⊕` `⊕'` | right |
 //! | 30   | `\|\|` | left |
 //! | 25   | `→` `->` (also dependent `(x : A) → B`) | right |
 //! | 20   | `↔` `<->` | none |
@@ -190,6 +190,9 @@ impl OpTable {
         // `syntax:20 term:21 " <|> " term:20`
         t.infixr("<|>", 20);
         t.infixr("∨", 30);
+        // `infixr:30 " ⊕ " => Sum`, `infixr:30 " ⊕' " => PSum`
+        t.infixr("⊕", 30);
+        t.infixr("⊕'", 30);
         t.infixr("\\/", 30);
         t.infixl("||", 30);
         t.infixr("∧", 35);
