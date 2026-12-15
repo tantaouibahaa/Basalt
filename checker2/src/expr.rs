@@ -6,6 +6,7 @@
 use crate::level::Level;
 use crate::name::Name;
 use num_bigint::BigUint;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::rc::Rc;
 
 pub type Expr = Rc<Node>;
@@ -17,6 +18,9 @@ pub struct Node {
     pub lbr: u32,
     pub has_param: bool,
     pub has_str: bool,
+    /// Structural hash (binder data is not stored, so alpha-equivalent terms
+    /// hash alike). Only used to find cache entries; equality is `eq`.
+    pub hash: u64,
 }
 
 #[derive(Debug)]
@@ -35,7 +39,76 @@ pub enum Kind {
 
 use Kind::*;
 
+/// A small multiplicative hasher (FxHash-like) for structural hashes and
+/// cache tables keyed by them.
+#[derive(Default, Clone, Copy)]
+pub struct FxHasher(u64);
+
+const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+impl Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(b));
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+}
+
+pub type FxBuild = BuildHasherDefault<FxHasher>;
+pub type FxHashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+
+fn hash_of<T: Hash + ?Sized>(tag: u64, x: &T) -> u64 {
+    let mut h = FxHasher(tag);
+    x.hash(&mut h);
+    h.finish()
+}
+
+fn mix(tag: u64, a: u64, b: u64) -> u64 {
+    let mut h = FxHasher(tag);
+    h.write_u64(a);
+    h.write_u64(b);
+    h.finish()
+}
+
+/// A term as a hash-table key: structural hash and alpha-equivalence.
+#[derive(Clone, Debug)]
+pub struct Key(pub Expr);
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        h.write_u64(self.0.hash)
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, o: &Key) -> bool {
+        eq(&self.0, &o.0)
+    }
+}
+
+impl Eq for Key {}
+
 fn node(kind: Kind) -> Expr {
+    let hash = match &kind {
+        BVar(i) => hash_of(1, i),
+        Sort(l) => hash_of(2, l),
+        Const(n, ls) => hash_of(3, &(n, &**ls)),
+        App(f, a) => mix(4, f.hash, a.hash),
+        Lam(d, b) => mix(5, d.hash, b.hash),
+        Pi(d, b) => mix(6, d.hash, b.hash),
+        Let(t, v, b) => mix(7, mix(7, t.hash, v.hash), b.hash),
+        Nat(n) => hash_of(8, &**n),
+        Str(s) => hash_of(9, &**s),
+        Proj(s, i, e) => mix(10, hash_of(10, &(s, i)), e.hash),
+    };
     let (lbr, has_param, has_str) = match &kind {
         BVar(i) => (i + 1, false, false),
         Sort(l) => (0, l.has_param(), false),
@@ -53,7 +126,7 @@ fn node(kind: Kind) -> Expr {
         Str(_) => (0, false, true),
         Proj(_, _, e) => (e.lbr, e.has_param, e.has_str),
     };
-    Rc::new(Node { kind, lbr, has_param, has_str })
+    Rc::new(Node { kind, lbr, has_param, has_str, hash })
 }
 
 pub fn bvar(i: u32) -> Expr {
@@ -137,7 +210,7 @@ pub fn eq(a: &Expr, b: &Expr) -> bool {
     if Rc::ptr_eq(a, b) {
         return true;
     }
-    if a.lbr != b.lbr || a.has_param != b.has_param {
+    if a.hash != b.hash || a.lbr != b.lbr || a.has_param != b.has_param {
         return false;
     }
     match (&a.kind, &b.kind) {
@@ -337,6 +410,40 @@ mod tests {
         let body = lam(sort(Level::Zero), bvar(1));
         let r = instantiate1(&body, &bvar(0));
         assert!(eq(&r, &lam(sort(Level::Zero), bvar(1))));
+    }
+
+    #[test]
+    fn keys_are_structural() {
+        use crate::level;
+        use std::collections::HashSet;
+        let c = |n: &str, ls: Vec<Level>| cnst(Name::of(n), ls);
+        let u = Level::Param(Name::of("u"));
+        let v = Level::Param(Name::of("v"));
+        // Separately built equal terms are one key.
+        let t1 = app(c("f", vec![u.clone()]), nat(BigUint::from(7u32)));
+        let t2 = app(c("f", vec![u.clone()]), nat(BigUint::from(7u32)));
+        assert!(!Rc::ptr_eq(&t1, &t2));
+        assert_eq!(t1.hash, t2.hash);
+        let mut set = HashSet::new();
+        set.insert(Key(t1.clone()));
+        assert!(set.contains(&Key(t2)));
+        // Different levels, literals, variables, binders or projections are not.
+        let others = [
+            app(c("f", vec![v]), nat(BigUint::from(7u32))),
+            app(c("f", vec![level::succ(&u)]), nat(BigUint::from(7u32))),
+            app(c("f", vec![u.clone()]), nat(BigUint::from(8u32))),
+            app(c("f", vec![u.clone()]), bvar(0)),
+            lam(sort(Level::Zero), bvar(0)),
+            pi(sort(Level::Zero), bvar(0)),
+            proj(Name::of("P"), 0, t1.clone()),
+            proj(Name::of("P"), 1, t1.clone()),
+        ];
+        for (i, o) in others.iter().enumerate() {
+            assert!(!set.contains(&Key(o.clone())), "{i}");
+            for p in &others[i + 1..] {
+                assert!(!eq(o, p));
+            }
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! `BVar(i)`. Going under a binder pushes its domain; nothing is ever
 //! instantiated with a free variable.
 
-use crate::env::{Env, Kind as CK, QuotKind};
+use crate::env::{Env, Hint, Kind as CK, QuotKind};
 use crate::expr::*;
 use crate::level::{self, Level};
 use crate::name::Name;
@@ -32,7 +32,8 @@ pub struct Local {
     pub val: Option<Expr>,
 }
 
-/// Work budget per checker (one declaration): beyond it, `RESOURCE`.
+/// Work budget per checker (one declaration): beyond it, `RESOURCE`. It
+/// counts checking and reduction steps; cache hits cost nothing.
 pub const FUEL: u64 = 200_000_000;
 /// Recursion budget of the checker's own functions.
 pub const MAX_DEPTH: u32 = 40_000;
@@ -52,6 +53,8 @@ pub struct TC<'e> {
     /// keying as `infer_cache`), so that nested non-numeral arguments are
     /// not reduced again at every level.
     numeral_cache: HashMap<*const Node, (Expr, Option<Rc<BigUint>>)>,
+    /// `whnf` of closed terms, keyed structurally.
+    whnf_cache: FxHashMap<Key, Expr>,
     n_nat: Name,
     n_zero: Name,
     n_succ: Name,
@@ -86,6 +89,7 @@ impl<'e> TC<'e> {
             depth: 0,
             infer_cache: HashMap::new(),
             numeral_cache: HashMap::new(),
+            whnf_cache: FxHashMap::default(),
             n_nat: Name::of("Nat"),
             n_zero: Name::of("Nat.zero"),
             n_succ: Name::of("Nat.succ"),
@@ -567,18 +571,37 @@ impl<'e> TC<'e> {
         Some(apps(inst_params(v, &c.lparams, ls), args))
     }
 
-    /// Unfolding priority of the head, if `unfold` would unfold it.
-    fn height(&self, e: &Expr) -> Option<u32> {
+    /// Unfolding priority of the head, if `unfold` would unfold it: the
+    /// greater one is unfolded first. As in Lean, abbreviations come first,
+    /// then regular definitions by height, then opaque-hinted definitions
+    /// and theorems; within the first and last group all are equal.
+    fn height(&self, e: &Expr) -> Option<(u8, u32)> {
         let Kind::Const(n, ls) = &head(e).kind else { return None };
         let c = self.env.get(n).filter(|c| c.lparams.len() == ls.len())?;
         match &c.kind {
-            CK::Def { height, .. } => Some(*height),
-            CK::Thm { .. } => Some(0),
+            CK::Def { hint: Hint::Abbrev, .. } => Some((2, 0)),
+            CK::Def { hint: Hint::Regular, height, .. } => Some((1, *height)),
+            CK::Def { hint: Hint::Opaque, .. } | CK::Thm { .. } => Some((0, 0)),
             _ => None,
         }
     }
 
+    /// Weak head normal form. Results for closed terms are cached: they do
+    /// not depend on the context, and the environment is fixed while a
+    /// checker lives.
     pub fn whnf(&mut self, e: &Expr) -> R<Expr> {
+        let cacheable = e.lbr == 0;
+        if cacheable && let Some(r) = self.whnf_cache.get(&Key(e.clone())) {
+            return Ok(r.clone());
+        }
+        let r = self.whnf_uncached(e)?;
+        if cacheable {
+            self.whnf_cache.insert(Key(e.clone()), r.clone());
+        }
+        Ok(r)
+    }
+
+    fn whnf_uncached(&mut self, e: &Expr) -> R<Expr> {
         let mut e = e.clone();
         loop {
             e = self.whnf_core(&e)?;

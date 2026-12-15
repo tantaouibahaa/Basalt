@@ -335,16 +335,25 @@ impl Builder {
     }
 
     fn valued(&mut self, kind: &str, name: &str, lps: &[&str], ty: &str, val: &str) {
+        self.valued_hint(kind, name, lps, ty, val, "R")
+    }
+
+    fn valued_hint(&mut self, kind: &str, name: &str, lps: &[&str], ty: &str, val: &str, hint: &str) {
         let n = self.name(name);
         let l = self.lps(lps);
         let t = self.term(ty);
         let v = self.term(val);
-        let hint = if kind == "DEF" { " R" } else { "" };
+        let hint = if kind == "DEF" { format!(" {hint}") } else { String::new() };
         self.decl(name, format!("{kind} {n} {l} {t} {v}{hint}"));
     }
 
     pub fn def(&mut self, name: &str, lps: &[&str], ty: &str, val: &str) {
         self.valued("DEF", name, lps, ty, val)
+    }
+
+    /// A definition with reducibility hint `R`, `A` or `O`.
+    pub fn def_hint(&mut self, name: &str, lps: &[&str], ty: &str, val: &str, hint: &str) {
+        self.valued_hint("DEF", name, lps, ty, val, hint)
     }
 
     pub fn thm(&mut self, name: &str, lps: &[&str], ty: &str, val: &str) {
