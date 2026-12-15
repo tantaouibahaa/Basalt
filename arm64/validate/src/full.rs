@@ -74,6 +74,9 @@ pub struct OpStats {
     pub agree: u64,
     pub disagree: u64,
     pub error: u64,
+    /// Cases the harness could not turn into a vector (counted in
+    /// `vectors`, never checked).
+    pub harness: u64,
     /// Evaluation time (fast path), summed over threads.
     pub eval: Duration,
     pub kernel_checked: u64,
@@ -102,6 +105,8 @@ pub struct Report {
     /// Words where the classifier and the Lean decoder disagree.
     pub decode_mismatches: Vec<(u32, String, String)>,
     pub words_decoded: u64,
+    /// (class, opcode, message) of cases without a vector.
+    pub harness_errors: Vec<(String, &'static str, String)>,
     pub classes: BTreeMap<String, ClassStats>,
     pub wall: Duration,
     pub qemu: Duration,
@@ -121,8 +126,11 @@ impl Report {
     pub fn ok(&self) -> bool {
         self.mismatches.is_empty()
             && self.decode_mismatches.is_empty()
+            && self.harness_errors.is_empty()
             && self.shortfall.is_empty()
-            && self.ops.values().all(|s| s.kernel_differs == 0 && s.controls_accepted == 0 && s.error == 0 && s.disagree == 0)
+            && self.ops.values().all(|s| {
+                s.kernel_differs == 0 && s.controls_accepted == 0 && s.error == 0 && s.disagree == 0 && s.harness == 0
+            })
     }
 }
 
@@ -166,7 +174,6 @@ struct Shared<'a> {
     report: Mutex<Report>,
     qemu_ns: AtomicU64,
     done: AtomicU64,
-    failed: Mutex<Option<String>>,
 }
 
 fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
@@ -178,20 +185,34 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
     let mut kept: HashMap<&'static str, usize> = HashMap::new();
     let mut decode_bad: Vec<(u32, String, String)> = vec![];
     let mut words = 0u64;
+    let mut harness_errors: Vec<(String, &'static str, String)> = vec![];
     loop {
         let batch = match rx.lock().unwrap().recv() {
             Ok(b) => b,
             Err(_) => break,
         };
         let t = Instant::now();
-        let vectors = match suite::record(batch.class, &batch.cases, batch.first) {
-            Ok(v) => v,
-            Err(e) => {
-                *sh.failed.lock().unwrap() = Some(e);
-                continue;
-            }
-        };
+        // A failed QEMU run is retried once; then every case of the batch
+        // is a harness error.
+        let outcomes = suite::record_each(batch.class, &batch.cases, batch.first)
+            .or_else(|_| suite::record_each(batch.class, &batch.cases, batch.first))
+            .unwrap_or_else(|e| batch.cases.iter().map(|_| Err(format!("QEMU run failed: {e}"))).collect());
         sh.qemu_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let mut vectors = Vec::with_capacity(outcomes.len());
+        for (c, o) in batch.cases.iter().zip(outcomes) {
+            match o {
+                Ok(v) => vectors.push(v),
+                Err(e) => {
+                    let op = opcodes::classify(c.last_word()).name;
+                    let st = ops.entry(op).or_default();
+                    st.vectors += 1;
+                    st.harness += 1;
+                    if harness_errors.len() < 200 {
+                        harness_errors.push((batch.class.to_string(), op, e));
+                    }
+                }
+            }
+        }
         for (k, v) in vectors.iter().enumerate() {
             for (w, _) in &v.insns {
                 if decoded.contains_key(w) {
@@ -262,7 +283,7 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
                 }
             }
         }
-        sh.done.fetch_add(vectors.len() as u64, Ordering::Relaxed);
+        sh.done.fetch_add(batch.cases.len() as u64, Ordering::Relaxed);
     }
     let mut r = sh.report.lock().unwrap();
     for (name, s) in ops {
@@ -271,6 +292,7 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
         t.agree += s.agree;
         t.disagree += s.disagree;
         t.error += s.error;
+        t.harness += s.harness;
         t.eval += s.eval;
         t.kernel_checked += s.kernel_checked;
         t.kernel_differs += s.kernel_differs;
@@ -282,6 +304,7 @@ fn worker(sh: &Shared, rx: &Mutex<mpsc::Receiver<Batch>>) {
     }
     r.mismatches.extend(mismatches);
     r.decode_mismatches.extend(decode_bad);
+    r.harness_errors.extend(harness_errors);
     r.words_decoded += words;
 }
 
@@ -318,7 +341,6 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
         report: Mutex::new(Report::default()),
         qemu_ns: AtomicU64::new(0),
         done: AtomicU64::new(0),
-        failed: Mutex::new(None),
     };
     let target: u64 = needed.values().sum();
     let (tx, rx) = mpsc::sync_channel::<Batch>(cfg.threads * 2);
@@ -392,9 +414,6 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
             let _ = h.join();
         }
     });
-    if let Some(e) = sh.failed.lock().unwrap().take() {
-        return Err(e);
-    }
     let mut r = sh.report.into_inner().unwrap();
     r.classes = class_stats;
     r.qemu = Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
@@ -423,23 +442,24 @@ pub fn render(r: &Report, cfg: &Config) -> String {
         r.wall,
         r.qemu
     );
-    let _ = writeln!(s, "| opcode | decoder | vectors | agree | mismatch | error | kernel checks | controls | eval time | classes |");
-    let _ = writeln!(s, "|---|---|---:|---:|---:|---:|---:|---:|---:|---|");
+    let _ = writeln!(s, "| opcode | decoder | vectors | agree | mismatch | error | harness | kernel checks | controls | eval time | classes |");
+    let _ = writeln!(s, "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|");
     for o in opcodes::ALL {
         let Some(st) = r.ops.get(o.name) else {
-            let _ = writeln!(s, "| {} | {} | 0 | | | | | | | |", o.name, o.ctor);
+            let _ = writeln!(s, "| {} | {} | 0 | | | | | | | | |", o.name, o.ctor);
             continue;
         };
         let classes: Vec<String> = st.by_class.iter().map(|(c, n)| format!("{c} {n}")).collect();
         let _ = writeln!(
             s,
-            "| {} | {} | {} | {} | {} | {} | {}{} | {}{} | {:.1} s | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {}{} | {}{} | {:.1} s | {} |",
             o.name,
             o.ctor,
             st.vectors,
             st.agree,
             st.disagree,
             st.error,
+            st.harness,
             st.kernel_checked,
             if st.kernel_differs > 0 { format!(" ({} differ)", st.kernel_differs) } else { String::new() },
             st.controls,
@@ -455,6 +475,10 @@ pub fn render(r: &Report, cfg: &Config) -> String {
     let _ = writeln!(s, "\n{} distinct instruction words decoded by the Lean decoder; {} disagree with the classifier.", r.words_decoded, r.decode_mismatches.len());
     for (w, ours, lean) in r.decode_mismatches.iter().take(50) {
         let _ = writeln!(s, "- {w:08x}: classifier {ours}, Lean decoder {lean}");
+    }
+    let _ = writeln!(s, "\n{} harness errors kept.", r.harness_errors.len());
+    for (c, op, e) in r.harness_errors.iter().take(100) {
+        let _ = writeln!(s, "- {op} ({c}): {e}");
     }
     let _ = writeln!(s, "\n{} mismatches kept.", r.mismatches.len());
     for m in r.mismatches.iter().take(200) {

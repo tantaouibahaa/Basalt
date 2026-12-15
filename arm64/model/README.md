@@ -95,9 +95,15 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 
 `tactic/tests/arm64_model.rs` turns vectors from `arm64/vectors/*.vec`
 into `example : runVector ⟨…⟩ = true := by decide` (50 per class by
-default, all 22,000 with `ARM64_VECTORS=all`; the `fppair` class, which
+default, all 28,000 with `ARM64_VECTORS=all`; the `fppair` class, which
 checks the SIMD&FP pair extension against QEMU, through `runFpVector`). Evaluator conventions
 beyond VECTORS.md are listed in `Arm64/Vector.lean` (unspecified items are
 0; after a final taken branch under translation the fetch at the target
 is performed, which is how the recorded `mmu` runs observe instruction
 aborts).
+
+The validation bar of milestone 2.1 (10^5 QEMU executions per opcode) is
+run by `arm64/validate` (`arm64-validate full`), which evaluates the same
+`runVector` with the kernel-rule evaluator of `eval/` and cross-checks a
+sample with the kernel; see `arm64/VECTORS.md` §10 for the design, the
+trust argument and the results.

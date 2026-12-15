@@ -85,6 +85,13 @@ impl Stream {
 /// Run cases of `class` under QEMU (one process per 4096 cases) and build
 /// their vectors, indexed from `first`.
 pub fn record(class: &str, cases: &[AnyCase], first: usize) -> Result<Vec<Vector>, String> {
+    record_each(class, cases, first)?.into_iter().collect()
+}
+
+/// As [`record`], with an outcome per case: the outer error is a failed
+/// QEMU run, an inner one a case whose run the harness could not turn into
+/// a vector.
+pub fn record_each(class: &str, cases: &[AnyCase], first: usize) -> Result<Vec<Result<Vector, String>>, String> {
     let mut frames: Vec<Frame> = Vec::with_capacity(cases.len());
     for chunk in cases.chunks(4096) {
         let plain: Vec<Case> = chunk.iter().map(AnyCase::harness_case).collect();
@@ -98,15 +105,16 @@ pub fn record(class: &str, cases: &[AnyCase], first: usize) -> Result<Vec<Vector
         let v = match c {
             AnyCase::Int(c) => {
                 if f.get(crate::frame::P_STATUS) != crate::frame::STATUS_DONE {
-                    return Err(format!("{class} case {i} ({}) did not complete", what()));
+                    Err("did not complete".to_string())
+                } else {
+                    Ok(record::int_vector(i, c, f, with_mem))
                 }
-                record::int_vector(i, c, f, with_mem)
             }
-            AnyCase::Fp(c) => crate::fppair::vector(i, c, f).map_err(|e| format!("{class} case {i} ({}): {e}", what()))?,
-            AnyCase::Sys(s) => sys::sys_vector(class, i, s, f).map_err(|e| format!("{class} case {i} ({}): {e}", what()))?,
-            AnyCase::Probe(p) => probe::probe_vector(i, p, f).map_err(|e| format!("{class} case {i} ({}): {e}", what()))?,
+            AnyCase::Fp(c) => crate::fppair::vector(i, c, f),
+            AnyCase::Sys(s) => sys::sys_vector(class, i, s, f),
+            AnyCase::Probe(p) => probe::probe_vector(i, p, f),
         };
-        out.push(v);
+        out.push(v.map_err(|e| format!("{class} case {i} ({}): {e}", what())));
     }
     Ok(out)
 }
