@@ -193,28 +193,32 @@ theorem mod_two_pow_eq_zero : ∀ (k n : Nat), (∀ i, i < k → Nat.testBit n i
     rw [e2]
     exact Nat.mul_mod_right _ _
 
-/-- `x & !(4096 - 1)` is `x` rounded down to a multiple of 4096. -/
-theorem and_not_4095 (x : UInt64) :
-    (x &&& ~~~(4095 : UInt64)).toNat % 4096 = 0 ∧ (x &&& ~~~(4095 : UInt64)).toNat ≤ x.toNat := by
-  have e : (x &&& ~~~(4095 : UInt64)).toNat = x.toNat &&& (2 ^ 64 - 1 - 4095) := rfl
-  have hb : ∀ i, Nat.testBit (x &&& ~~~(4095 : UInt64)).toNat i = (Nat.testBit x.toNat i && (decide (i < 64) && !Nat.testBit 4095 i)) := by
-    intro i
-    rw [e, Nat.testBit_land, testBit_compl 64 4095 i (by decide)]
+/-- `x & y`, for a mask `y` with the low 12 bits clear, is a multiple of
+4096 no larger than `x`. -/
+theorem and_mask (x y : UInt64) (hy : ∀ i, i < 12 → Nat.testBit y.toNat i = false) :
+    (x &&& y).toNat % 4096 = 0 ∧ (x &&& y).toNat ≤ x.toNat := by
+  have e : (x &&& y).toNat = x.toNat &&& y.toNat := rfl
   constructor
   · show _ % 2 ^ 12 = 0
     refine mod_two_pow_eq_zero 12 _ (fun i hi => ?_)
-    rw [hb]
-    have : Nat.testBit 4095 i = true := by
-      have e2 : (4095 : Nat) = 2 ^ 12 - 1 - 0 := by decide
-      rw [e2, testBit_compl 12 0 i (by decide), decide_eq_true hi, testBit_zero_left]
-      rfl
-    rw [this]
-    cases Nat.testBit x.toNat i <;> cases decide (i < 64) <;> rfl
-  · refine le_of_testBit 64 _ _ (Nat.land_lt_two_pow (toNat_lt x) (by decide)) (fun i hi => ?_)
-    have hi' : Nat.testBit (x &&& ~~~(4095 : UInt64)).toNat i = true := hi
-    rw [hb] at hi'
+    rw [e, Nat.testBit_land, hy i hi]
+    cases Nat.testBit x.toNat i <;> rfl
+  · refine le_of_testBit 64 _ _ (by rw [e]; exact Nat.land_lt_two_pow (toNat_lt x) (toNat_lt y)) (fun i hi => ?_)
+    rw [e, Nat.testBit_land] at hi
     cases h : Nat.testBit x.toNat i
-    · rw [h] at hi'; cases hi'
+    · rw [h] at hi
+      cases hi
     · rfl
+
+/-- `!(4096 - 1)` has the low 12 bits clear. -/
+theorem not_4095_low : ∀ i, i < 12 → Nat.testBit (~~~(4095 : UInt64)).toNat i = false := by
+  intro i hi
+  have e2 : (~~~(4095 : UInt64)).toNat = 2 ^ 64 - 1 - 4095 := rfl
+  have : Nat.testBit 4095 i = true := by
+    have e3 : (4095 : Nat) = 2 ^ 12 - 1 - 0 := by decide
+    rw [e3, testBit_compl 12 0 i (by decide), decide_eq_true hi, testBit_zero_left]
+    rfl
+  rw [e2, testBit_compl 64 4095 i (by decide), this]
+  cases decide (i < 64) <;> rfl
 
 end PtOs.FrameBits

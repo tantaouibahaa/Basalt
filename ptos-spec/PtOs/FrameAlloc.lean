@@ -504,6 +504,24 @@ theorem alloc_frame_none {c : Ctx} {st st' : St} (h : alloc_frame c st = .ok (Op
       subst hst
       exact ⟨rfl, h0', Nat.le_of_not_lt hb⟩
 
+/-- `alloc_frame` panics (the `assert!`) when the free list's head is not a
+frame handed out and free: a corrupt link is never followed. -/
+theorem alloc_frame_bad_head {c : Ctx} (hc : CtxOk c) {st : St} (hp : PoolInv c st.POOL) (h0 : st.POOL.free_list ≠ 0)
+    (hb : ¬(HandedOut st.POOL st.POOL.free_list.toNat ∧ usedBit c st.POOL st.POOL.free_list.toNat = false)) :
+    alloc_frame c st = .panic := by
+  unfold alloc_frame
+  rw [if_pos (decide_eq_true h0)]
+  by_cases hh : HandedOut st.POOL st.POOL.free_list.toNat
+  · have hram := PoolInv.handed_inRam hp hh
+    have hu : usedBit c st.POOL st.POOL.free_list.toNat = true := by
+      cases e : usedBit c st.POOL st.POOL.free_list.toNat with
+      | true => rfl
+      | false => exact absurd ⟨hh, e⟩ hb
+    rw [handed_out_true hh, Rust.bind_ok, if_pos rfl, is_used_eq hc hram, Rust.bind_ok, Rust.bind_ok, hu,
+      if_neg (show ¬((!true) = true) from fun e => by cases e)]
+  · rw [handed_out_false hh, Rust.bind_ok, if_neg (show ¬(false = true) from fun e => by cases e), Rust.bind_ok,
+      if_neg (show ¬(false = true) from fun e => by cases e)]
+
 /-- `alloc_frame` keeps the invariant. -/
 theorem AllocPost.inv {c : Ctx} {p p' : Pool} {a : Nat} (hp : PoolInv c p) (hf : Free c p a)
     (h : AllocPost c p p' a) : PoolInv c p' := by
@@ -783,7 +801,7 @@ theorem init_inv {c : Ctx} (hc : CtxOk c) {kr kt : UInt64 × UInt64} {re : UInt6
   obtain ⟨t4, _, h⟩ := Rust.bind_eq_ok h
   have hst : _ = st' := congrArg Prod.snd (Rust.ok_inj h)
   subst hst
-  have hand := FrameBits.and_not_4095 (Rust.min re c.RAM_END)
+  have hand := FrameBits.and_mask (Rust.min re c.RAM_END) (~~~(4095 : UInt64)) FrameBits.not_4095_low
   have hmin := min_spec re c.RAM_END
   have hm3 := max_spec (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start
   have hzero : ∀ a, usedBit c ({ st.POOL with start := start, «end» := Rust.max (Rust.min re c.RAM_END &&& ~~~(4095 : UInt64)) start,

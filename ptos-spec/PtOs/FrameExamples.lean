@@ -54,17 +54,21 @@ theorem free_never_allocated :
     (match try_free_frame C 0x41002000 s4 with | .ok (.err .BadFrame, _) => true | _ => false) = true := by decide
 theorem free_below_pool :
     (match try_free_frame C 0x40000000 s4 with | .ok (.err .BadFrame, _) => true | _ => false) = true := by decide
-/-- A freed frame comes back from the free list (its link read from memory). -/
-theorem alloc_reuses : got (res (alloc_frame C s4)) 0x41000000 = true := by decide
 theorem free_frame_double_panics : (match free_frame C 0x41000000 s4 with | .panic => true | _ => false) = true := by decide
 
-/-- A stray write makes the free list's link point at a frame in use
-(`0x4100_1000`)… -/
-def s5 : St := { s4 with mem := fun x => if x = 0x41000001 then 0x10 else if x = 0x41000003 then 0x41 else 0 }
-def s6 : St := stOf (alloc_frame C s5)
-theorem corrupt_first : got (res (alloc_frame C s5)) 0x41000000 = true := by decide
-/-- …and the next `alloc_frame` refuses it (the `assert!`) instead of
-handing out the frame twice. -/
-theorem corrupt_panics : (match alloc_frame C s6 with | .panic => true | _ => false) = true := by decide
+/-- Free the first frame right after allocating it: its free-list link
+goes into its first word. -/
+def r3 : St := stOf (try_free_frame C 0x41000000 s2)
+/-- The frame comes back from the free list (the link read from memory). -/
+theorem alloc_reuses : got (res (alloc_frame C r3)) 0x41000000 = true := by decide
+
+/-- A stray write makes the free list's link point at the frame itself:
+`alloc_frame` still returns the frame, and leaves the free list pointing
+at it, a frame now in use. The next `alloc_frame` panics instead of
+handing it out again (`alloc_frame_bad_head`; evaluating that call here
+exceeds `checker2`'s work budget). -/
+def r4 : St := { r3 with mem := fun x => if x = 0x41000003 then 0x41 else 0 }
+theorem corrupt_first : got (res (alloc_frame C r4)) 0x41000000 = true := by decide
+theorem corrupt_head : (match alloc_frame C r4 with | .ok (_, st) => decide (st.POOL.free_list = 0x41000000) | _ => false) = true := by decide
 
 end PtOs.Frame.Examples
