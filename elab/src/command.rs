@@ -1306,11 +1306,17 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         out.decls.push(Declaration::Axiom { name, lparams, ty: tys[0].clone() });
         return Ok(());
     }
-    // The function itself, for recursive calls.
+    // The function itself, for recursive calls. As in Lean (and
+    // `mutual_core`), it is in scope *before* the signature's binders, so
+    // a binder with the declaration's own name shadows it, in the body and
+    // in every goal of its tactic blocks. Its type `Π xs, ty` mentions only
+    // the section variables, which precede `xs`.
     let fty = el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(span, e))?;
     let len = el.meta.num_locals();
+    let pos = xs.iter().filter_map(|x| x.as_fvar().and_then(|id| el.meta.lctx().position(id))).min().unwrap_or(len);
     let fname = name.clone().unwrap_or_else(|| Name::from("_example"));
-    let f = el.meta.push_local(fname.clone(), BinderInfo::Default, fty);
+    let f = el.meta.insert_local(pos, fname.clone(), BinderInfo::Default, fty);
+    let f_id = f.as_fvar().expect("local");
     el.pending_consts.push((fname, f.clone()));
     let value = match &d.value {
         DeclValue::Term(t) => el.elab_term_ensuring(t, Some(&ty)),
@@ -1326,7 +1332,8 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         Err(e) => {
             el.report(e);
             el.pending_consts.pop();
-            el.meta.pop_locals_to(len);
+            el.meta.pop_locals_to(len + 1);
+            el.meta.remove_local(f_id);
             return Ok(());
         }
     };
@@ -1341,7 +1348,7 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
     let pre_value = value.clone();
     el.brecon_used = false;
     let mut eq_def: Option<(Expr, Expr)> = None;
-    let value = if crate::util::has_any_fvar(&value, &[f.as_fvar().expect("local")]) {
+    let value = if crate::util::has_any_fvar(&value, &[f_id]) {
         let fspan = d.name.as_ref().map_or(span, |n| n.span);
         let hint = d.termination_by.as_ref().and_then(structural_hint);
         if let Some(h) = &hint {
@@ -1411,7 +1418,8 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         None => None,
     };
     el.pending_consts.pop();
-    el.meta.pop_locals_to(len);
+    el.meta.pop_locals_to(len + 1);
+    el.meta.remove_local(f_id);
     let val = el.meta.mk_lambda_fvars(&xs, &value).map_err(|e| el.merr(span, e))?;
     let ty = el.meta.mk_pi_fvars(&xs, &ty).map_err(|e| el.merr(span, e))?;
     let used = used_variables(el, &vars, &[&ty, &val]);

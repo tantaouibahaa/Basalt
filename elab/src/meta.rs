@@ -184,6 +184,22 @@ impl<'a> Meta<'a> {
         Expr::fvar(fvar)
     }
 
+    /// Add `name : ty` to the local context at position `pos`, before the
+    /// locals now at `pos..` (`ty` must not mention them), so that they
+    /// shadow it in name resolution.
+    pub fn insert_local(&mut self, pos: usize, name: Name, bi: BinderInfo, ty: Expr) -> Expr {
+        let fvar = FVarId::fresh();
+        Arc::make_mut(&mut self.lctx).insert(pos, LocalDecl { fvar, name, bi, ty, value: None });
+        Expr::fvar(fvar)
+    }
+
+    /// Remove the local `x` from the local context.
+    pub fn remove_local(&mut self, x: FVarId) {
+        if self.lctx.contains(x) {
+            Arc::make_mut(&mut self.lctx).remove(x);
+        }
+    }
+
     /// Add `name : ty := val` to the local context.
     pub fn push_let(&mut self, name: Name, ty: Expr, val: Expr) -> Expr {
         let fvar = FVarId::fresh();

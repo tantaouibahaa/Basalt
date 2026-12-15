@@ -49,6 +49,25 @@ impl LocalContext {
         self.decls.push(d);
     }
 
+    /// Insert `d` at position `pos` (`0 ≤ pos ≤ len`), before the locals
+    /// now at `pos..`. The caller guarantees that `d`'s type does not
+    /// mention them.
+    pub fn insert(&mut self, pos: usize, d: LocalDecl) {
+        self.decls.insert(pos, d);
+        for (i, d) in self.decls.iter().enumerate().skip(pos) {
+            self.index.insert(d.fvar, i);
+        }
+    }
+
+    /// Remove the declaration `id` (no later local may depend on it).
+    pub fn remove(&mut self, id: FVarId) {
+        let Some(pos) = self.index.remove(&id) else { return };
+        self.decls.remove(pos);
+        for (i, d) in self.decls.iter().enumerate().skip(pos) {
+            self.index.insert(d.fvar, i);
+        }
+    }
+
     /// Drop every declaration after the first `len`.
     pub fn truncate(&mut self, len: usize) {
         while self.decls.len() > len {
