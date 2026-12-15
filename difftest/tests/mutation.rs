@@ -130,3 +130,60 @@ fn mutants_get_the_same_verdict() {
     assert!(disagree.is_empty(), "{disagree:#?}");
     assert!(stats.1 > 50, "mutation produced too few rejections: {stats:?}");
 }
+
+/// The accepted case files of checker2 (`checker2/tests/cases`), which
+/// exercise reducibility hints, Nat acceleration and evaluation through
+/// shared states (the weak head normal form cache).
+fn checker2_accepted_cases() -> Vec<(String, String)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../checker2/tests/cases");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "export"))
+        .filter_map(|f| {
+            let text = std::fs::read_to_string(&f).ok()?;
+            text.lines().nth(1).is_some_and(|l| l == "# expect: ACCEPT").then(|| (f.display().to_string(), text))
+        })
+        .collect()
+}
+
+#[test]
+fn checker2_case_mutants_get_the_same_verdict() {
+    let scale: usize = std::env::var("DIFF_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let (disagree, stats) = sexp::with_big_stack(move || {
+        let exps = checker2_accepted_cases();
+        assert!(exps.len() >= 10, "{}", exps.len());
+        let mut r = Rng(0x0bad_cafe_8765_4321);
+        let (mut acc, mut rej, mut skipped) = (0, 0, 0);
+        let mut disagree = Vec::new();
+        for _ in 0..(300 * scale) {
+            let (name, text) = &exps[r.below(exps.len())];
+            let Some(m) = mutate(text, &mut r) else {
+                continue;
+            };
+            match (decided_kernel(&m), decided_checker2(&m)) {
+                (Some(a), Some(b)) if a == b => {
+                    if a {
+                        acc += 1
+                    } else {
+                        rej += 1
+                    }
+                }
+                (Some(a), Some(b)) => {
+                    let path = std::env::temp_dir().join(format!("basalt-case-disagree-{}.export", disagree.len()));
+                    let _ = std::fs::write(&path, &m);
+                    disagree.push(format!(
+                        "{name}: kernel accept={a}, checker2 accept={b}; mutant saved to {}",
+                        path.display()
+                    ));
+                }
+                _ => skipped += 1,
+            }
+        }
+        (disagree, (acc, rej, skipped))
+    });
+    eprintln!("case mutants: {} accepted by both, {} rejected by both, {} skipped", stats.0, stats.1, stats.2);
+    assert!(disagree.is_empty(), "{disagree:#?}");
+    assert!(stats.1 > 50, "mutation produced too few rejections: {stats:?}");
+}
