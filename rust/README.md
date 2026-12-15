@@ -47,20 +47,27 @@ A unit lists, besides its file (`src/units.rs`):
 - `deps`: units it calls into (`mmu.rs` calls `crate::mem::frame`);
 - `ignored_imports`: imports it does not use;
 - `skip`: functions left out, each with the reason. For `mmu.rs`:
-  `is_mapped` and `sync_icache` (not used by the operations the model
-  has), and `el1_executable`, whose `let mut shift = 30;` has an inferred
-  integer type (`i32`), which the translator refuses;
-- `loop_hints`: the measure of each `loop`.
+  `is_mapped` (an `AT S1E1R` address-translation probe read back from
+  `PAR_EL1`, which the model does not have, and calls to
+  `irq_save`/`irq_restore`), and `el1_executable`, whose `let mut shift
+  = 30;` is an `i32`: no later use fixes its type, so rustc's default
+  applies, and the subset has no signed integers. The translator refuses
+  unsuffixed literals without a type rather than infer one;
+- `loop_hints`: the measure of each `loop` and `while`;
+- `sys_regs`: the system registers `asm!` may read with `mrs` (for
+  `mmu.rs`, `ctr_el0`), each a field of `Ctx`.
 
 ## The subset and its meaning
 
 The translator parses the source with `syn` and translates each function
 on its own, in continuation-passing style. Anything outside the subset is
-an error, never a silent approximation: `while` and labelled loops,
-`for` over anything but a `usize` range, a `loop` without a measure,
+an error, never a silent approximation: labelled loops, `while let`,
+`for` over anything but a `usize` range, a `loop` or `while` without a
+measure,
 closures, generics, traits, references other than `self`, heap
 allocation, a `static mut` used other than through `addr_of!`, locals of
-types with `Drop`, `let` of an unsuffixed literal without a type, unknown
+types with `Drop`, `let` of an unsuffixed literal without a type, `let`
+without an initializer (except a `u64` an `asm!` output sets), unknown
 methods or macros, `?` that would need `From`, and attributes other than
 `doc`, `derive`, `allow` and (on functions) `inline`.
 
@@ -165,18 +172,26 @@ model's memory and descriptors.
     out, so `loopDec` is the loop. The translation claims nothing about a
     run whose measure does not decrease: a theorem that a call returns
     `.ok` is, among other things, a proof of termination.
-  - Locking inside a loop, `while`, labels and `break` with a value are
-    refused.
+  - `while c { ... }` is the same with a measure from `loop_hints`: each
+    iteration is `if c then body else brk`, with `c` a `bool`.
+  - Locking inside a loop, `while let`, labels and `break` with a value
+    are refused.
 
 **`asm!`** is allowed only inside `unsafe`, with string templates whose
 every line is one of the instructions of `Rust/Arm.lean` (`dsb ishst`,
 `dsb ish`, `isb`, `tlbi vae1is, {}`, `tlbi aside1is, {}`,
-`tlbi vmalle1is`, `msr ttbr0_el1, {}`), only `in(reg)` operands and at
-most `options(nostack, preserves_flags)`. A block appends its
-instructions, in order, to `St.asm`; the translated code is otherwise
-unaffected. `Rust.Arm.Insn.exec` gives each instruction its meaning in
-the ARM64 model:
-- `dsb`/`isb` do nothing (the model is sequential and has no caches);
+`tlbi vmalle1is`, `msr ttbr0_el1, {}`, `dc cvau, {}`, `ic ialluis`), only
+`in(reg)` operands and at most `options(nostack, preserves_flags)`. A
+block appends its instructions, in order, to `St.asm`; the translated
+code is otherwise unaffected. The one other form is a read of a fixed
+system register: a block whose only line is `mrs {}, reg`, with `reg`
+in the unit's `sys_regs`, one `out(reg)` operand that is a `u64` local
+(possibly declared `let x: u64;` without an initializer, which nothing
+else may then assign), and options among `nomem, nostack,
+preserves_flags`; it is `x := c.REG` and logs nothing. `Rust.Arm.Insn.exec`
+gives each instruction its meaning in the ARM64 model:
+- `dsb`/`isb` and the cache maintenance `dc cvau`/`ic ialluis` do
+  nothing (the model is sequential and has no caches);
 - `tlbi vae1is, x`/`aside1is, x`/`vmalle1is` are the model's `tlbi` with
   `VAE1`/`ASIDE1`/`VMALLE1` and operand `x`; `tlbiVae1is_exec` etc. prove
   that this is `Arm64.exec` of the decoded `TLBI` at EL1, and
@@ -187,8 +202,11 @@ What is assumed (trusted base item 9 below): the assembler emits exactly
 the instruction the template names, with the operand in the register;
 the `IS` (broadcast) TLBIs complete on every core before the `dsb ish`
 that follows returns, so that the model's single local TLB stands for all
-of them; and the barriers are enough to order the table stores before
-later walks (the model has no caches and no out-of-order walks).
+of them; the barriers are enough to order the table stores before
+later walks (the model has no caches and no out-of-order walks); the
+cache maintenance makes written code visible to instruction fetch; and a
+register in `sys_regs` has one value for the whole run (`CTR_EL0` is
+read-only identification).
 
 **Calls into another unit** (`frame::alloc_frame()` from `mmu.rs`) call
 the other unit's translation, passing its part of the context (`c.frame`)

@@ -1,6 +1,6 @@
 //! The pt-os translation units.
 
-use crate::translate::{Board, Dep, ExternConst, ExternFn, Skip, Unit};
+use crate::translate::{Board, Dep, ExternConst, ExternFn, LoopHint, Skip, SysReg, Unit};
 
 /// pt-os's physical frame allocator, `src/mem/frame.rs`.
 pub const PTOS_FRAME: Unit = Unit {
@@ -30,6 +30,7 @@ pub const PTOS_FRAME: Unit = Unit {
     ignored_imports: &[],
     skip: &[],
     loop_hints: &[],
+    sys_regs: &[],
 };
 
 /// pt-os's page tables, ASIDs and TLB maintenance, `src/arch/mmu.rs`.
@@ -52,21 +53,20 @@ pub const PTOS_MMU: Unit = Unit {
     skip: &[
         Skip {
             name: "is_mapped",
-            reason: "an `AT S1E1R` probe read back from `PAR_EL1` (an `asm!` output operand) between \
-                     `super::irq_save`/`irq_restore`; neither is in the subset",
+            reason: "an `AT S1E1R` probe read back from `PAR_EL1`: the model has no address translation \
+                     instruction and `PAR_EL1` is not a fixed register; and `super::irq_save`/`irq_restore`, \
+                     which are not in the subset",
         },
         Skip {
             name: "el1_executable",
-            reason: "`let mut shift = 30;` has the type rustc infers from its uses (`i32`), which the \
-                     translator does not infer",
-        },
-        Skip {
-            name: "sync_icache",
-            reason: "cache maintenance (`mrs ctr_el0`, `dc cvau`, `ic ialluis`), which the model does not \
-                     have (`ptos-spec/ASSUMPTIONS.md`, hardware assumption 3), in a `while` loop",
+            reason: "`let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it), and the \
+                     subset has no signed integers",
         },
     ],
-    loop_hints: &[],
+    // `a` rises by `line` (at least 4) while it is below `start + len`.
+    loop_hints: &[LoopHint { func: "sync_icache", measure: "start + len - a.min(start + len)" }],
+    // `sync_icache` reads the cache line size from `CTR_EL0`.
+    sys_regs: &[SysReg { reg: "ctr_el0", field: "CTR_EL0" }],
 };
 
 /// Every unit, by command-line name.
