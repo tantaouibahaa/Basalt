@@ -27,6 +27,9 @@ back and refuses anything else.
 * `alloc_frame_mem`, `try_free_frame_mem`: `alloc_frame` writes only the
   frame it returns, `try_free_frame` only the first word of the frame it
   frees, and only when it succeeds.
+* `alloc_frame_not_ub`, `try_free_frame_not_ub`, `free_frame_not_ub`:
+  no call has undefined behaviour (the raw-pointer accesses are to
+  non-null, aligned addresses that do not wrap).
 * `init_inv`: `init` establishes the invariant with an empty bitmap.
 * `Runs`/`alloc_fresh` (in `PtOs.FrameRuns`): over any sequence of calls,
   with any memory writes by the rest of the kernel in between, `alloc`
@@ -841,6 +844,93 @@ theorem try_free_frame_mem {c : Ctx} {st st' : St} {pa : UInt64} {r : Rust.Resul
       · rw [← hr] at hx
         cases hx
       · exact writeUsize_frame hm x hx
+
+/-! ## No undefined behaviour -/
+
+/-- `alloc_frame` never has undefined behaviour: it reads the free-list link
+only after checking the head, and zeroes a frame of RAM. -/
+theorem alloc_frame_not_ub {c : Ctx} (hc : CtxOk c) {st : St} (hp : PoolInv c st.POOL) : alloc_frame c st ≠ .ub := by
+  have hlt := hc.lt
+  unfold alloc_frame
+  by_cases h0 : st.POOL.free_list ≠ 0
+  · rw [if_pos (decide_eq_true h0)]
+    by_cases hh : HandedOut st.POOL st.POOL.free_list.toNat
+    · have hram := PoolInv.handed_inRam hp hh
+      rw [handed_out_true hh, Rust.bind_ok, if_pos rfl, is_used_eq hc hram, Rust.bind_ok, Rust.bind_ok]
+      cases hu : usedBit c st.POOL st.POOL.free_list.toNat with
+      | true =>
+        rw [if_neg (show ¬((!true) = true) from fun e => by cases e)]
+        exact Rust.panic_ne_ub
+      | false =>
+        rw [if_pos (show (!false) = true from rfl)]
+        have hpa := HandedOut.addr hp hh
+        obtain ⟨v, hv⟩ := readUsize_some st.mem hpa.1 hpa.2
+        rw [hv, Rust.bind_ok, set_used_eq hc _ hram true, Rust.bind_ok]
+        refine Rust.bind_ne_ub (Rust.sub_ne_ub _ _ _) (fun fr => ?_)
+        have hsz : st.POOL.free_list.toNat + (FRAME_SIZE c).toNat ≤ UInt64.size := by
+          rw [frame_size]
+          have := hram.2.2
+          show _ ≤ 2 ^ 64
+          omega
+        obtain ⟨m, hm⟩ := writeBytes_some st.mem 0 hpa.1 hsz
+        refine Rust.bind_ne_ub (by rw [hm]; exact fun e => Rust.ok_ne_ub e) (fun m' => ?_)
+        exact fun e => Rust.ok_ne_ub e
+    · rw [handed_out_false hh, Rust.bind_ok, if_neg (show ¬(false = true) from fun e => by cases e), Rust.bind_ok,
+        if_neg (show ¬(false = true) from fun e => by cases e)]
+      exact Rust.panic_ne_ub
+  · rw [if_neg (fun e => h0 (of_decide_eq_true e))]
+    by_cases hb : st.POOL.bump < st.POOL.«end»
+    · rw [if_pos (decide_eq_true hb)]
+      have hb' : st.POOL.bump.toNat < st.POOL.«end».toNat := hb
+      have hE := hp.rest_ram hb'
+      have hram : InRam c st.POOL.bump.toNat := ⟨hp.bump_al, Nat.le_trans hp.start_ram hp.start_bump, by omega⟩
+      have hpos := hp.pos (by have := hp.start_bump; omega)
+      have hne : st.POOL.bump.toNat ≠ 0 := by have := hp.start_bump; omega
+      refine Rust.bind_ne_ub (Rust.add_ne_ub _ _ _) (fun nb => ?_)
+      rw [set_used_eq hc _ hram true, Rust.bind_ok]
+      refine Rust.bind_ne_ub (Rust.sub_ne_ub _ _ _) (fun fr => ?_)
+      have hsz : st.POOL.bump.toNat + (FRAME_SIZE c).toNat ≤ UInt64.size := by
+        rw [frame_size]
+        show _ ≤ 2 ^ 64
+        omega
+      obtain ⟨m, hm⟩ := writeBytes_some st.mem 0 hne hsz
+      refine Rust.bind_ne_ub (by rw [hm]; exact fun e => Rust.ok_ne_ub e) (fun m' => ?_)
+      exact fun e => Rust.ok_ne_ub e
+    · rw [if_neg (fun e => hb (of_decide_eq_true e))]
+      exact fun e => Rust.ok_ne_ub e
+
+/-- Neither does `try_free_frame`: it writes the link only into a frame it
+has checked. -/
+theorem try_free_frame_not_ub {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp : PoolInv c st.POOL) :
+    try_free_frame c pa st ≠ .ub := by
+  unfold try_free_frame
+  by_cases hh : HandedOut st.POOL pa.toNat
+  · have hram := PoolInv.handed_inRam hp hh
+    rw [handed_out_true hh, Rust.bind_ok, if_neg (show ¬((!true) = true) from fun e => by cases e),
+      is_used_eq hc hram, Rust.bind_ok]
+    cases hu : usedBit c st.POOL pa.toNat with
+    | false =>
+      rw [if_pos (show (!false) = true from rfl)]
+      exact fun e => Rust.ok_ne_ub e
+    | true =>
+      rw [if_neg (show ¬((!true) = true) from fun e => by cases e), set_used_eq hc _ hram false, Rust.bind_ok]
+      have hpa := HandedOut.addr hp hh
+      obtain ⟨m, hm⟩ := writeUsize_some st.mem st.POOL.free_list hpa.1 hpa.2
+      rw [hm, Rust.bind_ok]
+      exact Rust.bind_ne_ub (Rust.add_ne_ub _ _ _) (fun n => fun e => Rust.ok_ne_ub e)
+  · rw [handed_out_false hh, Rust.bind_ok, if_pos (show (!false) = true from rfl)]
+    exact fun e => Rust.ok_ne_ub e
+
+theorem free_frame_not_ub {c : Ctx} (hc : CtxOk c) {st : St} {pa : UInt64} (hp : PoolInv c st.POOL) :
+    free_frame c pa st ≠ .ub := by
+  unfold free_frame
+  refine Rust.bind_ne_ub (try_free_frame_not_ub hc hp) (fun t => ?_)
+  cases t.1 with
+  | ok u => exact fun e => Rust.ok_ne_ub e
+  | err e =>
+    cases e with
+    | BadFrame => exact Rust.panic_ne_ub
+    | DoubleFree => exact Rust.panic_ne_ub
 
 /-! ## `init` -/
 

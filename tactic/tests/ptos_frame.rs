@@ -21,7 +21,7 @@ const MODULES: [&str; 6] = [
     "PtOs.FrameExamples",
 ];
 
-const THEOREMS: [&str; 25] = [
+const THEOREMS: [&str; 28] = [
     "PtOs.Frame.virt_ok",
     "PtOs.Frame.rpi_ok",
     "PtOs.Frame.init_inv",
@@ -37,6 +37,9 @@ const THEOREMS: [&str; 25] = [
     "PtOs.Frame.free_frame_not_live",
     "PtOs.Frame.alloc_frame_mem",
     "PtOs.Frame.try_free_frame_mem",
+    "PtOs.Frame.alloc_frame_not_ub",
+    "PtOs.Frame.try_free_frame_not_ub",
+    "PtOs.Frame.free_frame_not_ub",
     "PtOs.Frame.runs_inv",
     "PtOs.Frame.alloc_fresh",
     "PtOs.Frame.alloc_coupled",
