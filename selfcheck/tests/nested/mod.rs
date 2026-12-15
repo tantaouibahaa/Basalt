@@ -1,8 +1,8 @@
 //! Nested inductive types for the corpus (DESIGN.md §10 "Nested
 //! inductives"), written with `checker2`'s test-only export builder: the
 //! rejections of `kernel/tests/nested.rs` and a few acceptances. Every file
-//! starts with `FEAT nested-inductive`; `checker2` reports `UNSUPPORTED` for
-//! the feature, so these are compared with `export::replay` (the kernel).
+//! starts with `FEAT nested-inductive`; these are compared with both
+//! `checker2` and `export::replay` (the kernel).
 
 use crate::c2b::Builder;
 

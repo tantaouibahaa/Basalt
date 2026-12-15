@@ -618,11 +618,13 @@ fn nested_without_feat() -> String {
     reject_at(b, "Tree")
 }
 
+/// The feature changes nothing for a block without nested occurrences.
 fn nested_with_feat() -> String {
     let mut b = Builder::new();
     b.raw("FEAT nested-inductive");
     b.ind(&[], 0, &[("Tree", "Type", &[("Tree.leaf", "Tree")])]);
-    b.finish("UNSUPPORTED 3")
+    b.ind(&[], 0, &[("Bad", "Type", &[("Bad.mk", "(-> (-> Bad Tree) Bad)")])]);
+    reject_at(b, "Bad")
 }
 
 fn non_uniform_param() -> String {
@@ -1537,6 +1539,818 @@ fn shortcut_work_wrong() -> String {
     reject_at(b, "discarded_wrong")
 }
 
+// ------------------------------------------------------------ nested inductive types (DESIGN.md §10)
+
+/// `FEAT nested-inductive`, then `Nat`, `Eq`, `add`, `List`, `Option`,
+/// `Prod` and `Vec`.
+fn nested_base() -> Builder {
+    let mut b = Builder::new();
+    b.raw("FEAT nested-inductive");
+    nat(&mut b);
+    eq(&mut b);
+    nat_add(&mut b);
+    b.ind(
+        &["u"],
+        1,
+        &[(
+            "List",
+            "(-> (Sort u+1) (Sort u+1))",
+            &[
+                ("List.nil", "(pi ((α (Sort u+1))) (List.{u} α))"),
+                ("List.cons", "(pi ((α (Sort u+1))) (-> α (List.{u} α) (List.{u} α)))"),
+            ],
+        )],
+    );
+    b.ind(
+        &["u"],
+        1,
+        &[(
+            "Option",
+            "(-> (Sort u+1) (Sort u+1))",
+            &[
+                ("Option.none", "(pi ((α (Sort u+1))) (Option.{u} α))"),
+                ("Option.some", "(pi ((α (Sort u+1))) (-> α (Option.{u} α)))"),
+            ],
+        )],
+    );
+    b.ind(
+        &["u", "v"],
+        2,
+        &[(
+            "Prod",
+            "(pi ((α (Sort u+1)) (β (Sort v+1))) (Sort max(u,v)+1))",
+            &[("Prod.mk", "(pi ((α (Sort u+1)) (β (Sort v+1))) (-> α β (Prod.{u,v} α β)))")],
+        )],
+    );
+    b.ind(
+        &[],
+        1,
+        &[(
+            "Vec",
+            "(pi ((α Type)) (-> Nat Type))",
+            &[
+                ("Vec.nil", "(pi ((α Type)) (Vec α 0))"),
+                ("Vec.cons", "(pi ((α Type) (n Nat)) (-> α (Vec α n) (Vec α (Nat.succ n))))"),
+            ],
+        )],
+    );
+    b
+}
+
+/// `Tree.node : List Tree → Tree`, with `size` (by `Tree.rec`) and
+/// `sizeL` (by the auxiliary recursor `Tree.rec_1`).
+fn nested_tree_base() -> Builder {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("Tree", "Type", &[("Tree.node", "(-> (List.{0} Tree) Tree)")])]);
+    let ms = "(fun ((_ Tree)) Nat) (fun ((_ (List.{0} Tree))) Nat) \
+        (fun ((c (List.{0} Tree)) (ih Nat)) (Nat.succ ih)) 0 \
+        (fun ((h Tree) (t (List.{0} Tree)) (i Nat) (j Nat)) (add i j))";
+    b.def("size", &[], "(-> Tree Nat)", &format!("(fun ((x Tree)) (Tree.rec.{{1}} {ms} x))"));
+    b.def(
+        "sizeL",
+        &[],
+        "(-> (List.{0} Tree) Nat)",
+        &format!("(fun ((x (List.{{0}} Tree))) (Tree.rec_1.{{1}} {ms} x))"),
+    );
+    b.def("leaf", &[], "Tree", "(Tree.node (List.nil.{0} Tree))");
+    b
+}
+
+const TREE_TWO: &str = "(Tree.node (List.cons.{0} Tree leaf (List.cons.{0} Tree leaf (List.nil.{0} Tree))))";
+
+/// The parameters, motives and minor premises of `Tree.rec` and
+/// `Tree.rec_1`, as Lean 4 states them (universe `w`).
+const TREE_PRE: &str = "(m1 (-> Tree (Sort w))) (m2 (-> (List.{0} Tree) (Sort w))) \
+    (node (pi ((a (List.{0} Tree))) (-> (m2 a) (m1 (Tree.node a))))) \
+    (nil (m2 (List.nil.{0} Tree))) \
+    (cons (pi ((h Tree) (t (List.{0} Tree))) (-> (m1 h) (m2 t) (m2 (List.cons.{0} Tree h t)))))";
+
+/// Iota through `Tree.rec` and `Tree.rec_1`, on constructors and on
+/// variables, and the exact recursor shapes (compared through EXPECTED).
+fn nested_tree() -> String {
+    let mut b = nested_tree_base();
+    fact(&mut b, "size_leaf", "(size leaf)", "1");
+    fact(&mut b, "size_two", &format!("(size {TREE_TWO})"), "3");
+    b.thm(
+        "size_node",
+        &[],
+        "(pi ((l (List.{0} Tree))) (Eq.{1} Nat (size (Tree.node l)) (Nat.succ (sizeL l))))",
+        "(fun ((l (List.{0} Tree))) (Eq.refl.{1} Nat (Nat.succ (sizeL l))))",
+    );
+    b.thm(
+        "sizeL_cons",
+        &[],
+        "(pi ((a Tree) (l (List.{0} Tree))) (Eq.{1} Nat (sizeL (List.cons.{0} Tree a l)) (add (size a) (sizeL l))))",
+        "(fun ((a Tree) (l (List.{0} Tree))) (Eq.refl.{1} Nat (add (size a) (sizeL l))))",
+    );
+    // The recursor's type, as a user would state it.
+    b.def("rec1", &["w"], &format!("(pi ({TREE_PRE} (x (List.{{0}} Tree))) (m2 x))"), "Tree.rec_1.{w}");
+    b.start_expected();
+    b.xind("Tree", &[], "Type", 0, 0, &["Tree"], &["Tree.node"], [true, false, false]);
+    let all = "m1 m2 node nil cons";
+    b.xrec(
+        "Tree.rec",
+        &["w"],
+        &format!("(pi ({TREE_PRE} (x Tree)) (m1 x))"),
+        &["Tree"],
+        [0, 0, 2, 3],
+        false,
+        &[("Tree.node", 1, &format!("(fun ({TREE_PRE} (a (List.{{0}} Tree))) (node a (Tree.rec_1.{{w}} {all} a)))"))],
+    );
+    b.xrec_induct(
+        "Tree.rec_1",
+        &["w"],
+        &format!("(pi ({TREE_PRE} (x (List.{{0}} Tree))) (m2 x))"),
+        &["Tree"],
+        "List",
+        [0, 0, 2, 3],
+        false,
+        &[
+            ("List.nil", 0, &format!("(fun ({TREE_PRE}) nil)")),
+            (
+                "List.cons",
+                2,
+                &format!(
+                    "(fun ({TREE_PRE} (h Tree) (t (List.{{0}} Tree))) \
+                       (cons h t (Tree.rec.{{w}} {all} h) (Tree.rec_1.{{w}} {all} t)))"
+                ),
+            ),
+        ],
+    );
+    b.raw("# expect-mismatches: 0");
+    accept(b)
+}
+
+/// A wrong computation through `Tree.rec_1`.
+fn nested_tree_wrong() -> String {
+    let mut b = nested_tree_base();
+    fact(&mut b, "size_two", &format!("(size {TREE_TWO})"), "2");
+    reject_at(b, "size_two")
+}
+
+/// A tampered recursor type: the minor premise for `List.cons` without
+/// the inductive hypothesis of the head.
+fn nested_rec_type_tampered() -> String {
+    let mut b = nested_tree_base();
+    let pre = TREE_PRE.replace("(-> (m1 h) (m2 t)", "(-> (m2 t)");
+    b.def("rec1", &["w"], &format!("(pi ({pre} (x (List.{{0}} Tree))) (m2 x))"), "Tree.rec_1.{w}");
+    reject_at(b, "rec1")
+}
+
+/// A tampered iota rule: `sizeL (a :: l)` computed as if the rule for
+/// `List.cons` dropped the head.
+fn nested_rule_tampered() -> String {
+    let mut b = nested_tree_base();
+    b.thm(
+        "sizeL_cons",
+        &[],
+        "(pi ((a Tree) (l (List.{0} Tree))) (Eq.{1} Nat (sizeL (List.cons.{0} Tree a l)) (sizeL l)))",
+        "(fun ((a Tree) (l (List.{0} Tree))) (Eq.refl.{1} Nat (sizeL l)))",
+    );
+    reject_at(b, "sizeL_cons")
+}
+
+/// The EXPECTED section claims a different recursor type and a different
+/// rule: two expected-mismatches, not a verdict.
+fn nested_expected_tampered() -> String {
+    let mut b = nested_tree_base();
+    b.start_expected();
+    let pre = TREE_PRE.replace("(-> (m1 h) (m2 t)", "(-> (m2 t)");
+    let all = "m1 m2 node nil cons";
+    b.xrec(
+        "Tree.rec",
+        &["w"],
+        &format!("(pi ({pre} (x Tree)) (m1 x))"),
+        &["Tree"],
+        [0, 0, 2, 3],
+        false,
+        &[("Tree.node", 1, &format!("(fun ({pre} (a (List.{{0}} Tree))) (node a (Tree.rec_1.{{w}} {all} a)))"))],
+    );
+    b.xrec_induct(
+        "Tree.rec_1",
+        &["w"],
+        &format!("(pi ({TREE_PRE} (x (List.{{0}} Tree))) (m2 x))"),
+        &["Tree"],
+        "List",
+        [0, 0, 2, 3],
+        false,
+        &[
+            ("List.nil", 0, &format!("(fun ({TREE_PRE}) nil)")),
+            (
+                "List.cons",
+                2,
+                &format!("(fun ({TREE_PRE} (h Tree) (t (List.{{0}} Tree))) (cons h t (Tree.rec_1.{{w}} {all} t) (Tree.rec_1.{{w}} {all} t)))"),
+            ),
+        ],
+    );
+    b.raw("# expect-mismatches: 2");
+    accept(b)
+}
+
+/// One auxiliary type, so there is no `Tree.rec_2`.
+fn nested_aux_count_extra() -> String {
+    let mut b = nested_tree_base();
+    b.def("bad", &[], "(-> Tree Nat)", "(fun ((x Tree)) (Tree.rec_2.{1} (fun ((_ Tree)) Nat) x))");
+    reject_at(b, "bad")
+}
+
+/// `Tree.rec` takes one motive per type of the auxiliary block (two), not
+/// one per user type.
+fn nested_aux_count_missing() -> String {
+    let mut b = nested_tree_base();
+    b.def(
+        "bad",
+        &[],
+        "(-> Tree Nat)",
+        "(fun ((x Tree)) (Tree.rec.{1} (fun ((_ Tree)) Nat) (fun ((c (List.{0} Tree))) 1) x))",
+    );
+    reject_at(b, "bad")
+}
+
+/// `Option (Prod R R)`: `R.rec_1` (for `Option (Prod R R)`) and `R.rec_2`
+/// (for `Prod R R`, created while copying `Option.some`). `R.rec_2` on a
+/// variable reduces by structure eta, keyed on `Prod`.
+fn nested_option_prod() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("R", "Type", &[("R.leaf", "(-> Nat R)"), ("R.node", "(-> (Option.{0} (Prod.{0,0} R R)) R)")])]);
+    let ms = "(fun ((_ R)) Nat) (fun ((_ (Option.{0} (Prod.{0,0} R R)))) Nat) (fun ((_ (Prod.{0,0} R R))) Nat) \
+        (fun ((n Nat)) 1) (fun ((o (Option.{0} (Prod.{0,0} R R))) (ih Nat)) ih) 0 \
+        (fun ((p (Prod.{0,0} R R)) (ih Nat)) ih) (fun ((a R) (c R) (i Nat) (j Nat)) (add i j))";
+    b.def("leaves", &[], "(-> R Nat)", &format!("(fun ((x R)) (R.rec.{{1}} {ms} x))"));
+    b.def(
+        "leavesP",
+        &[],
+        "(-> (Prod.{0,0} R R) Nat)",
+        &format!("(fun ((x (Prod.{{0,0}} R R))) (R.rec_2.{{1}} {ms} x))"),
+    );
+    b.def(
+        "leavesO",
+        &[],
+        "(-> (Option.{0} (Prod.{0,0} R R)) Nat)",
+        &format!("(fun ((x (Option.{{0}} (Prod.{{0,0}} R R)))) (R.rec_1.{{1}} {ms} x))"),
+    );
+    fact(
+        &mut b,
+        "leaves_two",
+        "(leaves (R.node (Option.some.{0} (Prod.{0,0} R R) (Prod.mk.{0,0} R R (R.leaf 0) (R.node (Option.none.{0} (Prod.{0,0} R R)))))))",
+        "1",
+    );
+    b.thm(
+        "leaves_eta",
+        &[],
+        "(pi ((p (Prod.{0,0} R R))) (Eq.{1} Nat (leavesP p) (add (leaves (proj Prod 0 p)) (leaves (proj Prod 1 p)))))",
+        "(fun ((p (Prod.{0,0} R R))) (Eq.refl.{1} Nat (leavesP p)))",
+    );
+    b.thm("leaves_none", &[], "(Eq.{1} Nat (leavesO (Option.none.{0} (Prod.{0,0} R R))) 0)", "(Eq.refl.{1} Nat 0)");
+    b.start_expected();
+    b.xind("R", &[], "Type", 0, 0, &["R"], &["R.leaf", "R.node"], [true, false, false]);
+    let pre = "(m1 (-> R (Sort w))) (m2 (-> (Option.{0} (Prod.{0,0} R R)) (Sort w))) (m3 (-> (Prod.{0,0} R R) (Sort w))) \
+        (leaf (pi ((n Nat)) (m1 (R.leaf n)))) \
+        (node (pi ((o (Option.{0} (Prod.{0,0} R R)))) (-> (m2 o) (m1 (R.node o))))) \
+        (none (m2 (Option.none.{0} (Prod.{0,0} R R)))) \
+        (some (pi ((p (Prod.{0,0} R R))) (-> (m3 p) (m2 (Option.some.{0} (Prod.{0,0} R R) p))))) \
+        (mk (pi ((a R) (c R)) (-> (m1 a) (m1 c) (m3 (Prod.mk.{0,0} R R a c)))))";
+    let all = "m1 m2 m3 leaf node none some mk";
+    b.xrec_induct(
+        "R.rec_2",
+        &["w"],
+        &format!("(pi ({pre} (x (Prod.{{0,0}} R R))) (m3 x))"),
+        &["R"],
+        "Prod",
+        [0, 0, 3, 5],
+        false,
+        &[("Prod.mk", 2, &format!("(fun ({pre} (a R) (c R)) (mk a c (R.rec.{{w}} {all} a) (R.rec.{{w}} {all} c)))"))],
+    );
+    b.raw("# expect-mismatches: 0");
+    accept(b)
+}
+
+/// A nested type is recursive, so it has no structure eta (`Prod R R`
+/// above has; `S` here does not).
+fn nested_structure() -> String {
+    let mut b = nested_base();
+    // structure S where val : Nat; children : List S
+    b.ind(&[], 0, &[("S", "Type", &[("S.mk", "(-> Nat (List.{0} S) S)")])]);
+    b.def("S.val", &[], "(-> S Nat)", "(fun ((s S)) (proj S 0 s))");
+    b.def("S.children", &[], "(-> S (List.{0} S))", "(fun ((s S)) (proj S 1 s))");
+    let ms = "(fun ((_ S)) Nat) (fun ((_ (List.{0} S))) Nat) \
+        (fun ((v Nat) (c (List.{0} S)) (ih Nat)) (add v ih)) 0 \
+        (fun ((h S) (t (List.{0} S)) (i Nat) (j Nat)) (add i j))";
+    b.def("S.sum", &[], "(-> S Nat)", &format!("(fun ((x S)) (S.rec.{{1}} {ms} x))"));
+    let t = "(S.mk 1 (List.cons.{0} S (S.mk 2 (List.nil.{0} S)) (List.cons.{0} S (S.mk 3 (List.nil.{0} S)) (List.nil.{0} S))))";
+    fact(&mut b, "sum_t", &format!("(S.sum {t})"), "6");
+    fact(&mut b, "val_t", &format!("(S.val {t})"), "1");
+    b.thm(
+        "children_mk",
+        &[],
+        "(pi ((v Nat) (c (List.{0} S))) (Eq.{1} (List.{0} S) (S.children (S.mk v c)) c))",
+        "(fun ((v Nat) (c (List.{0} S))) (Eq.refl.{1} (List.{0} S) c))",
+    );
+    accept(b)
+}
+
+fn nested_structure_no_eta() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("S", "Type", &[("S.mk", "(-> Nat (List.{0} S) S)")])]);
+    b.thm("eta", &[], "(pi ((s S)) (Eq.{1} S s (S.mk (proj S 0 s) (proj S 1 s))))", "(fun ((s S)) (Eq.refl.{1} S s))");
+    reject_at(b, "eta")
+}
+
+/// A parameter: `Rose α` nested in `List (Rose α)`; the auxiliary type's
+/// parameter is `Rose α` with `α` the block's parameter.
+fn nested_rose() -> String {
+    let mut b = nested_base();
+    b.ind(
+        &[],
+        1,
+        &[("Rose", "(-> Type Type)", &[("Rose.node", "(pi ((α Type)) (-> α (List.{0} (Rose α)) (Rose α)))")])],
+    );
+    let ms = "(fun ((_ (Rose Nat))) Nat) (fun ((_ (List.{0} (Rose Nat)))) Nat) \
+        (fun ((a Nat) (c (List.{0} (Rose Nat))) (ih Nat)) (add a ih)) 0 \
+        (fun ((h (Rose Nat)) (t (List.{0} (Rose Nat))) (i Nat) (j Nat)) (add i j))";
+    b.def("sum", &[], "(-> (Rose Nat) Nat)", &format!("(fun ((x (Rose Nat))) (Rose.rec.{{1}} Nat {ms} x))"));
+    b.def(
+        "sumL",
+        &[],
+        "(-> (List.{0} (Rose Nat)) Nat)",
+        &format!("(fun ((x (List.{{0}} (Rose Nat)))) (Rose.rec_1.{{1}} Nat {ms} x))"),
+    );
+    let leaf = |n: &str| format!("(Rose.node Nat {n} (List.nil.{{0}} (Rose Nat)))");
+    let t = format!(
+        "(Rose.node Nat 1 (List.cons.{{0}} (Rose Nat) {} (List.cons.{{0}} (Rose Nat) {} (List.nil.{{0}} (Rose Nat)))))",
+        leaf("2"),
+        leaf("4")
+    );
+    fact(&mut b, "sum_t", &format!("(sum {t})"), "7");
+    fact(
+        &mut b,
+        "sumL_one",
+        &format!("(sumL (List.cons.{{0}} (Rose Nat) {} (List.nil.{{0}} (Rose Nat))))", leaf("5")),
+        "5",
+    );
+    b.start_expected();
+    let pre = "(α Type) (m1 (-> (Rose α) (Sort w))) (m2 (-> (List.{0} (Rose α)) (Sort w))) \
+        (node (pi ((a α) (c (List.{0} (Rose α)))) (-> (m2 c) (m1 (Rose.node α a c))))) \
+        (nil (m2 (List.nil.{0} (Rose α)))) \
+        (cons (pi ((h (Rose α)) (t (List.{0} (Rose α)))) (-> (m1 h) (m2 t) (m2 (List.cons.{0} (Rose α) h t)))))";
+    b.xrec_induct(
+        "Rose.rec_1",
+        &["w"],
+        &format!("(pi ({pre} (x (List.{{0}} (Rose α)))) (m2 x))"),
+        &["Rose"],
+        "List",
+        [1, 0, 2, 3],
+        false,
+        &[
+            ("List.nil", 0, &format!("(fun ({pre}) nil)")),
+            (
+                "List.cons",
+                2,
+                &format!(
+                    "(fun ({pre} (h (Rose α)) (t (List.{{0}} (Rose α)))) \
+                       (cons h t (Rose.rec.{{w}} α m1 m2 node nil cons h) (Rose.rec_1.{{w}} α m1 m2 node nil cons t)))"
+                ),
+            ),
+        ],
+    );
+    b.raw("# expect-mismatches: 0");
+    accept(b)
+}
+
+/// Two levels: `List (List T)`, then `List T` inside its copy (`T.rec_2`).
+fn nested_two_levels() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (List.{0} (List.{0} T)) T)")])]);
+    let ms = "(fun ((_ T)) Nat) (fun ((_ (List.{0} (List.{0} T)))) Nat) (fun ((_ (List.{0} T))) Nat) \
+        (fun ((c (List.{0} (List.{0} T))) (ih Nat)) (Nat.succ ih)) \
+        0 (fun ((h (List.{0} T)) (t (List.{0} (List.{0} T))) (i Nat) (j Nat)) (add i j)) \
+        0 (fun ((h T) (t (List.{0} T)) (i Nat) (j Nat)) (add i j))";
+    b.def("size", &[], "(-> T Nat)", &format!("(fun ((x T)) (T.rec.{{1}} {ms} x))"));
+    b.def("sizeL", &[], "(-> (List.{0} T) Nat)", &format!("(fun ((x (List.{{0}} T))) (T.rec_2.{{1}} {ms} x))"));
+    let leaf = "(T.mk (List.nil.{0} (List.{0} T)))";
+    let inner = format!("(List.cons.{{0}} T {leaf} (List.cons.{{0}} T {leaf} (List.nil.{{0}} T)))");
+    let t = format!("(T.mk (List.cons.{{0}} (List.{{0}} T) {inner} (List.nil.{{0}} (List.{{0}} T))))");
+    fact(&mut b, "size_t", &format!("(size {t})"), "3");
+    fact(&mut b, "sizeL_inner", &format!("(sizeL {inner})"), "2");
+    accept(b)
+}
+
+/// A user block of two types, each nested: `A.rec_1` for `List B`, `A.rec_2`
+/// for `Option A` (in the order of discovery: the first type's
+/// constructors first).
+fn nested_mutual() -> String {
+    let mut b = nested_base();
+    b.ind(
+        &[],
+        0,
+        &[
+            ("A", "Type", &[("A.a", "(-> (List.{0} B) A)")]),
+            ("B", "Type", &[("B.b", "(-> (Option.{0} A) B)"), ("B.b0", "B")]),
+        ],
+    );
+    let ms = "(fun ((_ A)) Nat) (fun ((_ B)) Nat) (fun ((_ (List.{0} B))) Nat) (fun ((_ (Option.{0} A))) Nat) \
+        (fun ((l (List.{0} B)) (ih Nat)) (Nat.succ ih)) \
+        (fun ((o (Option.{0} A)) (ih Nat)) (Nat.succ ih)) 1 \
+        0 (fun ((h B) (t (List.{0} B)) (i Nat) (j Nat)) (add i j)) \
+        0 (fun ((x A) (ih Nat)) ih)";
+    b.def("sizeA", &[], "(-> A Nat)", &format!("(fun ((x A)) (A.rec.{{1}} {ms} x))"));
+    b.def("sizeB", &[], "(-> B Nat)", &format!("(fun ((x B)) (B.rec.{{1}} {ms} x))"));
+    b.def("sizeO", &[], "(-> (Option.{0} A) Nat)", &format!("(fun ((x (Option.{{0}} A))) (A.rec_2.{{1}} {ms} x))"));
+    let a0 = "(A.a (List.nil.{0} B))";
+    let t = format!(
+        "(A.a (List.cons.{{0}} B (B.b (Option.some.{{0}} A {a0})) (List.cons.{{0}} B B.b0 (List.nil.{{0}} B))))"
+    );
+    fact(&mut b, "size_t", &format!("(sizeA {t})"), "4");
+    fact(&mut b, "sizeB_t", &format!("(sizeB (B.b (Option.some.{{0}} A {t})))"), "5");
+    fact(&mut b, "sizeO_none", "(sizeO (Option.none.{0} A))", "0");
+    accept(b)
+}
+
+/// Even- and odd-length lists, a mutual block: nesting through either type
+/// copies the whole block, in its order (`EL` first), so `U.rec_1` is for
+/// `EL U` although `U` mentions only `OL U`.
+fn nested_through_mutual() -> String {
+    let mut b = nested_base();
+    b.ind(
+        &[],
+        1,
+        &[
+            (
+                "EL",
+                "(-> Type Type)",
+                &[("EL.nil", "(pi ((α Type)) (EL α))"), ("EL.cons", "(pi ((α Type)) (-> α (OL α) (EL α)))")],
+            ),
+            ("OL", "(-> Type Type)", &[("OL.cons", "(pi ((α Type)) (-> α (EL α) (OL α)))")]),
+        ],
+    );
+    b.ind(&[], 0, &[("U", "Type", &[("U.leaf", "U"), ("U.mk", "(-> (OL U) U)")])]);
+    let ms = "(fun ((_ U)) Nat) (fun ((_ (EL U))) Nat) (fun ((_ (OL U))) Nat) \
+        1 (fun ((o (OL U)) (ih Nat)) (Nat.succ ih)) \
+        0 (fun ((h U) (t (OL U)) (i Nat) (j Nat)) (add i j)) \
+        (fun ((h U) (t (EL U)) (i Nat) (j Nat)) (add i j))";
+    b.def("size", &[], "(-> U Nat)", &format!("(fun ((x U)) (U.rec.{{1}} {ms} x))"));
+    b.def("sizeE", &[], "(-> (EL U) Nat)", &format!("(fun ((x (EL U))) (U.rec_1.{{1}} {ms} x))"));
+    b.def("sizeO", &[], "(-> (OL U) Nat)", &format!("(fun ((x (OL U))) (U.rec_2.{{1}} {ms} x))"));
+    let t = "(U.mk (OL.cons U U.leaf (EL.cons U U.leaf (OL.cons U U.leaf (EL.nil U)))))";
+    fact(&mut b, "size_t", &format!("(size {t})"), "4");
+    fact(&mut b, "sizeE_nil", "(sizeE (EL.nil U))", "0");
+    accept(b)
+}
+
+/// Indexed families: nesting through `Vec` (an index that is a field is
+/// fine), and an indexed family nested in `List (F 0)`.
+fn nested_indexed() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("VT", "Type", &[("VT.mk", "(pi ((n Nat)) (-> (Vec VT n) VT))")])]);
+    let ms = "(fun ((_ VT)) Nat) (fun ((k Nat) (_ (Vec VT k))) Nat) \
+        (fun ((n Nat) (v (Vec VT n)) (ih Nat)) (Nat.succ ih)) 0 \
+        (fun ((n Nat) (x VT) (v (Vec VT n)) (i Nat) (j Nat)) (add i j))";
+    b.def("vsize", &[], "(-> VT Nat)", &format!("(fun ((x VT)) (VT.rec.{{1}} {ms} x))"));
+    b.def(
+        "vsizeV",
+        &[],
+        "(pi ((n Nat)) (-> (Vec VT n) Nat))",
+        &format!("(fun ((n Nat) (x (Vec VT n))) (VT.rec_1.{{1}} {ms} n x))"),
+    );
+    let v0 = "(VT.mk 0 (Vec.nil VT))";
+    fact(&mut b, "vsize_t", &format!("(vsize (VT.mk 1 (Vec.cons VT 0 {v0} (Vec.nil VT))))"), "2");
+    fact(&mut b, "vsizeV_t", &format!("(vsizeV 2 (Vec.cons VT 1 {v0} (Vec.cons VT 0 {v0} (Vec.nil VT))))"), "2");
+    b.ind(
+        &[],
+        0,
+        &[(
+            "F",
+            "(-> Nat Type)",
+            &[("F.leaf", "(F 0)"), ("F.node", "(pi ((n Nat)) (-> (List.{0} (F 0)) (F (Nat.succ n))))")],
+        )],
+    );
+    let ms = "(fun ((k Nat) (_ (F k))) Nat) (fun ((_ (List.{0} (F 0)))) Nat) \
+        1 (fun ((n Nat) (l (List.{0} (F 0))) (ih Nat)) ih) \
+        0 (fun ((h (F 0)) (t (List.{0} (F 0))) (i Nat) (j Nat)) (add i j))";
+    b.def("leaves", &[], "(pi ((k Nat)) (-> (F k) Nat))", &format!("(fun ((k Nat) (x (F k))) (F.rec.{{1}} {ms} k x))"));
+    fact(
+        &mut b,
+        "leaves_t",
+        "(leaves 4 (F.node 3 (List.cons.{0} (F 0) F.leaf (List.cons.{0} (F 0) F.leaf (List.nil.{0} (F 0))))))",
+        "2",
+    );
+    accept(b)
+}
+
+/// A nested proposition: `Or2 P True2`. The auxiliary block has two types,
+/// so `P` eliminates only into `Prop`.
+fn nested_prop_base() -> Builder {
+    let mut b = nested_base();
+    b.ind(
+        &[],
+        2,
+        &[(
+            "Or2",
+            "(-> Prop Prop Prop)",
+            &[
+                ("Or2.inl", "(pi ((a Prop) (b Prop)) (-> a (Or2 a b)))"),
+                ("Or2.inr", "(pi ((a Prop) (b Prop)) (-> b (Or2 a b)))"),
+            ],
+        )],
+    );
+    b.ind(&[], 0, &[("True2", "Prop", &[("True2.intro", "True2")])]);
+    b.ind(&[], 0, &[("P", "Prop", &[("P.mk", "(-> (Or2 P True2) P)")])]);
+    b.thm("p", &[], "P", "(P.mk (Or2.inr P True2 True2.intro))");
+    b
+}
+
+fn nested_prop() -> String {
+    let mut b = nested_prop_base();
+    b.thm(
+        "p_true",
+        &[],
+        "(-> P True2)",
+        "(fun ((h P)) (P.rec (fun ((_ P)) True2) (fun ((_ (Or2 P True2))) True2) \
+           (fun ((o (Or2 P True2)) (ih True2)) ih) (fun ((x P) (ih True2)) ih) (fun ((t True2)) t) h))",
+    );
+    accept(b)
+}
+
+fn nested_prop_large_elim() -> String {
+    let mut b = nested_prop_base();
+    b.def(
+        "data",
+        &[],
+        "(-> P Nat)",
+        "(fun ((h P)) (P.rec.{1} (fun ((_ P)) Nat) (fun ((_ (Or2 P True2))) Nat) \
+           (fun ((o (Or2 P True2)) (ih Nat)) ih) (fun ((x P) (ih Nat)) ih) (fun ((t True2)) 0) h))",
+    );
+    reject_at(b, "data")
+}
+
+/// `T : Sort 2` nested in `List.{1} T`.
+fn nested_universe_one() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "(Sort 2)", &[("T.mk", "(-> (List.{1} T) T)")])]);
+    accept(b)
+}
+
+/// `List.{1} T : Type 1` while `T : Type`: the auxiliary type does not live
+/// in the block's universe.
+fn nested_universe_mismatch() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (List.{1} T) T)")])]);
+    reject_at(b, "T")
+}
+
+fn nested_negative_domain() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (-> (List.{0} T) Nat) T)")])]);
+    reject_at(b, "T")
+}
+
+/// `List (T → Nat)`: the copy of `List.cons` has a negative field.
+fn nested_negative_param() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (List.{0} (-> T Nat)) T)")])]);
+    reject_at(b, "T")
+}
+
+/// `Pred α` uses `α` negatively; nesting `T` in it is rejected although
+/// `Pred` itself is a valid type.
+fn nested_negative_parameter_use() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 1, &[("Pred", "(-> Type Type)", &[("Pred.mk", "(pi ((α Type)) (-> (-> α Nat) (Pred α)))")])]);
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (Pred T) T)")])]);
+    reject_at(b, "T")
+}
+
+/// A definition hiding a negative occurrence (`Neg X := X → Nat`).
+fn nested_through_definition() -> String {
+    let mut b = nested_base();
+    b.def("Neg", &[], "(-> Type Type)", "(fun ((X Type)) (-> X Nat))");
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (List.{0} (Neg T)) T)")])]);
+    reject_at(b, "T")
+}
+
+/// The test is syntactic: `MyList T` is not nested, hence not positive.
+fn nested_through_alias() -> String {
+    let mut b = nested_base();
+    b.def("MyList", &[], "(-> Type Type)", "(fun ((X Type)) (List.{0} X))");
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (MyList T) T)")])]);
+    reject_at(b, "T")
+}
+
+/// The nested occurrence's parameter mentions a field of the constructor.
+fn nested_parameter_mentions_field() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(pi ((k Nat)) (-> (List.{0} (Vec T k)) T))")])]);
+    reject_at(b, "T")
+}
+
+/// The nested occurrence's parameter mentions a variable bound inside the
+/// field (`(n : Nat) → List (Vec T n)`).
+fn nested_parameter_mentions_binder() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (pi ((n Nat)) (List.{0} (Vec T n))) T)")])]);
+    reject_at(b, "T")
+}
+
+/// The block in an index of the nested type: not replaced, so not positive.
+fn nested_in_index() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("IdxF", "(-> Type Type)", &[("IdxF.mk", "(IdxF Nat)")])]);
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (IdxF T) T)")])]);
+    reject_at(b, "T")
+}
+
+fn j2(b: &mut Builder) {
+    b.ind(&[], 1, &[("J2", "(pi ((α Type)) (-> Type Type))", &[("J2.mk", "(pi ((α Type)) (J2 α Nat))")])]);
+}
+
+fn nested_param_and_index() -> String {
+    let mut b = nested_base();
+    j2(&mut b);
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (J2 T T) T)")])]);
+    reject_at(b, "T")
+}
+
+fn nested_only_index() -> String {
+    let mut b = nested_base();
+    j2(&mut b);
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (J2 Nat T) T)")])]);
+    reject_at(b, "T")
+}
+
+/// `Ph α k | mk : Ph α k`: the parameters disappear from the auxiliary block.
+fn ph(b: &mut Builder) {
+    b.ind(&[], 2, &[("Ph", "(pi ((α Type)) (-> Nat Type))", &[("Ph.mk", "(pi ((α Type) (k Nat)) (Ph α k))")])]);
+}
+
+/// A dropped parameter that is ill typed (`Nat.succ Nat`).
+fn nested_dropped_ill_typed() -> String {
+    let mut b = nested_base();
+    ph(&mut b);
+    b.ind(&[], 0, &[("E", "Type", &[("E.mk", "(-> (Ph E (Nat.succ Nat)) E)")])]);
+    reject_at(b, "E")
+}
+
+/// A dropped parameter with a non-uniform occurrence of the block.
+fn nested_dropped_nonuniform() -> String {
+    let mut b = nested_base();
+    ph(&mut b);
+    b.ind(&[], 1, &[("E", "(-> Nat Type)", &[("E.mk", "(pi ((k Nat)) (-> (Ph (E 0) 0) (E k)))")])]);
+    reject_at(b, "E")
+}
+
+fn nested_dropped_ok() -> String {
+    let mut b = nested_base();
+    ph(&mut b);
+    b.ind(&[], 1, &[("E", "(-> Nat Type)", &[("E.mk", "(pi ((k Nat)) (-> (Ph (E k) 0) (E k)))")])]);
+    b.def(
+        "eUse",
+        &[],
+        "(pi ((k Nat)) (-> (Ph (E k) 0) Nat))",
+        "(fun ((k Nat) (p (Ph (E k) 0))) \
+           (E.rec_1.{1} k (fun ((e (E k))) Nat) (fun ((p (Ph (E k) 0))) Nat) (fun ((p (Ph (E k) 0)) (ih Nat)) ih) 1 p))",
+    );
+    fact(&mut b, "eUse_mk", "(eUse 3 (Ph.mk (E 3) 0))", "1");
+    accept(b)
+}
+
+/// A constructor mentioning an auxiliary name of the elimination: the
+/// constructor types are checked without the auxiliary types.
+fn nested_unknown_aux() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("U", "Type", &[("U.mk", "(-> (List.{0} U) U)"), ("U.bad", "(-> _nested.List_1 U)")])]);
+    reject_at(b, "U")
+}
+
+/// A user constant may have an auxiliary-looking name.
+fn nested_user_aux_name() -> String {
+    let mut b = nested_base();
+    b.ax("_nested.List_1", &[], "Type");
+    b.ind(&[], 0, &[("U", "Type", &[("U.mk", "(-> (List.{0} U) U)"), ("U.other", "(-> _nested.List_1 U)")])]);
+    accept(b)
+}
+
+fn nested_rec_name_taken() -> String {
+    let mut b = nested_base();
+    b.ax("V.rec_1", &[], "Type");
+    b.ind(&[], 0, &[("V", "Type", &[("V.mk", "(-> (List.{0} V) V)")])]);
+    reject_at(b, "V")
+}
+
+fn nested_rec_name_ctor() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("V", "Type", &[("V.mk", "(-> (List.{0} V) V)"), ("V.rec_1", "V")])]);
+    reject_at(b, "V")
+}
+
+/// A later block mentions an earlier nested type (not nested there) and
+/// nests itself.
+fn nested_two_blocks() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("A", "Type", &[("A.mk", "(-> (List.{0} A) A)")])]);
+    b.ind(&[], 0, &[("B", "Type", &[("B.mk", "(-> (List.{0} B) (List.{0} A) B)")])]);
+    accept(b)
+}
+
+/// `Big α : Type 1`: the auxiliary type `Big T` does not live in `T`'s
+/// universe.
+fn nested_universe_big() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 1, &[("Big", "(-> Type (Sort 2))", &[("Big.mk", "(pi ((α Type)) (-> α Type (Big α)))")])]);
+    b.ind(&[], 0, &[("T", "Type", &[("T.leaf", "T"), ("T.mk", "(-> (Big T) T)")])]);
+    reject_at(b, "T")
+}
+
+/// A constructor's parameter written as a definition of the parameter's
+/// type: the constructor keeps the type the user wrote (defeq parameters,
+/// as in an ordinary block).
+fn nested_param_alias() -> String {
+    let mut b = nested_base();
+    b.def("MyType", &[], "(Sort 2)", "Type");
+    b.ind(
+        &[],
+        1,
+        &[("Rose2", "(-> Type Type)", &[("Rose2.node", "(pi ((α MyType)) (-> α (List.{0} (Rose2 α)) (Rose2 α)))")])],
+    );
+    accept(b)
+}
+
+/// The nested type's parameters are read off its type syntactically: a
+/// type that is a definition (`Arr := Type → Type`) is rejected.
+fn nested_type_alias() -> String {
+    let mut b = nested_base();
+    b.def("Arr", &[], "(Sort 2)", "(-> Type Type)");
+    b.ind(&[], 1, &[("J", "Arr", &[("J.mk", "(pi ((α Type)) (-> α (J α)))")])]);
+    b.ind(&[], 0, &[("T", "Type", &[("T.leaf", "T"), ("T.mk", "(-> (J T) T)")])]);
+    reject_at(b, "T")
+}
+
+/// The feature line may be repeated.
+fn nested_feat_twice() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (List.{0} T) T)")])]);
+    accept(b).replacen("FEAT nested-inductive\n", "FEAT nested-inductive\nFEAT nested-inductive\n", 1)
+}
+
+/// `Sig α : α → Type`: the auxiliary type `Sig T : T → Type` mentions the
+/// block, so it is not a type before the block.
+fn nested_index_depends_on_param() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 1, &[("Sig", "(pi ((α Type)) (-> α Type))", &[("Sig.mk", "(pi ((α Type) (a α)) (Sig α a))")])]);
+    b.ind(&[], 0, &[("T", "Type", &[("T.leaf", "T"), ("T.mk", "(pi ((t T)) (-> (Sig T t) T))")])]);
+    reject_at(b, "T")
+}
+
+/// A nested occurrence in the result type's index.
+fn nested_in_result_index() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "(-> Type Type)", &[("T.mk", "(T (List.{0} (T Nat)))")])]);
+    reject_at(b, "T")
+}
+
+/// Nested occurrences are found under binders and redexes; positivity
+/// then sees the reduced field.
+fn nested_under_lambda() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> ((fun ((X Type)) X) (List.{0} T)) T)")])]);
+    accept(b)
+}
+
+/// ... but a `let` hides the occurrence `List X` (`X := T`) from the
+/// syntactic search, and the field is then not positive.
+fn nested_let_field() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (let X Type T (List.{0} X)) T)")])]);
+    reject_at(b, "T")
+}
+
+/// Occurrences are compared up to alpha-equivalence, not conversion:
+/// `List T` and `List ((fun X => X) T)` get two auxiliary types.
+fn nested_defeq_params() -> String {
+    let mut b = nested_base();
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", "(-> (List.{0} T) (List.{0} ((fun ((X Type)) X) T)) T)")])]);
+    b.def(
+        "u",
+        &[],
+        "(-> (List.{0} T) Nat)",
+        "(fun ((x (List.{0} T))) (T.rec_2.{1} (fun ((_ T)) Nat) (fun ((_ (List.{0} T))) Nat) (fun ((_ (List.{0} T))) Nat) \
+           (fun ((a (List.{0} T)) (c (List.{0} T)) (i Nat) (j Nat)) i) \
+           0 (fun ((h T) (t (List.{0} T)) (i Nat) (j Nat)) j) \
+           0 (fun ((h T) (t (List.{0} T)) (i Nat) (j Nat)) j) x))",
+    );
+    accept(b)
+}
+
+/// 2049 levels of `List`: more auxiliary types than allowed.
+fn nested_too_many_aux() -> String {
+    let mut b = nested_base();
+    let mut t = "T".to_string();
+    for _ in 0..2049 {
+        t = format!("(List.{{0}} {t})");
+    }
+    b.ind(&[], 0, &[("T", "Type", &[("T.mk", &format!("(-> {t} T)"))])]);
+    reject_at(b, "T")
+}
+
 const CASES: &[Case] = &[
     ("recursor_shapes", recursor_shapes),
     ("mutual_tree_forest", mutual_tree_forest),
@@ -1577,6 +2391,53 @@ const CASES: &[Case] = &[
     ("redeclare_rec", redeclare_rec),
     ("nested_without_feat", nested_without_feat),
     ("nested_with_feat", nested_with_feat),
+    ("nested_tree", nested_tree),
+    ("nested_tree_wrong", nested_tree_wrong),
+    ("nested_rec_type_tampered", nested_rec_type_tampered),
+    ("nested_rule_tampered", nested_rule_tampered),
+    ("nested_expected_tampered", nested_expected_tampered),
+    ("nested_aux_count_extra", nested_aux_count_extra),
+    ("nested_aux_count_missing", nested_aux_count_missing),
+    ("nested_option_prod", nested_option_prod),
+    ("nested_structure", nested_structure),
+    ("nested_structure_no_eta", nested_structure_no_eta),
+    ("nested_rose", nested_rose),
+    ("nested_two_levels", nested_two_levels),
+    ("nested_mutual", nested_mutual),
+    ("nested_through_mutual", nested_through_mutual),
+    ("nested_indexed", nested_indexed),
+    ("nested_prop", nested_prop),
+    ("nested_prop_large_elim", nested_prop_large_elim),
+    ("nested_universe_one", nested_universe_one),
+    ("nested_universe_mismatch", nested_universe_mismatch),
+    ("nested_negative_domain", nested_negative_domain),
+    ("nested_negative_param", nested_negative_param),
+    ("nested_negative_parameter_use", nested_negative_parameter_use),
+    ("nested_through_definition", nested_through_definition),
+    ("nested_through_alias", nested_through_alias),
+    ("nested_parameter_mentions_field", nested_parameter_mentions_field),
+    ("nested_parameter_mentions_binder", nested_parameter_mentions_binder),
+    ("nested_in_index", nested_in_index),
+    ("nested_param_and_index", nested_param_and_index),
+    ("nested_only_index", nested_only_index),
+    ("nested_dropped_ill_typed", nested_dropped_ill_typed),
+    ("nested_dropped_nonuniform", nested_dropped_nonuniform),
+    ("nested_dropped_ok", nested_dropped_ok),
+    ("nested_unknown_aux", nested_unknown_aux),
+    ("nested_user_aux_name", nested_user_aux_name),
+    ("nested_rec_name_taken", nested_rec_name_taken),
+    ("nested_rec_name_ctor", nested_rec_name_ctor),
+    ("nested_two_blocks", nested_two_blocks),
+    ("nested_universe_big", nested_universe_big),
+    ("nested_param_alias", nested_param_alias),
+    ("nested_type_alias", nested_type_alias),
+    ("nested_feat_twice", nested_feat_twice),
+    ("nested_index_depends_on_param", nested_index_depends_on_param),
+    ("nested_in_result_index", nested_in_result_index),
+    ("nested_under_lambda", nested_under_lambda),
+    ("nested_let_field", nested_let_field),
+    ("nested_defeq_params", nested_defeq_params),
+    ("nested_too_many_aux", nested_too_many_aux),
     ("non_uniform_param", non_uniform_param),
     ("wrong_ctor_result", wrong_ctor_result),
     ("prop_structure_projection", prop_structure_projection),

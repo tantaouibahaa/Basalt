@@ -15,6 +15,12 @@
 //! counts as failed and both sides are unfolded (DESIGN.md §8). Nat operations
 //! are evaluated on literals (`nat`) only where DESIGN.md §9a allows it:
 //! their definitions must be the reference bodies.
+//!
+//! Nested inductive types (`FEAT nested-inductive`, EXPORT.md §9.3) are
+//! checked as DESIGN.md §10 specifies (`nested`): elimination into an
+//! auxiliary mutual block, admission of that block by the ordinary checks,
+//! translation back, and a re-check of the translated recursors and iota
+//! rules in the final environment.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +30,7 @@ pub mod induct;
 pub mod level;
 pub mod name;
 pub mod nat;
+pub mod nested;
 pub mod refs;
 pub mod replay;
 pub mod tc;
