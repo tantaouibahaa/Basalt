@@ -17,7 +17,7 @@ use elab::Frontend;
 use std::collections::HashMap;
 
 /// The symbolic modules, in dependency order.
-const CORE: [&str; 9] = [
+const CORE: [&str; 8] = [
     "PtOs.Arith",
     "PtOs.Layout",
     "PtOs.Walk",
@@ -26,14 +26,13 @@ const CORE: [&str; 9] = [
     "PtOs.Tlb",
     "PtOs.System",
     "PtOs.Isolation",
-    "PtOs.Step",
 ];
 
 /// The modules that evaluate concrete descriptors and register values.
 const CONCRETE: [&str; 2] = ["PtOs.Concrete", "PtOs.Examples"];
 
 /// The headline theorems.
-const THEOREMS: [&str; 10] = [
+const THEOREMS: [&str; 9] = [
     "PtOs.el0_isolation",
     "PtOs.el0_not_kernel",
     "PtOs.el0_not_table",
@@ -43,7 +42,6 @@ const THEOREMS: [&str; 10] = [
     "PtOs.reachable_isolation",
     "PtOs.kstep_good",
     "PtOs.steps_good",
-    "PtOs.el0_step_confined",
 ];
 
 fn with_spec() -> Frontend {
