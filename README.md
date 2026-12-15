@@ -150,6 +150,25 @@ cargo clippy --workspace --all-targets -- -D warnings
 Neovim; point it at the Prelude of a clone (`preludePath` or
 `BASALT_PRELUDE`).
 
+## Known limitations
+
+- **Arithmetic on numerals is fast only on closed terms.** Both kernels
+  evaluate `Nat` operations (`+`, `*`, `/`, `%`, `&&&`, `|||`, `^^^`,
+  shifts, comparisons) with big integers only when the arguments have no
+  free variables, as Lean's kernel does (`DESIGN.md` §9a). With a free
+  variable they unfold the definitions, which for the bitwise operations is
+  a loop with one step per unit of the operands (they recurse on the fuel
+  `n + m`): `(x % 1 + 4095) &&& 1 = 1` is not decided by `decide` or
+  `rfl`, and a term that makes either kernel compute such a thing is
+  rejected with a resource error. Prove facts about `&&&`/`|||` with an open
+  operand from lemmas (`Nat.land_mod`, `Nat.testBit_land`, …). When a local
+  occurs only where it does not matter (`(PAGE_SIZE c - 1).toNat`, with
+  `PAGE_SIZE` ignoring `c`), the `decide`, `rfl` and `cases` tactics close
+  the proposition first and evaluate it; the term `rfl` does not.
+- **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
+  closed arithmetic on literals, which both kernels evaluate, but very
+  large ones (around `2 ^ 64`) make `checker2` slow.
+
 ## Roadmap
 
 - **Done:** the kernel, the second checker, the export format, the parser,

@@ -6,10 +6,27 @@ mod common;
 
 use common::{big_stack, render_errors, with_stdlib};
 
-/// `decide` and `rfl` on `1073741824 % 4096` under a free variable: no
-/// big-integer evaluation (the term is not closed), so unary evaluation,
-/// which used to overflow the stack and abort the process.
+/// `decide` and `rfl` on `1073741824 % 4096` under a free variable that
+/// matters (`n % 1` is stuck on `n`): no big-integer evaluation (the term is
+/// not closed), so unary evaluation, which used to overflow the stack and
+/// abort the process.
 const UNARY_UNDER_FVAR: &str = "import UInt
+structure Ctx where
+  ov : Bool
+  RAM_START : UInt64
+def Ctx.virt (ov : Bool) : Ctx := { ov := ov, RAM_START := (1073741824 : UInt64) }
+theorem t1 (n : Nat) : (n % 1 + (Ctx.virt false).RAM_START.toNat) % 4096 = 0 := by decide
+theorem t2 (n : Nat) : (n % 1 + (Ctx.virt false).RAM_START.toNat) % 4096 = 0 := rfl
+theorem t3 (n : Nat) : (n % 1 + (Ctx.virt false).RAM_START.toNat) % 4096 = 0 := by rfl
+theorem t4 (n : Nat) : (n % 1 + (Ctx.virt false).RAM_START.toNat) % 4096 = 0 := by exact rfl
+";
+
+/// The same numerals under a local that does not matter (`Ctx.virt ov`
+/// ignores `ov` in the field read): `decide` and the `rfl` tactic close the
+/// proposition first (`tactic/src/decide.rs`) and evaluate it with big
+/// integers. The term `rfl` is plain unification and still runs into the
+/// budget (as the kernel would on that term).
+const IRRELEVANT_FVAR: &str = "import UInt
 structure Ctx where
   ov : Bool
   RAM_START : UInt64
@@ -49,6 +66,26 @@ fn deep_reduction_under_a_free_variable_is_a_resource_error() {
 }
 
 #[test]
+fn irrelevant_free_variables_are_closed_by_decide_and_rfl() {
+    big_stack(|| {
+        let (fe, errs) = run(IRRELEVANT_FVAR);
+        let limit = elab::depth::limit_message();
+        for line in [6, 8] {
+            assert!(!errs.iter().any(|e| e.starts_with(&format!("{line}:"))), "line {line}: {errs:#?}");
+        }
+        for line in [7, 9] {
+            let at = format!("{line}:");
+            assert!(errs.iter().any(|e| e.starts_with(&at) && e.contains("type mismatch")), "line {line}: {errs:#?}");
+            assert!(errs.iter().any(|e| e.starts_with(&at) && e.contains(&limit)), "line {line}: {errs:#?}");
+        }
+        for (t, ok) in [("t1", true), ("t2", false), ("t3", true), ("t4", false)] {
+            assert_eq!(fe.env.get(&kernel::Name::from(t)).is_some(), ok, "{t}");
+        }
+        common::round_trip(&fe, "irrelevant free variables");
+    });
+}
+
+#[test]
 fn the_budget_is_restored_after_an_abort() {
     big_stack(|| {
         let mut fe = with_stdlib();
@@ -68,7 +105,9 @@ theorem c2 (b : Bool) : (b, 200).2 % 7 = 4 := by decide
 fn a_smaller_budget_is_respected_and_can_be_raised_again() {
     big_stack(|| {
         let mut fe = with_stdlib();
-        let src = "theorem c2 (b : Bool) : (b, 200).2 % 7 = 4 := by decide\n";
+        // Term-mode `rfl`: unary evaluation under the free variable `b`
+        // (`decide` would close `(b, 200).2` to `200` first).
+        let src = "theorem c2 (b : Bool) : (b, 200).2 % 7 = 4 := rfl\n";
         elab::depth::set_max_rec_depth(100);
         let errs = render_errors(src, &fe.process_source(src));
         elab::depth::set_max_rec_depth(elab::depth::DEFAULT_MAX_REC_DEPTH);
