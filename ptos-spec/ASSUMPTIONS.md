@@ -1436,7 +1436,16 @@ code of the exception paths") for these functions. Assumed:
   whose `Mm` exit already took.
 * **Kernel buffers** (`KernelBuf`, `rust/README.md` trusted base item 18):
   the buffers the copies use (`vec!` buffers, stack arrays) are in no page
-  table and no user frame.
+  table and no user frame. This is now reduced to where they lie
+  (`ElfRust.reach_kernelBuf`): no step takes a frame from the kernel
+  (`steps_kernel_owner`), so in every state reached from boot, a buffer
+  in frames `σBoot` gives the kernel (the image `[__kernel_start,
+  __kernel_end)`, which holds the linker-reserved heap, `heap_region`,
+  and so every `vec!` block and every thread stack allocated from it, and
+  the boot stack) and not in one of the three boot tables is a
+  `KernelBuf`. What stays assumed is that layout: that the heap and the
+  stacks are inside the image and disjoint from `BOOT_L1/L2/L3` (the
+  linker script and the allocator's `SAFETY`), which is not proved.
 * **The policy functions** `max_process_pages` and
   `user_frames_available` change no page-table state (`sbrk_reach`'s
   hypotheses), and `exit_mm_steps`'s: the core's cached `TTBR0` names what

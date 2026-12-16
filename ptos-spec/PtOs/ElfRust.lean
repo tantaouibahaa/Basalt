@@ -371,3 +371,90 @@ theorem spawn_load {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
   · rw [ho.procs q hq]
     exact upd_ne _ _ hq
   · exact fresh_user_frame pre ho ((hr'.good.inv.procs p P hh.live).page_own j k f q hp)
+
+/-! ## Kernel buffers from the kernel's frames
+
+`copy_from_user_spec` takes `KernelBuf σ buf`: the buffer is in no page
+table and no user frame. The buffers `syscall.rs` copies into are `vec!`
+blocks of the kernel heap and arrays on a kernel stack (allocated from the
+heap), both inside the kernel image `[__kernel_start, __kernel_end)`,
+which the kernel owns from boot on (`PtOs.σBoot`). A frame the kernel
+owns stays the kernel's in every run (`steps_kernel_owner`: no operation
+gives a kernel frame to an address space), so a buffer in such frames,
+other than the three boot tables', is a kernel buffer in every reachable
+state (`reach_kernelBuf`). -/
+
+theorem kstep_K {σ σ' : Sys} {s s' : State} (h : KStep σ s σ' s') : σ'.K = σ.K := by
+  cases h <;> rfl
+
+/-- No step takes a frame from the kernel. -/
+theorem kstep_kernel_owner {σ σ' : Sys} {s s' : State} (hg : Good σ s) (h : KStep σ s σ' s') {f : Nat}
+    (hf : σ.owner f = .kernel) : σ'.owner f = .kernel := by
+  have nfree : σ.owner f ≠ .free := by rw [hf]; exact fun e => by cases e
+  cases h with
+  | create pre => exact (create_owner_old pre nfree).trans hf
+  | allocL3 pre =>
+    have hne : f ≠ _ := fun e => nfree (by rw [e]; exact pre.free)
+    exact (upd_ne _ _ hne).trans hf
+  | mapLeaf pre _ =>
+    have hne : f ≠ _ := fun e => nfree (by rw [e]; exact pre.free)
+    exact (upd_ne _ _ hne).trans hf
+  | unmap pre _ =>
+    have hu := (hg.inv.procs _ _ pre.live).page_own _ _ _ _ pre.mapped
+    have hne : f ≠ _ := fun e => by
+      rw [e, hu] at hf
+      cases hf
+    exact (upd_ne _ _ hne).trans hf
+  | destroy _ =>
+    show (if (σ.owner f).belongs _ = true then Owner.free else σ.owner f) = .kernel
+    rw [hf]
+    rfl
+  | freeAsid _ _ => exact hf
+  | tlbiAny _ _ => exact hf
+  | switchUser _ => exact hf
+  | switchKernel => exact hf
+  | fill _ => exact hf
+  | other _ _ _ _ _ => exact hf
+
+/-- A frame the kernel owns at the start of a run is the kernel's at its
+end, and the kernel's tables are the same. -/
+theorem steps_kernel_owner {σ σ' : Sys} {s s' : State} (hg : Good σ s) (h : Steps σ s σ' s') :
+    σ'.K = σ.K ∧ ∀ f, σ.owner f = .kernel → σ'.owner f = .kernel := by
+  induction h with
+  | refl => exact ⟨rfl, fun _ hf => hf⟩
+  | step k _ ih =>
+    obtain ⟨hK, hf⟩ := ih (kstep_good hg k)
+    exact ⟨hK.trans (kstep_K k), fun f h0 => hf f (kstep_kernel_owner hg k h0)⟩
+
+/-- **A buffer in kernel frames is a kernel buffer**: a byte range whose
+frames the kernel owns, none of them one of the kernel's three tables. -/
+theorem kernelBuf_of_kernel {σ : Sys} {b : Rust.Slice}
+    (h : ∀ x, b.ptr.toNat ≤ x → x < b.ptr.toNat + b.len.toNat → σ.owner (x / 4096) = .kernel ∧
+      x / 4096 ≠ σ.K.l1f ∧ x / 4096 ≠ σ.K.l2f ∧ x / 4096 ≠ σ.K.l3f) : KernelBuf σ b := by
+  intro x h1 h2
+  obtain ⟨hk, n1, n2, n3⟩ := h x h1 h2
+  refine ⟨fun hp => ?_, fun q e => ?_⟩
+  · rcases hp with e | e | e | e
+    · exact n1 e
+    · exact n2 e
+    · exact n3 e
+    · rw [hk] at e
+      cases e
+  · rw [hk] at e
+    cases e
+
+/-- **Kernel buffers from the kernel image**: in every state reached from
+a `Good` state `σ₀` (for pt-os, `σBoot` after boot, which owns the kernel
+image with its heap and stacks), a buffer in frames `σ₀` gave the kernel,
+none of them one of the kernel's three tables, is a `KernelBuf`. -/
+theorem reach_kernelBuf {σ0 σ : Sys} {s0 s : State} (hg : Good σ0 s0) (h : Steps σ0 s0 σ s) {b : Rust.Slice}
+    (hb : ∀ x, b.ptr.toNat ≤ x → x < b.ptr.toNat + b.len.toNat → σ0.owner (x / 4096) = .kernel ∧
+      x / 4096 ≠ σ0.K.l1f ∧ x / 4096 ≠ σ0.K.l2f ∧ x / 4096 ≠ σ0.K.l3f) : KernelBuf σ b := by
+  obtain ⟨hK, hf⟩ := steps_kernel_owner hg h
+  apply kernelBuf_of_kernel
+  intro x h1 h2
+  obtain ⟨hk, n1, n2, n3⟩ := hb x h1 h2
+  rw [hK]
+  exact ⟨hf _ hk, n1, n2, n3⟩
+
+end PtOs.MmRust

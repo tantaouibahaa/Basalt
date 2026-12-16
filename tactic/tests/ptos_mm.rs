@@ -19,7 +19,7 @@ use elab::Frontend;
 /// In dependency order.
 const MODULES: [&str; 5] = ["Rust.Std", "PtOs.Generated.Mm", "PtOs.El1Rust", "PtOs.MmRust", "PtOs.ElfRust"];
 
-const THEOREMS: [&str; 30] = [
+const THEOREMS: [&str; 33] = [
     "PtOs.MmRust.reach_map",
     "PtOs.MmRust.reach_unmap",
     "PtOs.MmRust.map_region_reach",
@@ -50,6 +50,9 @@ const THEOREMS: [&str; 30] = [
     "PtOs.MmRust.load_local",
     "PtOs.MmRust.spawn_load",
     "PtOs.MmRust.init_heap_spec",
+    "PtOs.MmRust.steps_kernel_owner",
+    "PtOs.MmRust.kernelBuf_of_kernel",
+    "PtOs.MmRust.reach_kernelBuf",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {
