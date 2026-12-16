@@ -547,7 +547,7 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
                   exact k5
                 · obtain ⟨g, _, hb⟩ := Rust.bind_eq_ok hb
                   cases hb
-                  exact uk_same k5 rfl rfl rfl rfl rfl rfl rfl rfl rfl) k1 h2
+                  exact uk_same k5 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) k1 h2
     refine loopThen_ok (P := fun (r0 : Rust.Result UInt64 Mm.Errno × Mm.St) => SpawnRes σ q st (Mm.spawn c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
       Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
       join_handle_thread set_session FdTable_new Output_file FdTable_set File_console resolve_program Inode_with_data

@@ -136,13 +136,13 @@ theorem kOnly_sub {α : Type} {σ' σ : Sys} {q : Nat} {f : Mm.St → Rust.Out (
     KOnly σ' f := by
   intro st r e
   have o := hf st r e
-  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table⟩
+  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table, o.pid⟩
 
 theorem kOnlyM_sub {α β : Type} {σ' σ : Sys} {q : Nat} {f : Mm.St → Rust.Out (α × β × Mm.St)} (h : Sub σ' σ q)
     (hf : KOnlyM σ f) : KOnlyM σ' f := by
   intro st r e
   have o := hf st r e
-  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table⟩
+  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table, o.pid⟩
 
 theorem handle_sub {σ' σ : Sys} {q r : Nat} {P : Proc} {a : Mmu.AddressSpace} (h : Sub σ' σ q) (hh : Mmu.Handle σ' r P a) :
     Mmu.Handle σ r P a :=

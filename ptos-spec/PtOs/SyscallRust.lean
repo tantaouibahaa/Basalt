@@ -52,6 +52,7 @@ structure UK (σ : Sys) (q : Nat) (st cur : Mm.St) : Prop where
   mm : cur.Process_mm = st.Process_mm
   table : cur.TABLE = st.TABLE
   strong : cur.Process_strong = st.Process_strong
+  pid : cur.Process_pid = st.Process_pid
   mem : ∀ x, Guarded σ x → cur.mem x ≠ st.mem x → σ.owner (x / 4096) = .user q
 
 /-- `UK` but for the process table and the strong counts: a run that takes
@@ -70,14 +71,15 @@ theorem UK.w {σ : Sys} {q : Nat} {st cur : Mm.St} (k : UK σ q st cur) : UKW σ
   ⟨k.asids, k.pool, k.asm, k.stack, k.bufs, k.mm, k.mem⟩
 
 theorem uk_refl (σ : Sys) (q : Nat) (st : Mm.St) : UK σ q st st :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ h => absurd rfl h⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ h => absurd rfl h⟩
 
 theorem ukw_refl (σ : Sys) (q : Nat) (st : Mm.St) : UKW σ q st st :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ h => absurd rfl h⟩
 
 theorem uk_trans {σ : Sys} {q : Nat} {st st1 st2 : Mm.St} (h1 : UK σ q st st1) (h2 : UK σ q st1 st2) : UK σ q st st2 := by
   refine ⟨h2.asids.trans h1.asids, h2.pool.trans h1.pool, h2.asm.trans h1.asm, h2.stack.trans h1.stack,
-    h2.bufs.trans h1.bufs, h2.mm.trans h1.mm, h2.table.trans h1.table, h2.strong.trans h1.strong, fun x hx hne => ?_⟩
+    h2.bufs.trans h1.bufs, h2.mm.trans h1.mm, h2.table.trans h1.table, h2.strong.trans h1.strong, h2.pid.trans h1.pid,
+    fun x hx hne => ?_⟩
   by_cases e : st1.mem x = st.mem x
   · exact h2.mem x hx (by rw [e]; exact hne)
   · exact h1.mem x hx e
@@ -95,9 +97,9 @@ counts of buffers, the fd tables and working directories, kernel bytes). -/
 theorem uk_step {σ : Sys} {q : Nat} {st cur cur' : Mm.St} (h : UK σ q st cur) (ha : cur'.ASIDS = cur.ASIDS)
     (hp : cur'.POOL = cur.POOL) (hs : cur'.asm = cur.asm) (hk : cur'.stack.addr = cur.stack.addr)
     (hb : cur'.bufs.addr = cur.bufs.addr) (hm : cur'.Process_mm = cur.Process_mm) (ht : cur'.TABLE = cur.TABLE)
-    (hst : cur'.Process_strong = cur.Process_strong)
+    (hst : cur'.Process_strong = cur.Process_strong) (hpid : cur'.Process_pid = cur.Process_pid)
     (hx : ∀ x, Guarded σ x → cur'.mem x ≠ cur.mem x → σ.owner (x / 4096) = .user q) : UK σ q st cur' :=
-  uk_trans h ⟨ha, hp, hs, hk, hb, hm, ht, hst, hx⟩
+  uk_trans h ⟨ha, hp, hs, hk, hb, hm, ht, hst, hpid, hx⟩
 
 theorem ukw_step {σ : Sys} {q : Nat} {st cur cur' : Mm.St} (h : UKW σ q st cur) (ha : cur'.ASIDS = cur.ASIDS)
     (hp : cur'.POOL = cur.POOL) (hs : cur'.asm = cur.asm) (hk : cur'.stack.addr = cur.stack.addr)
@@ -109,8 +111,9 @@ theorem ukw_step {σ : Sys} {q : Nat} {st cur cur' : Mm.St} (h : UKW σ q st cur
 theorem uk_same {σ : Sys} {q : Nat} {st cur cur' : Mm.St} (h : UK σ q st cur) (ha : cur'.ASIDS = cur.ASIDS)
     (hp : cur'.POOL = cur.POOL) (hs : cur'.asm = cur.asm) (hk : cur'.stack.addr = cur.stack.addr)
     (hb : cur'.bufs.addr = cur.bufs.addr) (hm : cur'.Process_mm = cur.Process_mm) (ht : cur'.TABLE = cur.TABLE)
-    (hst : cur'.Process_strong = cur.Process_strong) (hme : cur'.mem = cur.mem) : UK σ q st cur' :=
-  uk_step h ha hp hs hk hb hm ht hst (fun x _ hne => absurd (by rw [hme]) hne)
+    (hst : cur'.Process_strong = cur.Process_strong) (hpid : cur'.Process_pid = cur.Process_pid) (hme : cur'.mem = cur.mem) :
+    UK σ q st cur' :=
+  uk_step h ha hp hs hk hb hm ht hst hpid (fun x _ hne => absurd (by rw [hme]) hne)
 
 theorem ukw_same {σ : Sys} {q : Nat} {st cur cur' : Mm.St} (h : UKW σ q st cur) (ha : cur'.ASIDS = cur.ASIDS)
     (hp : cur'.POOL = cur.POOL) (hs : cur'.asm = cur.asm) (hk : cur'.stack.addr = cur.stack.addr)
@@ -146,6 +149,8 @@ structure OK (σ : Sys) (st st' : Mm.St) : Prop where
   mem : ∀ x, Guarded σ x → st'.mem x = st.mem x
   strong : st'.Process_strong = st.Process_strong
   table : st'.TABLE = st.TABLE
+  /-- No process's pid (an immutable field of the object). -/
+  pid : st'.Process_pid = st.Process_pid
 
 /-- What the opaque functions of the system call layer are assumed to do:
 every run that returns is `OK`. -/
@@ -155,7 +160,7 @@ def KOnly {α : Type} (σ : Sys) (f : Mm.St → Rust.Out (α × Mm.St)) : Prop :
 theorem uk_kOnly {α : Type} {σ : Sys} {q : Nat} {st cur : Mm.St} {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St}
     (k : UK σ q st cur) (hf : KOnly σ f) (h : f cur = .ok r) : UK σ q st r.2 := by
   have o := hf cur r h
-  exact uk_step k o.asids o.pool o.asm o.stack o.bufs o.mm o.table o.strong (fun x hx hne => absurd (o.mem x hx) hne)
+  exact uk_step k o.asids o.pool o.asm o.stack o.bufs o.mm o.table o.strong o.pid (fun x hx hne => absurd (o.mem x hx) hne)
 
 theorem ukw_kOnly {α : Type} {σ : Sys} {q : Nat} {st cur : Mm.St} {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St}
     (k : UKW σ q st cur) (hf : KOnly σ f) (h : f cur = .ok r) : UKW σ q st r.2 := by
@@ -268,7 +273,7 @@ theorem pre_rel {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st c
 theorem uk_kernel_write {σ : Sys} {q : Nat} {st cur : Mm.St} {m' : Rust.Mem} {b : Rust.Slice} (k : UK σ q st cur)
     (hb : KernelBuf σ b) (hm : ∀ x, m' x ≠ cur.mem x → b.ptr.toNat ≤ x ∧ x < b.ptr.toNat + b.len.toNat) :
     UK σ q st { cur with mem := m' } :=
-  uk_step k rfl rfl rfl rfl rfl rfl rfl rfl (fun x hx hne => by
+  uk_step k rfl rfl rfl rfl rfl rfl rfl rfl rfl (fun x hx hne => by
     obtain ⟨h1, h2⟩ := hm x hne
     exact absurd hx (kernelBuf_not_guarded hb h1 h2))
 
@@ -280,7 +285,7 @@ theorem uk_stackBuf {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {
   obtain ⟨b, m', k'⟩ := t
   obtain ⟨eb, ek, hw, hm⟩ := stackBuf_spec h
   have kb : KernelBuf σ ⟨cur.stack.addr cur.stack.n, len⟩ := kernelBuf_mono (pre_stack E k.w cur.stack.n) hl
-  refine ⟨uk_step k rfl rfl rfl ek rfl rfl rfl rfl (fun x hx hne => ?_), ?_, ?_⟩
+  refine ⟨uk_step k rfl rfl rfl ek rfl rfl rfl rfl rfl (fun x hx hne => ?_), ?_, ?_⟩
   · obtain ⟨h1, h2⟩ := hm x hne
     exact absurd hx (kernelBuf_not_guarded kb h1 h2)
   · show KernelBuf σ b
@@ -306,7 +311,7 @@ theorem uk_heapBuf_w {σ : Sys} {q : Nat} {st cur : Mm.St} {len : UInt64} {t : R
       have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat := fun e => hc (Or.inr e)
       omega
     have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n len, len⟩ := hB cur.bufs.n len h0 hw
-    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
+    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
     by_cases e : (cur.bufs.addr cur.bufs.n len).toNat ≤ x ∧ x < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat
     · exact absurd hx (kernelBuf_not_guarded kb e.1 e.2)
     · exact absurd (if_neg e) hne
@@ -344,7 +349,7 @@ theorem uk_placeBytes_w {σ : Sys} {q : Nat} {st cur : Mm.St} {l : List UInt8} {
       omega
     have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length), UInt64.ofNat l.length⟩ :=
       hB cur.bufs.n _ h0 hw
-    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
+    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
     by_cases e : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
         x < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length
     · exact absurd hx (kernelBuf_not_guarded kb e.1 (by rw [hlen]; exact e.2))
@@ -417,7 +422,7 @@ theorem copy_out_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     cases h
     obtain ⟨est, _, _, hown, _⟩ := copy_to_user_spec (pre_rel E k.w) hh ht
-    have hu : UK σ q st { cur with mem := t.2.mem } := uk_step k rfl rfl rfl rfl rfl rfl rfl rfl (fun x _ hne => hown x hne)
+    have hu : UK σ q st { cur with mem := t.2.mem } := uk_step k rfl rfl rfl rfl rfl rfl rfl rfl rfl (fun x _ hne => hown x hne)
     rw [← est] at hu
     exact hu
   · rw [e] at h
@@ -449,8 +454,8 @@ theorem read_cstr_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} 
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     cases h
     obtain ⟨kp, _, _⟩ := read_cstr_spec (pre_rel E k.w) hh (pre_stack E k.w) ht
-    obtain ⟨ha, hp, hs, hk, hb, hmm, ht, hst, hm'⟩ := kp
-    exact uk_step k ha hp hs hk (by rw [hb]) hmm ht hst (fun x hx hne => absurd (hm' x hx) hne)
+    obtain ⟨ha, hp, hs, hk, hb, hmm, ht, hst, hpid, hm'⟩ := kp
+    exact uk_step k ha hp hs hk (by rw [hb]) hmm ht hst hpid (fun x hx hne => absurd (hm' x hx) hne)
   · rw [e] at h
     cases h
     exact k
@@ -603,7 +608,7 @@ theorem uk_placeAll {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {
   | nil =>
     intro cur t k h
     cases h
-    exact ⟨uk_same k rfl rfl rfl rfl rfl rfl rfl rfl rfl, True.intro⟩
+    exact ⟨uk_same k rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl, True.intro⟩
   | cons l ls ih =>
     intro cur t k h
     obtain ⟨r1, h1, h⟩ := Rust.bind_eq_ok h
@@ -611,7 +616,7 @@ theorem uk_placeAll {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {
     obtain ⟨r2, h2, h⟩ := Rust.bind_eq_ok h
     cases h
     obtain ⟨k2, kb2⟩ := ih { cur with mem := r1.2.1, bufs := r1.2.2 } r2 k1 h2
-    exact ⟨uk_same k2 rfl rfl rfl rfl rfl rfl rfl rfl rfl, kb1, kb2⟩
+    exact ⟨uk_same k2 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl, kb1, kb2⟩
 
 
 /-- An opaque `&mut self` method (`FdTable::insert`): its result is the
@@ -622,14 +627,14 @@ def KOnlyM {α β : Type} (σ : Sys) (f : Mm.St → Rust.Out (α × β × Mm.St)
 theorem uk_kOnlyM {α β : Type} {σ : Sys} {q : Nat} {st cur : Mm.St} {f : Mm.St → Rust.Out (α × β × Mm.St)}
     {r : α × β × Mm.St} (k : UK σ q st cur) (hf : KOnlyM σ f) (h : f cur = .ok r) : UK σ q st r.2.2 := by
   have o := hf cur r h
-  exact uk_step k o.asids o.pool o.asm o.stack o.bufs o.mm o.table o.strong (fun x hx hne => absurd (o.mem x hx) hne)
+  exact uk_step k o.asids o.pool o.asm o.stack o.bufs o.mm o.table o.strong o.pid (fun x hx hne => absurd (o.mem x hx) hne)
 
 /-- `UK` after an opaque `&mut self` method on the fd table field, written
 back (`p.files.lock().remove(fd)`). -/
 theorem uk_files {α : Type} {σ : Sys} {q : Nat} {st cur : Mm.St} {f : Mm.St → Rust.Out (α × Mm.FdTable × Mm.St)}
     {r : α × Mm.FdTable × Mm.St} {p : UInt64} (k : UK σ q st cur) (hf : KOnlyM σ f) (h : f cur = .ok r) :
     UK σ q st { r.2.2 with Process_files := Rust.Field.set r.2.2.Process_files p r.2.1 } :=
-  uk_same (uk_kOnlyM k hf h) rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  uk_same (uk_kOnlyM k hf h) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 /-! ## The argument helpers of `syscall.rs` -/
 

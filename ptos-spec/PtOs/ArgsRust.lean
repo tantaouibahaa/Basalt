@@ -40,14 +40,14 @@ memory, the stack's addresses, and every guarded byte. -/
 def Keeps (σ : Sys) (st cur : Mm.St) : Prop :=
   cur.ASIDS = st.ASIDS ∧ cur.POOL = st.POOL ∧ cur.asm = st.asm ∧ cur.stack.addr = st.stack.addr ∧
     cur.bufs = st.bufs ∧ cur.Process_mm = st.Process_mm ∧ cur.TABLE = st.TABLE ∧
-    cur.Process_strong = st.Process_strong ∧ ∀ x, Guarded σ x → cur.mem x = st.mem x
+    cur.Process_strong = st.Process_strong ∧ cur.Process_pid = st.Process_pid ∧ ∀ x, Guarded σ x → cur.mem x = st.mem x
 
-theorem keeps_refl (σ : Sys) (st : Mm.St) : Keeps σ st st := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+theorem keeps_refl (σ : Sys) (st : Mm.St) : Keeps σ st st := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
 
 theorem keeps_rel {c : Mm.Ctx} {σ : Sys} {s : State} {st cur : Mm.St} (hr : Mmu.Rel c.mmu σ (mmuSt st) s)
     (h : Keeps σ st cur) :
     Steps σ s σ { s with mem := armMem cur.mem } ∧ Mmu.Rel c.mmu σ (mmuSt cur) { s with mem := armMem cur.mem } := by
-  obtain ⟨ha, hp, _, _, _, _, _, _, hm⟩ := h
+  obtain ⟨ha, hp, _, _, _, _, _, _, _, hm⟩ := h
   exact rel_mem (m' := mmuSt cur) hr hp ha (fun x hx => hm x (Or.inl hx))
 
 /-- A kernel buffer is in no guarded byte. -/
@@ -63,11 +63,11 @@ theorem kernelBuf_not_guarded {σ : Sys} {b : Rust.Slice} (hb : KernelBuf σ b) 
 theorem keeps_write {σ : Sys} {st cur cur' : Mm.St} (h : Keeps σ st cur) (ha : cur'.ASIDS = cur.ASIDS)
     (hp : cur'.POOL = cur.POOL) (hs : cur'.asm = cur.asm) (hk : cur'.stack.addr = cur.stack.addr)
     (hb : cur'.bufs = cur.bufs) (hmm : cur'.Process_mm = cur.Process_mm) (ht : cur'.TABLE = cur.TABLE)
-    (hst : cur'.Process_strong = cur.Process_strong)
+    (hst : cur'.Process_strong = cur.Process_strong) (hpid : cur'.Process_pid = cur.Process_pid)
     (hm : ∀ x, Guarded σ x → cur'.mem x = cur.mem x) : Keeps σ st cur' := by
-  obtain ⟨a1, p1, s1, k1, b1, mm1, t1, st1, m1⟩ := h
+  obtain ⟨a1, p1, s1, k1, b1, mm1, t1, st1, pd1, m1⟩ := h
   exact ⟨ha.trans a1, hp.trans p1, hs.trans s1, hk.trans k1, hb.trans b1, hmm.trans mm1, ht.trans t1, hst.trans st1,
-    fun x hx => (hm x hx).trans (m1 x hx)⟩
+    hpid.trans pd1, fun x hx => (hm x hx).trans (m1 x hx)⟩
 
 /-- A stack buffer: its slice, and only its bytes change (to zero). -/
 theorem stackBuf_spec {m m' : Rust.Mem} {k k' : Rust.Stack} {len : UInt64} {b : Rust.Slice}
@@ -125,7 +125,7 @@ theorem keeps_stackBuf {σ : Sys} {st cur : Mm.St} {len : UInt64} {t : Rust.Slic
     have h0 := hk cur.stack.n
     rw [← h.2.2.2.1] at h0
     exact kernelBuf_mono h0 hl
-  refine ⟨keeps_write h rfl rfl rfl ek rfl rfl rfl rfl (fun x hx => ?_), ?_, ?_⟩
+  refine ⟨keeps_write h rfl rfl rfl ek rfl rfl rfl rfl rfl (fun x hx => ?_), ?_, ?_⟩
   · show m' x = cur.mem x
     by_cases e : m' x = cur.mem x
     · exact e
@@ -147,7 +147,7 @@ theorem keeps_copy {c : Mm.Ctx} {σ : Sys} {s : State} {p : Nat} {P : Proc} {m :
   obtain ⟨_, hr'⟩ := keeps_rel hr h
   obtain ⟨est, _, _, hfp, _, hres⟩ := copy_from_user_spec hr' hh hb hc
   refine ⟨keeps_write h (by rw [est]) (by rw [est]) (by rw [est]) (by rw [est]) (by rw [est]) (by rw [est]) (by rw [est])
-    (by rw [est]) (fun x hx => ?_), hres⟩
+    (by rw [est]) (by rw [est]) (fun x hx => ?_), hres⟩
   by_cases e : cur'.mem x = cur.mem x
   · exact e
   · obtain ⟨h1, h2⟩ := hfp x e
