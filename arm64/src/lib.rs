@@ -17,7 +17,8 @@
 //!   (`arm64/isa/ptos-subset.txt`);
 //! - [`extract`] pulls a function's words out of an ELF image ([`elf`],
 //!   [`sha256`], [`disasm`] are its hand-written helpers) and renders them as
-//!   a `.lean` file for binary-level proofs.
+//!   a `.lean` file for binary-level proofs, and [`cfg`] the call closure
+//!   of a function with the basic blocks of each function in it.
 //!
 //! Harness conventions (both runners): SP is the anchor pointing at the
 //! case's frame and is never an operand; X18 is reserved (Apple's platform
@@ -32,6 +33,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod cases;
+pub mod cfg;
 pub mod disasm;
 pub mod elf;
 pub mod extract;
