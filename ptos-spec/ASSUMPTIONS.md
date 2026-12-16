@@ -139,6 +139,16 @@ PR #2), which the model follows.
   accesses lie in no protected frame and no process's frame, it keeps
   `Mmu.Rel` and composes with `irq_exit`; and under stated conditions it
   returns.
+* `PtOs.MmRust.map_region_reach`, `sbrk_reach`, `copy_to_user_spec`,
+  `copy_from_user_spec`, `write_unchecked_spec`, `new_spec`,
+  `exit_mm_steps`, `exit_tcb` (`PtOs/MmRust.lean`, section "The memory
+  system calls" below): the memory part of pt-os's system call layer,
+  `os/src/mm.rs`, translated: `map_region` and `sbrk` change page tables
+  only through `map`/`unmap` steps of the process's own address space and
+  never write `TTBR0`; the user copies read and write only frames the
+  process owns, translated through its own tables, or fail with `EFAULT`;
+  `Mm::new` is `new_refines`; the exit sequence frees exactly the address
+  space's frames and ASID and leaves no thread pointing at it.
 * `PtOs.Examples`: concrete walks, and the negative example: without the
   `TLBI VAE1` in `unmap`, an allowed translator lets the old owner write a
   frame now mapped by another process.
@@ -309,13 +319,23 @@ PR #2), which the model follows.
    `tlbiAny` step (not needed for the proof). `destroy` requires the
    kernel's tables to be loaded (`drop_refines`'s hypothesis;
    `exit_process` calls `set_address_space(0)` before dropping,
-   `os/src/process.rs:474-478`); the proof needs only that no core has
-   the address space loaded.
+   `os/src/process.rs:474-478`, proved on the translation:
+   `MmRust.exit_mm_steps`); the proof needs only that no core has
+   the address space loaded. Two other drops of a `Mm` happen with the
+   calling thread's `TTBR0` loaded, which is another process's, not the
+   kernel's: `process::spawn` returning an error after `Mm::new()`
+   (`process.rs:326-335`, the `?`s of `elf::load` and `setup_stack`) and
+   the last `Arc<Process>` of a child that never ran dropped on its error
+   paths (`process.rs:386-391`, `416-421`). The address space dropped
+   there was never loaded on any core, so isolation is not at stake, but
+   `KStep.destroy` (kernel tables loaded) does not cover those runs; they
+   are assumed (see "The memory system calls").
 5. **`sbrk` and `map_region`** (`os/src/mm.rs:138-155`, `249-284`) are
-   sequences of `map`/`unmap` (with rollback); they are covered as such
-   sequences of `KStep`s, not modelled as functions. `map` is `allocL3`
-   (when the L2 entry is invalid) followed by `mapLeaf` (proved on the
-   translation, `map_refines`).
+   sequences of `map`/`unmap` (with rollback); they are not modelled as
+   functions. That every run of them is such a sequence of `KStep`s, on
+   their translation, is now proved (`MmRust.map_region_reach`,
+   `sbrk_reach`). `map` is `allocL3` (when the L2 entry is invalid)
+   followed by `mapLeaf` (proved on the translation, `map_refines`).
 6. **Descriptor values.** The model writes descriptors as
    `mkDesc lo addr hi` (bit lists plus the address field). The Rust code
    writes `pa | FLAGS`. `PtOs.Concrete.rust_desc_*` checks they are equal
@@ -393,7 +413,10 @@ PR #2), which the model follows.
     are runs of accepted `Steps` (`KStep.other` for their instructions
     and the memory they write, `KStep.switchUser`/`switchKernel` for
     `msr ttbr0_el1` with a live address space's or the kernel's tables)
-    that keep `Mmu.Rel`. What remains assumed is listed there; for
+    that keep `Mmu.Rel`. So are the memory functions of the system call
+    layer (`os/src/mm.rs`: `map_region`, `sbrk`, the user copies,
+    `Mm::new`, and the exit sequence; `PtOs/MmRust.lean`, section "The
+    memory system calls"). What remains assumed is listed there; for
     `schedule_impl` it includes this item for the threads that run while
     the caller is switched out (`SwitchOk`).
 
@@ -489,8 +512,11 @@ PR #2), which the model follows.
   and so are the `schedule_impl` `irq_exit` may call, under the switch
   contract (`PtOs/SchedRust.lean`), and `irq_dispatch`, given the UART's
   handler (`PtOs/IrqRust.lean`). Not translated: `console::uart_irq`,
-  `fatal_exception` and `syscall::dispatch` (see "The Rust code of the
-  exception paths").
+  `fatal_exception` and `syscall::dispatch` itself (see "The Rust code of
+  the exception paths"); the memory functions `dispatch` reaches are
+  (`os/src/mm.rs`, section "The memory system calls"), the rest of
+  `dispatch` (its glue, the VFS, pipes, the console, the process table,
+  `process::spawn`, `elf::load`) is not.
   `irq_stack_top` and `kernel::irq_exit` are also proved on their
   compiled bytes and tied to their translation (`PtOs/RustCalls.lean`,
   below), which discharges `irq_stack_top`'s `Returns` hypothesis of
@@ -850,7 +876,7 @@ steps the isolation theorem accepts. The call graph from the vectors:
 | both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated; `schedule_impl` translated separately (next section) |
 | `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
 | `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
-| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | not translated |
+| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | the memory functions translated (unit `ptos-mm`, `os/src/mm.rs`; `PtOs/MmRust.lean`, section "The memory system calls"); `dispatch`'s glue, the VFS, pipes, console and process table not |
 | `process_main` | `set_address_space` (`sched/mod.rs`) | `load_ttbr0`, `mmu::kernel_ttbr0`, `mmu::set_ttbr0` | translated |
 
 What the proofs say (`σ` the abstract state, `s` the ARM64 state):
@@ -923,11 +949,19 @@ now includes objects and atomics, items 11 and 12):
   writer) is assumed to write only the console and kernel objects and
   never return (its type is `-> !`; `fatal_spin` covers the hardware
   side).
-* **`syscall::dispatch`** (not translated: the `os` crate) is assumed to
-  change page tables only through `AddressSpace::map`/`unmap`/`new`/`Drop`
-  (whose refinement is proved), `TTBR0` only through `set_address_space`,
-  user frames only through the identity map of the calling process's own
-  frames (`copy_to_user`-style accesses), and to write the frame only as
+* **`syscall::dispatch`**: its memory functions are now translated and
+  proved (section "The memory system calls"): `Mm::map_region`/`sbrk`
+  change page tables only through `map`/`unmap` of the calling process's
+  address space and never write `TTBR0`, the user copies touch only the
+  calling process's frames, `Mm::new` is `new_refines`, and the exit
+  sequence (`set_address_space(0)`, the `Mm`'s drop) is `drop_refines`
+  and keeps `TcbTtbrOk`. What is still assumed of `dispatch` is listed
+  there: that the `os` crate reaches page tables and user memory only
+  through `Mm`'s methods (Rust's privacy and memory safety of its safe
+  code; its only `unsafe` blocks are `mm.rs`'s two copies and
+  `process.rs`'s two `set_address_space` calls), that the composition
+  in `process::spawn`/`elf::load`/`setup_stack`/`read_cstr` and
+  `wait_child` is as described, and that it writes the frame only as
   `process_main` does (`RunArg`).
 
 Findings:
@@ -1202,6 +1236,151 @@ Findings:
   storm today; but a stray level-triggered source would keep
   `dispatch_irqs` looping (the case `GicQuiets` excludes). Reported, not
   fixed.
+
+## The memory system calls (`PtOs/MmRust.lean`)
+
+pt-os's system call layer (`os/src/syscall.rs`, `dispatch` at line 161)
+is split by what it does to the state the isolation theorem is about
+(scope in `PHASE2.md`, "The system call layer"):
+
+* **Page tables and address spaces**: `exit` (`exit_process`:
+  `set_address_space(0)`, the `Mm`'s drop), `spawn` (`process::spawn`:
+  `Mm::new`, `elf::load` with `map_region`, `write_unchecked`,
+  `sync_icache`, `init_heap`, and `setup_stack`), `sbrk` (`Mm::sbrk`),
+  `wait` (reaping a zombie whose `Mm` exit already dropped). Mapping and
+  unmapping happen only in `map_region` and `sbrk`.
+* **User memory**: `write`, `read`, `open`, `readdir`, `spawn`, `wait`,
+  `pipe`, `procinfo`, `sysinfo`, `unlink`, `mkdir`, `chdir`, `getcwd`,
+  `stat`, `hwinfo`, all through `syscall.rs`'s `copy_in`, `copy_out`,
+  `check` and `read_cstr` (lines 205-219), which lock the calling
+  process's `mm` and call `Mm::copy_from_user`, `copy_to_user`, `check`
+  and `read_cstr` (`mm.rs:158-237`).
+* **Kernel objects only**: `close`, `kill`, `getpid`, `sleep`, `yield`,
+  `dup2`, `uptime`, `cpu`, `setfg`, `ioctl` (the fd table, the process
+  table, the console, the scheduler), and the VFS, pipe and console parts
+  of the calls above.
+
+`os/src/mm.rs` (the memory map `Mm`: `new`, `ttbr0`, `mapped_pages`,
+`translate`, `vma_at`, `overlaps`, `map_region`, `check`, `copy_raw`,
+`copy_from_user`, `write_unchecked`, `copy_to_user`, `init_heap`, `sbrk`,
+and the layout constants) with the error numbers of `os/src/errno.rs`
+(`Errno`, `From<VmError>`) is translated by `basalt-rust` (unit `ptos-mm`,
+`PtOs/Generated/Mm.lean`, SHA-256-pinned), calling the translation of
+`mmu.rs` (`AddressSpace::new`, `map`, `unmap`, `translate`, `ttbr0`). Its
+two policy functions `max_process_pages` and `user_frames_available`
+(reads of the frame allocator's statistics, in the core crate) are
+parameters. On that translation (`Reach`: a run of accepted `Steps` from a
+state in `Mmu.Rel`, with no `msr ttbr0_el1`, keeping `Mmu.Rel` and the
+process's handle, and changing no other address space and no frame of
+another, `Others`):
+
+* `reach_map`, `reach_unmap`: each `AddressSpace::map`/`unmap` call
+  extends such a run (`map_refines`, `unmap_refines`).
+* **`map_region_reach`, `sbrk_reach`**: every run of `Mm::map_region` and
+  `Mm::sbrk` that returns, `Ok` or `Err` (after its rollback of the pages
+  it mapped), from a state in `Mmu.Rel` with `m.space` the handle of the
+  live address space `p`, is such a run: page tables change only through
+  `map_refines`/`unmap_refines` steps of `p`'s address space,
+  `TTBR0_EL1` not at all (`reach_ttbr0`), and `Mmu.Rel` holds after it.
+  `reach_owner`: a frame `p` owns at the end belonged to no other address
+  space at the start.
+* `translate_spec`: `Mm::translate(va)` reads `p`'s own tables: an address
+  it returns is in the frame the model maps at `va`'s page, at `va`'s
+  offset (so `p` owns it, `ProcOk.page_own`).
+* `check_spec`, `check_vmas`: `Mm::check` fails only with `EFAULT`; when
+  it succeeds every byte of the range lies in one of the process's VMAs
+  (writable for a write), and a nonempty range does not wrap.
+* `copy_raw_spec`: `copy_raw` hands its closure only chunks within one
+  frame mapped in `p`'s address space at the chunk's user address, and is
+  an accepted step keeping `Mmu.Rel` if the closure writes no protected
+  byte.
+* **`write_unchecked_spec`, `copy_to_user_spec`**: every byte the copies
+  to user memory change is in a frame `p` owns; each call is an accepted
+  step (`KStep.other`) keeping `Mmu.Rel` and changing only memory; they
+  return `Ok` or `EFAULT`.
+* **`copy_from_user_spec`**: into a kernel buffer (`KernelBuf`), the copy
+  writes only the buffer, is an accepted step keeping `Mmu.Rel`, returns
+  `Ok` or `EFAULT`, and on `Ok` byte `i` of the buffer is the byte at
+  offset `(va + i) % 4096` of the frame `p` maps at `va + i`'s page, a
+  frame `p` owns: it reads only frames `p` owns.
+* `new_spec`: `Mm::new` is `new_refines` (`KStep.create` for a fresh
+  process id, the handle and no VMA on `Ok`, the model unchanged on
+  `Err`). `fresh_user_frame`: after it, a run changing only the new
+  process's address space maps there only frames that were free before
+  (or already the process's), never the kernel's or another's: what
+  `spawn`'s loader writes into the new `Mm` lands only in the new
+  process's frames.
+* **`exit_mm_steps`, `exit_tcb`**: `set_address_space(0)` then
+  `AddressSpace::drop` (the `Mm`'s drop glue) is a run of accepted
+  `Steps` to `(σ.destroy p).freeAsid P.asid`, after which the L1, L2, L3
+  tables and every page of the address space are free in the allocator
+  (exactly its frames and its ASID are freed, `drop_refines`), the core's
+  cached `TTBR0` is 0, and `TcbTtbrOk` holds for the new state: no thread
+  points at the destroyed address space.
+
+This discharges the `syscall::dispatch` assumption (item 11, "The Rust
+code of the exception paths") for these functions. Assumed:
+
+* **The `os` crate reaches page tables and user memory only through
+  `Mm`'s methods.** `Mm::space` is private to `mm.rs`, and the crate's
+  only `unsafe` blocks are `mm.rs`'s two copies (`copy_from_user`,
+  `write_unchecked`) and `process.rs`'s two `set_address_space` calls
+  (lines 436, 476); the rest is safe Rust, whose memory safety (and the
+  core crate's APIs the crate uses: threads, locks, wait queues, the
+  console) is assumed. `dispatch`'s own code (`syscall.rs:161-219`: the
+  match on `x8`, the wrappers locking `p.mm`, where `p` is the calling
+  process `process_main` passes) and the `sys_*` functions are not
+  translated; by inspection they use only the calling process's `Mm`
+  (and `procinfo` reads other processes' page counts, `with_mm`).
+* **The composition in `spawn`.** `process::spawn` (`process.rs:319-424`),
+  `elf::load` (`elf.rs:38-98`) and `Mm::setup_stack` (`mm.rs:299-324`)
+  are not translated: that they call `Mm::new`, then only `map_region`,
+  `write_unchecked`, `translate` with `sync_icache` (`MmuIcache`, no
+  effect in the model) and `init_heap` on the new `Mm`, is read off the
+  source. With `new_spec`, `map_region_reach`, `write_unchecked_spec` and
+  `fresh_user_frame` (a run changing only the new process's address space
+  gives it as pages only frames free before `Mm::new`, or already its
+  own: never the kernel's or another address space's) this means the ELF
+  is loaded only into the new process's frames; the composition through
+  `spawn` itself is not stated as one theorem on a translation. `Mm::read_cstr` (`mm.rs:219-237`, a stack chunk and a `Vec`)
+  and `read_u64` are not translated; they read user memory only through
+  `copy_from_user`.
+* **Drops outside `exit_process`.** The drops of a never-loaded `Mm` on
+  `spawn`'s error paths happen with another process's `TTBR0` loaded,
+  outside `KStep.destroy`'s precondition (item 4); `wait_child` drops
+  the reaped `Arc<Process>`, whose `Mm` exit already took.
+* **Kernel buffers** (`KernelBuf`, `rust/README.md` trusted base item 18):
+  the buffers the copies use (`vec!` buffers, stack arrays) are in no page
+  table and no user frame.
+* **The policy functions** `max_process_pages` and
+  `user_frames_available` change no page-table state (`sbrk_reach`'s
+  hypotheses), and `exit_mm_steps`'s: the core's cached `TTBR0` names what
+  the register holds (as for `load_ttbr0`, "The Rust code of the
+  exception paths"), and for `exit_tcb` that no other thread has the
+  exiting process's `TTBR0` saved (a process is one kernel thread,
+  `process.rs:3`).
+* **Partial correctness**, as elsewhere: the theorems are about runs that
+  return; that `map_region` and `sbrk` do not panic (`Vec::push` failing
+  to allocate, `map`'s allocator conditions, item 2 "Panics") is not
+  proved.
+
+Not proved: `dispatch`'s glue and the `sys_*` functions on their
+translation; `spawn`, `elf::load`, `setup_stack`, `read_cstr` and
+`wait_child`; that the VMAs agree with the page tables (each VMA's pages
+mapped with its permissions: the isolation argument rests on the
+page-table translation, not on the VMAs); the compiled code of any of
+these.
+
+Findings: no isolation bug. The copies never dereference a user pointer:
+they translate page by page through the process's own tables and copy
+through the kernel's identity map, which the proofs confirm (whatever
+`TTBR0` holds). `sbrk`'s and `map_region`'s rollbacks unmap exactly the
+pages mapped. Notes: `copy_raw`'s `va + done` wraps in release builds for
+a range that wraps around the address space; `copy_from_user` and
+`copy_to_user` exclude it by `check` first, and `write_unchecked` is only
+given ELF segments and the stack, below `USER_END`. The `Mm` drops on
+`spawn`'s error paths, above, are fine for isolation (the address space
+was never loaded) but are not under the kernel's tables.
 
 ## Boot path (`PtOs/Boot*.lean`)
 

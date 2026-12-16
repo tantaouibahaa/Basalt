@@ -625,3 +625,135 @@ fn iterators_over_static_objects() {
     // Other iterator adaptors are refused.
     irqt_refused("pub fn f() -> usize { CPUS.iter().count() }", "unknown name `CPUS`");
 }
+
+/// A unit of two files of another crate (`os/src/m.rs`, `os/src/e.rs`) for
+/// the memory map's constructs, calling a dependency unit `SP` (path
+/// `lib::sp`): its types (a struct with `Drop`, a `Copy` struct, an enum),
+/// constants and methods; `impl From` and `?`/`.into()` through it; byte
+/// slices; `i64`/`i32`; a `Vec` of `Copy` structs; one measure per loop.
+const SP: Unit = Unit { name: "sp", file: "src/sp.rs", namespace: "SP", module: "SP", ..T };
+const SP_SRC: &str = "pub const PAGE: u64 = 4096;\n\
+    #[derive(Clone, Copy)]\npub struct Perms { pub write: bool }\n\
+    impl Perms { pub const RW: Self = Self { write: true }; }\n\
+    #[derive(Clone, Copy, PartialEq)]\npub enum Fault { A, B }\n\
+    pub struct Space { pub n: u64 }\n\
+    impl Space {\n\
+      pub fn new() -> Result<Self, Fault> { Ok(Self { n: 0 }) }\n\
+      pub fn grow(&mut self, k: u64) -> Result<u64, Fault> { if k == 0 { return Err(Fault::A); } self.n = k; Ok(k) }\n\
+      pub fn get(&self) -> u64 { self.n }\n\
+    }\n\
+    impl Drop for Space { fn drop(&mut self) {} }\n";
+const E_FILE: UnitFile = UnitFile { file: "os/src/e.rs", rust_module: "crate::e" };
+const E_SRC: &str = "use lib::sp::Fault;\npub struct Code(pub i32);\n\
+    impl Code { pub const A: Code = Code(1); pub const B: Code = Code(2); }\n\
+    impl From<Fault> for Code { fn from(f: Fault) -> Self { match f { Fault::A => Code::A, Fault::B => Code::B } } }\n";
+const MM_DEPS: &[Dep] = &[Dep { path: "lib::sp", unit: &SP, field: "sp" }];
+const MMT: Unit = Unit {
+    file: "os/src/m.rs",
+    rust_module: "crate::m",
+    deps: MM_DEPS,
+    files: &[E_FILE],
+    heap: true,
+    loop_hints: &[LoopHint { func: "M::two#1", measure: "n - i.min(n)" }, LoopHint { func: "M::two#2", measure: "i" }],
+    only: &["os/src/e.rs:Code", "os/src/e.rs:Code::A", "os/src/e.rs:Code::B", "os/src/e.rs:Code::from", "K", "R", "M", "f"],
+    ..T
+};
+const MMT_H: &str = "use lib::sp::{Space, Perms, Fault, PAGE};\nuse crate::e::Code;\nuse alloc::vec::Vec;\n\
+    #[derive(Clone, Copy)]\npub struct R { pub lo: u64, pub hi: u64, pub kind: K }\n\
+    #[derive(Clone, Copy, PartialEq)]\npub enum K { X, Y }\n\
+    pub struct M { sp: Space, rs: Vec<R> }\n";
+
+fn mmt(only: &'static [&'static str], loop_hints: &'static [LoopHint], src: &str) -> Result<String, String> {
+    let u = Unit { only, loop_hints, ..MMT };
+    translate_files(&u, &format!("{MMT_H}{src}"), &[(&E_FILE, E_SRC.to_string())], &[], &[(&MM_DEPS[0], SP_SRC.to_string())])
+}
+
+const CODE: [&str; 4] = ["os/src/e.rs:Code", "os/src/e.rs:Code::A", "os/src/e.rs:Code::B", "os/src/e.rs:Code::from"];
+
+fn mmt_ok(methods: &[&'static str], src: &str) -> String {
+    let only: Vec<&'static str> = CODE.iter().copied().chain(["K", "R", "M"]).chain(methods.iter().copied()).chain(["f"]).collect();
+    mmt(Box::leak(only.into_boxed_slice()), MMT.loop_hints, src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+fn mmt_refused(methods: &[&'static str], src: &str, msg: &str) {
+    let only: Vec<&'static str> = CODE.iter().copied().chain(["K", "R", "M"]).chain(methods.iter().copied()).chain(["f"]).collect();
+    match mmt(Box::leak(only.into_boxed_slice()), MMT.loop_hints, src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
+
+#[test]
+fn dependency_types_and_from() {
+    // A tuple struct with an `i32` field, its constants, `impl From` of a
+    // dependency's enum (with its variants as patterns).
+    let t = mmt_ok(&[], "pub fn f() {}");
+    assert!(t.contains("structure Code where\n  f0 : UInt32"), "{t}");
+    assert!(t.contains("def Code.A (c : Ctx) : Code := ({ f0 := (1 : UInt32) } : Code)"), "{t}");
+    assert!(t.contains("def Code.«from» (c : Ctx) (f : SP.Fault)") && t.contains("| .A =>"), "{t}");
+    // A struct holding a dependency's struct; its associated function, `?` through `From`.
+    let t = mmt_ok(&["M::new"], "impl M { pub fn new() -> Result<Self, Code> { Ok(Self { sp: Space::new()?, rs: Vec::new() }) } }\npub fn f() {}");
+    assert!(t.contains("sp : SP.Space") && t.contains("rs : (List R)"), "{t}");
+    assert!(t.contains("SP.Space.new c.sp") && t.contains("Rust.bind (Code.«from» c e)"), "{t}");
+    // A `&mut self` method of the dependency on a field: state passing, `.into()`.
+    let t = mmt_ok(
+        &["M::g"],
+        "impl M { pub fn g(&mut self, k: u64) -> Result<u64, Code> { match self.sp.grow(k) { Ok(v) => Ok(v + PAGE), Err(e) => Err(e.into()) } } }\npub fn f() {}",
+    );
+    assert!(t.contains("SP.Space.grow c.sp self.sp k") && t.contains("{ self with sp := t.2 }"), "{t}");
+    assert!(t.contains("(SP.PAGE c.sp)") && t.contains("Code.«from» c e"), "{t}");
+    // Without an `impl From`, `?` across error types is still refused.
+    mmt_refused(&["M::g"], "impl M { pub fn g(&mut self) -> Result<u64, u64> { let v = self.sp.grow(1)?; Ok(v) } }\npub fn f() {}", "`From`");
+    // A local holding a struct with drop glue (the dependency's `Drop` inside) is refused.
+    mmt_refused(
+        &["M::new"],
+        "impl M { pub fn new() -> Result<Self, Code> { Ok(Self { sp: Space::new()?, rs: Vec::new() }) } }\n\
+         pub fn f() -> Result<u64, Code> { let m = M::new()?; Ok(0) }",
+        "`Drop`",
+    );
+}
+
+#[test]
+fn lists_slices_and_signed() {
+    let only: &'static [&'static str] = &["os/src/e.rs:Code", "K", "R", "M", "M::two", "f"];
+    // `iter().find`/`any` with pure closures, `&R` of a `Copy` struct, `iter_mut().find` assignments.
+    let t = mmt_ok(
+        &["M::at", "M::any", "M::mark"],
+        "impl M { fn at(&self, a: u64) -> Option<&R> { self.rs.iter().find(|r| r.lo <= a && a < r.hi) }\n\
+         pub fn any(&self, a: u64) -> bool { self.rs.iter().any(|r| r.lo <= a) }\n\
+         pub fn mark(&mut self, v: u64) { if let Some(r) = self.rs.iter_mut().find(|r| r.kind == K::Y) { r.hi = v; } } }\npub fn f() {}",
+    );
+    assert!(t.contains("Rust.Out (Option R)") && t.contains("List.find? (fun (x : R) =>"), "{t}");
+    assert!(t.contains("List.any self.rs (fun (x_1 : R)") || t.contains("List.any self.rs (fun (x : R)"), "{t}");
+    assert!(t.contains("Rust.updateFirst (fun (x") && t.contains("(match x") && t.contains("{ r with hi := v }"), "{t}");
+    mmt_refused(
+        &["M::mark"],
+        "impl M { pub fn mark(&mut self, v: u64) { if let Some(r) = self.rs.iter_mut().find(|r| r.lo < v) { r.hi = v; } else { } } }\npub fn f() {}",
+        "without `else`",
+    );
+    // Byte slices and `copy_nonoverlapping`; `checked_add`; `i64` comparisons and `unsigned_abs`.
+    let t = mmt_ok(
+        &[],
+        "pub fn f(buf: &mut [u8], src: u64, x: u64, i: i64) -> Option<u64> { let d = buf.as_mut_ptr(); \
+         unsafe { core::ptr::copy_nonoverlapping(src as *const u8, d, buf.len()) }; \
+         if i >= 0 { x.checked_add(i as u64) } else { x.checked_sub(i.unsigned_abs()) } }",
+    );
+    assert!(t.contains("(buf : Rust.Slice)") && t.contains("Rust.copyNonoverlapping st.mem src d buf.len"), "{t}");
+    assert!(t.contains("Rust.sle64 (0 : UInt64) i") && t.contains("Rust.unsignedAbs64 i") && t.contains("Rust.checkedAdd x i"), "{t}");
+    mmt_refused(&[], "pub fn f(i: i64) -> i64 { i + 1 }", "only comparisons on `i64`");
+    // An unsuffixed `let` whose type a later use fixes; one measure per loop.
+    let hints: &'static [LoopHint] = &[LoopHint { func: "M::two#1", measure: "n - i.min(n)" }, LoopHint { func: "M::two#2", measure: "i" }];
+    let t = mmt(
+        only,
+        hints,
+        "impl M { pub fn two(&self, n: usize) -> usize { let mut i = 0; while i < n { i += 1; } while i > 0 { i -= 1; } i } }\npub fn f() {}",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("let i := (0 : UInt64)") && t.contains("Rust.min i_1 n") && t.contains("Rust.measureOf (.ok i_"), "{t}");
+    mmt_refused(&[], "pub fn f() -> u8 { let z = 0; 1 }", "unsuffixed literal");
+    let one: &'static [LoopHint] = &[LoopHint { func: "M::two#1", measure: "n - i.min(n)" }];
+    match mmt(only, one, "impl M { pub fn two(&self, n: usize) -> usize { let mut i = 0; while i < n { i += 1; } while i > 0 { i -= 1; } i } }\npub fn f() {}") {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains("without a measure"), "{e}"),
+    }
+}

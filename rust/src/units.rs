@@ -555,6 +555,107 @@ pub const PTOS_IRQ: Unit = Unit {
     dev_regs: &[SysReg { reg: "cntpct_el0", field: "CNTPCT_EL0" }],
 };
 
+/// A process's memory map (`os/src/mm.rs`, in pt-os's `os` crate): the
+/// VMAs over an `AddressSpace`, `map_region`, `sbrk`, and the checked copies
+/// between user and kernel memory, with the error numbers of
+/// `os/src/errno.rs`; the page tables are the `ptos-mmu` unit's
+/// (`preemptive_threads::arch::mmu`).
+pub const PTOS_MM: Unit = Unit {
+    name: "ptos-mm",
+    file: "os/src/mm.rs",
+    namespace: "PtOs.Mm",
+    output: "ptos-spec/PtOs/Generated/Mm.lean",
+    extern_consts: &[],
+    extern_fns: &[],
+    boards: &[],
+    lock_type: "preemptive_threads::sync::IrqSpinLock",
+    revision: REVISION,
+    copies: "rust/tests/ptos-src",
+    module: "PtOs.Generated.Mm",
+    test: "rust/tests/ptos_mm.rs",
+    deps: &[Dep { path: "preemptive_threads::arch::mmu", unit: &PTOS_MMU, field: "mmu" }],
+    ignored_imports: &[],
+    skip: &[],
+    // `#n` is the function's `n`-th loop in source order. Each loop's
+    // variable moves by a page (or to a VMA's end) towards its bound.
+    loop_hints: &[
+        LoopHint { func: "Mm::map_region#1", measure: "end - va.min(end)" },
+        LoopHint { func: "Mm::map_region#2", measure: "va.saturating_sub(start)" },
+        LoopHint { func: "Mm::check", measure: "end - cur.min(end)" },
+        LoopHint { func: "Mm::copy_raw", measure: "len - done.min(len)" },
+        LoopHint { func: "Mm::sbrk#1", measure: "new_top - va.min(new_top)" },
+        LoopHint { func: "Mm::sbrk#2", measure: "va.saturating_sub(old_top)" },
+        LoopHint { func: "Mm::sbrk#3", measure: "old_top - va.min(old_top)" },
+    ],
+    sys_regs: &[],
+    rust_module: "crate::mm",
+    only: &[
+        "os/src/errno.rs:Errno",
+        "os/src/errno.rs:Errno::EINVAL",
+        "os/src/errno.rs:Errno::ENOMEM",
+        "os/src/errno.rs:Errno::EFAULT",
+        "os/src/errno.rs:Errno::EAGAIN",
+        "os/src/errno.rs:Errno::ENOEXEC",
+        "os/src/errno.rs:Errno::from",
+        "STACK_SIZE",
+        "STACK_TOP",
+        "STACK_BOTTOM",
+        "HEAP_LIMIT",
+        "IMAGE_MIN",
+        "max_process_pages",
+        "user_frames_available",
+        "page_up",
+        "VmaKind",
+        "Vma",
+        "Mm",
+        "Mm::new",
+        "Mm::ttbr0",
+        "Mm::mapped_pages",
+        "Mm::translate",
+        "Mm::vma_at",
+        "Mm::overlaps",
+        "Mm::map_region",
+        "Mm::check",
+        "Mm::copy_raw",
+        "Mm::copy_from_user",
+        "Mm::write_unchecked",
+        "Mm::copy_to_user",
+        "Mm::init_heap",
+        "Mm::sbrk",
+    ],
+    objects: &[],
+    opaque: &[
+        Opaque {
+            name: "max_process_pages",
+            reason: "a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy \
+                     limit; what the proofs need of it is a hypothesis",
+        },
+        Opaque {
+            name: "user_frames_available",
+            reason: "compares the frame allocator's free count with a reserve (`frame_stats()`, in the core \
+                     crate): a policy check; what the proofs need of it is a hypothesis",
+        },
+    ],
+    files: &[UnitFile { file: "os/src/errno.rs", rust_module: "crate::errno" }],
+    features: &[],
+    prims: &[],
+    extern_opaque: &[],
+    heap: true,
+    arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
+};
+
 /// Every unit, by command-line name.
-pub const UNITS: &[&Unit] =
-    &[&PTOS_FRAME, &PTOS_MMU, &PTOS_ARCH, &PTOS_PERCPU, &PTOS_SCHED, &PTOS_USER, &PTOS_KERNEL, &PTOS_SCHEDULE, &PTOS_IRQ];
+pub const UNITS: &[&Unit] = &[
+    &PTOS_FRAME,
+    &PTOS_MMU,
+    &PTOS_ARCH,
+    &PTOS_PERCPU,
+    &PTOS_SCHED,
+    &PTOS_USER,
+    &PTOS_KERNEL,
+    &PTOS_SCHEDULE,
+    &PTOS_IRQ,
+    &PTOS_MM,
+];
