@@ -63,7 +63,9 @@ repeated below where they belong.
   string and character literals, `do` notation with `for`, `break`,
   `continue`, `let mut` and early `return` (#7, #44), `deriving
   DecidableEq`, `BEq` and `Inhabited` for enumerations, `#check`,
-  `#reduce`, `#eval` (by reduction), `#print` and `#print axioms` (#44),
+  `#reduce`, `#eval` (by reduction, unfolding well-founded definitions by
+  their equations; not checked by the kernels), `#print` and
+  `#print axioms` (#44),
   and the selective, hiding, renaming and scoped forms of `open`.
 - Recursion: structural (with `brecOn`, so calls on any strict subterm),
   over mutual and nested inductive types (#35), and well-founded recursion

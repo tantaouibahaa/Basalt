@@ -248,7 +248,7 @@ fn declaration_kinds() {
 #[test]
 fn check_and_reduce() {
     let m = messages("#check Nat.add_comm\n#check (1 + 1 : Nat)\n#reduce 2 + 2\n#reduce fun (x : Nat) => x + 0");
-    assert!(m.iter().any(|s| s.contains("info: Nat.add_comm : ∀ (n : Nat) (m : Nat), n + m = m + n")), "{m:?}");
+    assert!(m.iter().any(|s| s.contains("info: Nat.add_comm : ∀ (n m : Nat), n + m = m + n")), "{m:?}");
     assert!(m.iter().any(|s| s.contains("info: 1 + 1 : Nat")), "{m:?}");
     assert!(m.iter().any(|s| s.ends_with("info: 4")), "{m:?}");
     assert!(m.iter().any(|s| s.contains("info: fun")), "{m:?}");
@@ -429,7 +429,7 @@ fn auto_bound_implicits() {
     accepts("inductive MyEq : α → α → Prop where\n  | refl (a : α) : MyEq a a");
     accepts("inductive V (α : Type u) : Nat → Type u where\n  | nil : V α 0\n  | cons : α → V α n → V α (n + 1)");
     let m = messages("theorem foo (h : a = b) : b = a := h.symm\n#check @foo");
-    assert!(m.iter().any(|s| s.contains("foo.{u_1} : ∀ {α✝ : Sort u_1} {a : α✝} {b : α✝}, a = b → b = a")), "{m:?}");
+    assert!(m.iter().any(|s| s.contains("foo.{u_1} : ∀ {α✝ : Sort u_1} {a b : α✝}, a = b → b = a")), "{m:?}");
     // Only short names are auto-bound; longer ones are typos.
     rejects("def f (x : Foo) : Nat := 0", "unknown identifier `Foo`");
     // Not in bodies.
