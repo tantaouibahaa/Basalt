@@ -247,6 +247,9 @@ pub struct Environment {
     /// Recursion-depth budget of the checkers this environment creates
     /// (`0` = `tc::DEFAULT_MAX_REC_DEPTH`).
     max_rec_depth: u32,
+    /// Memory budget of the checkers this environment creates
+    /// (`0` = `tc::DEFAULT_MAX_MEMORY`).
+    max_memory: u64,
 }
 
 impl Environment {
@@ -257,8 +260,8 @@ impl Environment {
     /// A fresh layer on top of a frozen environment.
     pub fn extend(parent: Arc<Environment>) -> Environment {
         let ext = parent.ext.clone();
-        let max_rec_depth = parent.max_rec_depth;
-        Environment { parent: Some(parent), consts: FxHashMap::default(), ext, max_rec_depth }
+        let (max_rec_depth, max_memory) = (parent.max_rec_depth, parent.max_memory);
+        Environment { parent: Some(parent), consts: FxHashMap::default(), ext, max_rec_depth, max_memory }
     }
 
     /// The recursion-depth budget of every type checker working on this
@@ -272,6 +275,16 @@ impl Environment {
 
     pub fn set_max_rec_depth(&mut self, depth: u32) {
         self.max_rec_depth = depth.max(1);
+    }
+
+    /// The memory budget, in units, of every type checker working on this
+    /// environment (DESIGN.md §7a). Exceeding it is `KernelError::MemoryLimit`.
+    pub fn max_memory(&self) -> u64 {
+        if self.max_memory == 0 { crate::tc::DEFAULT_MAX_MEMORY } else { self.max_memory }
+    }
+
+    pub fn set_max_memory(&mut self, units: u64) {
+        self.max_memory = units.max(1);
     }
 
     pub fn freeze(self) -> Arc<Environment> {

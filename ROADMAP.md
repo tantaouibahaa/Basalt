@@ -48,7 +48,10 @@ explicit, justified assumption.
 2. **Self-verification closed.**
    - Subject reduction, and the injectivity it needs, for the full
      judgment, including function eta, structure eta and proof
-     irrelevance.
+     irrelevance. Uniqueness of types and subject reduction for beta and
+     projections are proved given injectivity (`InjWF`); injectivity
+     itself, iota and `ProjInstOK` remain (`selfcheck/README.md`,
+     "Injectivity of the full judgment").
    - A sound checker that runs on real exports: the proved reference
      checker, extracted to executable code and run in CI next to the
      kernel and `checker2`.

@@ -147,7 +147,7 @@ pub fn replay_with(text: &str, opts: &Options) -> (Verdict, Environment) {
             return (v, env);
         }
         if let Err(e) = env.add(d.clone()) {
-            // A kernel resource limit (`DeepRecursion`) is not a verdict
+            // A kernel resource limit (`DeepRecursion`, `MemoryLimit`) is not a verdict
             // about the file (§9.1).
             v.outcome = if e.is_resource() {
                 Outcome::Resource { line, msg: e.to_string() }
