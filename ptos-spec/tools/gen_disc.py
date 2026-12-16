@@ -312,7 +312,7 @@ def decode_dpreg(w):
         imm3 = fld(w, 10, 3)
         if shift != 0 or 4 < imm3:
             return UNDEF
-        return I("ADD_SUB_EXT", sf=sf, S=S, d=d)
+        return I("ADD_SUB_EXT", sf=sf, S=S, d=d, n=fld(w, 5, 5))
     op2 = fld(w, 21, 4)
     if op2 == 0:
         return I("ADC_SBC", d=d) if fld(w, 10, 6) == 0 else UNDEF
@@ -418,11 +418,18 @@ def mem_dst(i):
 
 
 class AS:
-    def __init__(self, d, regs, slots):
+    def __init__(self, d, regs, slots, cur=True, sp=()):
         self.d, self.regs, self.slots = d, dict(regs), dict(slots)
+        self.cur, self.sp = cur, frozenset(sp)
 
     def key(self):
-        return (self.d, tuple(sorted(self.regs.items())), tuple(sorted(self.slots.items())))
+        return (self.d, tuple(sorted(self.regs.items())), tuple(sorted(self.slots.items())), self.cur,
+                tuple(sorted(self.sp)))
+
+    def w(self, d=None, regs=None, slots=None, cur=None, sp=None):
+        return AS(self.d if d is None else d, self.regs if regs is None else regs,
+                  self.slots if slots is None else slots, self.cur if cur is None else cur,
+                  self.sp if sp is None else sp)
 
     def __eq__(self, o):
         return self.key() == o.key()
@@ -432,18 +439,26 @@ def kill(slots, q, n):
     return {o: k for o, k in slots.items() if not (q < o + n and o < q + 8)}
 
 
+# The pseudo-registers of `Disc.Env.x`: the entry value of `PerCpu::current`
+# and `TPIDR_EL1`.
+K_CUR = 32
+K_TP = 33
+TP_KEY = sreg(3, 0, 13, 0, 4)
+PCPU_SIZE = 0xf8
+
+
 def sp_store(a, q, t):
     s = kill(a.slots, q, 8)
     if t < 31 and t in a.regs:
         s[q] = a.regs[t]
-    return AS(a.d, a.regs, s)
+    return a.w(slots=s)
 
 
 def sp_load(a, q, t):
     r = {j: k for j, k in a.regs.items() if j != t}
     if q in a.slots and t < 31:
         r[t] = a.slots[q]
-    return AS(a.d, r, a.slots)
+    return a.w(regs=r)
 
 
 def sp_off(a, off, n):
@@ -452,26 +467,71 @@ def sp_off(a, off, n):
     return None
 
 
-def tf(D, pc, w, a):
+def is_store(i):
+    k, f = i
+    return (k in ("LDST", "LDST_PAIR") and f["op"] == "STORE") or k == "STXR"
+
+
+def tp_store(i, a):
+    """Disc.tpStore: a store at `TPIDR_EL1 + off` inside the `PerCpu`."""
+    k, f = i
+    if k != "LDST" or f["op"] != "STORE":
+        return None
+    am = f["am"]
+    if am[0] != "imm" or am[2] or am[3] or f["ord"] or f["n"] >= 31 or a.regs.get(f["n"]) != K_TP:
+        return None
+    size, off = f["size"], am[1]
+    ln = 1 << size
+    if off % ln != 0 or off + ln > PCPU_SIZE:
+        return None
+    if off + ln <= 8 or 16 <= off:
+        cur = a.cur
+    else:
+        cur = size == 3 and off == 8 and f["t"] < 31 and a.regs.get(f["t"]) == K_CUR
+    return a.w(cur=cur)
+
+
+def cell_load(i, a, regs):
+    k, f = i
+    if k == "LDST" and f["op"] == "LOAD":
+        am = f["am"]
+        if f["size"] == 3 and not f["sg"] and f["rs"] == 64 and not f["ord"] and am[0] == "imm" and not am[2] \
+                and not am[3] and f["n"] < 31 and a.regs.get(f["n"]) == K_TP and am[1] == 8 and a.cur \
+                and f["t"] < 31 and f["n"] != f["t"]:
+            regs = dict(regs)
+            regs[f["t"]] = K_CUR
+    return regs
+
+
+def tf(D, pc, w, a, a1):
     """Disc.tfW: ('next', a') | ('br', t) | ('cbr', t) | ('call', t or None) | ('ret',) | ('stop',) | ('bad',)."""
     if is_fp_pair(w):
         return ("bad",)
     i = decode(w, pc)
     d = simple_dst(i)
     if d is not None:
-        return ("next", AS(a.d, {j: k for j, k in a.regs.items() if j != d}, a.slots))
+        r = {j: k for j, k in a.regs.items() if j != d}
+        if i[0] == "MRS" and i[1]["key"] == TP_KEY and i[1]["t"] < 31:
+            r[i[1]["t"]] = K_TP
+        return ("next", a.w(regs=r))
     ws = mem_dst(i)
     if ws is not None:
-        return ("next", AS(a.d, {j: k for j, k in a.regs.items() if j not in ws}, a.slots))
+        r = {j: k for j, k in a.regs.items() if j not in ws}
+        if is_store(i):
+            if a1:
+                return ("next", a.w(regs=r))
+            b = tp_store(i, a)
+            return ("next", b) if b is not None else ("bad",)
+        return ("next", a.w(regs=cell_load(i, a, r)))
     k, f = i
     if k == "ADD_SUB_IMM":
         if f["sf"] and not f["S"] and f["d"] == 31 and f["n"] == 31:
             imm = f["imm"]
             if f["sub"]:
-                return ("next", AS(a.d + imm, a.regs, a.slots)) if a.d + imm <= D else ("bad",)
+                return ("next", a.w(d=a.d + imm)) if a.d + imm <= D else ("bad",)
             if imm <= a.d:
                 nd = a.d - imm
-                return ("next", AS(nd, a.regs, {o: v for o, v in a.slots.items() if o <= nd}))
+                return ("next", a.w(d=nd, slots={o: v for o, v in a.slots.items() if o <= nd}))
         return ("bad",)
     if k == "LDST":
         am = f["am"]
@@ -509,19 +569,97 @@ def tf(D, pc, w, a):
     return ("bad",)
 
 
+def wants_a1(w, pc, a):
+    """The stores A1 is assumed of: those through a register other than `SP`
+    that are not `TPIDR_EL1 + imm` stores inside the `PerCpu`."""
+    if is_fp_pair(w):
+        return False
+    i = decode(w, pc)
+    if simple_dst(i) is not None or mem_dst(i) is None or not is_store(i):
+        return False
+    return tp_store(i, a) is None
+
+
+# Provenance: the registers that may hold a value derived from `SP`
+# (`Disc.taintNext`, `Disc.taintOk`).
+def reads_sp(i):
+    k, f = i
+    return k in ("ADD_SUB_IMM", "ADD_SUB_EXT") and f["n"] == 31
+
+
+def loaded(i):
+    k, f = i
+    if k == "LDST" and f["op"] == "LOAD":
+        return [f["t"]]
+    if k == "LDST_PAIR" and f["op"] == "LOAD":
+        return [f["t"], f["t2"]]
+    if k in ("LDXR", "LDR_LIT"):
+        return [f["t"]]
+    return []
+
+
+def stored(i):
+    k, f = i
+    if k == "LDST" and f["op"] == "STORE":
+        return [f["t"]]
+    if k == "LDST_PAIR" and f["op"] == "STORE":
+        return [f["t"], f["t2"]]
+    if k == "STXR":
+        return [f["t"]]
+    return []
+
+
+def base_of(i):
+    k, f = i
+    if k in ("LDST", "LDST_PAIR", "LDXR", "STXR"):
+        return f["n"]
+    return None
+
+
+def taint_next(w, pc, a):
+    if is_fp_pair(w):
+        return a.sp
+    i = decode(w, pc)
+    d = simple_dst(i)
+    if d is not None:
+        s = {j for j in a.sp if j != d}
+        if d < 31 and (reads_sp(i) or a.sp):
+            s.add(d)
+        return frozenset(s)
+    return frozenset(j for j in a.sp if j not in loaded(i))
+
+
+def taint_ok(w, pc, a):
+    """No access through, and no store of, a possibly SP-derived register."""
+    if is_fp_pair(w):
+        return True
+    i = decode(w, pc)
+    if simple_dst(i) is not None:
+        return True
+    n = base_of(i)
+    if n is not None and n < 31 and n in a.sp:
+        return False
+    return all(t not in a.sp for t in stored(i))
+
+
 def meet(a, b):
     if a.d != b.d:
         raise SystemExit(f"stack depth differs at a join: {a.d} vs {b.d}")
     return AS(a.d, {j: k for j, k in a.regs.items() if b.regs.get(j) == k},
-              {o: k for o, k in a.slots.items() if b.slots.get(o) == k})
+              {o: k for o, k in a.slots.items() if b.slots.get(o) == k}, a.cur and b.cur, a.sp | b.sp)
 
 
 CS = list(range(19, 31))
 
 
-def analyze(base, words, sinks, D):
+def exit_ok(a):
+    return a.d == 0 and all(a.regs.get(j) == j for j in CS) and a.cur and not a.sp
+
+
+def analyze(base, words, sinks, D, switches):
     entry = AS(0, {j: j for j in CS}, {})
     tails = set()
+    a1 = set()
     st = {base: entry}
     todo = [base]
     end = base + 4 * len(words)
@@ -531,26 +669,33 @@ def analyze(base, words, sinks, D):
         if not (base <= pc < end):
             raise SystemExit(f"{pc:#x} outside the function")
         w = words[(pc - base) // 4]
-        r = tf(D, pc, w, a)
+        if wants_a1(w, pc, a):
+            a1.add(pc)
+        if not taint_ok(w, pc, a):
+            raise SystemExit(f"{pc:#x}: an access through, or a store of, a value derived from SP: {a.key()}")
+        r = tf(D, pc, w, a, pc in a1)
         succ = []
         if r[0] == "next":
-            succ = [(pc + 4, r[1])]
+            succ = [(pc + 4, r[1].w(sp=taint_next(w, pc, a)))]
         elif r[0] == "br":
             if base <= r[1] < end:
                 succ = [(r[1], a)]
             else:
                 # A tail call: the function returns when the callee does.
-                if not (a.d == 0 and all(a.regs.get(j) == j for j in CS)) or r[1] in sinks:
+                if not exit_ok(a) or r[1] in sinks:
                     raise SystemExit(f"{pc:#x}: tail call of {r[1]:#x} without the entry state: {a.key()}")
                 tails.add(r[1])
         elif r[0] == "cbr":
             succ = [(r[1], a), (pc + 4, a)]
         elif r[0] == "call":
             if r[1] is None or r[1] not in sinks:
-                succ = [(pc + 4, AS(a.d, {j: k for j, k in a.regs.items() if 19 <= j <= 29}, a.slots))]
+                if a.sp:
+                    raise SystemExit(f"{pc:#x}: a call that returns with a value derived from SP: {a.key()}")
+                succ = [(pc + 4, a.w(regs={j: k for j, k in a.regs.items() if 19 <= j <= 29},
+                                     cur=a.cur or r[1] in switches))]
         elif r[0] == "ret":
-            if not (a.d == 0 and all(a.regs.get(j) == j for j in CS)):
-                raise SystemExit(f"{pc:#x}: return without the callee-saved registers restored: {a.key()}")
+            if not exit_ok(a):
+                raise SystemExit(f"{pc:#x}: return without the entry state: {a.key()}")
         elif r[0] == "stop":
             pass
         else:
@@ -564,13 +709,14 @@ def analyze(base, words, sinks, D):
             else:
                 st[q] = b
                 todo.append(q)
-    return st, tails
+    return st, tails, a1
 
 
 def lean_as(a):
     regs = ", ".join(f"({j}, {k})" for j, k in sorted(a.regs.items()))
     slots = ", ".join(f"({o}, {k})" for o, k in sorted(a.slots.items()))
-    return f"⟨{a.d}, [{regs}], [{slots}]⟩"
+    sp = ", ".join(str(j) for j in sorted(a.sp))
+    return f"⟨{a.d}, [{regs}], [{slots}], {'true' if a.cur else 'false'}, [{sp}]⟩"
 
 
 def words_of(path):
@@ -587,14 +733,20 @@ def sinks_of(cfg):
     return {int(m.group(1), 16) for m in re.finditer(r"^sink \S+ ([0-9a-f]+)$", open(cfg).read(), re.M)}
 
 
+def switches_of(cfg):
+    """The context switch (`__pt_switch`): a call of it returns with `PerCpu::current` back at its entry value."""
+    return {int(m.group(1), 16) for m in re.finditer(r"^extern __pt_switch ([0-9a-f]+)$", open(cfg).read(), re.M)}
+
+
 def main():
     cfg, func, code_path, out, name = sys.argv[1:6]
     base, words, code, ns, module = words_of(code_path)
     sinks = sinks_of(cfg)
+    switches = switches_of(cfg)
     # The stack bound: the largest depth reached (first pass with a large bound).
-    st, _ = analyze(base, words, sinks, 1 << 20)
+    st, _, _ = analyze(base, words, sinks, 1 << 20, switches)
     D = max(a.d for a in st.values())
-    st, tails = analyze(base, words, sinks, D)
+    st, tails, a1 = analyze(base, words, sinks, D, switches)
     pcs = sorted(st)
     chunks = [pcs[i:i + 40] for i in range(0, len(pcs), 40)]
     o = []
@@ -612,6 +764,13 @@ def main():
     w(f"/-- The calls of `{func}` that return: all but those of the sinks (functions that do not return). -/")
     sinks_txt = " || ".join(f"t == {s:#x}" for s in sorted(sinks)) or "false"
     w(f"def {name}Rets : Option Nat → Bool\n  | .some t => !({sinks_txt})\n  | .none => true\n")
+    w(f"/-- The context switch (`__pt_switch`), among the calls of `{func}`. -/")
+    sw_txt = " || ".join(f"t == {s:#x}" for s in sorted(switches)) or "false"
+    w(f"def {name}Sw : Option Nat → Bool\n  | .some t => {sw_txt}\n  | .none => false\n")
+    w(f"/-- The {len(a1)} stores of `{func}` A1 is assumed of: those through a register other than `SP`")
+    w("that are not `TPIDR_EL1 + imm` stores into the `PerCpu`. -/")
+    a1_txt = ", ".join(f"{p:#x}" for p in sorted(a1))
+    w(f"def {name}A1 : List Nat := [{a1_txt}]\n")
     for ci, ch in enumerate(chunks):
         w(f"def {name}Cert{ci} : List (Nat × AS) := [")
         for k, pc in enumerate(ch):
@@ -622,9 +781,11 @@ def main():
     w(f"/-- The certificate: the abstract state at each reachable instruction. -/")
     w(f"def {name}Cert : List (Nat × AS) := {cat}\n")
     for ci in range(len(chunks)):
-        w(f"theorem {name}_check{ci} : checkList {name}D {base:#x} {ns}.{code}Code {name}Cert {name}Rets {name}Cert{ci} = true := by decide\n")
+        w(f"theorem {name}_check{ci} : checkList {name}D {base:#x} {ns}.{code}Code {name}Cert {name}Rets {name}Sw {name}A1\n"
+          f"    {name}Cert{ci} = true := by decide\n")
     w(f"/-- **The certificate checks.** -/")
-    w(f"theorem {name}_check : checkList {name}D {base:#x} {ns}.{code}Code {name}Cert {name}Rets {name}Cert = true :=")
+    w(f"theorem {name}_check : checkList {name}D {base:#x} {ns}.{code}Code {name}Cert {name}Rets {name}Sw {name}A1\n"
+      f"    {name}Cert = true :=")
     proof = f"{name}_check{len(chunks) - 1}"
     for ci in range(len(chunks) - 2, -1, -1):
         proof = f"allL_append _ _ _ {name}_check{ci} ({proof})"

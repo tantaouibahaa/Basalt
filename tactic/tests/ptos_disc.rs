@@ -1,10 +1,11 @@
 //! The calling-convention discipline of pt-os's `irq_dispatch` and
 //! `schedule_impl` on their bytes (`ptos-spec/PtOs/Disc.lean`, the
-//! certificates `PtOs/Generated/Disc/*.lean` checked by evaluation, and
-//! `PtOs/DiscCalls.lean`: their `Returns` under A1, A2 and the contracts
-//! of their callees): every module elaborates, every declaration is
-//! kernel-checked, and the export round trips through `export::replay` and
-//! `checker2` with the standard axioms only.
+//! certificates `PtOs/Generated/Disc/*.lean` checked by evaluation,
+//! `PtOs/DiscCalls.lean`: their `Returns` and the EL1 IRQ round trip under
+//! A1, A2 and the contracts of their callees, and `PtOs/DiscEl0.lean`:
+//! their `Returns0` and the EL0 IRQ round trip): every module elaborates,
+//! every declaration is kernel-checked, and the export round trips through
+//! `export::replay` and `checker2` with the standard axioms only.
 
 mod common;
 
@@ -12,7 +13,7 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 8] = [
+const MODULES: [&str; 12] = [
     "PtOs.Disc",
     "PtOs.Generated.Bin.IrqDispatch",
     "PtOs.Generated.Bin.ScheduleImpl",
@@ -21,11 +22,19 @@ const MODULES: [&str; 8] = [
     "PtOs.El1",
     "PtOs.RustCalls",
     "PtOs.DiscCalls",
+    "PtOs.Trap",
+    "PtOs.Generated.El0IrqLeave",
+    "PtOs.El0IrqBin",
+    "PtOs.DiscEl0",
 ];
 
-const THEOREMS: [&str; 13] = [
+const THEOREMS: [&str; 21] = [
     "PtOs.Disc.exec_simple",
     "PtOs.Disc.exec_mem",
+    "PtOs.Disc.sound_simple",
+    "PtOs.Disc.sound_cellLoad",
+    "PtOs.Disc.sound_tp",
+    "PtOs.Disc.sound_mem",
     "PtOs.Disc.sound_O",
     "PtOs.Disc.tf_sound",
     "PtOs.Disc.inv_step",
@@ -33,10 +42,14 @@ const THEOREMS: [&str; 13] = [
     "PtOs.Disc.disc_returns",
     "PtOs.Disc.irqDispatch_check",
     "PtOs.Disc.scheduleImpl_check",
+    "PtOs.post_of_disc",
     "PtOs.returns_of_disc",
     "PtOs.irq_dispatch_returns",
     "PtOs.schedule_impl_returns",
     "PtOs.el1_irq_round_trip_disc",
+    "PtOs.returns0_of_disc",
+    "PtOs.el0_irq_round_trip_disc",
+    "PtOs.el0_irq_round_trip_bin",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {
