@@ -31,6 +31,7 @@ This file is the framework the proofs of the `sys_*` functions use
 -/
 
 import PtOs.ArgsRust
+import PtOs.MmuLife
 
 namespace PtOs.MmRust
 
@@ -214,6 +215,10 @@ address space. -/
 def MmOk (σ : Sys) (q : Nat) (p : UInt64) (st : Mm.St) : Prop :=
   ∀ m, st.Process_mm p = .some m → ∃ P, Mmu.Handle σ q P m.space
 
+/-- The frame allocator's free list intact and the ASID allocator's
+counters right: what `Mmu.RelF` adds to `Mmu.Rel`. -/
+def FL (c : Mm.Ctx) (st : Mm.St) : Prop := Frame.FreeList c.mmu.frame st.POOL st.mem ∧ Mmu.AsidCtr c.mmu st.ASIDS
+
 /-- What a system call of process object `p` (process `q` of `σ`) starts
 from. -/
 structure Pre (c : Mm.Ctx) (σ : Sys) (s : State) (q : Nat) (p : UInt64) (st : Mm.St) : Prop where
@@ -223,6 +228,30 @@ structure Pre (c : Mm.Ctx) (σ : Sys) (s : State) (q : Nat) (p : UInt64) (st : M
   bufs : BufsK σ st.bufs
   objs : Objs σ q p st
   ttbr : TtbrQ σ q s
+  fl : FL c st
+
+theorem Pre.relF {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St} (E : Pre c σ s q p st) :
+    Mmu.RelF c.mmu σ (mmuSt st) s :=
+  ⟨E.rel, E.fl.1, E.fl.2⟩
+
+/-- A run that leaves both allocators alone and no frame the model has free
+keeps the free list (`Mmu.relF_mem`). -/
+theorem fl_mem {c : Mm.Ctx} {σ : Sys} {s : State} {st cur : Mm.St} (hr : Mmu.Rel c.mmu σ (mmuSt st) s) (hf : FL c st)
+    (hp : cur.POOL = st.POOL) (ha : cur.ASIDS = st.ASIDS) (hm : ∀ x, σ.owner (x / 4096) = .free → cur.mem x = st.mem x) :
+    FL c cur := by
+  refine ⟨?_, by rw [ha]; exact hf.2⟩
+  rw [hp]
+  exact Frame.freeList_owner hr.pool hr.coupled hf.1 hm
+
+/-- A `UKW` run keeps the free list: it writes no frame the model has free. -/
+theorem fl_ukw {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {st cur : Mm.St} (hr : Mmu.Rel c.mmu σ (mmuSt st) s)
+    (hf : FL c st) (k : UKW σ q st cur) : FL c cur := by
+  refine fl_mem hr hf k.pool k.asids (fun x hx => ?_)
+  by_cases e : cur.mem x = st.mem x
+  · exact e
+  · have hu := k.mem x (Or.inr (Or.inr hx)) e
+    rw [hx] at hu
+    cases hu
 
 theorem pre_stack {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
     (k : UKW σ q st cur) : StackOk σ cur.stack := by

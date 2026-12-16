@@ -175,7 +175,8 @@ theorem pre_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cu
     intro i n
     rw [k.bufs]
     exact E.bufs i n
-  refine ⟨pre_rel E k, pre_mm E k, pre_stack E k, hb, ⟨fun a m hne hm => ?_, fun a b ma mb r P R hne ha hb => ?_⟩, E.ttbr⟩
+  refine ⟨pre_rel E k, pre_mm E k, pre_stack E k, hb, ⟨fun a m hne hm => ?_, fun a b ma mb r P R hne ha hb => ?_⟩, E.ttbr,
+    fl_ukw E.rel E.fl k⟩
   · rw [k.mm] at hm
     exact E.objs.other a m hne hm
   · rw [k.mm] at ha hb
@@ -279,7 +280,7 @@ theorem mmDrop_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : S
   have httbr : (Mmu.after (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) s t2c).sys.TTBR0_EL1 =
       s.sys.TTBR0_EL1 := noTtbr_ttbr0 _ s hn
   refine ⟨_, _, hs, ⟨hr, ?_, fun i => kernelBuf_sub hsub (E.stack i), bufsK_sub hsub E.bufs,
-    ⟨fun b mb hb hmb => ?_, fun b b' mb mb' r' P' R' hbb hmb hmb' h1' h2' => ?_⟩, ?_⟩, hsub, rfl, rfl, rfl, rfl⟩
+    ⟨fun b mb hb hmb => ?_, fun b b' mb mb' r' P' R' hbb hmb hmb' h1' h2' => ?_⟩, ?_, ?_⟩, hsub, rfl, rfl, rfl, rfl⟩
   · intro mp hmp
     have hmp' : st.Process_mm p = .some mp := by
       have e : Rust.Field.set st.Process_mm a .none p = st.Process_mm p := if_neg (Ne.symm hne)
@@ -321,6 +322,8 @@ theorem mmDrop_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : S
     rcases E.ttbr with hk | ⟨Q, hq, hQ⟩
     · exact Or.inl hk
     · exact Or.inr ⟨Q, by rw [hsub.self]; exact hq, hQ⟩
+  · obtain ⟨hf, _, ha⟩ := Mmu.drop_keeps hc E.relF hh hd
+    exact ⟨hf, ha⟩
 
 /-- **Dropping a reference to a process object** (`Process.dropArc`) from
 `Pre` is `Ran`, if the object is not the calling process's or that has two
