@@ -5919,6 +5919,11 @@ impl<'a> Fcx<'a> {
                     Expr::MethodCall(m)
                         if m.method == "fill"
                             || m.method == "extend_from_slice"
+                            // The list methods that change their receiver
+                            // (in the `os` crate; elsewhere a list changed in a
+                            // loop body must be returned from the same iteration).
+                            || (!self.cx.unit.mutex_type.is_empty()
+                                && matches!(m.method.to_string().as_str(), "push" | "push_back" | "remove" | "drain"))
                             || self.cx.fns.iter().any(|(k, f)| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method)))
                             || self.cx.dep_fns.iter().any(|(k, (f, _))| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method))) =>
                     {
