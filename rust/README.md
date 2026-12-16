@@ -960,10 +960,11 @@ function only if all of the following hold.
     blocking calls, the statistics, the drops of `Arc<File>`, `Arc<Inode>`,
     `FdTable`, `SpawnOptions`) are parameters; the theorems assume what
     `ptos-spec/PtOs/SyscallRust.lean` and `ProcDrop.lean` state (`KOnly`:
-    no page table, user frame, allocator, ASID, `asm!` log, buffer address,
-    memory map, strong count of a process or process table change, as the
-    calling thread sees it; `FindOk`, `ListOk`, `StatusOk`, `AllocOk` for
-    the functions returning references, the exit status and a new pid).
+    no page table, user frame, frame the model has free, allocator, ASID,
+    `asm!` log, buffer address, memory map, strong count of a process,
+    process's pid or process table change, as the calling thread sees it;
+    `FindOk`, `ListOk`, `StatusOk`, `AllocOk` for the functions returning
+    references, the exit status and a new pid).
     `process::spawn` and `wait_child` are no longer parameters but
     translated, and the drop of an `Arc<Process>` is the generated
     `Process.dropArc` (item 26). Byte lists borrowed as slices and heap byte buffers are
