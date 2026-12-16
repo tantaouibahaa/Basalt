@@ -8,7 +8,10 @@
 //! sequence with `drop_refines` and `TcbTtbrOk`, `spawn`'s rollback
 //! through `drop_refines` under the spawning thread's tables, and the ELF
 //! loader `os/src/elf.rs` in `ptos-spec/PtOs/ElfRust.lean`, `read_u64` and
-//! `read_cstr` in `ArgsRust.lean`): every module elaborates,
+//! `read_cstr` in `ArgsRust.lean`), and the system call layer
+//! `os/src/syscall.rs` (`PtOs/Syscall*.lean`: every `sys_*` reaches user
+//! memory only through the calling process's memory map, and `dispatch`
+//! is a run of accepted steps keeping `Mmu.Rel`): every module elaborates,
 //! every declaration is kernel-checked, and the export round trips through
 //! `export::replay` and `checker2` with the standard axioms only.
 
@@ -18,9 +21,21 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 6] = ["Rust.Std", "PtOs.Generated.Mm", "PtOs.El1Rust", "PtOs.MmRust", "PtOs.ElfRust", "PtOs.ArgsRust"];
+const MODULES: [&str; 11] = [
+    "Rust.Std",
+    "PtOs.Generated.Mm",
+    "PtOs.El1Rust",
+    "PtOs.MmRust",
+    "PtOs.ElfRust",
+    "PtOs.ArgsRust",
+    "PtOs.SyscallRust",
+    "PtOs.SyscallFs",
+    "PtOs.SyscallInfo",
+    "PtOs.SyscallSpawn",
+    "PtOs.SyscallDispatch",
+];
 
-const THEOREMS: [&str; 35] = [
+const THEOREMS: [&str; 62] = [
     "PtOs.MmRust.reach_map",
     "PtOs.MmRust.reach_unmap",
     "PtOs.MmRust.map_region_reach",
@@ -56,6 +71,33 @@ const THEOREMS: [&str; 35] = [
     "PtOs.MmRust.reach_kernelBuf",
     "PtOs.MmRust.read_u64_spec",
     "PtOs.MmRust.read_cstr_spec",
+    "PtOs.MmRust.uk_steps",
+    "PtOs.MmRust.copy_in_uk",
+    "PtOs.MmRust.copy_out_uk",
+    "PtOs.MmRust.check_uk",
+    "PtOs.MmRust.read_cstr_uk",
+    "PtOs.MmRust.path_arg_dir_uk",
+    "PtOs.MmRust.writable_path_arg_uk",
+    "PtOs.MmRust.sys_close_uk",
+    "PtOs.MmRust.sys_write_uk",
+    "PtOs.MmRust.sys_read_uk",
+    "PtOs.MmRust.sys_open_uk",
+    "PtOs.MmRust.sys_readdir_uk",
+    "PtOs.MmRust.sys_chdir_uk",
+    "PtOs.MmRust.sys_getcwd_uk",
+    "PtOs.MmRust.sys_stat_uk",
+    "PtOs.MmRust.sys_ioctl_uk",
+    "PtOs.MmRust.sys_pipe_uk",
+    "PtOs.MmRust.sys_dup2_uk",
+    "PtOs.MmRust.sys_kill_uk",
+    "PtOs.MmRust.sys_sleep_uk",
+    "PtOs.MmRust.sys_setfg_uk",
+    "PtOs.MmRust.sys_wait_uk",
+    "PtOs.MmRust.sys_procinfo_uk",
+    "PtOs.MmRust.sys_sysinfo_uk",
+    "PtOs.MmRust.sys_hwinfo_uk",
+    "PtOs.MmRust.sys_spawn_split",
+    "PtOs.MmRust.dispatch_done",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

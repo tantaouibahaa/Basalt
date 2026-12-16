@@ -8,17 +8,78 @@ The translation is trusted: `rust/README.md` says how and what it assumes.
 * `os/src/mm.rs`: SHA-256 `66804a2d24d9db2c2c9c99b06099b408e4559eda345b3bced18a361bda7bb084`
 * `os/src/errno.rs`: SHA-256 `a5cdf6cf29d2439cbd639f09ab166495904918021e3ad3ddcd0ac2c4ada1b146`
 * `os/src/elf.rs`: SHA-256 `38bdcc6d58bcd55fbe6a24ae97422beac1ac9bb736efa799194aa27eb6bdd218`
+* `os/src/syscall.rs`: SHA-256 `b79c86396dad5d25ebd16ceecf052d34e9e0aadfaccc33542fdedc2e784f41be`
+* `os/src/process.rs`: SHA-256 `84e9b39152e22b383be67cf73e102078d4aeeeaed1804098c0d60e130bae5ee4`
+* `os/src/vfs.rs`: SHA-256 `0bdfaaa521d5c357785bfed8024e39dc1f98aeb3ac2a22cc258ed7a5d51f0f8d`
+* `src/arch/vectors.rs`: SHA-256 `52947cc78ce93d7dfc67e1298640e2809f030c9a3baabe02cf73dd4dde402636`
+* `src/kernel.rs`: SHA-256 `a8bdebfb4ab738e4ace30d322b93a3bd5e0c5ab021025bd33b0914bb55167f96`
+* `src/platform/mod.rs`: SHA-256 `cf9f8d83aeea2ccb0b82a3a3803be868794a93c73fcaddbef9f771e0c1db4f28`
+* `os/src/lib.rs`: SHA-256 `72eefe99648eb19aa9635e123f77ba8b2709d35128743cd4a55dc2220708a539`
 * `src/arch/mmu.rs`: SHA-256 `4c3ecf3bdf3d8ee97268b6f3979357dc480aa4d106071757891b80fa8714676b`
 * `src/mem/frame.rs`: SHA-256 `e2698fa2b8b79218d8d90c297b6472965f331628543863c3338ee1f3b88f085b`
 
-Only these items of the files are translated (`file:item`; the first file's without a prefix): `os/src/errno.rs:Errno`, `os/src/errno.rs:Errno::EINVAL`, `os/src/errno.rs:Errno::ENOMEM`, `os/src/errno.rs:Errno::EFAULT`, `os/src/errno.rs:Errno::EAGAIN`, `os/src/errno.rs:Errno::ENOEXEC`, `os/src/errno.rs:Errno::from`, `STACK_SIZE`, `STACK_TOP`, `STACK_BOTTOM`, `HEAP_LIMIT`, `IMAGE_MIN`, `max_process_pages`, `user_frames_available`, `page_up`, `VmaKind`, `Vma`, `Mm`, `Mm::new`, `Mm::ttbr0`, `Mm::mapped_pages`, `Mm::translate`, `Mm::vma_at`, `Mm::overlaps`, `Mm::map_region`, `Mm::check`, `Mm::copy_raw`, `Mm::copy_from_user`, `Mm::write_unchecked`, `Mm::copy_to_user`, `Mm::init_heap`, `Mm::sbrk`, `os/src/elf.rs:PT_LOAD`, `os/src/elf.rs:PF_X`, `os/src/elf.rs:PF_W`, `os/src/elf.rs:EM_AARCH64`, `os/src/elf.rs:ET_EXEC`, `os/src/elf.rs:MAX_PHDRS`, `os/src/elf.rs:u16_at`, `os/src/elf.rs:u32_at`, `os/src/elf.rs:u64_at`, `os/src/elf.rs:load`, `os/src/errno.rs:Errno::ENAMETOOLONG`, `Mm::read_u64`, `Mm::read_cstr`. The rest of the files is not.
+Only these items of the files are translated (`file:item`; the first file's without a prefix): `Process` (an object), `TrapFrame` (an object), `os/src/errno.rs:Errno`, `os/src/errno.rs:Errno::EINVAL`, `os/src/errno.rs:Errno::ENOMEM`, `os/src/errno.rs:Errno::EFAULT`, `os/src/errno.rs:Errno::EAGAIN`, `os/src/errno.rs:Errno::ENOEXEC`, `os/src/errno.rs:Errno::from`, `STACK_SIZE`, `STACK_TOP`, `STACK_BOTTOM`, `HEAP_LIMIT`, `IMAGE_MIN`, `VmaKind`, `Vma`, `Mm`, `os/src/vfs.rs:FdTable`, `src/platform/mod.rs:MAX_CPUS`, `max_process_pages`, `user_frames_available`, `page_up`, `Mm::new`, `Mm::ttbr0`, `Mm::mapped_pages`, `Mm::translate`, `Mm::vma_at`, `Mm::overlaps`, `Mm::map_region`, `Mm::check`, `Mm::copy_raw`, `Mm::copy_from_user`, `Mm::write_unchecked`, `Mm::copy_to_user`, `Mm::init_heap`, `Mm::sbrk`, `os/src/elf.rs:PT_LOAD`, `os/src/elf.rs:PF_X`, `os/src/elf.rs:PF_W`, `os/src/elf.rs:EM_AARCH64`, `os/src/elf.rs:ET_EXEC`, `os/src/elf.rs:MAX_PHDRS`, `os/src/elf.rs:u16_at`, `os/src/elf.rs:u32_at`, `os/src/elf.rs:u64_at`, `os/src/elf.rs:load`, `os/src/errno.rs:Errno::ENAMETOOLONG`, `Mm::read_u64`, `Mm::read_cstr`, `os/src/errno.rs:Errno::EPERM`, `os/src/errno.rs:Errno::ENOENT`, `os/src/errno.rs:Errno::ESRCH`, `os/src/errno.rs:Errno::EINTR`, `os/src/errno.rs:Errno::E2BIG`, `os/src/errno.rs:Errno::EBADF`, `os/src/errno.rs:Errno::ECHILD`, `os/src/errno.rs:Errno::ENOTDIR`, `os/src/errno.rs:Errno::EISDIR`, `os/src/errno.rs:Errno::ENOTTY`, `os/src/errno.rs:Errno::EROFS`, `os/src/errno.rs:Errno::ERANGE`, `os/src/errno.rs:Errno::ENOSYS`, `os/src/syscall.rs:copy_in`, `os/src/syscall.rs:copy_out`, `os/src/syscall.rs:check`, `os/src/syscall.rs:read_cstr`, `os/src/vfs.rs:PATH_MAX`, `os/src/vfs.rs:MAX_FDS`, `os/src/syscall.rs:fd_arg`, `os/src/vfs.rs:Kind`, `os/src/vfs.rs:normalize`, `os/src/vfs.rs:lookup`, `os/src/vfs.rs:Inode::kind`, `os/src/syscall.rs:path_arg_dir`, `os/src/syscall.rs:path_arg`, `os/src/vfs.rs:is_read_only`, `os/src/syscall.rs:writable_path_arg`, `os/src/process.rs:Process::fd`, `os/src/vfs.rs:File::write`, `os/src/syscall.rs:CHUNK`, `os/src/syscall.rs:sys_write`, `os/src/process.rs:Pid`, `os/src/process.rs:Process::pgid`, `os/src/vfs.rs:File::read_as`, `os/src/syscall.rs:sys_read`, `os/src/vfs.rs:flags`, `os/src/vfs.rs:open`, `os/src/vfs.rs:FdTable::insert`, `os/src/syscall.rs:sys_open`, `os/src/vfs.rs:FdTable::remove`, `os/src/syscall.rs:sys_close`, `os/src/vfs.rs:File::readdir_peek`, `os/src/vfs.rs:File::readdir_advance`, `os/src/syscall.rs:sys_readdir`, `os/src/vfs.rs:Inode::size`, `os/src/syscall.rs:sys_chdir`, `os/src/syscall.rs:sys_getcwd`, `os/src/syscall.rs:sys_stat`, `os/src/vfs.rs:FdTable::get`, `os/src/vfs.rs:FdTable::set`, `os/src/syscall.rs:sys_dup2`, `os/src/vfs.rs:pipe`, `os/src/syscall.rs:sys_pipe`, `os/src/process.rs:find`, `os/src/process.rs:Process::pid`, `os/src/process.rs:Process::parent`, `os/src/process.rs:Process::status`, `os/src/process.rs:kill`, `os/src/syscall.rs:sys_kill`, `os/src/vfs.rs:FileKind`, `os/src/vfs.rs:File::kind`, `os/src/vfs.rs:File::available`, `os/src/syscall.rs:sys_ioctl`, `os/src/syscall.rs:sys_sleep`, `os/src/process.rs:Process::sid`, `os/src/process.rs:group_in_session`, `os/src/syscall.rs:sys_setfg`, `os/src/process.rs:wait_child`, `os/src/syscall.rs:sys_wait`, `os/src/process.rs:list`, `os/src/process.rs:Process::state`, `os/src/process.rs:Process::cpu`, `os/src/process.rs:Process::cpus_ran`, `os/src/process.rs:Process::syscall`, `os/src/process.rs:Process::cpu_time`, `os/src/process.rs:Process::with_mm`, `os/src/process.rs:Process::open_fds`, `os/src/process.rs:Process::name`, `os/src/syscall.rs:sys_procinfo`, `src/kernel.rs:KernelStats::cpus_online`, `os/src/syscall.rs:sys_sysinfo`, `os/src/vfs.rs:FdTable::new`, `os/src/process.rs:Output`, `os/src/process.rs:SpawnOptions`, `os/src/process.rs:Image`, `os/src/process.rs:spawn`, `os/src/syscall.rs:MAX_ARGS`, `os/src/syscall.rs:MAX_ARG_LEN`, `os/src/syscall.rs:sys_spawn`, `os/src/syscall.rs:sys_hwinfo`, `os/src/syscall.rs:nr`, `os/src/syscall.rs:Action`, `os/src/vfs.rs:unlink`, `os/src/vfs.rs:mkdir`, `os/src/syscall.rs:dispatch`. The rest of the files is not.
 
 Not translated, and called by translated code through a parameter of the same name:
+* `normalize`: the VFS: makes a path absolute against the working directory (string processing on kernel values)
+* `lookup`: the VFS: walks the directory tree (kernel objects) to a node
+* `is_read_only`: the VFS: whether a path is under `/bin`, `/dev` or `/etc` (string comparisons)
+* `Inode::kind`: the VFS: the kind of a node (a kernel object)
+* `Process::fd`: the process's fd table (a kernel object): the file behind an fd
+* `Process::pgid`: the process's group (an atomic of the process, a kernel object)
+* `File::read_as`: the VFS: reads a file, a pipe or the console into a kernel buffer (kernel objects; blocks on an empty pipe or the console)
+* `open`: the VFS: opens (or creates) a node, an `Arc<File>` (kernel objects)
+* `FdTable::insert`: the fd table: puts a file in the lowest free slot (kernel objects)
+* `FdTable::remove`: the fd table: takes a file out of a slot (kernel objects)
+* `File::readdir_peek`: the VFS: the next entry of a directory (kernel objects)
+* `File::readdir_advance`: the VFS: moves a directory's position (kernel objects)
+* `Inode::size`: the VFS: the size of a node (kernel objects)
+* `FdTable::get`: the fd table: the file in a slot (kernel objects)
+* `FdTable::set`: the fd table: puts a file in a slot, giving back the one there (kernel objects)
+* `pipe`: the VFS: a new pipe, its two ends (kernel objects)
+* `find`: the process table: the process of a pid, a new reference (kernel objects)
+* `Process::pid`: the process's pid (a field of the process, a kernel object)
+* `Process::parent`: the process's parent (an atomic of the process, a kernel object)
+* `Process::status`: the process's exit status (a lock of the process, a kernel object)
+* `kill`: the process table: marks a process killed, interrupts its thread and wakes the waiters (kernel objects)
+* `File::kind`: the VFS: what an open file refers to (kernel objects)
+* `Process::sid`: the process's session (a field of the process, a kernel object)
+* `unlink`: the VFS: removes a node (kernel objects)
+* `list`: the process table: every process, new references (kernel objects)
+* `FdTable::new`: the fd table: an empty table
+* `spawn`: `process::spawn`: makes a process (its memory map, its image and stack, its table entry and thread); its contract is a hypothesis (`SpawnOk`)
+* `KernelStats::cpus_online`: the number of cores online in a statistics snapshot (a value)
+* `Process::state`: the process's scheduling state (its thread, kernel objects)
+* `Process::cpu`: the core the process's thread last ran on (kernel objects)
+* `Process::cpus_ran`: the cores the process's thread ran on (kernel objects)
+* `Process::syscall`: the system call the process is in (an atomic of the process)
+* `Process::cpu_time`: the CPU time of the process's thread (kernel objects)
+* `Process::open_fds`: the number of open fds (the process's fd table, kernel objects)
+* `Process::name`: the process's name (a field of the process, a kernel object)
+* `mkdir`: the VFS: a new directory (kernel objects)
+* `group_in_session`: the process table: whether a group has a process in a session (kernel objects)
+* `wait_child`: the process table: waits for a child to exit and reaps it, dropping its `Arc<Process>` (its memory map is gone: `exit_process` took it); blocks on the exit wait queue
+* `File::available`: the VFS: the bytes ready to read (kernel objects)
+* `File::write`: the VFS: writes a kernel buffer to a file, a pipe or the console (kernel objects; blocks on a full pipe)
 * `max_process_pages`: a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis
 * `user_frames_available`: compares the frame allocator's free count with a reserve (`frame_stats()`, in the core crate): a policy check; what the proofs need of it is a hypothesis
 * `u16_at`: reads two bytes of the image through `rd::<2>`, whose `const N: usize` parameter is outside the subset: what the image holds is an input anyway, and what the proofs need of the read (that it changes no page-table state) is a hypothesis
 * `u32_at`: reads four bytes of the image through `rd::<4>` (as `u16_at`)
 * `u64_at`: reads eight bytes of the image through `rd::<8>` (as `u16_at`)
+* `crate::console::set_raw_as`: the console: raw mode, for the foreground group (kernel objects)
+* `preemptive_threads::thread::yield_now`: the scheduler: lets other threads run
+* `preemptive_threads::thread::current_cpu`: the scheduler: the core the thread runs on
+* `preemptive_threads::time::uptime`: the time since boot: a read of the generic counter
+* `preemptive_threads::stats`: a snapshot of the kernel's counters (atomics of the per-core state, the heap, the stack pool)
+* `crate::stats`: a snapshot of the `os` crate's counters (the frame allocator's and the ASIDs' counts, the process table, the VFS)
+* `preemptive_threads::boot_info`: what the kernel learned at boot (statics of the kernel)
+* `crate::console::session`: the console: its session leader (kernel objects)
+* `crate::console::foreground`: the console: its foreground group (kernel objects)
+* `crate::console::foreground_setter`: the console: who set the foreground group (kernel objects)
+* `crate::console::set_foreground_by`: the console: sets the foreground group, giving the previous one (kernel objects)
+* `preemptive_threads::Instant::now`: the current time: a read of the generic counter
+* `preemptive_threads::Instant::checked_add`: a time plus a duration, if it does not overflow (the counter's frequency)
+* `preemptive_threads::thread::sleep_interruptible`: the scheduler: blocks the thread for a duration, or until it is interrupted (`Err(Interrupted)`, a unit struct)
 -/
 
 import Rust.Core
@@ -85,32 +146,6 @@ def HEAP_LIMIT (c : Ctx) : UInt64 := ((STACK_BOTTOM c) - (PtOs.Mmu.PAGE_SIZE c.m
 /-- `os/src/mm.rs:37`: `const IMAGE_MIN`. -/
 def IMAGE_MIN (c : Ctx) : UInt64 := ((PtOs.Mmu.USER_BASE c.mmu) + (1048576 : UInt64))
 
-/-- The state translated functions read and write: the contents of each
-`static` (accessed only under its lock), the `static`s of the units this
-one calls, raw memory, and the log of the `asm!` instructions executed, oldest
-first (`Rust.Arm.run` gives their meaning in the ARM64 model); `heap` is the kernel heap (`Rust.Heap`); `stack` gives the addresses of the byte arrays put on the stack (`Rust.Stack`). -/
-structure St where
-  ASIDS : PtOs.Mmu.Asids
-  POOL : PtOs.Frame.Pool
-  mem : Rust.Mem
-  asm : List Rust.Arm.Insn
-  heap : Rust.Heap
-  stack : Rust.Stack
-
-/-! `os/src/mm.rs:44-46`: `max_process_pages` is not translated (a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis); the functions calling it take it as
-a parameter `max_process_pages : St → Rust.Out (UInt64 × St)`. -/
-
-/-! `os/src/mm.rs:49-51`: `user_frames_available` is not translated (compares the frame allocator's free count with a reserve (`frame_stats()`, in the core crate): a policy check; what the proofs need of it is a hypothesis); the functions calling it take it as
-a parameter `user_frames_available : UInt64 → St → Rust.Out (Bool × St)`. -/
-
-/-- `os/src/mm.rs:56-58`: `page_up` (`const fn page_up(a: u64) -> u64`). -/
-def page_up (c : Ctx) (a : UInt64) :
-    Rust.Out UInt64 :=
-Rust.bind (Rust.add c.ov a (PtOs.Mmu.PAGE_SIZE c.mmu)) (fun t =>
-Rust.bind (Rust.sub c.ov t (1 : UInt64)) (fun t_1 =>
-Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) (1 : UInt64)) (fun t_2 =>
-.ok (t_1 &&& (~~~t_2)))))
-
 /-- `os/src/mm.rs:62-69`: `enum VmaKind`. -/
 inductive VmaKind where
   | Image
@@ -130,6 +165,91 @@ structure Mm where
   vmas : (List Vma)
   brk_start : UInt64
   brk : UInt64
+
+/-- `os/src/vfs.rs:767-769`: `struct FdTable`. -/
+structure FdTable where
+  fds : (List (Option UInt64))
+
+/-- `src/platform/mod.rs:39`: `const MAX_CPUS`. -/
+def MAX_CPUS (c : Ctx) : UInt64 := (4 : UInt64)
+
+/-- `src/kernel.rs:278-295`: `struct CpuStats`, the fields translated code reads (a record: its values come from
+functions that are not translated). -/
+structure CpuStats where
+  online : Bool
+  ticks : UInt64
+  idle_ticks : UInt64
+  context_switches : UInt64
+
+/-- `src/kernel.rs:299-312`: `struct KernelStats`, the fields translated code reads (a record: its values come from
+functions that are not translated). -/
+structure KernelStats where
+  cpus : (Rust.Arr CpuStats)
+
+/-- `os/src/lib.rs:43-54`: `struct OsStats`, the fields translated code reads (a record: its values come from
+functions that are not translated). -/
+structure OsStats where
+  frames_free : UInt64
+  frames_total : UInt64
+  processes : UInt64
+
+/-- `src/platform/mod.rs:44-53`: `struct FirmwareInfo`, the fields translated code reads (a record: its values come from
+functions that are not translated). -/
+structure FirmwareInfo where
+  arm_base : UInt32
+  arm_size : UInt32
+  board_revision : UInt32
+  firmware_revision : UInt32
+
+/-- `src/kernel.rs:148-170`: `struct BootInfo`, the fields translated code reads (a record: its values come from
+functions that are not translated). -/
+structure BootInfo where
+  boot_el : UInt8
+  midr : UInt64
+  cntfrq : UInt64
+  ram_start : UInt64
+  ram_end : UInt64
+  firmware : (Option FirmwareInfo)
+  platform : (List UInt8)
+  machine : (List UInt8)
+  cpus_online : UInt64
+
+/-! `os/src/process.rs:103-125`: `struct Process` is an object: a value is its address, and the
+fields translated code uses are fields of the state, by address: `mm` (`St.Process_mm`), `files` (`St.Process_files`), `cwd` (`St.Process_cwd`). -/
+
+/-! `src/arch/vectors.rs:48-63`: `struct TrapFrame` is an object: a value is its address, and the
+fields translated code uses are fields of the state, by address: `x` (`St.TrapFrame_x`). -/
+
+/-- The state translated functions read and write: the contents of each
+`static` (accessed only under its lock), the modelled fields of the objects, the `static`s of the units this
+one calls, raw memory, and the log of the `asm!` instructions executed, oldest
+first (`Rust.Arm.run` gives their meaning in the ARM64 model); `heap` is the kernel heap (`Rust.Heap`); `stack` gives the addresses of the byte arrays put on the stack (`Rust.Stack`); `bufs` gives the addresses of the byte buffers on the heap and of the byte values borrowed as slices (`Rust.Bufs`). -/
+structure St where
+  Process_mm : (Rust.Field (Option Mm))
+  Process_files : (Rust.Field FdTable)
+  Process_cwd : (Rust.Field (List UInt8))
+  TrapFrame_x : (Rust.Field (Rust.Arr UInt64))
+  ASIDS : PtOs.Mmu.Asids
+  POOL : PtOs.Frame.Pool
+  mem : Rust.Mem
+  asm : List Rust.Arm.Insn
+  heap : Rust.Heap
+  stack : Rust.Stack
+  bufs : Rust.Bufs
+
+/-! `os/src/mm.rs:44-46`: `max_process_pages` is not translated (a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis); the functions calling it take it as
+a parameter `max_process_pages : St → Rust.Out (UInt64 × St)`. -/
+
+/-! `os/src/mm.rs:49-51`: `user_frames_available` is not translated (compares the frame allocator's free count with a reserve (`frame_stats()`, in the core crate): a policy check; what the proofs need of it is a hypothesis); the functions calling it take it as
+a parameter `user_frames_available : UInt64 → St → Rust.Out (Bool × St)`. -/
+
+/-- `os/src/mm.rs:56-58`: `page_up` (`const fn page_up(a: u64) -> u64`). -/
+def page_up (c : Ctx) (a : UInt64) :
+    Rust.Out UInt64 :=
+Rust.bind (Rust.add c.ov a (PtOs.Mmu.PAGE_SIZE c.mmu)) (fun t =>
+Rust.bind (Rust.sub c.ov t (1 : UInt64)) (fun t_1 =>
+Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) (1 : UInt64)) (fun t_2 =>
+.ok (t_1 &&& (~~~t_2)))))
 
 /-- `os/src/mm.rs:94-96`: `Mm::new` (`pub fn new() -> Result<Self, Errno>`). -/
 def Mm.new (c : Ctx) (st : St) :
@@ -807,5 +927,2228 @@ let out_5 := s_2.1
 let cur_4 := s_2.2.1
 let st_7 := s_2.2.2
 .ub) (fun r => .ok r))
+
+/-- `os/src/errno.rs:11`: `const Errno::EPERM`. -/
+def Errno.EPERM (c : Ctx) : Errno := ({ f0 := (1 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:12`: `const Errno::ENOENT`. -/
+def Errno.ENOENT (c : Ctx) : Errno := ({ f0 := (2 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:13`: `const Errno::ESRCH`. -/
+def Errno.ESRCH (c : Ctx) : Errno := ({ f0 := (3 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:14`: `const Errno::EINTR`. -/
+def Errno.EINTR (c : Ctx) : Errno := ({ f0 := (4 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:16`: `const Errno::E2BIG`. -/
+def Errno.E2BIG (c : Ctx) : Errno := ({ f0 := (7 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:18`: `const Errno::EBADF`. -/
+def Errno.EBADF (c : Ctx) : Errno := ({ f0 := (9 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:19`: `const Errno::ECHILD`. -/
+def Errno.ECHILD (c : Ctx) : Errno := ({ f0 := (10 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:24`: `const Errno::ENOTDIR`. -/
+def Errno.ENOTDIR (c : Ctx) : Errno := ({ f0 := (20 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:25`: `const Errno::EISDIR`. -/
+def Errno.EISDIR (c : Ctx) : Errno := ({ f0 := (21 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:29`: `const Errno::ENOTTY`. -/
+def Errno.ENOTTY (c : Ctx) : Errno := ({ f0 := (25 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:32`: `const Errno::EROFS`. -/
+def Errno.EROFS (c : Ctx) : Errno := ({ f0 := (30 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:34`: `const Errno::ERANGE`. -/
+def Errno.ERANGE (c : Ctx) : Errno := ({ f0 := (34 : UInt32) } : Errno)
+
+/-- `os/src/errno.rs:36`: `const Errno::ENOSYS`. -/
+def Errno.ENOSYS (c : Ctx) : Errno := ({ f0 := (38 : UInt32) } : Errno)
+
+/-- `os/src/syscall.rs:205-207`: `copy_in` (`fn copy_in(p: &Process, va: u64, buf: &mut [u8]) -> Result<(), Errno>`). -/
+def copy_in (c : Ctx) (p : UInt64) (va : UInt64) (buf : Rust.Slice) (st : St) :
+    Rust.Out ((Rust.Result Unit Errno) × St) :=
+(match (Rust.okOr (st.Process_mm p) (Errno.EFAULT c)) with
+| .ok x =>
+  Rust.bind (Mm.copy_from_user c x va buf st) (fun t =>
+  let st_1 := t.2
+  .ok (t.1, st_1))
+| .err e =>
+  .ok (Rust.Result.err e, st))
+
+/-- `os/src/syscall.rs:209-211`: `copy_out` (`fn copy_out(p: &Process, va: u64, data: &[u8]) -> Result<(), Errno>`). -/
+def copy_out (c : Ctx) (p : UInt64) (va : UInt64) (data : Rust.Slice) (st : St) :
+    Rust.Out ((Rust.Result Unit Errno) × St) :=
+(match (Rust.okOr (st.Process_mm p) (Errno.EFAULT c)) with
+| .ok x =>
+  Rust.bind (Mm.copy_to_user c x va data st) (fun t =>
+  let st_1 := t.2
+  .ok (t.1, st_1))
+| .err e =>
+  .ok (Rust.Result.err e, st))
+
+/-- `os/src/syscall.rs:213-215`: `check` (`fn check(p: &Process, va: u64, len: usize, write: bool) -> Result<(), Errno>`). -/
+def check (c : Ctx) (p : UInt64) (va : UInt64) (len : UInt64) (write : Bool) (st : St) :
+    Rust.Out ((Rust.Result Unit Errno) × St) :=
+(match (Rust.okOr (st.Process_mm p) (Errno.EFAULT c)) with
+| .ok x =>
+  Rust.bind (Mm.check c x va len write) (fun t =>
+  .ok (t, st))
+| .err e =>
+  .ok (Rust.Result.err e, st))
+
+/-- `os/src/syscall.rs:217-219`: `read_cstr` (`fn read_cstr(p: &Process, va: u64, max: usize) -> Result<Vec<u8>, Errno>`). -/
+def read_cstr (c : Ctx) (p : UInt64) (va : UInt64) (max : UInt64) (st : St) :
+    Rust.Out ((Rust.Result (List UInt8) Errno) × St) :=
+(match (Rust.okOr (st.Process_mm p) (Errno.EFAULT c)) with
+| .ok x =>
+  Rust.bind (Mm.read_cstr c x va max st) (fun t =>
+  let st_1 := t.2
+  .ok (t.1, st_1))
+| .err e =>
+  .ok (Rust.Result.err e, st))
+
+/-- `os/src/vfs.rs:42`: `const PATH_MAX`. -/
+def PATH_MAX (c : Ctx) : UInt64 := (256 : UInt64)
+
+/-- `os/src/vfs.rs:763`: `const MAX_FDS`. -/
+def MAX_FDS (c : Ctx) : UInt64 := (32 : UInt64)
+
+/-- `os/src/syscall.rs:254-256`: `fd_arg` (`fn fd_arg(fd: u64) -> Result<usize, Errno>`). -/
+def fd_arg (c : Ctx) (fd : UInt64) :
+    Rust.Out (Rust.Result UInt64 Errno) :=
+.ok (Rust.okOr (Rust.optFilter (fun (x : UInt64) => decide (x < (MAX_FDS c))) (Rust.resultOk (Rust.Result.ok fd : Rust.Result UInt64 Unit))) (Errno.EBADF c))
+
+/-- `os/src/vfs.rs:218-225`: `enum Kind`. -/
+inductive Kind where
+  | File
+  | Dir
+  | Device
+
+/-! `os/src/vfs.rs:310-344`: `normalize` is not translated (the VFS: makes a path absolute against the working directory (string processing on kernel values)); the functions calling it take it as
+a parameter `normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:347-354`: `lookup` is not translated (the VFS: walks the directory tree (kernel objects) to a node); the functions calling it take it as
+a parameter `lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:248-254`: `Inode::kind` is not translated (the VFS: the kind of a node (a kernel object)); the functions calling it take it as
+a parameter `Inode_kind : UInt64 → St → Rust.Out (Kind × St)`. -/
+
+/-- `os/src/syscall.rs:224-238`: `path_arg_dir` (`fn path_arg_dir(p: &Process, va: u64) -> Result<(String, bool), Errno>`). -/
+def path_arg_dir (c : Ctx) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (va : UInt64) (st : St) :
+    Rust.Out ((Rust.Result ((List UInt8) × Bool) Errno) × St) :=
+Rust.bind (read_cstr c p va (PATH_MAX c) st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  let raw := x
+  (match (Rust.mapErr (fun (x_1 : Unit) => (Errno.EINVAL c)) (Rust.fromUtf8 raw)) with
+  | .ok x_2 =>
+    let s := x_2
+    let last := Rust.unwrapOr (Option.some (Rust.strAfterLast s (47 : UInt8))) ([] : List UInt8)
+    let dir_only := ((Rust.strEndsWith s (47 : UInt8)) || (Rust.strEq last ([(46 : UInt8)] : List UInt8))) || (Rust.strEq last ([(46 : UInt8), (46 : UInt8)] : List UInt8))
+    Rust.bind (normalize (st_1.Process_cwd p) s st_1) (fun t_1 =>
+    let st_2 := t_1.2
+    (match t_1.1 with
+    | .ok x_3 =>
+      let abs := x_3
+      (if dir_only = true then
+        Rust.bind (lookup abs st_2) (fun t_2 =>
+        let st_3 := t_2.2
+        (match t_2.1 with
+        | .ok n =>
+          Rust.bind (Inode_kind n st_3) (fun t_3 =>
+          let st_4 := t_3.2
+          (if (match t_3.1 with | .Dir => false | _ => true) = true then
+            Rust.bind (drop_Inode n st_4) (fun r =>
+            let st_5 := r.2
+            .ok (Rust.Result.err (Errno.ENOTDIR c), st_5))
+          else
+            Rust.bind (drop_Inode n st_4) (fun r_1 =>
+            let st_6 := r_1.2
+            .ok (Rust.Result.ok (abs, dir_only), st_6))))
+        | _ =>
+          .ok (Rust.Result.ok (abs, dir_only), st_3)))
+      else
+        .ok (Rust.Result.ok (abs, dir_only), st_2))
+    | .err e =>
+      .ok (Rust.Result.err e, st_2)))
+  | .err e_1 =>
+    .ok (Rust.Result.err e_1, st_1))
+| .err e_2 =>
+  .ok (Rust.Result.err e_2, st_1)))
+
+/-- `os/src/syscall.rs:241-243`: `path_arg` (`fn path_arg(p: &Process, va: u64) -> Result<String, Errno>`). -/
+def path_arg (c : Ctx) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (va : UInt64) (st : St) :
+    Rust.Out ((Rust.Result (List UInt8) Errno) × St) :=
+Rust.bind (path_arg_dir c normalize lookup Inode_kind drop_Inode p va st) (fun t =>
+let st_1 := t.2
+.ok (Rust.mapRes (fun (x : ((List UInt8) × Bool)) => x.1) t.1, st_1))
+
+/-! `os/src/vfs.rs:178-180`: `is_read_only` is not translated (the VFS: whether a path is under `/bin`, `/dev` or `/etc` (string comparisons)); the functions calling it take it as
+a parameter `is_read_only : (List UInt8) → St → Rust.Out (Bool × St)`. -/
+
+/-- `os/src/syscall.rs:246-252`: `writable_path_arg` (`fn writable_path_arg(p: &Process, va: u64) -> Result<String, Errno>`). -/
+def writable_path_arg (c : Ctx) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (is_read_only : (List UInt8) → St → Rust.Out (Bool × St)) (p : UInt64) (va : UInt64) (st : St) :
+    Rust.Out ((Rust.Result (List UInt8) Errno) × St) :=
+Rust.bind (path_arg c normalize lookup Inode_kind drop_Inode p va st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  let abs := x
+  Rust.bind (is_read_only abs st_1) (fun t_1 =>
+  let st_2 := t_1.2
+  (if t_1.1 = true then
+    .ok (Rust.Result.err (Errno.EROFS c), st_2)
+  else
+    .ok (Rust.Result.ok abs, st_2)))
+| .err e =>
+  .ok (Rust.Result.err e, st_1)))
+
+/-! `os/src/process.rs:221-223`: `Process::fd` is not translated (the process's fd table (a kernel object): the file behind an fd); the functions calling it take it as
+a parameter `Process_fd : UInt64 → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:563-598`: `File::write` is not translated (the VFS: writes a kernel buffer to a file, a pipe or the console (kernel objects; blocks on a full pipe)); the functions calling it take it as
+a parameter `File_write : UInt64 → Rust.Slice → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-- `os/src/syscall.rs:99`: `const CHUNK`. -/
+def CHUNK (c : Ctx) : UInt64 := (4096 : UInt64)
+
+/-- `os/src/syscall.rs:258-278`: `sys_write` (`fn sys_write(p: &Process, fd: u64, buf: u64, len: usize) -> Result<i64, Errno>`). -/
+def sys_write (c : Ctx) (Process_fd : UInt64 → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (File_write : UInt64 → Rust.Slice → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (fd : UInt64) (buf : UInt64) (len : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (fd_arg c fd) (fun t =>
+(match t with
+| .ok x =>
+  Rust.bind (Process_fd p x st) (fun t_1 =>
+  let st_1 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    let file := x_1
+    Rust.bind (check c p buf len false st_1) (fun t_2 =>
+    let st_2 := t_2.2
+    (match t_2.1 with
+    | .ok x_2 =>
+      Rust.bind (Rust.heapBuf st_2.mem st_2.bufs (Rust.min len (CHUNK c))) (fun t_3 =>
+      let st_3 := { st_2 with mem := t_3.2.1, bufs := t_3.2.2 }
+      let chunk := t_3.1
+      let done := (0 : UInt64)
+      Rust.bind (@Rust.loopDec (UInt64 × St) ((Rust.Result UInt64 Errno) × St) (fun s =>
+      let done_1 := s.1
+      let st_4 := s.2
+      Rust.measureOf (Rust.bind (Rust.sub c.ov len (Rust.min done_1 len)) (fun t_4 =>
+      .ok t_4))) (done, st_3) (fun s_1 =>
+      let done_2 := s_1.1
+      let st_5 := s_1.2
+      (if (decide (done_2 < len)) = true then
+        Rust.bind (Rust.sub c.ov len done_2) (fun t_5 =>
+        let n := Rust.min t_5 chunk.len
+        Rust.bind (Rust.add c.ov buf done_2) (fun t_6 =>
+        Rust.bind (Rust.subslice chunk (0 : UInt64) n) (fun t_7 =>
+        Rust.bind (copy_in c p t_6 t_7 st_5) (fun t_8 =>
+        let st_6 := t_8.2
+        (match t_8.1 with
+        | .ok x_3 =>
+          Rust.bind (Rust.subslice chunk (0 : UInt64) n) (fun t_9 =>
+          Rust.bind (File_write file t_9 st_6) (fun t_10 =>
+          let st_7 := t_10.2
+          (match t_10.1 with
+          | .ok w =>
+            Rust.bind (Rust.add c.ov done_2 w) (fun t_11 =>
+            let done_3 := t_11
+            (if (decide (w < n)) = true then
+              .ok (Rust.Ctl.brk (done_3, st_7))
+            else
+              .ok (Rust.Ctl.next (done_3, st_7))))
+          | .err v =>
+            (if (decide (done_2 = (0 : UInt64))) = true then
+              Rust.bind (drop_File file st_7) (fun r =>
+              let st_8 := r.2
+              .ok (Rust.Ctl.ret (Rust.Result.err v, st_8)))
+            else
+              .ok (Rust.Ctl.brk (done_2, st_7))))))
+        | .err e =>
+          Rust.bind (drop_File file st_6) (fun r_1 =>
+          let st_9 := r_1.2
+          .ok (Rust.Ctl.ret (Rust.Result.err e, st_9))))))))
+      else
+        .ok (Rust.Ctl.brk (done_2, st_5))))) (fun t_12 =>
+      Rust.loopThen t_12 (fun s_2 =>
+      let done_4 := s_2.1
+      let st_10 := s_2.2
+      Rust.bind (drop_File file st_10) (fun r_2 =>
+      let st_11 := r_2.2
+      .ok (Rust.Result.ok done_4, st_11))) (fun r => .ok r)))
+    | .err e_1 =>
+      Rust.bind (drop_File file st_2) (fun r_3 =>
+      let st_12 := r_3.2
+      .ok (Rust.Result.err e_1, st_12))))
+  | .err e_2 =>
+    .ok (Rust.Result.err e_2, st_1)))
+| .err e_3 =>
+  .ok (Rust.Result.err e_3, st)))
+
+/-! `os/src/process.rs:41`: `type Pid` is `UInt32` (the translation uses the type itself). -/
+
+/-! `os/src/process.rs:142-144`: `Process::pgid` is not translated (the process's group (an atomic of the process, a kernel object)); the functions calling it take it as
+a parameter `Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)`. -/
+
+/-! `os/src/vfs.rs:536-559`: `File::read_as` is not translated (the VFS: reads a file, a pipe or the console into a kernel buffer (kernel objects; blocks on an empty pipe or the console)); the functions calling it take it as
+a parameter `File_read_as : UInt64 → Rust.Slice → (Option UInt32) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-- `os/src/syscall.rs:280-287`: `sys_read` (`fn sys_read(p: &Process, fd: u64, buf: u64, len: usize) -> Result<i64, Errno>`). -/
+def sys_read (c : Ctx) (Process_fd : UInt64 → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (File_read_as : UInt64 → Rust.Slice → (Option UInt32) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (fd : UInt64) (buf : UInt64) (len : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (fd_arg c fd) (fun t =>
+(match t with
+| .ok x =>
+  Rust.bind (Process_fd p x st) (fun t_1 =>
+  let st_1 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    let file := x_1
+    Rust.bind (check c p buf len true st_1) (fun t_2 =>
+    let st_2 := t_2.2
+    (match t_2.1 with
+    | .ok x_2 =>
+      Rust.bind (Rust.heapBuf st_2.mem st_2.bufs (Rust.min len (CHUNK c))) (fun t_3 =>
+      let st_3 := { st_2 with mem := t_3.2.1, bufs := t_3.2.2 }
+      let chunk := t_3.1
+      Rust.bind (Process_pgid p st_3) (fun t_4 =>
+      let st_4 := t_4.2
+      Rust.bind (File_read_as file chunk (Option.some t_4.1) st_4) (fun t_5 =>
+      let st_5 := t_5.2
+      (match t_5.1 with
+      | .ok x_3 =>
+        let n := x_3
+        Rust.bind (Rust.subslice chunk (0 : UInt64) n) (fun t_6 =>
+        Rust.bind (copy_out c p buf t_6 st_5) (fun t_7 =>
+        let st_6 := t_7.2
+        (match t_7.1 with
+        | .ok x_4 =>
+          Rust.bind (drop_File file st_6) (fun r =>
+          let st_7 := r.2
+          .ok (Rust.Result.ok n, st_7))
+        | .err e =>
+          Rust.bind (drop_File file st_6) (fun r_1 =>
+          let st_8 := r_1.2
+          .ok (Rust.Result.err e, st_8)))))
+      | .err e_1 =>
+        Rust.bind (drop_File file st_5) (fun r_2 =>
+        let st_9 := r_2.2
+        .ok (Rust.Result.err e_1, st_9))))))
+    | .err e_2 =>
+      Rust.bind (drop_File file st_2) (fun r_3 =>
+      let st_10 := r_3.2
+      .ok (Rust.Result.err e_2, st_10))))
+  | .err e_3 =>
+    .ok (Rust.Result.err e_3, st_1)))
+| .err e_4 =>
+  .ok (Rust.Result.err e_4, st)))
+
+/-- `os/src/vfs.rs:185`: `const flags::READ`. -/
+def flags.READ (c : Ctx) : UInt32 := (1 : UInt32)
+
+/-- `os/src/vfs.rs:187`: `const flags::WRITE`. -/
+def flags.WRITE (c : Ctx) : UInt32 := (2 : UInt32)
+
+/-- `os/src/vfs.rs:189`: `const flags::CREATE`. -/
+def flags.CREATE (c : Ctx) : UInt32 := (4 : UInt32)
+
+/-- `os/src/vfs.rs:191`: `const flags::TRUNC`. -/
+def flags.TRUNC (c : Ctx) : UInt32 := (8 : UInt32)
+
+/-- `os/src/vfs.rs:193`: `const flags::APPEND`. -/
+def flags.APPEND (c : Ctx) : UInt32 := (16 : UInt32)
+
+/-! `os/src/vfs.rs:443-478`: `open` is not translated (the VFS: opens (or creates) a node, an `Arc<File>` (kernel objects)); the functions calling it take it as
+a parameter `open : (List UInt8) → UInt32 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:800-811`: `FdTable::insert` is not translated (the fd table: puts a file in the lowest free slot (kernel objects)); the functions calling it take it as
+a parameter `FdTable_insert : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)`. -/
+
+/-- `os/src/syscall.rs:289-303`: `sys_open` (`fn sys_open(p: &Process, path: u64, flags: u32) -> Result<i64, Errno>`). -/
+def sys_open (c : Ctx) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (is_read_only : (List UInt8) → St → Rust.Out (Bool × St)) («open» : (List UInt8) → UInt32 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (FdTable_insert : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)) (p : UInt64) (path : UInt64) (flags : UInt32) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (path_arg_dir c normalize lookup Inode_kind drop_Inode p path st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  let path_1 := x.1
+  let dir_only := x.2
+  Rust.bind (lookup path_1 st_1) (fun t_1 =>
+  let st_2 := t_1.2
+  let node := t_1.1
+  let modifies := decide ((flags &&& ((((PtOs.Mm.flags.WRITE c) ||| (PtOs.Mm.flags.APPEND c)) ||| (PtOs.Mm.flags.CREATE c)) ||| (PtOs.Mm.flags.TRUNC c))) ≠ (0 : UInt32))
+  (if ((dir_only && modifies) && (!(Rust.isOk node))) = true then
+    Rust.bind (Rust.dropResM drop_Inode node st_2) (fun r =>
+    let st_3 := r.2
+    .ok (Rust.Result.err (Errno.EISDIR c), st_3))
+  else
+    Rust.bind (Rust.isOkAndM (fun (x_1 : UInt64) (st_4 : St) =>
+      Rust.bind (Inode_kind x_1 st_4) (fun t_2 =>
+      let st_5 := t_2.2
+      .ok ((match t_2.1 with | .Device => true | _ => false), st_5))) node st_2) (fun t_3 =>
+    let st_6 := t_3.2
+    let device := t_3.1
+    Rust.bind (if (modifies && (!device)) = true then
+    Rust.bind (is_read_only path_1 st_6) (fun t_4 =>
+    let st_7 := t_4.2
+    .ok (t_4.1, st_7))
+    else .ok (false, st_6)) (fun t_5 =>
+    let st_8 := t_5.2
+    (if t_5.1 = true then
+      Rust.bind (Rust.dropResM drop_Inode node st_8) (fun r_1 =>
+      let st_9 := r_1.2
+      .ok (Rust.Result.err (Errno.EROFS c), st_9))
+    else
+      Rust.bind («open» path_1 flags st_8) (fun t_6 =>
+      let st_10 := t_6.2
+      (match t_6.1 with
+      | .ok x_2 =>
+        let f := x_2
+        Rust.bind (FdTable_insert (st_10.Process_files p) f st_10) (fun t_7 =>
+        let st_11 := { t_7.2.2 with Process_files := Rust.Field.set t_7.2.2.Process_files p t_7.2.1 }
+        Rust.bind (Rust.mapResM (fun (x_3 : UInt64) (st_12 : St) =>
+          .ok (x_3, st_12)) t_7.1 st_11) (fun t_8 =>
+        let st_13 := t_8.2
+        Rust.bind (Rust.dropResM drop_Inode node st_13) (fun r_2 =>
+        let st_14 := r_2.2
+        .ok (t_8.1, st_14))))
+      | .err e =>
+        Rust.bind (Rust.dropResM drop_Inode node st_10) (fun r_3 =>
+        let st_15 := r_3.2
+        .ok (Rust.Result.err e, st_15)))))))))
+| .err e_1 =>
+  .ok (Rust.Result.err e_1, st_1)))
+
+/-! `os/src/vfs.rs:814-816`: `FdTable::remove` is not translated (the fd table: takes a file out of a slot (kernel objects)); the functions calling it take it as
+a parameter `FdTable_remove : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)`. -/
+
+/-- `os/src/syscall.rs:305-309`: `sys_close` (`fn sys_close(p: &Process, fd: u64) -> Result<i64, Errno>`). -/
+def sys_close (c : Ctx) (FdTable_remove : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (fd : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (fd_arg c fd) (fun t =>
+(match t with
+| .ok x =>
+  Rust.bind (FdTable_remove (st.Process_files p) x st) (fun t_1 =>
+  let st_1 := { t_1.2.2 with Process_files := Rust.Field.set t_1.2.2.Process_files p t_1.2.1 }
+  (match t_1.1 with
+  | .ok x_1 =>
+    let f := x_1
+    Rust.bind (drop_File f st_1) (fun r =>
+    let st_2 := r.2
+    .ok (Rust.Result.ok (0 : UInt64), st_2))
+  | .err e =>
+    .ok (Rust.Result.err e, st_1)))
+| .err e_1 =>
+  .ok (Rust.Result.err e_1, st)))
+
+/-! `os/src/vfs.rs:604-609`: `File::readdir_peek` is not translated (the VFS: the next entry of a directory (kernel objects)); the functions calling it take it as
+a parameter `File_readdir_peek : UInt64 → St → Rust.Out ((Rust.Result (Option (UInt64 × Kind × (List UInt8))) Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:613-618`: `File::readdir_advance` is not translated (the VFS: moves a directory's position (kernel objects)); the functions calling it take it as
+a parameter `File_readdir_advance : UInt64 → UInt64 → St → Rust.Out (Unit × St)`. -/
+
+/-- A join point of `sys_readdir`: what follows a branch. -/
+def sys_readdir.j (c : Ctx) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (file : UInt64) (x_3 : (Rust.Result UInt64 Errno)) (st_3 : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (drop_File file st_3) (fun r =>
+let st_4 := r.2
+.ok (x_3, st_4))
+
+/-- `os/src/syscall.rs:311-329`: `sys_readdir` (`fn sys_readdir(p: &Process, fd: u64, buf: u64, len: usize) -> Result<i64, Errno>`). -/
+def sys_readdir (c : Ctx) (Process_fd : UInt64 → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (File_readdir_peek : UInt64 → St → Rust.Out ((Rust.Result (Option (UInt64 × Kind × (List UInt8))) Errno) × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (File_readdir_advance : UInt64 → UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (fd : UInt64) (buf : UInt64) (len : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (fd_arg c fd) (fun t =>
+(match t with
+| .ok x =>
+  Rust.bind (Process_fd p x st) (fun t_1 =>
+  let st_1 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    let file := x_1
+    Rust.bind (File_readdir_peek file st_1) (fun t_2 =>
+    let st_2 := t_2.2
+    (match t_2.1 with
+    | .ok x_2 =>
+      (match x_2 with
+      | .none =>
+        sys_readdir.j c drop_File file (Rust.Result.ok (0 : UInt64)) st_2
+      | .some (pos, kind, name) =>
+        Rust.bind (Rust.add c.ov (Rust.len name) (1 : UInt64)) (fun t_3 =>
+        let out := ([] : (List UInt8))
+        Rust.bind (Rust.Heap.grow st_2.heap) (fun h =>
+        let st_5 := { st_2 with heap := h }
+        let out_1 := out ++ [(match kind with | .File => (1 : UInt8) | .Dir => (2 : UInt8) | .Device => (3 : UInt8))]
+        Rust.bind (Rust.Heap.grow st_5.heap) (fun h_1 =>
+        let st_6 := { st_5 with heap := h_1 }
+        let out_2 := out_1 ++ name
+        (if (decide (len < (Rust.len out_2))) = true then
+          Rust.bind (drop_File file st_6) (fun r_1 =>
+          let st_7 := r_1.2
+          .ok (Rust.Result.err (Errno.EINVAL c), st_7))
+        else
+          Rust.bind (Rust.placeBytes st_6.mem st_6.bufs out_2) (fun t_4 =>
+          let st_8 := { st_6 with mem := t_4.2.1, bufs := t_4.2.2 }
+          Rust.bind (copy_out c p buf t_4.1 st_8) (fun t_5 =>
+          let st_9 := t_5.2
+          (match t_5.1 with
+          | .ok x_4 =>
+            Rust.bind (File_readdir_advance file pos st_9) (fun t_6 =>
+            let st_10 := t_6.2
+            sys_readdir.j c drop_File file (Rust.Result.ok (Rust.len out_2)) st_10)
+          | .err e =>
+            Rust.bind (drop_File file st_9) (fun r_2 =>
+            let st_11 := r_2.2
+            .ok (Rust.Result.err e, st_11))))))))))
+    | .err e_1 =>
+      Rust.bind (drop_File file st_2) (fun r_3 =>
+      let st_12 := r_3.2
+      .ok (Rust.Result.err e_1, st_12))))
+  | .err e_2 =>
+    .ok (Rust.Result.err e_2, st_1)))
+| .err e_3 =>
+  .ok (Rust.Result.err e_3, st)))
+
+/-! `os/src/vfs.rs:257-263`: `Inode::size` is not translated (the VFS: the size of a node (kernel objects)); the functions calling it take it as
+a parameter `Inode_size : UInt64 → St → Rust.Out (UInt64 × St)`. -/
+
+/-- `os/src/syscall.rs:562-569`: `sys_chdir` (`fn sys_chdir(p: &Process, path: u64) -> Result<i64, Errno>`). -/
+def sys_chdir (c : Ctx) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (path : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (path_arg c normalize lookup Inode_kind drop_Inode p path st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  let path_1 := x
+  Rust.bind (lookup path_1 st_1) (fun t_1 =>
+  let st_2 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    Rust.bind (Inode_kind x_1 st_2) (fun t_2 =>
+    let st_3 := t_2.2
+    Rust.bind (drop_Inode x_1 st_3) (fun r =>
+    let st_4 := r.2
+    (if (match t_2.1 with | .Dir => false | _ => true) = true then
+      .ok (Rust.Result.err (Errno.ENOTDIR c), st_4)
+    else
+      let st_5 := { st_4 with Process_cwd := Rust.Field.set st_4.Process_cwd p path_1 }
+      .ok (Rust.Result.ok (0 : UInt64), st_5))))
+  | .err e =>
+    .ok (Rust.Result.err e, st_2)))
+| .err e_1 =>
+  .ok (Rust.Result.err e_1, st_1)))
+
+/-- `os/src/syscall.rs:571-580`: `sys_getcwd` (`fn sys_getcwd(p: &Process, buf: u64, len: usize) -> Result<i64, Errno>`). -/
+def sys_getcwd (c : Ctx) (p : UInt64) (buf : UInt64) (len : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+let cwd := (st.Process_cwd p)
+Rust.bind (Rust.add c.ov (Rust.len cwd) (1 : UInt64)) (fun t =>
+(if (decide (len < t)) = true then
+  .ok (Rust.Result.err (Errno.ERANGE c), st)
+else
+  let out := cwd
+  Rust.bind (Rust.Heap.grow st.heap) (fun h =>
+  let st_1 := { st with heap := h }
+  let out_1 := out ++ [(0 : UInt8)]
+  Rust.bind (Rust.placeBytes st_1.mem st_1.bufs out_1) (fun t_1 =>
+  let st_2 := { st_1 with mem := t_1.2.1, bufs := t_1.2.2 }
+  Rust.bind (copy_out c p buf t_1.1 st_2) (fun t_2 =>
+  let st_3 := t_2.2
+  (match t_2.1 with
+  | .ok x =>
+    .ok (Rust.Result.ok (Rust.len cwd), st_3)
+  | .err e =>
+    .ok (Rust.Result.err e, st_3)))))))
+
+/-- `os/src/syscall.rs:582-590`: `sys_stat` (`fn sys_stat(p: &Process, path: u64, buf: u64) -> Result<i64, Errno>`). -/
+def sys_stat (c : Ctx) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (Inode_size : UInt64 → St → Rust.Out (UInt64 × St)) (p : UInt64) (path : UInt64) (buf : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (path_arg c normalize lookup Inode_kind drop_Inode p path st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  let path_1 := x
+  Rust.bind (lookup path_1 st_1) (fun t_1 =>
+  let st_2 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    let node := x_1
+    Rust.bind (Rust.stackBuf st_2.mem st_2.stack (16 : UInt64)) (fun t_2 =>
+    let st_3 := { st_2 with mem := t_2.2.1, stack := t_2.2.2 }
+    let out := t_2.1
+    Rust.bind (Rust.subslice out (0 : UInt64) (4 : UInt64)) (fun t_3 =>
+    Rust.bind (Inode_kind node st_3) (fun t_4 =>
+    let st_4 := t_4.2
+    Rust.bind (Rust.copyFromList st_4.mem t_3 (Rust.leBytes32 (match t_4.1 with | .File => (1 : UInt32) | .Dir => (2 : UInt32) | .Device => (3 : UInt32)))) (fun m =>
+    let st_5 := { st_4 with mem := m }
+    Rust.bind (Rust.subslice out (8 : UInt64) out.len) (fun t_5 =>
+    Rust.bind (Inode_size node st_5) (fun t_6 =>
+    let st_6 := t_6.2
+    Rust.bind (Rust.copyFromList st_6.mem t_5 (Rust.leBytes64 t_6.1)) (fun m_1 =>
+    let st_7 := { st_6 with mem := m_1 }
+    Rust.bind (copy_out c p buf out st_7) (fun t_7 =>
+    let st_8 := t_7.2
+    (match t_7.1 with
+    | .ok x_2 =>
+      Rust.bind (drop_Inode node st_8) (fun r =>
+      let st_9 := r.2
+      .ok (Rust.Result.ok (0 : UInt64), st_9))
+    | .err e =>
+      Rust.bind (drop_Inode node st_8) (fun r_1 =>
+      let st_10 := r_1.2
+      .ok (Rust.Result.err e, st_10)))))))))))
+  | .err e_1 =>
+    .ok (Rust.Result.err e_1, st_2)))
+| .err e_2 =>
+  .ok (Rust.Result.err e_2, st_1)))
+
+/-! `os/src/vfs.rs:784-786`: `FdTable::get` is not translated (the fd table: the file in a slot (kernel objects)); the functions calling it take it as
+a parameter `FdTable_get : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:789-797`: `FdTable::set` is not translated (the fd table: puts a file in a slot, giving back the one there (kernel objects)); the functions calling it take it as
+a parameter `FdTable_set : FdTable → UInt64 → UInt64 → St → Rust.Out ((Rust.Result (Option UInt64) Errno) × FdTable × St)`. -/
+
+/-- `os/src/syscall.rs:479-491`: `sys_dup2` (`fn sys_dup2(p: &Process, old: u64, new: u64) -> Result<i64, Errno>`). -/
+def sys_dup2 (c : Ctx) (FdTable_get : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (FdTable_set : FdTable → UInt64 → UInt64 → St → Rust.Out ((Rust.Result (Option UInt64) Errno) × FdTable × St)) (p : UInt64) (old : UInt64) (new : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (fd_arg c old) (fun t =>
+(match t with
+| .ok x =>
+  Rust.bind (fd_arg c new) (fun t_1 =>
+  (match t_1 with
+  | .ok x_1 =>
+    let t_2 := (x, x_1)
+    let old_1 := t_2.1
+    let new_1 := t_2.2
+    Rust.bind (FdTable_get (st.Process_files p) old_1 st) (fun t_3 =>
+    let st_1 := t_3.2
+    (match t_3.1 with
+    | .ok x_2 =>
+      let f := x_2
+      (if (decide (old_1 = new_1)) = true then
+        Rust.bind (drop_File f st_1) (fun r =>
+        let st_2 := r.2
+        .ok (Rust.Result.ok new_1, st_2))
+      else
+        Rust.bind (FdTable_set (st_1.Process_files p) new_1 f st_1) (fun t_4 =>
+        let st_3 := t_4.2.2
+        let st_4 := { st_3 with Process_files := Rust.Field.set st_3.Process_files p t_4.2.1 }
+        (match t_4.1 with
+        | .ok x_3 =>
+          let replaced := x_3
+          Rust.bind (Rust.dropOptM drop_File replaced st_4) (fun r_1 =>
+          let st_5 := r_1.2
+          .ok (Rust.Result.ok new_1, st_5))
+        | .err e =>
+          .ok (Rust.Result.err e, st_4))))
+    | .err e_1 =>
+      .ok (Rust.Result.err e_1, st_1)))
+  | .err e_2 =>
+    .ok (Rust.Result.err e_2, st)))
+| .err e_3 =>
+  .ok (Rust.Result.err e_3, st)))
+
+/-! `os/src/vfs.rs:673-683`: `pipe` is not translated (the VFS: a new pipe, its two ends (kernel objects)); the functions calling it take it as
+a parameter `pipe : St → Rust.Out ((Rust.Result (UInt64 × UInt64) Errno) × St)`. -/
+
+/-- `os/src/syscall.rs:456-477`: `sys_pipe` (`fn sys_pipe(p: &Process, fds: u64) -> Result<i64, Errno>`). -/
+def sys_pipe (c : Ctx) (pipe : St → Rust.Out ((Rust.Result (UInt64 × UInt64) Errno) × St)) (FdTable_insert : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)) (FdTable_remove : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (fds : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (check c p fds (8 : UInt64) true st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  Rust.bind (pipe st_1) (fun t_1 =>
+  let st_2 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    let r := x_1.1
+    let w := x_1.2
+    Rust.bind (FdTable_insert (st_2.Process_files p) r st_2) (fun t_2 =>
+    let st_3 := t_2.2.2
+    let st_4 := { st_3 with Process_files := Rust.Field.set st_3.Process_files p t_2.2.1 }
+    (match t_2.1 with
+    | .ok x_2 =>
+      let rfd := x_2
+      Rust.bind (FdTable_insert (st_4.Process_files p) w st_4) (fun t_3 =>
+      let st_5 := t_3.2.2
+      let st_6 := { st_5 with Process_files := Rust.Field.set st_5.Process_files p t_3.2.1 }
+      (match t_3.1 with
+      | .ok wfd =>
+        let t_4 := (rfd, wfd)
+        let rfd_1 := t_4.1
+        let wfd_1 := t_4.2
+        Rust.bind (Rust.stackBuf st_6.mem st_6.stack (8 : UInt64)) (fun t_5 =>
+        let st_7 := { st_6 with mem := t_5.2.1, stack := t_5.2.2 }
+        let out := t_5.1
+        Rust.bind (Rust.subslice out (0 : UInt64) (4 : UInt64)) (fun t_6 =>
+        Rust.bind (Rust.copyFromList st_7.mem t_6 (Rust.leBytes32 (Rust.trunc32 rfd_1))) (fun m =>
+        let st_8 := { st_7 with mem := m }
+        Rust.bind (Rust.subslice out (4 : UInt64) out.len) (fun t_7 =>
+        Rust.bind (Rust.copyFromList st_8.mem t_7 (Rust.leBytes32 (Rust.trunc32 wfd_1))) (fun m_1 =>
+        let st_9 := { st_8 with mem := m_1 }
+        Rust.bind (copy_out c p fds out st_9) (fun t_8 =>
+        let st_10 := t_8.2
+        (match t_8.1 with
+        | .ok x_3 =>
+          .ok (Rust.Result.ok (0 : UInt64), st_10)
+        | .err e =>
+          .ok (Rust.Result.err e, st_10))))))))
+      | .err e_1 =>
+        Rust.bind (FdTable_remove (st_6.Process_files p) rfd st_6) (fun t_9 =>
+        let st_11 := t_9.2.2
+        let st_12 := { st_11 with Process_files := Rust.Field.set st_11.Process_files p t_9.2.1 }
+        let r_1 := t_9.1
+        Rust.bind (Rust.dropResM drop_File r_1 st_12) (fun r_2 =>
+        let st_13 := r_2.2
+        .ok (Rust.Result.err e_1, st_13)))))
+    | .err e_2 =>
+      Rust.bind (drop_File w st_4) (fun r_3 =>
+      let st_14 := r_3.2
+      .ok (Rust.Result.err e_2, st_14))))
+  | .err e_3 =>
+    .ok (Rust.Result.err e_3, st_2)))
+| .err e_4 =>
+  .ok (Rust.Result.err e_4, st_1)))
+
+/-! `os/src/process.rs:263-265`: `find` is not translated (the process table: the process of a pid, a new reference (kernel objects)); the functions calling it take it as
+a parameter `find : UInt32 → St → Rust.Out ((Option UInt64) × St)`. -/
+
+/-! `os/src/process.rs:132-134`: `Process::pid` is not translated (the process's pid (a field of the process, a kernel object)); the functions calling it take it as
+a parameter `Process_pid : UInt64 → St → Rust.Out (UInt32 × St)`. -/
+
+/-! `os/src/process.rs:137-139`: `Process::parent` is not translated (the process's parent (an atomic of the process, a kernel object)); the functions calling it take it as
+a parameter `Process_parent : UInt64 → St → Rust.Out (UInt32 × St)`. -/
+
+/-! `os/src/process.rs:157-159`: `Process::status` is not translated (the process's exit status (a lock of the process, a kernel object)); the functions calling it take it as
+a parameter `Process_status : UInt64 → St → Rust.Out ((Option UInt32) × St)`. -/
+
+/-! `os/src/process.rs:552-554`: `kill` is not translated (the process table: marks a process killed, interrupts its thread and wakes the waiters (kernel objects)); the functions calling it take it as
+a parameter `kill : UInt32 → St → Rust.Out ((Rust.Result Unit Errno) × St)`. -/
+
+/-- `os/src/syscall.rs:410-420`: `sys_kill` (`fn sys_kill(p: &Process, pid: u64) -> Result<i64, Errno>`). -/
+def sys_kill (c : Ctx) (find : UInt32 → St → Rust.Out ((Option UInt64) × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (Process_parent : UInt64 → St → Rust.Out (UInt32 × St)) (drop_Process : UInt64 → St → Rust.Out (Unit × St)) (Process_status : UInt64 → St → Rust.Out ((Option UInt32) × St)) (kill : UInt32 → St → Rust.Out ((Rust.Result Unit Errno) × St)) (p : UInt64) (pid : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+(match (Rust.mapErr (fun (x : Unit) => (Errno.ESRCH c)) (Rust.tryU32 pid)) with
+| .ok x_1 =>
+  let pid_1 := x_1
+  Rust.bind (find pid_1 st) (fun t =>
+  let st_1 := t.2
+  (match (Rust.okOr t.1 (Errno.ESRCH c)) with
+  | .ok x_2 =>
+    let target := x_2
+    Rust.bind (Process_pid p st_1) (fun t_1 =>
+    let st_2 := t_1.2
+    Rust.bind (if (decide (pid_1 ≠ t_1.1)) = true then
+    Rust.bind (Process_parent target st_2) (fun t_2 =>
+    let st_3 := t_2.2
+    Rust.bind (Process_pid p st_3) (fun t_3 =>
+    let st_4 := t_3.2
+    .ok (decide (t_2.1 ≠ t_3.1), st_4)))
+    else .ok (false, st_2)) (fun t_4 =>
+    let st_5 := t_4.2
+    (if t_4.1 = true then
+      Rust.bind (drop_Process target st_5) (fun r =>
+      let st_6 := r.2
+      .ok (Rust.Result.err (Errno.EPERM c), st_6))
+    else
+      Rust.bind (Process_status target st_5) (fun t_5 =>
+      let st_7 := t_5.2
+      (if (Option.isSome t_5.1) = true then
+        Rust.bind (drop_Process target st_7) (fun r_1 =>
+        let st_8 := r_1.2
+        .ok (Rust.Result.err (Errno.ESRCH c), st_8))
+      else
+        Rust.bind (kill pid_1 st_7) (fun t_6 =>
+        let st_9 := t_6.2
+        Rust.bind (Rust.mapResM (fun (x_3 : Unit) (st_10 : St) =>
+          .ok ((0 : UInt64), st_10)) t_6.1 st_9) (fun t_7 =>
+        let st_11 := t_7.2
+        Rust.bind (drop_Process target st_11) (fun r_2 =>
+        let st_12 := r_2.2
+        .ok (t_7.1, st_12)))))))))
+  | .err e =>
+    .ok (Rust.Result.err e, st_1)))
+| .err e_1 =>
+  .ok (Rust.Result.err e_1, st))
+
+/-- `os/src/vfs.rs:483-496`: `enum FileKind`. -/
+inductive FileKind where
+  | Inode (f0 : UInt64)
+  | Console
+  | Null
+  | PipeRead (f0 : UInt64)
+  | PipeWrite (f0 : UInt64)
+  | Capture (f0 : UInt64)
+
+/-! `os/src/vfs.rs:523-525`: `File::kind` is not translated (the VFS: what an open file refers to (kernel objects)); the functions calling it take it as
+a parameter `File_kind : UInt64 → St → Rust.Out (FileKind × St)`. -/
+
+/-! `os/src/vfs.rs:630-640`: `File::available` is not translated (the VFS: the bytes ready to read (kernel objects)); the functions calling it take it as
+a parameter `File_available : UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-- A join point of `sys_ioctl`: what follows a branch. -/
+def sys_ioctl.j (c : Ctx) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (file : UInt64) (x_2 : (Rust.Result UInt64 Errno)) (st_2 : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (drop_File file st_2) (fun r =>
+let st_3 := r.2
+.ok (x_2, st_3))
+
+/-- `os/src/syscall.rs:592-604`: `sys_ioctl` (`fn sys_ioctl(p: &Process, fd: u64, req: u64, arg: u64) -> Result<i64, Errno>`). -/
+def sys_ioctl (c : Ctx) (Process_fd : UInt64 → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (File_kind : UInt64 → St → Rust.Out (FileKind × St)) (set_raw_as : Bool → UInt32 → St → Rust.Out ((Rust.Result Unit Errno) × St)) (Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)) (File_available : UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (p : UInt64) (fd : UInt64) (req : UInt64) (arg : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (fd_arg c fd) (fun t =>
+(match t with
+| .ok x =>
+  Rust.bind (Process_fd p x st) (fun t_1 =>
+  let st_1 := t_1.2
+  (match t_1.1 with
+  | .ok x_1 =>
+    let file := x_1
+    (if (decide (req = (1 : UInt64))) = true then
+      Rust.bind (File_kind file st_1) (fun t_2 =>
+      let st_4 := t_2.2
+      (match t_2.1 with
+      | .Console =>
+        Rust.bind (Process_pgid p st_4) (fun t_3 =>
+        let st_5 := t_3.2
+        Rust.bind (set_raw_as (decide (arg ≠ (0 : UInt64))) t_3.1 st_5) (fun t_4 =>
+        let st_6 := t_4.2
+        Rust.bind (Rust.mapResM (fun (x_3 : Unit) (st_7 : St) =>
+          .ok ((0 : UInt64), st_7)) t_4.1 st_6) (fun t_5 =>
+        let st_8 := t_5.2
+        sys_ioctl.j c drop_File file t_5.1 st_8)))
+      | _ =>
+        sys_ioctl.j c drop_File file (Rust.Result.err (Errno.ENOTTY c)) st_4))
+    else
+      (if (decide (req = (2 : UInt64))) = true then
+        Rust.bind (File_available file st_1) (fun t_6 =>
+        let st_9 := t_6.2
+        Rust.bind (Rust.mapResM (fun (x_4 : UInt64) (st_10 : St) =>
+          .ok (x_4, st_10)) t_6.1 st_9) (fun t_7 =>
+        let st_11 := t_7.2
+        sys_ioctl.j c drop_File file t_7.1 st_11))
+      else
+        (if (decide (req = (3 : UInt64))) = true then
+          Rust.bind (File_kind file st_1) (fun t_8 =>
+          let st_12 := t_8.2
+          sys_ioctl.j c drop_File file (Rust.Result.ok (Rust.boolToU64 (match t_8.1 with | .Console => true | _ => false))) st_12)
+        else
+          sys_ioctl.j c drop_File file (Rust.Result.err (Errno.EINVAL c)) st_1)))
+  | .err e =>
+    .ok (Rust.Result.err e, st_1)))
+| .err e_1 =>
+  .ok (Rust.Result.err e_1, st)))
+
+/-- `os/src/syscall.rs:451-454`: `sys_sleep` (`fn sys_sleep(ns: u64) -> Result<i64, Errno>`). -/
+def sys_sleep (c : Ctx) (checked_add : UInt64 → Nat → St → Rust.Out ((Option UInt64) × St)) (now : St → Rust.Out (UInt64 × St)) (sleep_interruptible : Nat → St → Rust.Out ((Rust.Result Unit Unit) × St)) (ns : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (now st) (fun t =>
+let st_1 := t.2
+Rust.bind (checked_add t.1 (UInt64.toNat ns) st_1) (fun t_1 =>
+let st_2 := t_1.2
+(match (Rust.okOr t_1.1 (Errno.EINVAL c)) with
+| .ok x =>
+  Rust.bind (sleep_interruptible (UInt64.toNat ns) st_2) (fun t_2 =>
+  let st_3 := t_2.2
+  Rust.bind (Rust.mapResM (fun (x_1 : Unit) (st_4 : St) =>
+    .ok ((0 : UInt64), st_4)) t_2.1 st_3) (fun t_3 =>
+  let st_5 := t_3.2
+  .ok (Rust.mapErr (fun (x_2 : Unit) => (Errno.EINTR c)) t_3.1, st_5)))
+| .err e =>
+  .ok (Rust.Result.err e, st_2))))
+
+/-! `os/src/process.rs:147-149`: `Process::sid` is not translated (the process's session (a field of the process, a kernel object)); the functions calling it take it as
+a parameter `Process_sid : UInt64 → St → Rust.Out (UInt32 × St)`. -/
+
+/-! `os/src/process.rs:238-240`: `group_in_session` is not translated (the process table: whether a group has a process in a session (kernel objects)); the functions calling it take it as
+a parameter `group_in_session : UInt32 → UInt32 → St → Rust.Out (Bool × St)`. -/
+
+/-- A join point of `sys_setfg`: what follows a branch. -/
+def sys_setfg.j (c : Ctx) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (set_foreground_by : UInt32 → UInt32 → St → Rust.Out (UInt32 × St)) (p : UInt64) (pgid_1 : UInt32) (x_2 : Bool) (st_12 : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+let target_ok := x_2
+(if (!target_ok) = true then
+  .ok (Rust.Result.err (Errno.EPERM c), st_12)
+else
+  Rust.bind (Process_pid p st_12) (fun t_11 =>
+  let st_13 := t_11.2
+  Rust.bind (set_foreground_by pgid_1 t_11.1 st_13) (fun t_12 =>
+  let st_14 := t_12.2
+  .ok (Rust.Result.ok (UInt32.toUInt64 t_12.1), st_14))))
+
+/-- `os/src/syscall.rs:423-449`: `sys_setfg` (`fn sys_setfg(p: &Process, pgid: u64) -> Result<i64, Errno>`). -/
+def sys_setfg (c : Ctx) (session : St → Rust.Out (UInt32 × St)) (Process_sid : UInt64 → St → Rust.Out (UInt32 × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (foreground : St → Rust.Out (UInt32 × St)) (Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)) (foreground_setter : St → Rust.Out (UInt32 × St)) (set_foreground_by : UInt32 → UInt32 → St → Rust.Out (UInt32 × St)) (group_in_session : UInt32 → UInt32 → St → Rust.Out (Bool × St)) (find : UInt32 → St → Rust.Out ((Option UInt64) × St)) (Process_parent : UInt64 → St → Rust.Out (UInt32 × St)) (drop_Process : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (pgid : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+(match (Rust.mapErr (fun (x : Unit) => (Errno.EINVAL c)) (Rust.tryU32 pgid)) with
+| .ok x_1 =>
+  let pgid_1 := x_1
+  Rust.bind (session st) (fun t =>
+  let st_1 := t.2
+  let leader := t.1
+  Rust.bind (if (decide (leader = (0 : UInt32))) = true then .ok (true, st_1)
+  else
+  Rust.bind (Process_sid p st_1) (fun t_1 =>
+  let st_2 := t_1.2
+  .ok (decide (t_1.1 ≠ leader), st_2))) (fun t_2 =>
+  let st_3 := t_2.2
+  (if t_2.1 = true then
+    .ok (Rust.Result.err (Errno.EPERM c), st_3)
+  else
+    Rust.bind (Process_pid p st_3) (fun t_3 =>
+    let st_4 := t_3.2
+    let is_leader := decide (t_3.1 = leader)
+    Rust.bind (foreground st_4) (fun t_4 =>
+    let st_5 := t_4.2
+    let fg := t_4.1
+    Rust.bind (if is_leader = true then .ok (true, st_5)
+    else
+    Rust.bind (if (decide (fg ≠ (0 : UInt32))) = true then
+    Rust.bind (Process_pgid p st_5) (fun t_5 =>
+    let st_6 := t_5.2
+    .ok (decide (t_5.1 = fg), st_6))
+    else .ok (false, st_5)) (fun t_6 =>
+    let st_7 := t_6.2
+    .ok (t_6.1, st_7))) (fun t_7 =>
+    let st_8 := t_7.2
+    Rust.bind (if t_7.1 = true then .ok (true, st_8)
+    else
+    Rust.bind (foreground_setter st_8) (fun t_8 =>
+    let st_9 := t_8.2
+    Rust.bind (Process_pid p st_9) (fun t_9 =>
+    let st_10 := t_9.2
+    .ok (decide (t_8.1 = t_9.1), st_10)))) (fun t_10 =>
+    let st_11 := t_10.2
+    let may := t_10.1
+    (if (!may) = true then
+      .ok (Rust.Result.err (Errno.EPERM c), st_11)
+    else
+      (if (decide (pgid_1 = (0 : UInt32))) = true then
+        sys_setfg.j c Process_pid set_foreground_by p pgid_1 is_leader st_11
+      else
+        Rust.bind (Process_pgid p st_11) (fun t_13 =>
+        let st_15 := t_13.2
+        (if (decide (pgid_1 = t_13.1)) = true then
+          sys_setfg.j c Process_pid set_foreground_by p pgid_1 true st_15
+        else
+          (if is_leader = true then
+            Rust.bind (Process_sid p st_15) (fun t_14 =>
+            let st_16 := t_14.2
+            Rust.bind (group_in_session pgid_1 t_14.1 st_16) (fun t_15 =>
+            let st_17 := t_15.2
+            sys_setfg.j c Process_pid set_foreground_by p pgid_1 t_15.1 st_17))
+          else
+            Rust.bind (find pgid_1 st_15) (fun t_16 =>
+            let st_18 := t_16.2
+            Rust.bind (Rust.isSomeAndM (fun (x_3 : UInt64) (st_19 : St) =>
+              Rust.bind (Rust.bind (Process_parent x_3 st_19) (fun t_17 =>
+              let st_20 := t_17.2
+              Rust.bind (Process_pid p st_20) (fun t_18 =>
+              let st_21 := t_18.2
+              Rust.bind (if (decide (t_17.1 = t_18.1)) = true then
+              Rust.bind (Process_pgid x_3 st_21) (fun t_19 =>
+              let st_22 := t_19.2
+              .ok (decide (t_19.1 = pgid_1), st_22))
+              else .ok (false, st_21)) (fun t_20 =>
+              let st_23 := t_20.2
+              Rust.bind (if t_20.1 = true then
+              Rust.bind (Process_sid x_3 st_23) (fun t_21 =>
+              let st_24 := t_21.2
+              Rust.bind (Process_sid p st_24) (fun t_22 =>
+              let st_25 := t_22.2
+              .ok (decide (t_21.1 = t_22.1), st_25)))
+              else .ok (false, st_23)) (fun t_23 =>
+              let st_26 := t_23.2
+              .ok (t_23.1, st_26)))))) (fun r =>
+              Rust.bind (drop_Process x_3 r.2) (fun r_1 =>
+              let st_27 := r_1.2
+              .ok (r.1, st_27)))) t_16.1 st_18) (fun t_24 =>
+            let st_28 := t_24.2
+            sys_setfg.j c Process_pid set_foreground_by p pgid_1 t_24.1 st_28))))))))))))))
+| .err e =>
+  .ok (Rust.Result.err e, st))
+
+/-! `os/src/process.rs:508-544`: `wait_child` is not translated (the process table: waits for a child to exit and reaps it, dropping its `Arc<Process>` (its memory map is gone: `exit_process` took it); blocks on the exit wait queue); the functions calling it take it as
+a parameter `wait_child : UInt32 → (Option UInt32) → Bool → Bool → St → Rust.Out ((Rust.Result (Option (UInt32 × UInt32)) Errno) × St)`. -/
+
+/-- A join point of `sys_wait`: what follows a branch. -/
+def sys_wait.j_1 (c : Ctx) (wait_child : UInt32 → (Option UInt32) → Bool → Bool → St → Rust.Out ((Rust.Result (Option (UInt32 × UInt32)) Errno) × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (p : UInt64) (status : UInt64) (flags : UInt64) (target : (Option UInt32)) (st_2 : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (Process_pid p st_2) (fun t =>
+let st_3 := t.2
+Rust.bind (wait_child t.1 target true (decide ((flags &&& (1 : UInt64)) ≠ (0 : UInt64))) st_3) (fun t_1 =>
+let st_4 := t_1.2
+(match t_1.1 with
+| .ok x_2 =>
+  (match x_2 with
+  | .none =>
+    .ok (Rust.Result.ok (0 : UInt64), st_4)
+  | .some (pid_1, code) =>
+    (if (decide (status ≠ (0 : UInt64))) = true then
+      Rust.bind (Rust.placeBytes st_4.mem st_4.bufs (Rust.leBytes32 code)) (fun t_2 =>
+      let st_5 := { st_4 with mem := t_2.2.1, bufs := t_2.2.2 }
+      Rust.bind (copy_out c p status t_2.1 st_5) (fun t_3 =>
+      let st_6 := t_3.2
+      (match t_3.1 with
+      | .ok x_3 =>
+        .ok (Rust.Result.ok (UInt32.toUInt64 pid_1), st_6)
+      | .err e =>
+        .ok (Rust.Result.err e, st_6))))
+    else
+      .ok (Rust.Result.ok (UInt32.toUInt64 pid_1), st_4)))
+| .err e_1 =>
+  .ok (Rust.Result.err e_1, st_4))))
+
+/-- A join point of `sys_wait`: what follows a branch. -/
+def sys_wait.j (c : Ctx) (wait_child : UInt32 → (Option UInt32) → Bool → Bool → St → Rust.Out ((Rust.Result (Option (UInt32 × UInt32)) Errno) × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (p : UInt64) (status : UInt64) (flags : UInt64) (x : (Option UInt32)) (st_1 : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+let target := x
+(if (decide (status ≠ (0 : UInt64))) = true then
+  Rust.bind (check c p status (4 : UInt64) true st_1) (fun t_4 =>
+  let st_7 := t_4.2
+  (match t_4.1 with
+  | .ok x_4 =>
+    sys_wait.j_1 c wait_child Process_pid p status flags target st_7
+  | .err e_2 =>
+    .ok (Rust.Result.err e_2, st_7)))
+else
+  sys_wait.j_1 c wait_child Process_pid p status flags target st_1)
+
+/-- `os/src/syscall.rs:390-408`: `sys_wait` (`fn sys_wait(p: &Process, pid: i64, status: u64, flags: u64) -> Result<i64, Errno>`). -/
+def sys_wait (c : Ctx) (wait_child : UInt32 → (Option UInt32) → Bool → Bool → St → Rust.Out ((Rust.Result (Option (UInt32 × UInt32)) Errno) × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (p : UInt64) (pid : UInt64) (status : UInt64) (flags : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+(if (decide (pid = (18446744073709551615 : UInt64))) = true then
+  sys_wait.j c wait_child Process_pid p status flags Option.none st
+else
+  (if ((!(Rust.slt64 pid (1 : UInt64))) && (Rust.sle64 pid (UInt32.toUInt64 (4294967295 : UInt32)))) = true then
+    sys_wait.j c wait_child Process_pid p status flags (Option.some (Rust.trunc32 pid)) st
+  else
+    .ok (Rust.Result.err (Errno.EINVAL c), st)))
+
+/-! `os/src/process.rs:268-270`: `list` is not translated (the process table: every process, new references (kernel objects)); the functions calling it take it as
+a parameter `list : St → Rust.Out ((List UInt64) × St)`. -/
+
+/-! `os/src/process.rs:192-202`: `Process::state` is not translated (the process's scheduling state (its thread, kernel objects)); the functions calling it take it as
+a parameter `Process_state : UInt64 → St → Rust.Out (UInt8 × St)`. -/
+
+/-! `os/src/process.rs:186-188`: `Process::cpu` is not translated (the core the process's thread last ran on (kernel objects)); the functions calling it take it as
+a parameter `Process_cpu : UInt64 → St → Rust.Out (UInt64 × St)`. -/
+
+/-! `os/src/process.rs:176-178`: `Process::cpus_ran` is not translated (the cores the process's thread ran on (kernel objects)); the functions calling it take it as
+a parameter `Process_cpus_ran : UInt64 → St → Rust.Out (UInt8 × St)`. -/
+
+/-! `os/src/process.rs:206-208`: `Process::syscall` is not translated (the system call the process is in (an atomic of the process)); the functions calling it take it as
+a parameter `Process_syscall : UInt64 → St → Rust.Out (UInt32 × St)`. -/
+
+/-! `os/src/process.rs:181-183`: `Process::cpu_time` is not translated (the CPU time of the process's thread (kernel objects)); the functions calling it take it as
+a parameter `Process_cpu_time : UInt64 → St → Rust.Out (Nat × St)`. -/
+
+/-- `os/src/process.rs:211-213`: `Process::with_mm` (`pub fn with_mm<R>(&self, f: impl FnOnce(&Mm) -> R) -> Option<R>`). -/
+def Process.with_mm {R : Type} (c : Ctx) (self : UInt64) (f : (Mm → St → Rust.Out (R × St))) (st : St) :
+    Rust.Out ((Option R) × St) :=
+Rust.bind (@Rust.mapOptM Mm R St f (st.Process_mm self) st) (fun t =>
+let st_1 := t.2
+.ok (t.1, st_1))
+
+/-! `os/src/process.rs:216-218`: `Process::open_fds` is not translated (the number of open fds (the process's fd table, kernel objects)); the functions calling it take it as
+a parameter `Process_open_fds : UInt64 → St → Rust.Out (UInt64 × St)`. -/
+
+/-! `os/src/process.rs:152-154`: `Process::name` is not translated (the process's name (a field of the process, a kernel object)); the functions calling it take it as
+a parameter `Process_name : UInt64 → St → Rust.Out ((List UInt8) × St)`. -/
+
+/-- `os/src/syscall.rs:493-517`: `sys_procinfo` (`fn sys_procinfo(p: &Process, buf: u64, max: usize) -> Result<i64, Errno>`). -/
+def sys_procinfo (c : Ctx) (list : St → Rust.Out ((List UInt64) × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (Process_parent : UInt64 → St → Rust.Out (UInt32 × St)) (Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)) (Process_state : UInt64 → St → Rust.Out (UInt8 × St)) (Process_cpu : UInt64 → St → Rust.Out (UInt64 × St)) (Process_cpus_ran : UInt64 → St → Rust.Out (UInt8 × St)) (Process_syscall : UInt64 → St → Rust.Out (UInt32 × St)) (Process_cpu_time : UInt64 → St → Rust.Out (Nat × St)) (Process_open_fds : UInt64 → St → Rust.Out (UInt64 × St)) (Process_name : UInt64 → St → Rust.Out ((List UInt8) × St)) (drop_Process : UInt64 → St → Rust.Out (Unit × St)) (p : UInt64) (buf : UInt64) (max : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (list st) (fun t =>
+let st_1 := t.2
+let procs := t.1
+let n := Rust.min (Rust.len procs) max
+Rust.bind (Rust.mul c.ov n (48 : UInt64)) (fun t_1 =>
+Rust.bind (check c p buf t_1 true st_1) (fun t_2 =>
+let st_2 := t_2.2
+(match t_2.1 with
+| .ok x =>
+  Rust.bind (Rust.mul c.ov n (48 : UInt64)) (fun t_3 =>
+  let out := ([] : (List UInt8))
+  Rust.bind (@Rust.forList ((List UInt8) × St) ((Rust.Result UInt64 Errno) × St) UInt64 (List.take n.toNat procs) (out, st_2) (fun x_1 s =>
+  let out_1 := s.1
+  let st_3 := s.2
+  Rust.bind (Process_pid x_1 st_3) (fun t_4 =>
+  let st_4 := t_4.2
+  Rust.bind (Rust.Heap.grow st_4.heap) (fun h =>
+  let st_5 := { st_4 with heap := h }
+  let out_2 := out_1 ++ (Rust.leBytes32 t_4.1)
+  Rust.bind (Process_parent x_1 st_5) (fun t_5 =>
+  let st_6 := t_5.2
+  Rust.bind (Rust.Heap.grow st_6.heap) (fun h_1 =>
+  let st_7 := { st_6 with heap := h_1 }
+  let out_3 := out_2 ++ (Rust.leBytes32 t_5.1)
+  Rust.bind (Process_pgid x_1 st_7) (fun t_6 =>
+  let st_8 := t_6.2
+  Rust.bind (Rust.Heap.grow st_8.heap) (fun h_2 =>
+  let st_9 := { st_8 with heap := h_2 }
+  let out_4 := out_3 ++ (Rust.leBytes32 t_6.1)
+  Rust.bind (Process_state x_1 st_9) (fun t_7 =>
+  let st_10 := t_7.2
+  Rust.bind (Rust.Heap.grow st_10.heap) (fun h_3 =>
+  let st_11 := { st_10 with heap := h_3 }
+  let out_5 := out_4 ++ [t_7.1]
+  Rust.bind (Process_cpu x_1 st_11) (fun t_8 =>
+  let st_12 := t_8.2
+  Rust.bind (Rust.Heap.grow st_12.heap) (fun h_4 =>
+  let st_13 := { st_12 with heap := h_4 }
+  let out_6 := out_5 ++ [Rust.u64ToU8 t_8.1]
+  Rust.bind (Process_cpus_ran x_1 st_13) (fun t_9 =>
+  let st_14 := t_9.2
+  Rust.bind (Rust.Heap.grow st_14.heap) (fun h_5 =>
+  let st_15 := { st_14 with heap := h_5 }
+  let out_7 := out_6 ++ [t_9.1]
+  Rust.bind (Process_syscall x_1 st_15) (fun t_10 =>
+  let st_16 := t_10.2
+  Rust.bind (Rust.Heap.grow st_16.heap) (fun h_6 =>
+  let st_17 := { st_16 with heap := h_6 }
+  let out_8 := out_7 ++ [Rust.trunc8of32 t_10.1]
+  Rust.bind (Process_cpu_time x_1 st_17) (fun t_11 =>
+  let st_18 := t_11.2
+  Rust.bind (Rust.Heap.grow st_18.heap) (fun h_7 =>
+  let st_19 := { st_18 with heap := h_7 }
+  let out_9 := out_8 ++ (Rust.leBytes64 (UInt64.ofNat t_11.1))
+  Rust.bind (@Process.with_mm UInt64 c x_1 (fun m st_20 =>
+    Rust.bind (Mm.mapped_pages c m) (fun t_12 =>
+    .ok (t_12, st_20))) st_19) (fun t_13 =>
+  let st_21 := t_13.2
+  Rust.bind (Rust.Heap.grow st_21.heap) (fun h_8 =>
+  let st_22 := { st_21 with heap := h_8 }
+  let out_10 := out_9 ++ (Rust.leBytes32 (Rust.trunc32 (Rust.unwrapOr t_13.1 (0 : UInt64))))
+  Rust.bind (Process_open_fds x_1 st_22) (fun t_14 =>
+  let st_23 := t_14.2
+  Rust.bind (Rust.Heap.grow st_23.heap) (fun h_9 =>
+  let st_24 := { st_23 with heap := h_9 }
+  let out_11 := out_10 ++ (Rust.leBytes32 (Rust.trunc32 t_14.1))
+  Rust.bind (Rust.stackBuf st_24.mem st_24.stack (16 : UInt64)) (fun t_15 =>
+  let st_25 := { st_24 with mem := t_15.2.1, stack := t_15.2.2 }
+  let name := t_15.1
+  Rust.bind (Process_name x_1 st_25) (fun t_16 =>
+  let st_26 := t_16.2
+  let b := t_16.1
+  let k := Rust.min (Rust.len b) (15 : UInt64)
+  Rust.bind (Rust.subslice name (0 : UInt64) k) (fun t_17 =>
+  Rust.bind (Rust.listSlice b (0 : UInt64) k) (fun t_18 =>
+  Rust.bind (Rust.copyFromList st_26.mem t_17 t_18) (fun m_1 =>
+  let st_27 := { st_26 with mem := m_1 }
+  Rust.bind (Rust.Heap.grow st_27.heap) (fun h_10 =>
+  let st_28 := { st_27 with heap := h_10 }
+  let out_12 := out_11 ++ Rust.sliceBytes st_27.mem name
+  .ok (Rust.Ctl.next (out_12, st_28)))))))))))))))))))))))))))))) (fun t_21 =>
+  Rust.loopThen t_21 (fun s_1 =>
+  let out_13 := s_1.1
+  let st_29 := s_1.2
+  Rust.bind (Rust.placeBytes st_29.mem st_29.bufs out_13) (fun t_19 =>
+  let st_30 := { st_29 with mem := t_19.2.1, bufs := t_19.2.2 }
+  Rust.bind (copy_out c p buf t_19.1 st_30) (fun t_20 =>
+  let st_31 := t_20.2
+  (match t_20.1 with
+  | .ok x_2 =>
+    Rust.bind (Rust.dropListM drop_Process procs st_31) (fun r =>
+    let st_32 := r.2
+    .ok (Rust.Result.ok (Rust.len procs), st_32))
+  | .err e =>
+    Rust.bind (Rust.dropListM drop_Process procs st_31) (fun r_1 =>
+    let st_33 := r_1.2
+    .ok (Rust.Result.err e, st_33)))))) (fun r => .ok r)))
+| .err e_1 =>
+  Rust.bind (Rust.dropListM drop_Process procs st_2) (fun r_2 =>
+  let st_34 := r_2.2
+  .ok (Rust.Result.err e_1, st_34))))))
+
+/-! `src/kernel.rs:316-318`: `KernelStats::cpus_online` is not translated (the number of cores online in a statistics snapshot (a value)); the functions calling it take it as
+a parameter `KernelStats_cpus_online : KernelStats → St → Rust.Out (UInt64 × St)`. -/
+
+/-- `os/src/syscall.rs:519-537`: `sys_sysinfo` (`fn sys_sysinfo(p: &Process, buf: u64) -> Result<i64, Errno>`). -/
+def sys_sysinfo (c : Ctx) (stats : St → Rust.Out (KernelStats × St)) (os_stats : St → Rust.Out (OsStats × St)) (uptime : St → Rust.Out (Nat × St)) (KernelStats_cpus_online : KernelStats → St → Rust.Out (UInt64 × St)) (p : UInt64) (buf : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (stats st) (fun t =>
+let st_1 := t.2
+let k := t.1
+Rust.bind (os_stats st_1) (fun t_1 =>
+let st_2 := t_1.2
+let o := t_1.1
+let out := ([] : (List UInt8))
+Rust.bind (uptime st_2) (fun t_2 =>
+let st_3 := t_2.2
+Rust.bind (Rust.Heap.grow st_3.heap) (fun h =>
+let st_4 := { st_3 with heap := h }
+let out_1 := out ++ (Rust.leBytes64 (UInt64.ofNat t_2.1))
+Rust.bind (Rust.Heap.grow st_4.heap) (fun h_1 =>
+let st_5 := { st_4 with heap := h_1 }
+let out_2 := out_1 ++ (Rust.leBytes64 o.frames_free)
+Rust.bind (Rust.Heap.grow st_5.heap) (fun h_2 =>
+let st_6 := { st_5 with heap := h_2 }
+let out_3 := out_2 ++ (Rust.leBytes64 o.frames_total)
+Rust.bind (KernelStats_cpus_online k st_6) (fun t_3 =>
+let st_7 := t_3.2
+Rust.bind (Rust.Heap.grow st_7.heap) (fun h_3 =>
+let st_8 := { st_7 with heap := h_3 }
+let out_4 := out_3 ++ (Rust.leBytes32 (Rust.trunc32 t_3.1))
+Rust.bind (Rust.Heap.grow st_8.heap) (fun h_4 =>
+let st_9 := { st_8 with heap := h_4 }
+let out_5 := out_4 ++ (Rust.leBytes32 (Rust.trunc32 o.processes))
+Rust.bind (@Rust.forList ((List UInt8) × St) ((Rust.Result UInt64 Errno) × St) CpuStats (Rust.Arr.toList k.cpus (MAX_CPUS c).toNat) (out_5, st_9) (fun x s =>
+let out_6 := s.1
+let st_10 := s.2
+Rust.bind (Rust.Heap.grow st_10.heap) (fun h_5 =>
+let st_11 := { st_10 with heap := h_5 }
+let out_7 := out_6 ++ (Rust.leBytes32 (Rust.boolToU32 x.online))
+Rust.bind (Rust.Heap.grow st_11.heap) (fun h_6 =>
+let st_12 := { st_11 with heap := h_6 }
+let out_8 := out_7 ++ (Rust.leBytes32 (0 : UInt32))
+Rust.bind (Rust.Heap.grow st_12.heap) (fun h_7 =>
+let st_13 := { st_12 with heap := h_7 }
+let out_9 := out_8 ++ (Rust.leBytes64 x.ticks)
+Rust.bind (Rust.Heap.grow st_13.heap) (fun h_8 =>
+let st_14 := { st_13 with heap := h_8 }
+let out_10 := out_9 ++ (Rust.leBytes64 x.idle_ticks)
+Rust.bind (Rust.Heap.grow st_14.heap) (fun h_9 =>
+let st_15 := { st_14 with heap := h_9 }
+let out_11 := out_10 ++ (Rust.leBytes64 x.context_switches)
+.ok (Rust.Ctl.next (out_11, st_15))))))))) (fun t_6 =>
+Rust.loopThen t_6 (fun s_1 =>
+let out_12 := s_1.1
+let st_16 := s_1.2
+Rust.bind (Rust.placeBytes st_16.mem st_16.bufs out_12) (fun t_4 =>
+let st_17 := { st_16 with mem := t_4.2.1, bufs := t_4.2.2 }
+Rust.bind (copy_out c p buf t_4.1 st_17) (fun t_5 =>
+let st_18 := t_5.2
+(match t_5.1 with
+| .ok x_1 =>
+  .ok (Rust.Result.ok (0 : UInt64), st_18)
+| .err e =>
+  .ok (Rust.Result.err e, st_18))))) (fun r => .ok r)))))))))))
+
+/-! `os/src/vfs.rs:773-775`: `FdTable::new` is not translated (the fd table: an empty table); the functions calling it take it as
+a parameter `FdTable_new : St → Rust.Out (FdTable × St)`. -/
+
+/-- `os/src/process.rs:60-66`: `enum Output`. -/
+inductive Output where
+  | Console
+  | Capture (f0 : UInt64)
+
+/-- `os/src/process.rs:284-302`: `struct SpawnOptions`. -/
+structure SpawnOptions where
+  parent : UInt32
+  cpu : (Option UInt64)
+  output : Output
+  files : (Option FdTable)
+  pgid : (Option UInt32)
+  cwd : (Option (List UInt8))
+  console_session : Bool
+
+/-- `os/src/process.rs:274-280`: `enum Image`. -/
+inductive Image where
+  | Named (f0 : (List UInt8))
+  | Elf (f0 : Rust.Slice)
+
+/-! `os/src/process.rs:319-424`: `spawn` is not translated (`process::spawn`: makes a process (its memory map, its image and stack, its table entry and thread); its contract is a hypothesis (`SpawnOk`)); the functions calling it take it as
+a parameter `spawn : Image → (List Rust.Slice) → SpawnOptions → St → Rust.Out ((Rust.Result UInt32 Errno) × St)`. -/
+
+/-- `os/src/syscall.rs:96`: `const MAX_ARGS`. -/
+def MAX_ARGS (c : Ctx) : UInt64 := (32 : UInt64)
+
+/-- `os/src/syscall.rs:97`: `const MAX_ARG_LEN`. -/
+def MAX_ARG_LEN (c : Ctx) : UInt64 := (256 : UInt64)
+
+/-- `os/src/syscall.rs:331-388`: `sys_spawn` (`fn sys_spawn(p: &Process, path: u64, argv: u64, attr: u64) -> Result<i64, Errno>`). -/
+def sys_spawn (c : Ctx) (clone_FdTable : FdTable → St → Rust.Out (FdTable × St)) (drop_FdTable : FdTable → St → Rust.Out (Unit × St)) (FdTable_new : St → Rust.Out (FdTable × St)) (FdTable_get : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (FdTable_set : FdTable → UInt64 → UInt64 → St → Rust.Out ((Rust.Result (Option UInt64) Errno) × FdTable × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)) (group_in_session : UInt32 → UInt32 → St → Rust.Out (Bool × St)) (Process_sid : UInt64 → St → Rust.Out (UInt32 × St)) (user_frames_available : UInt64 → St → Rust.Out (Bool × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (spawn : Image → (List Rust.Slice) → SpawnOptions → St → Rust.Out ((Rust.Result UInt32 Errno) × St)) (p : UInt64) (path : UInt64) (argv : UInt64) (attr : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (read_cstr c p path (PATH_MAX c) st) (fun t =>
+let st_1 := t.2
+(match t.1 with
+| .ok x =>
+  let path_1 := x
+  let args := []
+  (if (decide (argv ≠ (0 : UInt64))) = true then
+    Rust.bind (@Rust.forRangeIncl ((List (List UInt8)) × St) ((Rust.Result UInt64 Errno) × St) (0 : UInt64) (MAX_ARGS c) (args, st_1) (fun x_1 s =>
+    let args_1 := s.1
+    let st_2 := s.2
+    Rust.bind (Rust.stackBuf st_2.mem st_2.stack (8 : UInt64)) (fun t_1 =>
+    let st_3 := { st_2 with mem := t_1.2.1, stack := t_1.2.2 }
+    let w := t_1.1
+    Rust.bind (Rust.mul c.ov (8 : UInt64) x_1) (fun t_2 =>
+    (match (Rust.okOr (Rust.checkedAdd argv t_2) (Errno.EFAULT c)) with
+    | .ok x_2 =>
+      Rust.bind (copy_in c p x_2 w st_3) (fun t_3 =>
+      let st_4 := t_3.2
+      (match t_3.1 with
+      | .ok x_3 =>
+        Rust.bind (Rust.readLe64 st_4.mem w) (fun t_4 =>
+        let ptr := t_4
+        (if (decide (ptr = (0 : UInt64))) = true then
+          .ok (Rust.Ctl.brk (args_1, st_4))
+        else
+          (if (decide (x_1 = (MAX_ARGS c))) = true then
+            .ok (Rust.Ctl.ret (Rust.Result.err (Errno.E2BIG c), st_4))
+          else
+            Rust.bind (read_cstr c p ptr (MAX_ARG_LEN c) st_4) (fun t_5 =>
+            let st_5 := t_5.2
+            (match t_5.1 with
+            | .ok x_4 =>
+              Rust.bind (Rust.Heap.grow st_5.heap) (fun h =>
+              let st_6 := { st_5 with heap := h }
+              let args_2 := args_1 ++ [x_4]
+              .ok (Rust.Ctl.next (args_2, st_6)))
+            | .err e =>
+              .ok (Rust.Ctl.ret (Rust.Result.err e, st_5)))))))
+      | .err e_1 =>
+        .ok (Rust.Ctl.ret (Rust.Result.err e_1, st_4))))
+    | .err e_2 =>
+      .ok (Rust.Ctl.ret (Rust.Result.err e_2, st_3))))))) (fun t_66 =>
+    Rust.loopThen t_66 (fun s_1 =>
+    let args_3 := s_1.1
+    let st_7 := s_1.2
+    Rust.bind (clone_FdTable (st_7.Process_files p) st_7) (fun t_6 =>
+    let st_8 := t_6.2
+    let files := t_6.1
+    let pgid := Option.none
+    (if (decide (attr ≠ (0 : UInt64))) = true then
+      Rust.bind (Rust.stackBuf st_8.mem st_8.stack (80 : UInt64)) (fun t_7 =>
+      let st_9 := { st_8 with mem := t_7.2.1, stack := t_7.2.2 }
+      let a := t_7.1
+      Rust.bind (copy_in c p attr a st_9) (fun t_8 =>
+      let st_10 := t_8.2
+      (match t_8.1 with
+      | .ok x_5 =>
+        let word := (fun i st_11 =>
+          Rust.bind (Rust.mul c.ov (4 : UInt64) i) (fun t_9 =>
+          Rust.bind (Rust.mul c.ov (4 : UInt64) i) (fun t_10 =>
+          Rust.bind (Rust.add c.ov t_10 (4 : UInt64)) (fun t_11 =>
+          Rust.bind (Rust.subslice a t_9 t_11) (fun t_12 =>
+          Rust.bind (Rust.readLe32 st_11.mem t_12) (fun t_13 =>
+          .ok (t_13, st_11)))))))
+        Rust.bind (word (0 : UInt64) st_10) (fun t_14 =>
+        let st_12 := t_14.2
+        Rust.bind (word (1 : UInt64) st_12) (fun t_15 =>
+        let st_13 := t_15.2
+        Rust.bind (word (2 : UInt64) st_13) (fun t_16 =>
+        let st_14 := t_16.2
+        let t_17 := (t_14.1, t_15.1, UInt32.toUInt64 t_16.1)
+        let flags := t_17.1
+        let group := t_17.2.1
+        let nfds := t_17.2.2
+        (if (decide ((flags &&& (1 : UInt32)) ≠ (0 : UInt32))) = true then
+          (if (decide ((8 : UInt64) < nfds)) = true then
+            Rust.bind (drop_FdTable files st_14) (fun r =>
+            let st_15 := r.2
+            .ok (Rust.Result.err (Errno.EINVAL c), st_15))
+          else
+            let parent := files
+            Rust.bind (FdTable_new st_14) (fun t_18 =>
+            let st_16 := t_18.2
+            let files_1 := t_18.1
+            Rust.bind (@Rust.forRange (FdTable × St) ((Rust.Result UInt64 Errno) × St) (0 : UInt64) nfds (files_1, st_16) (fun i_1 s_2 =>
+            let files_2 := s_2.1
+            let st_17 := s_2.2
+            Rust.bind (Rust.mul c.ov (2 : UInt64) i_1) (fun t_19 =>
+            Rust.bind (Rust.add c.ov (4 : UInt64) t_19) (fun t_20 =>
+            Rust.bind (word t_20 st_17) (fun t_21 =>
+            let st_18 := t_21.2
+            Rust.bind (Rust.mul c.ov (2 : UInt64) i_1) (fun t_22 =>
+            Rust.bind (Rust.add c.ov (5 : UInt64) t_22) (fun t_23 =>
+            Rust.bind (word t_23 st_18) (fun t_24 =>
+            let st_19 := t_24.2
+            let t_25 := (t_21.1, t_24.1)
+            let child_fd := t_25.1
+            let parent_fd := t_25.2
+            Rust.bind (fd_arg c (Rust.sext32 parent_fd)) (fun t_26 =>
+            (match t_26 with
+            | .ok x_6 =>
+              Rust.bind (FdTable_get parent x_6 st_19) (fun t_27 =>
+              let st_20 := t_27.2
+              (match t_27.1 with
+              | .ok x_7 =>
+                let f := x_7
+                Rust.bind (fd_arg c (Rust.sext32 child_fd)) (fun t_28 =>
+                (match t_28 with
+                | .ok x_8 =>
+                  Rust.bind (FdTable_set files_2 x_8 f st_20) (fun t_29 =>
+                  let st_21 := t_29.2.2
+                  let files_3 := t_29.2.1
+                  (match t_29.1 with
+                  | .ok x_9 =>
+                    Rust.bind (Rust.dropOptM drop_File x_9 st_21) (fun r_1 =>
+                    let st_22 := r_1.2
+                    .ok (Rust.Ctl.next (files_3, st_22)))
+                  | .err e_3 =>
+                    Rust.bind (drop_FdTable parent st_21) (fun r_2 =>
+                    let st_23 := r_2.2
+                    Rust.bind (drop_FdTable files_3 st_23) (fun r_3 =>
+                    let st_24 := r_3.2
+                    .ok (Rust.Ctl.ret (Rust.Result.err e_3, st_24))))))
+                | .err e_4 =>
+                  Rust.bind (drop_File f st_20) (fun r_4 =>
+                  let st_25 := r_4.2
+                  Rust.bind (drop_FdTable parent st_25) (fun r_5 =>
+                  let st_26 := r_5.2
+                  Rust.bind (drop_FdTable files_2 st_26) (fun r_6 =>
+                  let st_27 := r_6.2
+                  .ok (Rust.Ctl.ret (Rust.Result.err e_4, st_27)))))))
+              | .err e_5 =>
+                Rust.bind (drop_FdTable parent st_20) (fun r_7 =>
+                let st_28 := r_7.2
+                Rust.bind (drop_FdTable files_2 st_28) (fun r_8 =>
+                let st_29 := r_8.2
+                .ok (Rust.Ctl.ret (Rust.Result.err e_5, st_29))))))
+            | .err e_6 =>
+              Rust.bind (drop_FdTable parent st_19) (fun r_9 =>
+              let st_30 := r_9.2
+              Rust.bind (drop_FdTable files_2 st_30) (fun r_10 =>
+              let st_31 := r_10.2
+              .ok (Rust.Ctl.ret (Rust.Result.err e_6, st_31)))))))))))))) (fun t_45 =>
+            Rust.loopThen t_45 (fun s_3 =>
+            let files_4 := s_3.1
+            let st_32 := s_3.2
+            Rust.bind (drop_FdTable parent st_32) (fun r_11 =>
+            let st_33 := r_11.2
+            (if (decide ((flags &&& (2 : UInt32)) ≠ (0 : UInt32))) = true then
+              Rust.bind (if (decide (group ≠ (0 : UInt32))) = true then
+              Rust.bind (Process_pgid p st_33) (fun t_30 =>
+              let st_34 := t_30.2
+              .ok (decide (group ≠ t_30.1), st_34))
+              else .ok (false, st_33)) (fun t_31 =>
+              let st_35 := t_31.2
+              Rust.bind (if t_31.1 = true then
+              Rust.bind (Process_sid p st_35) (fun t_32 =>
+              let st_36 := t_32.2
+              Rust.bind (group_in_session group t_32.1 st_36) (fun t_33 =>
+              let st_37 := t_33.2
+              .ok (!t_33.1, st_37)))
+              else .ok (false, st_35)) (fun t_34 =>
+              let st_38 := t_34.2
+              (if t_34.1 = true then
+                Rust.bind (drop_FdTable files_4 st_38) (fun r_12 =>
+                let st_39 := r_12.2
+                .ok (Rust.Result.err (Errno.EPERM c), st_39))
+              else
+                let pgid_1 := Option.some group
+                Rust.bind (user_frames_available (64 : UInt64) st_38) (fun t_35 =>
+                let st_40 := t_35.2
+                (if (!t_35.1) = true then
+                  Rust.bind (drop_FdTable files_4 st_40) (fun r_13 =>
+                  let st_41 := r_13.2
+                  .ok (Rust.Result.err (Errno.ENOMEM c), st_41))
+                else
+                  (match (Rust.mapErr (fun (x_10 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+                  | .ok x_11 =>
+                    let name := x_11
+                    Rust.bind (Rust.placeAll st_40.mem st_40.bufs args_3) (fun t_36 =>
+                    let st_42 := { st_40 with mem := t_36.2.1, bufs := t_36.2.2 }
+                    let argv_1 := t_36.1
+                    Rust.bind (Process_pid p st_42) (fun t_37 =>
+                    let st_43 := t_37.2
+                    let opts := ({ parent := t_37.1, cpu := Option.none, output := Output.Console, files := Option.some files_4, pgid := pgid_1, cwd := Option.some (st_43.Process_cwd p), console_session := false } : SpawnOptions)
+                    Rust.bind (spawn (Image.Named name) argv_1 opts st_43) (fun t_38 =>
+                    let st_44 := t_38.2
+                    Rust.bind (Rust.mapResM (fun (x_12 : UInt32) (st_45 : St) =>
+                      .ok (UInt32.toUInt64 x_12, st_45)) t_38.1 st_44) (fun t_39 =>
+                    let st_46 := t_39.2
+                    .ok (t_39.1, st_46)))))
+                  | .err e_7 =>
+                    Rust.bind (drop_FdTable files_4 st_40) (fun r_14 =>
+                    let st_47 := r_14.2
+                    .ok (Rust.Result.err e_7, st_47))))))))
+            else
+              Rust.bind (user_frames_available (64 : UInt64) st_33) (fun t_40 =>
+              let st_48 := t_40.2
+              (if (!t_40.1) = true then
+                Rust.bind (drop_FdTable files_4 st_48) (fun r_15 =>
+                let st_49 := r_15.2
+                .ok (Rust.Result.err (Errno.ENOMEM c), st_49))
+              else
+                (match (Rust.mapErr (fun (x_13 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+                | .ok x_14 =>
+                  let name_1 := x_14
+                  Rust.bind (Rust.placeAll st_48.mem st_48.bufs args_3) (fun t_41 =>
+                  let st_50 := { st_48 with mem := t_41.2.1, bufs := t_41.2.2 }
+                  let argv_2 := t_41.1
+                  Rust.bind (Process_pid p st_50) (fun t_42 =>
+                  let st_51 := t_42.2
+                  let opts_1 := ({ parent := t_42.1, cpu := Option.none, output := Output.Console, files := Option.some files_4, pgid := pgid, cwd := Option.some (st_51.Process_cwd p), console_session := false } : SpawnOptions)
+                  Rust.bind (spawn (Image.Named name_1) argv_2 opts_1 st_51) (fun t_43 =>
+                  let st_52 := t_43.2
+                  Rust.bind (Rust.mapResM (fun (x_15 : UInt32) (st_53 : St) =>
+                    .ok (UInt32.toUInt64 x_15, st_53)) t_43.1 st_52) (fun t_44 =>
+                  let st_54 := t_44.2
+                  .ok (t_44.1, st_54)))))
+                | .err e_8 =>
+                  Rust.bind (drop_FdTable files_4 st_48) (fun r_16 =>
+                  let st_55 := r_16.2
+                  .ok (Rust.Result.err e_8, st_55)))))))) (fun r => .ok r))))
+        else
+          (if (decide ((flags &&& (2 : UInt32)) ≠ (0 : UInt32))) = true then
+            Rust.bind (if (decide (group ≠ (0 : UInt32))) = true then
+            Rust.bind (Process_pgid p st_14) (fun t_46 =>
+            let st_56 := t_46.2
+            .ok (decide (group ≠ t_46.1), st_56))
+            else .ok (false, st_14)) (fun t_47 =>
+            let st_57 := t_47.2
+            Rust.bind (if t_47.1 = true then
+            Rust.bind (Process_sid p st_57) (fun t_48 =>
+            let st_58 := t_48.2
+            Rust.bind (group_in_session group t_48.1 st_58) (fun t_49 =>
+            let st_59 := t_49.2
+            .ok (!t_49.1, st_59)))
+            else .ok (false, st_57)) (fun t_50 =>
+            let st_60 := t_50.2
+            (if t_50.1 = true then
+              Rust.bind (drop_FdTable files st_60) (fun r_17 =>
+              let st_61 := r_17.2
+              .ok (Rust.Result.err (Errno.EPERM c), st_61))
+            else
+              let pgid_2 := Option.some group
+              Rust.bind (user_frames_available (64 : UInt64) st_60) (fun t_51 =>
+              let st_62 := t_51.2
+              (if (!t_51.1) = true then
+                Rust.bind (drop_FdTable files st_62) (fun r_18 =>
+                let st_63 := r_18.2
+                .ok (Rust.Result.err (Errno.ENOMEM c), st_63))
+              else
+                (match (Rust.mapErr (fun (x_16 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+                | .ok x_17 =>
+                  let name_2 := x_17
+                  Rust.bind (Rust.placeAll st_62.mem st_62.bufs args_3) (fun t_52 =>
+                  let st_64 := { st_62 with mem := t_52.2.1, bufs := t_52.2.2 }
+                  let argv_3 := t_52.1
+                  Rust.bind (Process_pid p st_64) (fun t_53 =>
+                  let st_65 := t_53.2
+                  let opts_2 := ({ parent := t_53.1, cpu := Option.none, output := Output.Console, files := Option.some files, pgid := pgid_2, cwd := Option.some (st_65.Process_cwd p), console_session := false } : SpawnOptions)
+                  Rust.bind (spawn (Image.Named name_2) argv_3 opts_2 st_65) (fun t_54 =>
+                  let st_66 := t_54.2
+                  Rust.bind (Rust.mapResM (fun (x_18 : UInt32) (st_67 : St) =>
+                    .ok (UInt32.toUInt64 x_18, st_67)) t_54.1 st_66) (fun t_55 =>
+                  let st_68 := t_55.2
+                  .ok (t_55.1, st_68)))))
+                | .err e_9 =>
+                  Rust.bind (drop_FdTable files st_62) (fun r_19 =>
+                  let st_69 := r_19.2
+                  .ok (Rust.Result.err e_9, st_69))))))))
+          else
+            Rust.bind (user_frames_available (64 : UInt64) st_14) (fun t_56 =>
+            let st_70 := t_56.2
+            (if (!t_56.1) = true then
+              Rust.bind (drop_FdTable files st_70) (fun r_20 =>
+              let st_71 := r_20.2
+              .ok (Rust.Result.err (Errno.ENOMEM c), st_71))
+            else
+              (match (Rust.mapErr (fun (x_19 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+              | .ok x_20 =>
+                let name_3 := x_20
+                Rust.bind (Rust.placeAll st_70.mem st_70.bufs args_3) (fun t_57 =>
+                let st_72 := { st_70 with mem := t_57.2.1, bufs := t_57.2.2 }
+                let argv_4 := t_57.1
+                Rust.bind (Process_pid p st_72) (fun t_58 =>
+                let st_73 := t_58.2
+                let opts_3 := ({ parent := t_58.1, cpu := Option.none, output := Output.Console, files := Option.some files, pgid := pgid, cwd := Option.some (st_73.Process_cwd p), console_session := false } : SpawnOptions)
+                Rust.bind (spawn (Image.Named name_3) argv_4 opts_3 st_73) (fun t_59 =>
+                let st_74 := t_59.2
+                Rust.bind (Rust.mapResM (fun (x_21 : UInt32) (st_75 : St) =>
+                  .ok (UInt32.toUInt64 x_21, st_75)) t_59.1 st_74) (fun t_60 =>
+                let st_76 := t_60.2
+                .ok (t_60.1, st_76)))))
+              | .err e_10 =>
+                Rust.bind (drop_FdTable files st_70) (fun r_21 =>
+                let st_77 := r_21.2
+                .ok (Rust.Result.err e_10, st_77))))))))))
+      | .err e_11 =>
+        Rust.bind (drop_FdTable files st_10) (fun r_22 =>
+        let st_78 := r_22.2
+        .ok (Rust.Result.err e_11, st_78)))))
+    else
+      Rust.bind (user_frames_available (64 : UInt64) st_8) (fun t_61 =>
+      let st_79 := t_61.2
+      (if (!t_61.1) = true then
+        Rust.bind (drop_FdTable files st_79) (fun r_23 =>
+        let st_80 := r_23.2
+        .ok (Rust.Result.err (Errno.ENOMEM c), st_80))
+      else
+        (match (Rust.mapErr (fun (x_22 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+        | .ok x_23 =>
+          let name_4 := x_23
+          Rust.bind (Rust.placeAll st_79.mem st_79.bufs args_3) (fun t_62 =>
+          let st_81 := { st_79 with mem := t_62.2.1, bufs := t_62.2.2 }
+          let argv_5 := t_62.1
+          Rust.bind (Process_pid p st_81) (fun t_63 =>
+          let st_82 := t_63.2
+          let opts_4 := ({ parent := t_63.1, cpu := Option.none, output := Output.Console, files := Option.some files, pgid := pgid, cwd := Option.some (st_82.Process_cwd p), console_session := false } : SpawnOptions)
+          Rust.bind (spawn (Image.Named name_4) argv_5 opts_4 st_82) (fun t_64 =>
+          let st_83 := t_64.2
+          Rust.bind (Rust.mapResM (fun (x_24 : UInt32) (st_84 : St) =>
+            .ok (UInt32.toUInt64 x_24, st_84)) t_64.1 st_83) (fun t_65 =>
+          let st_85 := t_65.2
+          .ok (t_65.1, st_85)))))
+        | .err e_12 =>
+          Rust.bind (drop_FdTable files st_79) (fun r_24 =>
+          let st_86 := r_24.2
+          .ok (Rust.Result.err e_12, st_86)))))))) (fun r => .ok r))
+  else
+    Rust.bind (clone_FdTable (st_1.Process_files p) st_1) (fun t_67 =>
+    let st_87 := t_67.2
+    let files_5 := t_67.1
+    let pgid_3 := Option.none
+    (if (decide (attr ≠ (0 : UInt64))) = true then
+      Rust.bind (Rust.stackBuf st_87.mem st_87.stack (80 : UInt64)) (fun t_68 =>
+      let st_88 := { st_87 with mem := t_68.2.1, stack := t_68.2.2 }
+      let a_1 := t_68.1
+      Rust.bind (copy_in c p attr a_1 st_88) (fun t_69 =>
+      let st_89 := t_69.2
+      (match t_69.1 with
+      | .ok x_25 =>
+        let word_1 := (fun i_2 st_90 =>
+          Rust.bind (Rust.mul c.ov (4 : UInt64) i_2) (fun t_70 =>
+          Rust.bind (Rust.mul c.ov (4 : UInt64) i_2) (fun t_71 =>
+          Rust.bind (Rust.add c.ov t_71 (4 : UInt64)) (fun t_72 =>
+          Rust.bind (Rust.subslice a_1 t_70 t_72) (fun t_73 =>
+          Rust.bind (Rust.readLe32 st_90.mem t_73) (fun t_74 =>
+          .ok (t_74, st_90)))))))
+        Rust.bind (word_1 (0 : UInt64) st_89) (fun t_75 =>
+        let st_91 := t_75.2
+        Rust.bind (word_1 (1 : UInt64) st_91) (fun t_76 =>
+        let st_92 := t_76.2
+        Rust.bind (word_1 (2 : UInt64) st_92) (fun t_77 =>
+        let st_93 := t_77.2
+        let t_78 := (t_75.1, t_76.1, UInt32.toUInt64 t_77.1)
+        let flags_1 := t_78.1
+        let group_1 := t_78.2.1
+        let nfds_1 := t_78.2.2
+        (if (decide ((flags_1 &&& (1 : UInt32)) ≠ (0 : UInt32))) = true then
+          (if (decide ((8 : UInt64) < nfds_1)) = true then
+            Rust.bind (drop_FdTable files_5 st_93) (fun r_25 =>
+            let st_94 := r_25.2
+            .ok (Rust.Result.err (Errno.EINVAL c), st_94))
+          else
+            let parent_1 := files_5
+            Rust.bind (FdTable_new st_93) (fun t_79 =>
+            let st_95 := t_79.2
+            let files_6 := t_79.1
+            Rust.bind (@Rust.forRange (FdTable × St) ((Rust.Result UInt64 Errno) × St) (0 : UInt64) nfds_1 (files_6, st_95) (fun i_3 s_4 =>
+            let files_7 := s_4.1
+            let st_96 := s_4.2
+            Rust.bind (Rust.mul c.ov (2 : UInt64) i_3) (fun t_80 =>
+            Rust.bind (Rust.add c.ov (4 : UInt64) t_80) (fun t_81 =>
+            Rust.bind (word_1 t_81 st_96) (fun t_82 =>
+            let st_97 := t_82.2
+            Rust.bind (Rust.mul c.ov (2 : UInt64) i_3) (fun t_83 =>
+            Rust.bind (Rust.add c.ov (5 : UInt64) t_83) (fun t_84 =>
+            Rust.bind (word_1 t_84 st_97) (fun t_85 =>
+            let st_98 := t_85.2
+            let t_86 := (t_82.1, t_85.1)
+            let child_fd_1 := t_86.1
+            let parent_fd_1 := t_86.2
+            Rust.bind (fd_arg c (Rust.sext32 parent_fd_1)) (fun t_87 =>
+            (match t_87 with
+            | .ok x_26 =>
+              Rust.bind (FdTable_get parent_1 x_26 st_98) (fun t_88 =>
+              let st_99 := t_88.2
+              (match t_88.1 with
+              | .ok x_27 =>
+                let f_1 := x_27
+                Rust.bind (fd_arg c (Rust.sext32 child_fd_1)) (fun t_89 =>
+                (match t_89 with
+                | .ok x_28 =>
+                  Rust.bind (FdTable_set files_7 x_28 f_1 st_99) (fun t_90 =>
+                  let st_100 := t_90.2.2
+                  let files_8 := t_90.2.1
+                  (match t_90.1 with
+                  | .ok x_29 =>
+                    Rust.bind (Rust.dropOptM drop_File x_29 st_100) (fun r_26 =>
+                    let st_101 := r_26.2
+                    .ok (Rust.Ctl.next (files_8, st_101)))
+                  | .err e_13 =>
+                    Rust.bind (drop_FdTable parent_1 st_100) (fun r_27 =>
+                    let st_102 := r_27.2
+                    Rust.bind (drop_FdTable files_8 st_102) (fun r_28 =>
+                    let st_103 := r_28.2
+                    .ok (Rust.Ctl.ret (Rust.Result.err e_13, st_103))))))
+                | .err e_14 =>
+                  Rust.bind (drop_File f_1 st_99) (fun r_29 =>
+                  let st_104 := r_29.2
+                  Rust.bind (drop_FdTable parent_1 st_104) (fun r_30 =>
+                  let st_105 := r_30.2
+                  Rust.bind (drop_FdTable files_7 st_105) (fun r_31 =>
+                  let st_106 := r_31.2
+                  .ok (Rust.Ctl.ret (Rust.Result.err e_14, st_106)))))))
+              | .err e_15 =>
+                Rust.bind (drop_FdTable parent_1 st_99) (fun r_32 =>
+                let st_107 := r_32.2
+                Rust.bind (drop_FdTable files_7 st_107) (fun r_33 =>
+                let st_108 := r_33.2
+                .ok (Rust.Ctl.ret (Rust.Result.err e_15, st_108))))))
+            | .err e_16 =>
+              Rust.bind (drop_FdTable parent_1 st_98) (fun r_34 =>
+              let st_109 := r_34.2
+              Rust.bind (drop_FdTable files_7 st_109) (fun r_35 =>
+              let st_110 := r_35.2
+              .ok (Rust.Ctl.ret (Rust.Result.err e_16, st_110)))))))))))))) (fun t_106 =>
+            Rust.loopThen t_106 (fun s_5 =>
+            let files_9 := s_5.1
+            let st_111 := s_5.2
+            Rust.bind (drop_FdTable parent_1 st_111) (fun r_36 =>
+            let st_112 := r_36.2
+            (if (decide ((flags_1 &&& (2 : UInt32)) ≠ (0 : UInt32))) = true then
+              Rust.bind (if (decide (group_1 ≠ (0 : UInt32))) = true then
+              Rust.bind (Process_pgid p st_112) (fun t_91 =>
+              let st_113 := t_91.2
+              .ok (decide (group_1 ≠ t_91.1), st_113))
+              else .ok (false, st_112)) (fun t_92 =>
+              let st_114 := t_92.2
+              Rust.bind (if t_92.1 = true then
+              Rust.bind (Process_sid p st_114) (fun t_93 =>
+              let st_115 := t_93.2
+              Rust.bind (group_in_session group_1 t_93.1 st_115) (fun t_94 =>
+              let st_116 := t_94.2
+              .ok (!t_94.1, st_116)))
+              else .ok (false, st_114)) (fun t_95 =>
+              let st_117 := t_95.2
+              (if t_95.1 = true then
+                Rust.bind (drop_FdTable files_9 st_117) (fun r_37 =>
+                let st_118 := r_37.2
+                .ok (Rust.Result.err (Errno.EPERM c), st_118))
+              else
+                let pgid_4 := Option.some group_1
+                Rust.bind (user_frames_available (64 : UInt64) st_117) (fun t_96 =>
+                let st_119 := t_96.2
+                (if (!t_96.1) = true then
+                  Rust.bind (drop_FdTable files_9 st_119) (fun r_38 =>
+                  let st_120 := r_38.2
+                  .ok (Rust.Result.err (Errno.ENOMEM c), st_120))
+                else
+                  (match (Rust.mapErr (fun (x_30 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+                  | .ok x_31 =>
+                    let name_5 := x_31
+                    Rust.bind (Rust.placeAll st_119.mem st_119.bufs args) (fun t_97 =>
+                    let st_121 := { st_119 with mem := t_97.2.1, bufs := t_97.2.2 }
+                    let argv_6 := t_97.1
+                    Rust.bind (Process_pid p st_121) (fun t_98 =>
+                    let st_122 := t_98.2
+                    let opts_5 := ({ parent := t_98.1, cpu := Option.none, output := Output.Console, files := Option.some files_9, pgid := pgid_4, cwd := Option.some (st_122.Process_cwd p), console_session := false } : SpawnOptions)
+                    Rust.bind (spawn (Image.Named name_5) argv_6 opts_5 st_122) (fun t_99 =>
+                    let st_123 := t_99.2
+                    Rust.bind (Rust.mapResM (fun (x_32 : UInt32) (st_124 : St) =>
+                      .ok (UInt32.toUInt64 x_32, st_124)) t_99.1 st_123) (fun t_100 =>
+                    let st_125 := t_100.2
+                    .ok (t_100.1, st_125)))))
+                  | .err e_17 =>
+                    Rust.bind (drop_FdTable files_9 st_119) (fun r_39 =>
+                    let st_126 := r_39.2
+                    .ok (Rust.Result.err e_17, st_126))))))))
+            else
+              Rust.bind (user_frames_available (64 : UInt64) st_112) (fun t_101 =>
+              let st_127 := t_101.2
+              (if (!t_101.1) = true then
+                Rust.bind (drop_FdTable files_9 st_127) (fun r_40 =>
+                let st_128 := r_40.2
+                .ok (Rust.Result.err (Errno.ENOMEM c), st_128))
+              else
+                (match (Rust.mapErr (fun (x_33 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+                | .ok x_34 =>
+                  let name_6 := x_34
+                  Rust.bind (Rust.placeAll st_127.mem st_127.bufs args) (fun t_102 =>
+                  let st_129 := { st_127 with mem := t_102.2.1, bufs := t_102.2.2 }
+                  let argv_7 := t_102.1
+                  Rust.bind (Process_pid p st_129) (fun t_103 =>
+                  let st_130 := t_103.2
+                  let opts_6 := ({ parent := t_103.1, cpu := Option.none, output := Output.Console, files := Option.some files_9, pgid := pgid_3, cwd := Option.some (st_130.Process_cwd p), console_session := false } : SpawnOptions)
+                  Rust.bind (spawn (Image.Named name_6) argv_7 opts_6 st_130) (fun t_104 =>
+                  let st_131 := t_104.2
+                  Rust.bind (Rust.mapResM (fun (x_35 : UInt32) (st_132 : St) =>
+                    .ok (UInt32.toUInt64 x_35, st_132)) t_104.1 st_131) (fun t_105 =>
+                  let st_133 := t_105.2
+                  .ok (t_105.1, st_133)))))
+                | .err e_18 =>
+                  Rust.bind (drop_FdTable files_9 st_127) (fun r_41 =>
+                  let st_134 := r_41.2
+                  .ok (Rust.Result.err e_18, st_134)))))))) (fun r => .ok r))))
+        else
+          (if (decide ((flags_1 &&& (2 : UInt32)) ≠ (0 : UInt32))) = true then
+            Rust.bind (if (decide (group_1 ≠ (0 : UInt32))) = true then
+            Rust.bind (Process_pgid p st_93) (fun t_107 =>
+            let st_135 := t_107.2
+            .ok (decide (group_1 ≠ t_107.1), st_135))
+            else .ok (false, st_93)) (fun t_108 =>
+            let st_136 := t_108.2
+            Rust.bind (if t_108.1 = true then
+            Rust.bind (Process_sid p st_136) (fun t_109 =>
+            let st_137 := t_109.2
+            Rust.bind (group_in_session group_1 t_109.1 st_137) (fun t_110 =>
+            let st_138 := t_110.2
+            .ok (!t_110.1, st_138)))
+            else .ok (false, st_136)) (fun t_111 =>
+            let st_139 := t_111.2
+            (if t_111.1 = true then
+              Rust.bind (drop_FdTable files_5 st_139) (fun r_42 =>
+              let st_140 := r_42.2
+              .ok (Rust.Result.err (Errno.EPERM c), st_140))
+            else
+              let pgid_5 := Option.some group_1
+              Rust.bind (user_frames_available (64 : UInt64) st_139) (fun t_112 =>
+              let st_141 := t_112.2
+              (if (!t_112.1) = true then
+                Rust.bind (drop_FdTable files_5 st_141) (fun r_43 =>
+                let st_142 := r_43.2
+                .ok (Rust.Result.err (Errno.ENOMEM c), st_142))
+              else
+                (match (Rust.mapErr (fun (x_36 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+                | .ok x_37 =>
+                  let name_7 := x_37
+                  Rust.bind (Rust.placeAll st_141.mem st_141.bufs args) (fun t_113 =>
+                  let st_143 := { st_141 with mem := t_113.2.1, bufs := t_113.2.2 }
+                  let argv_8 := t_113.1
+                  Rust.bind (Process_pid p st_143) (fun t_114 =>
+                  let st_144 := t_114.2
+                  let opts_7 := ({ parent := t_114.1, cpu := Option.none, output := Output.Console, files := Option.some files_5, pgid := pgid_5, cwd := Option.some (st_144.Process_cwd p), console_session := false } : SpawnOptions)
+                  Rust.bind (spawn (Image.Named name_7) argv_8 opts_7 st_144) (fun t_115 =>
+                  let st_145 := t_115.2
+                  Rust.bind (Rust.mapResM (fun (x_38 : UInt32) (st_146 : St) =>
+                    .ok (UInt32.toUInt64 x_38, st_146)) t_115.1 st_145) (fun t_116 =>
+                  let st_147 := t_116.2
+                  .ok (t_116.1, st_147)))))
+                | .err e_19 =>
+                  Rust.bind (drop_FdTable files_5 st_141) (fun r_44 =>
+                  let st_148 := r_44.2
+                  .ok (Rust.Result.err e_19, st_148))))))))
+          else
+            Rust.bind (user_frames_available (64 : UInt64) st_93) (fun t_117 =>
+            let st_149 := t_117.2
+            (if (!t_117.1) = true then
+              Rust.bind (drop_FdTable files_5 st_149) (fun r_45 =>
+              let st_150 := r_45.2
+              .ok (Rust.Result.err (Errno.ENOMEM c), st_150))
+            else
+              (match (Rust.mapErr (fun (x_39 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+              | .ok x_40 =>
+                let name_8 := x_40
+                Rust.bind (Rust.placeAll st_149.mem st_149.bufs args) (fun t_118 =>
+                let st_151 := { st_149 with mem := t_118.2.1, bufs := t_118.2.2 }
+                let argv_9 := t_118.1
+                Rust.bind (Process_pid p st_151) (fun t_119 =>
+                let st_152 := t_119.2
+                let opts_8 := ({ parent := t_119.1, cpu := Option.none, output := Output.Console, files := Option.some files_5, pgid := pgid_3, cwd := Option.some (st_152.Process_cwd p), console_session := false } : SpawnOptions)
+                Rust.bind (spawn (Image.Named name_8) argv_9 opts_8 st_152) (fun t_120 =>
+                let st_153 := t_120.2
+                Rust.bind (Rust.mapResM (fun (x_41 : UInt32) (st_154 : St) =>
+                  .ok (UInt32.toUInt64 x_41, st_154)) t_120.1 st_153) (fun t_121 =>
+                let st_155 := t_121.2
+                .ok (t_121.1, st_155)))))
+              | .err e_20 =>
+                Rust.bind (drop_FdTable files_5 st_149) (fun r_46 =>
+                let st_156 := r_46.2
+                .ok (Rust.Result.err e_20, st_156))))))))))
+      | .err e_21 =>
+        Rust.bind (drop_FdTable files_5 st_89) (fun r_47 =>
+        let st_157 := r_47.2
+        .ok (Rust.Result.err e_21, st_157)))))
+    else
+      Rust.bind (user_frames_available (64 : UInt64) st_87) (fun t_122 =>
+      let st_158 := t_122.2
+      (if (!t_122.1) = true then
+        Rust.bind (drop_FdTable files_5 st_158) (fun r_48 =>
+        let st_159 := r_48.2
+        .ok (Rust.Result.err (Errno.ENOMEM c), st_159))
+      else
+        (match (Rust.mapErr (fun (x_42 : Unit) => (Errno.ENOENT c)) (Rust.fromUtf8 path_1)) with
+        | .ok x_43 =>
+          let name_9 := x_43
+          Rust.bind (Rust.placeAll st_158.mem st_158.bufs args) (fun t_123 =>
+          let st_160 := { st_158 with mem := t_123.2.1, bufs := t_123.2.2 }
+          let argv_10 := t_123.1
+          Rust.bind (Process_pid p st_160) (fun t_124 =>
+          let st_161 := t_124.2
+          let opts_9 := ({ parent := t_124.1, cpu := Option.none, output := Output.Console, files := Option.some files_5, pgid := pgid_3, cwd := Option.some (st_161.Process_cwd p), console_session := false } : SpawnOptions)
+          Rust.bind (spawn (Image.Named name_9) argv_10 opts_9 st_161) (fun t_125 =>
+          let st_162 := t_125.2
+          Rust.bind (Rust.mapResM (fun (x_44 : UInt32) (st_163 : St) =>
+            .ok (UInt32.toUInt64 x_44, st_163)) t_125.1 st_162) (fun t_126 =>
+          let st_164 := t_126.2
+          .ok (t_126.1, st_164)))))
+        | .err e_22 =>
+          Rust.bind (drop_FdTable files_5 st_158) (fun r_49 =>
+          let st_165 := r_49.2
+          .ok (Rust.Result.err e_22, st_165))))))))
+| .err e_23 =>
+  .ok (Rust.Result.err e_23, st_1)))
+
+/-- `os/src/syscall.rs:539-560`: `sys_hwinfo` (`fn sys_hwinfo(p: &Process, buf: u64) -> Result<i64, Errno>`). -/
+def sys_hwinfo (c : Ctx) (boot_info : St → Rust.Out (BootInfo × St)) (p : UInt64) (buf : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (boot_info st) (fun t =>
+let st_1 := t.2
+let b := t.1
+let fw := b.firmware
+let out := ([] : (List UInt8))
+Rust.bind (Rust.Heap.grow st_1.heap) (fun h =>
+let st_2 := { st_1 with heap := h }
+let out_1 := out ++ (Rust.leBytes32 (Rust.u8ToU32 b.boot_el))
+Rust.bind (Rust.Heap.grow st_2.heap) (fun h_1 =>
+let st_3 := { st_2 with heap := h_1 }
+let out_2 := out_1 ++ (Rust.leBytes32 (Rust.trunc32 b.cpus_online))
+Rust.bind (@Rust.forList ((List UInt8) × St) ((Rust.Result UInt64 Errno) × St) UInt64 ([b.midr, b.cntfrq, b.ram_start, b.ram_end] : List UInt64) (out_2, st_3) (fun x s =>
+let out_3 := s.1
+let st_4 := s.2
+Rust.bind (Rust.Heap.grow st_4.heap) (fun h_2 =>
+let st_5 := { st_4 with heap := h_2 }
+let out_4 := out_3 ++ (Rust.leBytes64 x)
+.ok (Rust.Ctl.next (out_4, st_5))))) (fun t_8 =>
+Rust.loopThen t_8 (fun s_1 =>
+let out_5 := s_1.1
+let st_6 := s_1.2
+let words := Rust.optMapOr fw (Rust.replicate 5 (0 : UInt32)) (fun (x_1 : FirmwareInfo) => ([(1 : UInt32), x_1.arm_base, x_1.arm_size, x_1.board_revision, x_1.firmware_revision] : List UInt32))
+Rust.bind (@Rust.forList ((List UInt8) × St) ((Rust.Result UInt64 Errno) × St) UInt32 (words ++ ([(0 : UInt32)] : List UInt32)) (out_5, st_6) (fun x_2 s_2 =>
+let out_6 := s_2.1
+let st_7 := s_2.2
+Rust.bind (Rust.Heap.grow st_7.heap) (fun h_3 =>
+let st_8 := { st_7 with heap := h_3 }
+let out_7 := out_6 ++ (Rust.leBytes32 x_2)
+.ok (Rust.Ctl.next (out_7, st_8))))) (fun t_7 =>
+Rust.loopThen t_7 (fun s_3 =>
+let out_8 := s_3.1
+let st_9 := s_3.2
+Rust.bind (@Rust.forList ((List UInt8) × St) ((Rust.Result UInt64 Errno) × St) (List UInt8) ([b.platform, b.machine] : List (List UInt8)) (out_8, st_9) (fun x_3 s_4 =>
+let out_9 := s_4.1
+let st_10 := s_4.2
+Rust.bind (Rust.stackBuf st_10.mem st_10.stack (32 : UInt64)) (fun t_1 =>
+let st_11 := { st_10 with mem := t_1.2.1, stack := t_1.2.2 }
+let field := t_1.1
+let k := Rust.min (Rust.len x_3) (31 : UInt64)
+Rust.bind (Rust.subslice field (0 : UInt64) k) (fun t_2 =>
+Rust.bind (Rust.listSlice x_3 (0 : UInt64) k) (fun t_3 =>
+Rust.bind (Rust.copyFromList st_11.mem t_2 t_3) (fun m =>
+let st_12 := { st_11 with mem := m }
+Rust.bind (Rust.Heap.grow st_12.heap) (fun h_4 =>
+let st_13 := { st_12 with heap := h_4 }
+let out_10 := out_9 ++ Rust.sliceBytes st_12.mem field
+.ok (Rust.Ctl.next (out_10, st_13))))))))) (fun t_6 =>
+Rust.loopThen t_6 (fun s_5 =>
+let out_11 := s_5.1
+let st_14 := s_5.2
+Rust.bind (Rust.placeBytes st_14.mem st_14.bufs out_11) (fun t_4 =>
+let st_15 := { st_14 with mem := t_4.2.1, bufs := t_4.2.2 }
+Rust.bind (copy_out c p buf t_4.1 st_15) (fun t_5 =>
+let st_16 := t_5.2
+(match t_5.1 with
+| .ok x_4 =>
+  .ok (Rust.Result.ok (0 : UInt64), st_16)
+| .err e =>
+  .ok (Rust.Result.err e, st_16))))) (fun r => .ok r))) (fun r => .ok r))) (fun r => .ok r)))))
+
+/-- `os/src/syscall.rs:67`: `const nr::EXIT`. -/
+def nr.EXIT (c : Ctx) : UInt64 := (0 : UInt64)
+
+/-- `os/src/syscall.rs:68`: `const nr::WRITE`. -/
+def nr.WRITE (c : Ctx) : UInt64 := (1 : UInt64)
+
+/-- `os/src/syscall.rs:69`: `const nr::READ`. -/
+def nr.READ (c : Ctx) : UInt64 := (2 : UInt64)
+
+/-- `os/src/syscall.rs:70`: `const nr::OPEN`. -/
+def nr.OPEN (c : Ctx) : UInt64 := (3 : UInt64)
+
+/-- `os/src/syscall.rs:71`: `const nr::CLOSE`. -/
+def nr.CLOSE (c : Ctx) : UInt64 := (4 : UInt64)
+
+/-- `os/src/syscall.rs:72`: `const nr::READDIR`. -/
+def nr.READDIR (c : Ctx) : UInt64 := (5 : UInt64)
+
+/-- `os/src/syscall.rs:73`: `const nr::SPAWN`. -/
+def nr.SPAWN (c : Ctx) : UInt64 := (6 : UInt64)
+
+/-- `os/src/syscall.rs:74`: `const nr::WAIT`. -/
+def nr.WAIT (c : Ctx) : UInt64 := (7 : UInt64)
+
+/-- `os/src/syscall.rs:75`: `const nr::KILL`. -/
+def nr.KILL (c : Ctx) : UInt64 := (8 : UInt64)
+
+/-- `os/src/syscall.rs:76`: `const nr::GETPID`. -/
+def nr.GETPID (c : Ctx) : UInt64 := (9 : UInt64)
+
+/-- `os/src/syscall.rs:77`: `const nr::SLEEP`. -/
+def nr.SLEEP (c : Ctx) : UInt64 := (10 : UInt64)
+
+/-- `os/src/syscall.rs:78`: `const nr::YIELD`. -/
+def nr.YIELD (c : Ctx) : UInt64 := (11 : UInt64)
+
+/-- `os/src/syscall.rs:79`: `const nr::SBRK`. -/
+def nr.SBRK (c : Ctx) : UInt64 := (12 : UInt64)
+
+/-- `os/src/syscall.rs:80`: `const nr::PIPE`. -/
+def nr.PIPE (c : Ctx) : UInt64 := (13 : UInt64)
+
+/-- `os/src/syscall.rs:81`: `const nr::DUP2`. -/
+def nr.DUP2 (c : Ctx) : UInt64 := (14 : UInt64)
+
+/-- `os/src/syscall.rs:82`: `const nr::UPTIME`. -/
+def nr.UPTIME (c : Ctx) : UInt64 := (15 : UInt64)
+
+/-- `os/src/syscall.rs:83`: `const nr::PROCINFO`. -/
+def nr.PROCINFO (c : Ctx) : UInt64 := (16 : UInt64)
+
+/-- `os/src/syscall.rs:84`: `const nr::CPU`. -/
+def nr.CPU (c : Ctx) : UInt64 := (17 : UInt64)
+
+/-- `os/src/syscall.rs:85`: `const nr::SETFG`. -/
+def nr.SETFG (c : Ctx) : UInt64 := (18 : UInt64)
+
+/-- `os/src/syscall.rs:86`: `const nr::SYSINFO`. -/
+def nr.SYSINFO (c : Ctx) : UInt64 := (19 : UInt64)
+
+/-- `os/src/syscall.rs:87`: `const nr::UNLINK`. -/
+def nr.UNLINK (c : Ctx) : UInt64 := (20 : UInt64)
+
+/-- `os/src/syscall.rs:88`: `const nr::MKDIR`. -/
+def nr.MKDIR (c : Ctx) : UInt64 := (21 : UInt64)
+
+/-- `os/src/syscall.rs:89`: `const nr::CHDIR`. -/
+def nr.CHDIR (c : Ctx) : UInt64 := (22 : UInt64)
+
+/-- `os/src/syscall.rs:90`: `const nr::GETCWD`. -/
+def nr.GETCWD (c : Ctx) : UInt64 := (23 : UInt64)
+
+/-- `os/src/syscall.rs:91`: `const nr::STAT`. -/
+def nr.STAT (c : Ctx) : UInt64 := (24 : UInt64)
+
+/-- `os/src/syscall.rs:92`: `const nr::IOCTL`. -/
+def nr.IOCTL (c : Ctx) : UInt64 := (25 : UInt64)
+
+/-- `os/src/syscall.rs:93`: `const nr::HWINFO`. -/
+def nr.HWINFO (c : Ctx) : UInt64 := (26 : UInt64)
+
+/-- `os/src/syscall.rs:153-158`: `enum Action`. -/
+inductive Action where
+  | Return (f0 : UInt64)
+  | Exit (f0 : UInt32)
+
+/-! `os/src/vfs.rs:428-439`: `unlink` is not translated (the VFS: removes a node (kernel objects)); the functions calling it take it as
+a parameter `unlink : (List UInt8) → St → Rust.Out ((Rust.Result Unit Errno) × St)`. -/
+
+/-! `os/src/vfs.rs:370-379`: `mkdir` is not translated (the VFS: a new directory (kernel objects)); the functions calling it take it as
+a parameter `mkdir : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-- A join point of `dispatch`: what follows a branch. -/
+def dispatch.j (c : Ctx) (x : (Rust.Result UInt64 Errno)) (st_1 : St) :
+    Rust.Out (Action × St) :=
+let r := x
+(match r with
+| .ok v =>
+  .ok (Action.Return v, st_1)
+| .err e =>
+  Rust.bind (Rust.negI64 c.ov (Rust.sext32 e.f0)) (fun t_1 =>
+  .ok (Action.Return t_1, st_1)))
+
+/-- `os/src/syscall.rs:161-203`: `dispatch` (`pub fn dispatch(p: &Arc<Process>, f: &TrapFrame) -> Action`). -/
+def dispatch (c : Ctx) (Process_fd : UInt64 → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (File_write : UInt64 → Rust.Slice → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (drop_File : UInt64 → St → Rust.Out (Unit × St)) (File_read_as : UInt64 → Rust.Slice → (Option UInt32) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Process_pgid : UInt64 → St → Rust.Out (UInt32 × St)) (normalize : (List UInt8) → (List UInt8) → St → Rust.Out ((Rust.Result (List UInt8) Errno) × St)) (lookup : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_kind : UInt64 → St → Rust.Out (Kind × St)) (drop_Inode : UInt64 → St → Rust.Out (Unit × St)) (is_read_only : (List UInt8) → St → Rust.Out (Bool × St)) («open» : (List UInt8) → UInt32 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (FdTable_insert : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)) (FdTable_remove : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × FdTable × St)) (File_readdir_peek : UInt64 → St → Rust.Out ((Rust.Result (Option (UInt64 × Kind × (List UInt8))) Errno) × St)) (File_readdir_advance : UInt64 → UInt64 → St → Rust.Out (Unit × St)) (clone_FdTable : FdTable → St → Rust.Out (FdTable × St)) (drop_FdTable : FdTable → St → Rust.Out (Unit × St)) (FdTable_new : St → Rust.Out (FdTable × St)) (FdTable_get : FdTable → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (FdTable_set : FdTable → UInt64 → UInt64 → St → Rust.Out ((Rust.Result (Option UInt64) Errno) × FdTable × St)) (group_in_session : UInt32 → UInt32 → St → Rust.Out (Bool × St)) (Process_sid : UInt64 → St → Rust.Out (UInt32 × St)) (user_frames_available : UInt64 → St → Rust.Out (Bool × St)) (Process_pid : UInt64 → St → Rust.Out (UInt32 × St)) (spawn : Image → (List Rust.Slice) → SpawnOptions → St → Rust.Out ((Rust.Result UInt32 Errno) × St)) (wait_child : UInt32 → (Option UInt32) → Bool → Bool → St → Rust.Out ((Rust.Result (Option (UInt32 × UInt32)) Errno) × St)) (find : UInt32 → St → Rust.Out ((Option UInt64) × St)) (Process_parent : UInt64 → St → Rust.Out (UInt32 × St)) (drop_Process : UInt64 → St → Rust.Out (Unit × St)) (Process_status : UInt64 → St → Rust.Out ((Option UInt32) × St)) (kill : UInt32 → St → Rust.Out ((Rust.Result Unit Errno) × St)) (checked_add : UInt64 → Nat → St → Rust.Out ((Option UInt64) × St)) (now : St → Rust.Out (UInt64 × St)) (sleep_interruptible : Nat → St → Rust.Out ((Rust.Result Unit Unit) × St)) (yield_now : St → Rust.Out (Unit × St)) (max_process_pages : St → Rust.Out (UInt64 × St)) (pipe : St → Rust.Out ((Rust.Result (UInt64 × UInt64) Errno) × St)) (uptime : St → Rust.Out (Nat × St)) (list : St → Rust.Out ((List UInt64) × St)) (Process_state : UInt64 → St → Rust.Out (UInt8 × St)) (Process_cpu : UInt64 → St → Rust.Out (UInt64 × St)) (Process_cpus_ran : UInt64 → St → Rust.Out (UInt8 × St)) (Process_syscall : UInt64 → St → Rust.Out (UInt32 × St)) (Process_cpu_time : UInt64 → St → Rust.Out (Nat × St)) (Process_open_fds : UInt64 → St → Rust.Out (UInt64 × St)) (Process_name : UInt64 → St → Rust.Out ((List UInt8) × St)) (current_cpu : St → Rust.Out (UInt64 × St)) (session : St → Rust.Out (UInt32 × St)) (foreground : St → Rust.Out (UInt32 × St)) (foreground_setter : St → Rust.Out (UInt32 × St)) (set_foreground_by : UInt32 → UInt32 → St → Rust.Out (UInt32 × St)) (stats : St → Rust.Out (KernelStats × St)) (os_stats : St → Rust.Out (OsStats × St)) (KernelStats_cpus_online : KernelStats → St → Rust.Out (UInt64 × St)) (unlink : (List UInt8) → St → Rust.Out ((Rust.Result Unit Errno) × St)) (mkdir : (List UInt8) → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (Inode_size : UInt64 → St → Rust.Out (UInt64 × St)) (File_kind : UInt64 → St → Rust.Out (FileKind × St)) (set_raw_as : Bool → UInt32 → St → Rust.Out ((Rust.Result Unit Errno) × St)) (File_available : UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (boot_info : St → Rust.Out (BootInfo × St)) (p : UInt64) (f : UInt64) (st : St) :
+    Rust.Out (Action × St) :=
+let a := st.TrapFrame_x f
+Rust.bind (Rust.index (31 : UInt64).toNat (st.TrapFrame_x f) (8 : UInt64)) (fun t =>
+(if (decide (t = (PtOs.Mm.nr.EXIT c))) = true then
+  Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_2 =>
+  .ok (Action.Exit (Rust.trunc32 (t_2 &&& (255 : UInt64))), st))
+else
+  (if (decide (t = (PtOs.Mm.nr.WRITE c))) = true then
+    Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_3 =>
+    Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_4 =>
+    Rust.bind (Rust.index (31 : UInt64).toNat a (2 : UInt64)) (fun t_5 =>
+    Rust.bind (sys_write c Process_fd File_write drop_File p t_3 t_4 t_5 st) (fun t_6 =>
+    let st_2 := t_6.2
+    dispatch.j c t_6.1 st_2))))
+  else
+    (if (decide (t = (PtOs.Mm.nr.READ c))) = true then
+      Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_7 =>
+      Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_8 =>
+      Rust.bind (Rust.index (31 : UInt64).toNat a (2 : UInt64)) (fun t_9 =>
+      Rust.bind (sys_read c Process_fd File_read_as Process_pgid drop_File p t_7 t_8 t_9 st) (fun t_10 =>
+      let st_3 := t_10.2
+      dispatch.j c t_10.1 st_3))))
+    else
+      (if (decide (t = (PtOs.Mm.nr.OPEN c))) = true then
+        Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_11 =>
+        Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_12 =>
+        Rust.bind (sys_open c normalize lookup Inode_kind drop_Inode is_read_only «open» FdTable_insert p t_11 (Rust.trunc32 t_12) st) (fun t_13 =>
+        let st_4 := t_13.2
+        dispatch.j c t_13.1 st_4)))
+      else
+        (if (decide (t = (PtOs.Mm.nr.CLOSE c))) = true then
+          Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_14 =>
+          Rust.bind (sys_close c FdTable_remove drop_File p t_14 st) (fun t_15 =>
+          let st_5 := t_15.2
+          dispatch.j c t_15.1 st_5))
+        else
+          (if (decide (t = (PtOs.Mm.nr.READDIR c))) = true then
+            Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_16 =>
+            Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_17 =>
+            Rust.bind (Rust.index (31 : UInt64).toNat a (2 : UInt64)) (fun t_18 =>
+            Rust.bind (sys_readdir c Process_fd File_readdir_peek drop_File File_readdir_advance p t_16 t_17 t_18 st) (fun t_19 =>
+            let st_6 := t_19.2
+            dispatch.j c t_19.1 st_6))))
+          else
+            (if (decide (t = (PtOs.Mm.nr.SPAWN c))) = true then
+              Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_20 =>
+              Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_21 =>
+              Rust.bind (Rust.index (31 : UInt64).toNat a (2 : UInt64)) (fun t_22 =>
+              Rust.bind (sys_spawn c clone_FdTable drop_FdTable FdTable_new FdTable_get FdTable_set drop_File Process_pgid group_in_session Process_sid user_frames_available Process_pid spawn p t_20 t_21 t_22 st) (fun t_23 =>
+              let st_7 := t_23.2
+              dispatch.j c t_23.1 st_7))))
+            else
+              (if (decide (t = (PtOs.Mm.nr.WAIT c))) = true then
+                Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_24 =>
+                Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_25 =>
+                Rust.bind (Rust.index (31 : UInt64).toNat a (2 : UInt64)) (fun t_26 =>
+                Rust.bind (sys_wait c wait_child Process_pid p t_24 t_25 t_26 st) (fun t_27 =>
+                let st_8 := t_27.2
+                dispatch.j c t_27.1 st_8))))
+              else
+                (if (decide (t = (PtOs.Mm.nr.KILL c))) = true then
+                  Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_28 =>
+                  Rust.bind (sys_kill c find Process_pid Process_parent drop_Process Process_status kill p t_28 st) (fun t_29 =>
+                  let st_9 := t_29.2
+                  dispatch.j c t_29.1 st_9))
+                else
+                  (if (decide (t = (PtOs.Mm.nr.GETPID c))) = true then
+                    Rust.bind (Process_pid p st) (fun t_30 =>
+                    let st_10 := t_30.2
+                    dispatch.j c (Rust.Result.ok (UInt32.toUInt64 t_30.1)) st_10)
+                  else
+                    (if (decide (t = (PtOs.Mm.nr.SLEEP c))) = true then
+                      Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_31 =>
+                      Rust.bind (sys_sleep c checked_add now sleep_interruptible t_31 st) (fun t_32 =>
+                      let st_11 := t_32.2
+                      dispatch.j c t_32.1 st_11))
+                    else
+                      (if (decide (t = (PtOs.Mm.nr.YIELD c))) = true then
+                        Rust.bind (yield_now st) (fun t_33 =>
+                        let st_12 := t_33.2
+                        dispatch.j c (Rust.Result.ok (0 : UInt64)) st_12)
+                      else
+                        (if (decide (t = (PtOs.Mm.nr.SBRK c))) = true then
+                          Rust.bind (match st.Process_mm p with
+                          | .none => .ok (Rust.Result.err (Errno.EFAULT c), st)
+                          | .some v_1 =>
+                            Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_34 =>
+                            Rust.bind (Mm.sbrk c max_process_pages user_frames_available v_1 t_34 st) (fun r_1 =>
+                            .ok (r_1.1, { r_1.2.2 with Process_mm := Rust.Field.set r_1.2.2.Process_mm p (Option.some r_1.2.1) })))) (fun t_35 =>
+                          let st_13 := t_35.2
+                          Rust.bind (Rust.mapResM (fun (x_1 : UInt64) (st_14 : St) =>
+                            .ok (x_1, st_14)) t_35.1 st_13) (fun t_36 =>
+                          let st_15 := t_36.2
+                          dispatch.j c t_36.1 st_15))
+                        else
+                          (if (decide (t = (PtOs.Mm.nr.PIPE c))) = true then
+                            Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_37 =>
+                            Rust.bind (sys_pipe c pipe FdTable_insert FdTable_remove drop_File p t_37 st) (fun t_38 =>
+                            let st_16 := t_38.2
+                            dispatch.j c t_38.1 st_16))
+                          else
+                            (if (decide (t = (PtOs.Mm.nr.DUP2 c))) = true then
+                              Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_39 =>
+                              Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_40 =>
+                              Rust.bind (sys_dup2 c FdTable_get drop_File FdTable_set p t_39 t_40 st) (fun t_41 =>
+                              let st_17 := t_41.2
+                              dispatch.j c t_41.1 st_17)))
+                            else
+                              (if (decide (t = (PtOs.Mm.nr.UPTIME c))) = true then
+                                Rust.bind (uptime st) (fun t_42 =>
+                                let st_18 := t_42.2
+                                dispatch.j c (Rust.Result.ok (UInt64.ofNat t_42.1)) st_18)
+                              else
+                                (if (decide (t = (PtOs.Mm.nr.PROCINFO c))) = true then
+                                  Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_43 =>
+                                  Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_44 =>
+                                  Rust.bind (sys_procinfo c list Process_pid Process_parent Process_pgid Process_state Process_cpu Process_cpus_ran Process_syscall Process_cpu_time Process_open_fds Process_name drop_Process p t_43 t_44 st) (fun t_45 =>
+                                  let st_19 := t_45.2
+                                  dispatch.j c t_45.1 st_19)))
+                                else
+                                  (if (decide (t = (PtOs.Mm.nr.CPU c))) = true then
+                                    Rust.bind (current_cpu st) (fun t_46 =>
+                                    let st_20 := t_46.2
+                                    dispatch.j c (Rust.Result.ok t_46.1) st_20)
+                                  else
+                                    (if (decide (t = (PtOs.Mm.nr.SETFG c))) = true then
+                                      Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_47 =>
+                                      Rust.bind (sys_setfg c session Process_sid Process_pid foreground Process_pgid foreground_setter set_foreground_by group_in_session find Process_parent drop_Process p t_47 st) (fun t_48 =>
+                                      let st_21 := t_48.2
+                                      dispatch.j c t_48.1 st_21))
+                                    else
+                                      (if (decide (t = (PtOs.Mm.nr.SYSINFO c))) = true then
+                                        Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_49 =>
+                                        Rust.bind (sys_sysinfo c stats os_stats uptime KernelStats_cpus_online p t_49 st) (fun t_50 =>
+                                        let st_22 := t_50.2
+                                        dispatch.j c t_50.1 st_22))
+                                      else
+                                        (if (decide (t = (PtOs.Mm.nr.UNLINK c))) = true then
+                                          Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_51 =>
+                                          Rust.bind (writable_path_arg c normalize lookup Inode_kind drop_Inode is_read_only p t_51 st) (fun t_52 =>
+                                          let st_23 := t_52.2
+                                          Rust.bind (Rust.andThenM (fun (x_2 : (List UInt8)) (st_24 : St) =>
+                                            Rust.bind (unlink x_2 st_24) (fun t_53 =>
+                                            let st_25 := t_53.2
+                                            .ok (t_53.1, st_25))) t_52.1 st_23) (fun t_54 =>
+                                          let st_26 := t_54.2
+                                          Rust.bind (Rust.mapResM (fun (x_3 : Unit) (st_27 : St) =>
+                                            .ok ((0 : UInt64), st_27)) t_54.1 st_26) (fun t_55 =>
+                                          let st_28 := t_55.2
+                                          dispatch.j c t_55.1 st_28))))
+                                        else
+                                          (if (decide (t = (PtOs.Mm.nr.MKDIR c))) = true then
+                                            Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_56 =>
+                                            Rust.bind (writable_path_arg c normalize lookup Inode_kind drop_Inode is_read_only p t_56 st) (fun t_57 =>
+                                            let st_29 := t_57.2
+                                            Rust.bind (Rust.andThenM (fun (x_4 : (List UInt8)) (st_30 : St) =>
+                                              Rust.bind (mkdir x_4 st_30) (fun t_58 =>
+                                              let st_31 := t_58.2
+                                              .ok (t_58.1, st_31))) t_57.1 st_29) (fun t_59 =>
+                                            let st_32 := t_59.2
+                                            Rust.bind (Rust.mapResM (fun (x_5 : UInt64) (st_33 : St) =>
+                                              Rust.bind (.ok ((0 : UInt64), st_33)) (fun r_2 =>
+                                              Rust.bind (drop_Inode x_5 r_2.2) (fun r_3 =>
+                                              let st_34 := r_3.2
+                                              .ok (r_2.1, st_34)))) t_59.1 st_32) (fun t_60 =>
+                                            let st_35 := t_60.2
+                                            dispatch.j c t_60.1 st_35))))
+                                          else
+                                            (if (decide (t = (PtOs.Mm.nr.CHDIR c))) = true then
+                                              Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_61 =>
+                                              Rust.bind (sys_chdir c normalize lookup Inode_kind drop_Inode p t_61 st) (fun t_62 =>
+                                              let st_36 := t_62.2
+                                              dispatch.j c t_62.1 st_36))
+                                            else
+                                              (if (decide (t = (PtOs.Mm.nr.GETCWD c))) = true then
+                                                Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_63 =>
+                                                Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_64 =>
+                                                Rust.bind (sys_getcwd c p t_63 t_64 st) (fun t_65 =>
+                                                let st_37 := t_65.2
+                                                dispatch.j c t_65.1 st_37)))
+                                              else
+                                                (if (decide (t = (PtOs.Mm.nr.STAT c))) = true then
+                                                  Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_66 =>
+                                                  Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_67 =>
+                                                  Rust.bind (sys_stat c normalize lookup Inode_kind drop_Inode Inode_size p t_66 t_67 st) (fun t_68 =>
+                                                  let st_38 := t_68.2
+                                                  dispatch.j c t_68.1 st_38)))
+                                                else
+                                                  (if (decide (t = (PtOs.Mm.nr.IOCTL c))) = true then
+                                                    Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_69 =>
+                                                    Rust.bind (Rust.index (31 : UInt64).toNat a (1 : UInt64)) (fun t_70 =>
+                                                    Rust.bind (Rust.index (31 : UInt64).toNat a (2 : UInt64)) (fun t_71 =>
+                                                    Rust.bind (sys_ioctl c Process_fd drop_File File_kind set_raw_as Process_pgid File_available p t_69 t_70 t_71 st) (fun t_72 =>
+                                                    let st_39 := t_72.2
+                                                    dispatch.j c t_72.1 st_39))))
+                                                  else
+                                                    (if (decide (t = (PtOs.Mm.nr.HWINFO c))) = true then
+                                                      Rust.bind (Rust.index (31 : UInt64).toNat a (0 : UInt64)) (fun t_73 =>
+                                                      Rust.bind (sys_hwinfo c boot_info p t_73 st) (fun t_74 =>
+                                                      let st_40 := t_74.2
+                                                      dispatch.j c t_74.1 st_40))
+                                                    else
+                                                      dispatch.j c (Rust.Result.err (Errno.ENOSYS c)) st))))))))))))))))))))))))))))
 
 end PtOs.Mm

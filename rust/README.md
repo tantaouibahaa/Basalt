@@ -35,7 +35,15 @@ so that properties of Rust code can be proved in Basalt. Its units:
   `ptos-spec/PtOs/Generated/Mm.lean`), proved in
   `ptos-spec/PtOs/{MmRust,ElfRust,ArgsRust}.lean` to change page
   tables only through the refined `map`/`unmap`/`new` and to copy only to
-  and from the process's own frames;
+  and from the process's own frames; the same unit translates the system
+  call layer, `os/src/syscall.rs` (`dispatch` and every `sys_*`), with the
+  calling `Process` an object (its `mm`, `files` and `cwd` fields) and the
+  VFS, pipes, the process table, the console and `process::spawn` opaque
+  (from `os/src/process.rs`, `os/src/vfs.rs`, `os/src/lib.rs` and the core
+  crate's `src/kernel.rs`, `src/platform/mod.rs`, `src/arch/vectors.rs`:
+  the types and the records it reads), proved in
+  `ptos-spec/PtOs/Syscall*.lean` to reach user memory only through the
+  calling process's memory map and to be accepted steps keeping `Mmu.Rel`;
 - pt-os's Rust boot path on the `virt` board, `boot_primary`
   (`src/kernel.rs`) up to its call of the application's `kernel_main`:
   `percpu::init_this_cpu`, the PSCI conduit, the PL011's `init`, the
@@ -407,6 +415,84 @@ whatever the devices do. A read of a register in `dev_regs`
 (`isb; mrs {}, cntpct_el0`) is `Rust.Dev.readReg`: each read is the next
 value, where `sys_regs` gives one value for the run.
 
+**The system call layer's constructs** (in a unit with a `Mutex` type,
+`Unit::mutex_type`: pt-os's `os` crate; `src/translate/os.rs`):
+- `String` and `&str` are their UTF-8 bytes (`List UInt8`): string
+  literals, `==`/`!=`, `s.len()`, `s.as_bytes()`, `s.clone()`,
+  `s.ends_with(c)`, `s.contains(c)` and `s.rsplit(c).next()` for an ASCII
+  character `c` (`Rust.strEndsWith`, `strContains`, `strAfterLast`: never
+  `None`), `core::str::from_utf8(&v)` (`Rust.fromUtf8`, UTF-8 by Unicode's
+  table 3-7);
+- an object's field may be a `Mutex<T>` (`T` a struct of the unit, an
+  `Option` of one, or a `String`): `x.f.lock()` as a temporary is the
+  field's value; `x.f.lock().as_ref().ok_or(e)?.m(..)` calls a `&self`
+  method on it, `x.f.lock().m(..)` an opaque `&mut self` method (the field
+  written back), `x.f.lock().clone()`, `*x.f.lock() = v`, and
+  `x.f.lock().as_mut().ok_or(e).and_then(|v| v.m(..))` a translated `&mut
+  self` method (`sbrk`), the field written back with `Some` of its result;
+  `let g = x.f.lock();` is a guard as for the unit's lock type;
+- **opaque drops** (`Unit::opaque_drops`): an `Arc<T>` (an address) or a
+  struct `T` of such a type is owned, moved and dropped as the translator
+  tracks `Arc`s, its drop (also of an `Option`, a `Result`'s `Ok` value, a
+  `Vec`, a closure's parameter, a temporary method receiver) a call of the
+  parameter `drop_T`; a struct's clone is `clone_T`; a local holding one
+  may be assigned (the old value dropped if still owned) and carried by a
+  loop; an enum whose variants hold other `Arc`s (addresses) is only
+  borrowed (`&FileKind`);
+- **opaque methods** (`Unit::opaque` entries `T::m`, also associated
+  functions): parameters `T_m` taking the receiver (an object's or an
+  `Arc`'s address, a struct's value; `&mut self` returns the new value);
+- **records** (`Unit::records`): structs of other files read through the
+  listed fields only, whose values come from opaque functions
+  (`BootInfo`, `KernelStats`): a structure of those fields;
+- `Option`/`Result` combinators: `filter`, `map_err`, `map`, `map_or` with
+  pure closures; `map`, `and_then`, `is_some_and`, `is_ok_and` with
+  closures that use the state, called at once (`Rust.mapResM`,
+  `andThenM`, `isSomeAndM`, `isOkAndM`), whose parameter is a name or `_`;
+  `as_ref`, `is_err`, `is_some`, `is_none`, `ok_or`, `unwrap_or`; a
+  `&self` method's receiver is borrowed;
+- `vec![0u8; n]` is a byte buffer on the heap (`Rust.heapBuf`, `St.bufs`),
+  a mutable byte slice; a byte list where a `&[u8]` is expected is placed
+  in the next buffer (`Rust.placeBytes`), and so is each element of
+  `v.iter().map(|a| a.as_slice()).collect()` (`Rust.placeAll`, a
+  `&[&[u8]]` being a list of slices); `x.to_le_bytes()` of an integer is a
+  byte list (`Rust.leBytes64`, `leBytes32`), `d.copy_from_slice(b)` of a
+  byte list into a mutable slice `Rust.copyFromList` (a panic if the
+  lengths differ), `l[lo..hi]` of a byte list `Rust.listSlice`,
+  `u32::from_le_bytes(s.try_into().unwrap())` of a slice `Rust.readLe32`;
+- array literals and `[x; n]` (a literal `n`) are lists of values; `for x
+  in` a list, an array's elements (`a.iter()`), `l.into_iter().chain(m)`,
+  `v.iter()` and `v.iter().take(n)` of a list (elements borrowed), and `for
+  i in lo..=hi` (`Rust.forRangeIncl`); a list changed in a loop's body
+  (`push`, `extend_from_slice`, ...) is carried by the loop;
+- `match` guards on an `Option`/`Result`, when a guarded arm `C(x) if g` is
+  followed by an arm `C(y)` of the same constructor (one arm `C v => if g
+  then .. else ..`; `g` pure), and on integers (`i64` too: signed
+  literals and `a..`, with `Rust.slt64`); `matches!(e, p)` with a pattern
+  that binds nothing; tuple patterns `(a, b)`;
+- casts between the integer types (`u64`/`i64` to `u32`/`i32`: the low 32
+  bits, `i32` to `u64`: sign extension, `bool` and enums with explicit
+  discriminants to integers), `-x` of an `i64` (`Rust.negI64`: overflows
+  for `i64::MIN`), `usize::try_from`, `u32::try_from` of a `u64`;
+- the core crate's `Duration` is its nanoseconds (`Nat`: `from_nanos`,
+  `as_nanos`, a `u128` cast to `u64`/`i64` by truncation) and `Instant` its
+  counter value; a method of one may be an opaque function of the unit
+  (`Instant::checked_add`);
+- inline modules of constants (`mod nr { pub const EXIT: u64 = 0; }`,
+  Lean `nr.EXIT`), a `use` inside a function, paths into other files of
+  the unit (`vfs::Kind::Dir`, `crate::process::Pid`), lifetimes of enums
+  (`Image<'a>`), `..Default::default()` for a struct that derives
+  `Default` (the missing fields' defaults: `None`, `false`, `0`, an enum's
+  `#[default]` variant), generic `&self` methods of objects (`with_mm<R>`);
+- `Unit::type_hints` give the type of a `let` rustc infers from a later
+  use the translator does not follow (`let mut pgid = None;`), which the
+  translation of that use then checks; an opaque function's parameter is
+  named by its signature, and two may not share a name.
+
+Not modelled (a run that returns had none fail): whether the allocations
+of strings, `Vec::with_capacity` and the byte lists fail (a failed
+allocation aborts the kernel).
+
 **Loops that run while a device answers.** `while let PAT = e { body }`
 is accepted only in a function whose `LoopHint` is `DEVICE_MEASURE`
 (`"@device"`): `loop { match e { PAT => body, _ => break } }` under
@@ -592,7 +678,8 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 8,900 lines of Rust (`src/translate.rs`).
+   CPS plumbing. It is about 12,000 lines of Rust (`src/translate.rs`,
+   `src/translate/os.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -721,6 +808,19 @@ function only if all of the following hold.
     parameters (their `rd::<N>` has a const generic parameter, outside
     the subset): the theorems hold for whatever they return, given that
     they change no page-table state (`PtOs.MmRust.Pure`).
+24. **The system call layer's opaque functions** (the VFS, pipes, the fd
+    tables, the process table, the console, the scheduler's blocking
+    calls, the statistics, the drops of `Arc<File>`, `Arc<Inode>`,
+    `Arc<Process>`, `FdTable`, `SpawnOptions`) are parameters; the
+    theorems assume what `ptos-spec/PtOs/SyscallRust.lean` states
+    (`KOnly`: no page table, user frame, allocator, ASID, `asm!` log,
+    buffer address or memory map changes), and `process::spawn`'s contract
+    (`SpawnOk`). Byte lists borrowed as slices and heap byte buffers are
+    at addresses the run gives (`St.bufs`, as stack arrays: item 22),
+    assumed kernel memory (`BufsOk`); placing a list's bytes there when it
+    is borrowed stands for the `Vec`'s buffer, whose bytes rustc keeps
+    there. A record's other fields are not read. `String`s are valid
+    UTF-8 by construction, which the translation does not use.
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the

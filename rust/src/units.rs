@@ -1,8 +1,8 @@
 //! The pt-os translation units.
 
 use crate::translate::{
-    Board, DEVICE_MEASURE, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, Prim, Skip, SysReg, Unit,
-    UnitFile,
+    Board, DEVICE_MEASURE, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, Record,
+    Skip, SysReg, TypeHint, Unit, UnitFile,
 };
 
 /// pt-os's physical frame allocator, `src/mem/frame.rs`.
@@ -24,6 +24,7 @@ pub const PTOS_FRAME: Unit = Unit {
         Board { name: "virt", file: "src/platform/virt.rs", module: "memory_map" },
         Board { name: "rpi", file: "src/platform/rpi.rs", module: "memory_map" },
     ],
+    mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
     revision: "pt-os 057160f (`main`, PR #2 merged)",
     copies: "rust/tests/ptos-src",
@@ -46,6 +47,9 @@ pub const PTOS_FRAME: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// pt-os's page tables, ASIDs and TLB maintenance, `src/arch/mmu.rs`.
@@ -57,6 +61,7 @@ pub const PTOS_MMU: Unit = Unit {
     extern_consts: &[],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
     revision: "pt-os 057160f (`main`, PR #2 merged)",
     copies: "rust/tests/ptos-src",
@@ -94,6 +99,9 @@ pub const PTOS_MMU: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// The units below translate a few items of larger files (`Unit::only`).
@@ -108,6 +116,7 @@ pub const PTOS_ARCH: Unit = Unit {
     extern_consts: &[],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -130,6 +139,9 @@ pub const PTOS_ARCH: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// The per-core state, `src/sched/percpu.rs`: `this_cpu`, `irq_stack_top`.
@@ -141,6 +153,7 @@ pub const PTOS_PERCPU: Unit = Unit {
     extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::spin::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -164,6 +177,9 @@ pub const PTOS_PERCPU: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// The scheduler's entry points on the exception paths, `src/sched/mod.rs`.
@@ -175,6 +191,7 @@ pub const PTOS_SCHED: Unit = Unit {
     extern_consts: &[],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -205,6 +222,9 @@ pub const PTOS_SCHED: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// The scheduler core, `schedule_impl` (`src/sched/mod.rs`), with the
@@ -218,6 +238,7 @@ pub const PTOS_SCHEDULE: Unit = Unit {
     extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::spin::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -348,6 +369,9 @@ pub const PTOS_SCHEDULE: Unit = Unit {
     arcs: &["Tcb"],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// `el0_irq_leave`, called by the EL0 IRQ vector, `src/arch/user.rs`.
@@ -359,6 +383,7 @@ pub const PTOS_USER: Unit = Unit {
     extern_consts: &[],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -381,6 +406,9 @@ pub const PTOS_USER: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// `irq_exit`, called by the IRQ vectors, `src/kernel.rs`.
@@ -392,6 +420,7 @@ pub const PTOS_KERNEL: Unit = Unit {
     extern_consts: &[],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -414,6 +443,9 @@ pub const PTOS_KERNEL: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// The interrupt dispatch, `irq_dispatch` (`src/kernel.rs`), with what it
@@ -429,6 +461,7 @@ pub const PTOS_IRQ: Unit = Unit {
     extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::spin::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -553,6 +586,9 @@ pub const PTOS_IRQ: Unit = Unit {
     // The physical counter (`timer::counter`) advances: each read is an
     // input of the run.
     dev_regs: &[SysReg { reg: "cntpct_el0", field: "CNTPCT_EL0" }],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// A process's memory map (`os/src/mm.rs`, in pt-os's `os` crate): the
@@ -568,6 +604,7 @@ pub const PTOS_MM: Unit = Unit {
     extern_consts: &[],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "preemptive_threads::sync::Mutex",
     lock_type: "preemptive_threads::sync::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -590,6 +627,9 @@ pub const PTOS_MM: Unit = Unit {
         LoopHint { func: "load", measure: "end_page - va.min(end_page)" },
         // `read_cstr` moves `cur` up by at least a byte each round it goes on.
         LoopHint { func: "Mm::read_cstr", measure: "u64::MAX - cur" },
+        // `sys_write` moves `done` up by the bytes written, at least one, or
+        // stops.
+        LoopHint { func: "sys_write", measure: "len - done.min(len)" },
     ],
     sys_regs: &[],
     rust_module: "crate::mm",
@@ -606,12 +646,14 @@ pub const PTOS_MM: Unit = Unit {
         "STACK_BOTTOM",
         "HEAP_LIMIT",
         "IMAGE_MIN",
-        "max_process_pages",
-        "user_frames_available",
-        "page_up",
         "VmaKind",
         "Vma",
         "Mm",
+        "os/src/vfs.rs:FdTable",
+        "src/platform/mod.rs:MAX_CPUS",
+        "max_process_pages",
+        "user_frames_available",
+        "page_up",
         "Mm::new",
         "Mm::ttbr0",
         "Mm::mapped_pages",
@@ -639,9 +681,169 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/errno.rs:Errno::ENAMETOOLONG",
         "Mm::read_u64",
         "Mm::read_cstr",
+        "os/src/errno.rs:Errno::EPERM",
+        "os/src/errno.rs:Errno::ENOENT",
+        "os/src/errno.rs:Errno::ESRCH",
+        "os/src/errno.rs:Errno::EINTR",
+        "os/src/errno.rs:Errno::E2BIG",
+        "os/src/errno.rs:Errno::EBADF",
+        "os/src/errno.rs:Errno::ECHILD",
+        "os/src/errno.rs:Errno::ENOTDIR",
+        "os/src/errno.rs:Errno::EISDIR",
+        "os/src/errno.rs:Errno::ENOTTY",
+        "os/src/errno.rs:Errno::EROFS",
+        "os/src/errno.rs:Errno::ERANGE",
+        "os/src/errno.rs:Errno::ENOSYS",
+        "os/src/syscall.rs:copy_in",
+        "os/src/syscall.rs:copy_out",
+        "os/src/syscall.rs:check",
+        "os/src/syscall.rs:read_cstr",
+        "os/src/vfs.rs:PATH_MAX",
+        "os/src/vfs.rs:MAX_FDS",
+        "os/src/syscall.rs:fd_arg",
+        "os/src/vfs.rs:Kind",
+        "os/src/vfs.rs:normalize",
+        "os/src/vfs.rs:lookup",
+        "os/src/vfs.rs:Inode::kind",
+        "os/src/syscall.rs:path_arg_dir",
+        "os/src/syscall.rs:path_arg",
+        "os/src/vfs.rs:is_read_only",
+        "os/src/syscall.rs:writable_path_arg",
+        "os/src/process.rs:Process::fd",
+        "os/src/vfs.rs:File::write",
+        "os/src/syscall.rs:CHUNK",
+        "os/src/syscall.rs:sys_write",
+        "os/src/process.rs:Pid",
+        "os/src/process.rs:Process::pgid",
+        "os/src/vfs.rs:File::read_as",
+        "os/src/syscall.rs:sys_read",
+        "os/src/vfs.rs:flags",
+        "os/src/vfs.rs:open",
+        "os/src/vfs.rs:FdTable::insert",
+        "os/src/syscall.rs:sys_open",
+        "os/src/vfs.rs:FdTable::remove",
+        "os/src/syscall.rs:sys_close",
+        "os/src/vfs.rs:File::readdir_peek",
+        "os/src/vfs.rs:File::readdir_advance",
+        "os/src/syscall.rs:sys_readdir",
+        "os/src/vfs.rs:Inode::size",
+        "os/src/syscall.rs:sys_chdir",
+        "os/src/syscall.rs:sys_getcwd",
+        "os/src/syscall.rs:sys_stat",
+        "os/src/vfs.rs:FdTable::get",
+        "os/src/vfs.rs:FdTable::set",
+        "os/src/syscall.rs:sys_dup2",
+        "os/src/vfs.rs:pipe",
+        "os/src/syscall.rs:sys_pipe",
+        "os/src/process.rs:find",
+        "os/src/process.rs:Process::pid",
+        "os/src/process.rs:Process::parent",
+        "os/src/process.rs:Process::status",
+        "os/src/process.rs:kill",
+        "os/src/syscall.rs:sys_kill",
+        "os/src/vfs.rs:FileKind",
+        "os/src/vfs.rs:File::kind",
+        "os/src/vfs.rs:File::available",
+        "os/src/syscall.rs:sys_ioctl",
+        "os/src/syscall.rs:sys_sleep",
+        "os/src/process.rs:Process::sid",
+        "os/src/process.rs:group_in_session",
+        "os/src/syscall.rs:sys_setfg",
+        "os/src/process.rs:wait_child",
+        "os/src/syscall.rs:sys_wait",
+        "os/src/process.rs:list",
+        "os/src/process.rs:Process::state",
+        "os/src/process.rs:Process::cpu",
+        "os/src/process.rs:Process::cpus_ran",
+        "os/src/process.rs:Process::syscall",
+        "os/src/process.rs:Process::cpu_time",
+        "os/src/process.rs:Process::with_mm",
+        "os/src/process.rs:Process::open_fds",
+        "os/src/process.rs:Process::name",
+        "os/src/syscall.rs:sys_procinfo",
+        "src/kernel.rs:KernelStats::cpus_online",
+        "os/src/syscall.rs:sys_sysinfo",
+        "os/src/vfs.rs:FdTable::new",
+        "os/src/process.rs:Output",
+        "os/src/process.rs:SpawnOptions",
+        "os/src/process.rs:Image",
+        "os/src/process.rs:spawn",
+        "os/src/syscall.rs:MAX_ARGS",
+        "os/src/syscall.rs:MAX_ARG_LEN",
+        "os/src/syscall.rs:sys_spawn",
+        "os/src/syscall.rs:sys_hwinfo",
+        "os/src/syscall.rs:nr",
+        "os/src/syscall.rs:Action",
+        "os/src/vfs.rs:unlink",
+        "os/src/vfs.rs:mkdir",
+        "os/src/syscall.rs:dispatch",
     ],
-    objects: &[],
+    objects: &[Object { name: "Process", fields: &["mm", "files", "cwd"] }, Object { name: "TrapFrame", fields: &["x"] }],
     opaque: &[
+        Opaque {
+            name: "normalize",
+            reason: "the VFS: makes a path absolute against the working directory (string processing on kernel values)",
+        },
+        Opaque { name: "lookup", reason: "the VFS: walks the directory tree (kernel objects) to a node" },
+        Opaque { name: "is_read_only", reason: "the VFS: whether a path is under `/bin`, `/dev` or `/etc` (string comparisons)" },
+        Opaque { name: "Inode::kind", reason: "the VFS: the kind of a node (a kernel object)" },
+        Opaque { name: "Process::fd", reason: "the process's fd table (a kernel object): the file behind an fd" },
+        Opaque { name: "Process::pgid", reason: "the process's group (an atomic of the process, a kernel object)" },
+        Opaque {
+            name: "File::read_as",
+            reason: "the VFS: reads a file, a pipe or the console into a kernel buffer (kernel objects; blocks on an empty \
+                     pipe or the console)",
+        },
+        Opaque { name: "open", reason: "the VFS: opens (or creates) a node, an `Arc<File>` (kernel objects)" },
+        Opaque { name: "FdTable::insert", reason: "the fd table: puts a file in the lowest free slot (kernel objects)" },
+        Opaque { name: "FdTable::remove", reason: "the fd table: takes a file out of a slot (kernel objects)" },
+        Opaque { name: "File::readdir_peek", reason: "the VFS: the next entry of a directory (kernel objects)" },
+        Opaque { name: "File::readdir_advance", reason: "the VFS: moves a directory's position (kernel objects)" },
+        Opaque { name: "Inode::size", reason: "the VFS: the size of a node (kernel objects)" },
+        Opaque { name: "FdTable::get", reason: "the fd table: the file in a slot (kernel objects)" },
+        Opaque { name: "FdTable::set", reason: "the fd table: puts a file in a slot, giving back the one there (kernel objects)" },
+        Opaque { name: "pipe", reason: "the VFS: a new pipe, its two ends (kernel objects)" },
+        Opaque { name: "find", reason: "the process table: the process of a pid, a new reference (kernel objects)" },
+        Opaque { name: "Process::pid", reason: "the process's pid (a field of the process, a kernel object)" },
+        Opaque { name: "Process::parent", reason: "the process's parent (an atomic of the process, a kernel object)" },
+        Opaque { name: "Process::status", reason: "the process's exit status (a lock of the process, a kernel object)" },
+        Opaque {
+            name: "kill",
+            reason: "the process table: marks a process killed, interrupts its thread and wakes the waiters (kernel objects)",
+        },
+        Opaque { name: "File::kind", reason: "the VFS: what an open file refers to (kernel objects)" },
+        Opaque { name: "Process::sid", reason: "the process's session (a field of the process, a kernel object)" },
+        Opaque { name: "unlink", reason: "the VFS: removes a node (kernel objects)" },
+        Opaque { name: "list", reason: "the process table: every process, new references (kernel objects)" },
+        Opaque { name: "FdTable::new", reason: "the fd table: an empty table" },
+        Opaque {
+            name: "spawn",
+            reason: "`process::spawn`: makes a process (its memory map, its image and stack, its table entry and \
+                     thread); its contract is a hypothesis (`SpawnOk`)",
+        },
+        Opaque { name: "KernelStats::cpus_online", reason: "the number of cores online in a statistics snapshot (a value)" },
+        Opaque { name: "Process::state", reason: "the process's scheduling state (its thread, kernel objects)" },
+        Opaque { name: "Process::cpu", reason: "the core the process's thread last ran on (kernel objects)" },
+        Opaque { name: "Process::cpus_ran", reason: "the cores the process's thread ran on (kernel objects)" },
+        Opaque { name: "Process::syscall", reason: "the system call the process is in (an atomic of the process)" },
+        Opaque { name: "Process::cpu_time", reason: "the CPU time of the process's thread (kernel objects)" },
+        Opaque { name: "Process::open_fds", reason: "the number of open fds (the process's fd table, kernel objects)" },
+        Opaque { name: "Process::name", reason: "the process's name (a field of the process, a kernel object)" },
+        Opaque { name: "mkdir", reason: "the VFS: a new directory (kernel objects)" },
+        Opaque {
+            name: "group_in_session",
+            reason: "the process table: whether a group has a process in a session (kernel objects)",
+        },
+        Opaque {
+            name: "wait_child",
+            reason: "the process table: waits for a child to exit and reaps it, dropping its `Arc<Process>` (its memory \
+                     map is gone: `exit_process` took it); blocks on the exit wait queue",
+        },
+        Opaque { name: "File::available", reason: "the VFS: the bytes ready to read (kernel objects)" },
+        Opaque {
+            name: "File::write",
+            reason: "the VFS: writes a kernel buffer to a file, a pipe or the console (kernel objects; blocks on a full pipe)",
+        },
         Opaque {
             name: "max_process_pages",
             reason: "a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy \
@@ -670,14 +872,115 @@ pub const PTOS_MM: Unit = Unit {
     files: &[
         UnitFile { file: "os/src/errno.rs", rust_module: "crate::errno" },
         UnitFile { file: "os/src/elf.rs", rust_module: "crate::elf" },
+        UnitFile { file: "os/src/syscall.rs", rust_module: "crate::syscall" },
+        UnitFile { file: "os/src/process.rs", rust_module: "crate::process" },
+        UnitFile { file: "os/src/vfs.rs", rust_module: "crate::vfs" },
+        UnitFile { file: "src/arch/vectors.rs", rust_module: "preemptive_threads::arch::vectors" },
+        UnitFile { file: "src/kernel.rs", rust_module: "preemptive_threads::kernel" },
+        UnitFile { file: "src/platform/mod.rs", rust_module: "preemptive_threads::platform" },
+        UnitFile { file: "os/src/lib.rs", rust_module: "crate" },
     ],
     features: &[],
     prims: &[],
-    extern_opaque: &[],
+    extern_opaque: &[
+        ExternOpaque {
+            path: "crate::console::set_raw_as",
+            sig: "fn set_raw_as(raw: bool, pgid: u32) -> Result<(), Errno>",
+            reason: "the console: raw mode, for the foreground group (kernel objects)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::thread::yield_now",
+            sig: "fn yield_now()",
+            reason: "the scheduler: lets other threads run",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::thread::current_cpu",
+            sig: "fn current_cpu() -> usize",
+            reason: "the scheduler: the core the thread runs on",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::time::uptime",
+            sig: "fn uptime() -> Duration",
+            reason: "the time since boot: a read of the generic counter",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::stats",
+            sig: "fn stats() -> KernelStats",
+            reason: "a snapshot of the kernel's counters (atomics of the per-core state, the heap, the stack pool)",
+        },
+        ExternOpaque {
+            path: "crate::stats",
+            sig: "fn os_stats() -> OsStats",
+            reason: "a snapshot of the `os` crate's counters (the frame allocator's and the ASIDs' counts, the process \
+                     table, the VFS)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::boot_info",
+            sig: "fn boot_info() -> BootInfo",
+            reason: "what the kernel learned at boot (statics of the kernel)",
+        },
+        ExternOpaque {
+            path: "crate::console::session",
+            sig: "fn session() -> u32",
+            reason: "the console: its session leader (kernel objects)",
+        },
+        ExternOpaque {
+            path: "crate::console::foreground",
+            sig: "fn foreground() -> u32",
+            reason: "the console: its foreground group (kernel objects)",
+        },
+        ExternOpaque {
+            path: "crate::console::foreground_setter",
+            sig: "fn foreground_setter() -> u32",
+            reason: "the console: who set the foreground group (kernel objects)",
+        },
+        ExternOpaque {
+            path: "crate::console::set_foreground_by",
+            sig: "fn set_foreground_by(pgid: u32, setter: u32) -> u32",
+            reason: "the console: sets the foreground group, giving the previous one (kernel objects)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::Instant::now",
+            sig: "fn now() -> Instant",
+            reason: "the current time: a read of the generic counter",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::Instant::checked_add",
+            sig: "fn checked_add(i: Instant, d: Duration) -> Option<Instant>",
+            reason: "a time plus a duration, if it does not overflow (the counter's frequency)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::thread::sleep_interruptible",
+            sig: "fn sleep_interruptible(d: Duration) -> Result<(), ()>",
+            reason: "the scheduler: blocks the thread for a duration, or until it is interrupted (`Err(Interrupted)`, a unit \
+                     struct)",
+        },
+    ],
     heap: true,
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[
+        OpaqueDrop { name: "File", reason: "an open file of the VFS (`Arc<File>`): closing a pipe end wakes its peer" },
+        OpaqueDrop { name: "Inode", reason: "a node of the VFS (`Arc<Inode>`)" },
+        OpaqueDrop { name: "Process", reason: "a process (`Arc<Process>`), with its memory map if it is the last reference" },
+        OpaqueDrop { name: "FdTable", reason: "a file descriptor table: drops its `Arc<File>`s" },
+        OpaqueDrop { name: "Output", reason: "where a kernel-spawned process's output goes: drops its capture buffer's `Arc`" },
+        OpaqueDrop { name: "SpawnOptions", reason: "the options of `spawn`: drops their fd table and output" },
+    ],
+    records: &[
+        Record { name: "CpuStats", fields: &["online", "ticks", "idle_ticks", "context_switches"] },
+        Record { name: "KernelStats", fields: &["cpus"] },
+        Record { name: "OsStats", fields: &["frames_free", "frames_total", "processes"] },
+        Record { name: "FirmwareInfo", fields: &["arm_base", "arm_size", "board_revision", "firmware_revision"] },
+        Record {
+            name: "BootInfo",
+            fields: &["boot_el", "midr", "cntfrq", "ram_start", "ram_end", "firmware", "platform", "machine", "cpus_online"],
+        },
+    ],
+    // `sys_spawn`'s `let mut pgid = None;` (rustc infers `Option<Pid>` from
+    // `SpawnOptions::pgid`).
+    type_hints: &[TypeHint { func: "sys_spawn", var: "pgid", ty: "Option<u32>" }],
 };
 
 /// pt-os's boot-time initialisation on the boot core, from `boot_primary`
@@ -694,6 +997,7 @@ pub const PTOS_INIT: Unit = Unit {
     extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
     extern_fns: &[],
     boards: &[],
+    mutex_type: "",
     lock_type: "crate::sync::spin::IrqSpinLock",
     revision: REVISION,
     copies: "rust/tests/ptos-src",
@@ -788,6 +1092,9 @@ pub const PTOS_INIT: Unit = Unit {
     arcs: &[],
     mmio: &["src/platform/gic.rs:rd", "src/platform/gic.rs:wr", "src/platform/pl011.rs:Pl011::init"],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// Every unit, by command-line name.

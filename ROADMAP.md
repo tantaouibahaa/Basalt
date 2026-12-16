@@ -52,10 +52,13 @@ explicit, justified assumption.
      loader (`os/src/elf.rs`, a run on the new address space alone); the
      drops of a never-loaded `Mm` on `spawn`'s error paths, under the
      spawning thread's `TTBR0`, are accepted by the model and proved to
-     roll it back (`spawn_rollback`); `dispatch`'s glue and the `sys_*`
-     functions, `process::spawn`'s own code (proved only through the
-     calls it makes), `setup_stack` and `wait_child` remain (`read_u64`
-     and `read_cstr` are proved);
+     roll it back (`spawn_rollback`); `dispatch` and every `sys_*` are
+     proved from their Rust source (`os/src/syscall.rs`: user memory only
+     through the calling process's `Mm`, page tables only through `sbrk`
+     and `spawn`, `dispatch` a run of accepted steps keeping `Mmu.Rel`),
+     with the VFS, pipes, console and process table as parameters under a
+     stated contract; `process::spawn`'s own code (proved only through the
+     calls it makes), `setup_stack` and `wait_child` remain;
    - the fatal-exception handler;
    - the Rust boot code up to the first address-space operation: proved
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
