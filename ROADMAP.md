@@ -25,6 +25,11 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
     `Mm::new` and the exit sequence (page tables changed only through the
     proved operations of the caller's own address space, user copies only
     of its own frames, exactly its frames and ASID freed at exit);
+  - total correctness where isolation depends on it: the frame
+    allocator's free list is intact in every reachable state, so the
+    allocator, `map`, `unmap`, `AddressSpace::new`, `Drop`, `map_region`
+    and `sbrk` never panic, and `schedule_impl` returns under stated
+    conditions;
   - the Rust boot code from `boot_primary` to `kernel_main`, composed
     with the assembly boot path: from reset to `Mmu.Rel` for the initial
     system state (the console breadcrumbs, the heap's `init` and the idle
@@ -65,7 +70,13 @@ explicit, justified assumption.
      heap's `init` and the idle thread (assumed by a contract) and the
      `os` crate's start-up after `kernel_main` remain;
    - the scheduler's compiled code;
-   - freedom from panics where isolation depends on it;
+   - freedom from panics where isolation depends on it: proved for the
+     frame allocator (its free list stays intact in every reachable
+     state, from boot), `map`, `unmap`, `AddressSpace::new` and `Drop`,
+     `map_region` and `sbrk`, and for `schedule_impl` under stated
+     conditions; the scheduler's invariants those conditions name, the
+     rest of the system call layer, `irq_exit` and the user copies (proved
+     for the runs that return) remain;
    - the remaining glue words of the EL0 interrupt entry.
 2. **Self-verification closed.**
    - Subject reduction, and the injectivity it needs, for the full
