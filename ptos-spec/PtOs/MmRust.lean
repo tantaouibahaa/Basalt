@@ -195,11 +195,11 @@ structure Others (σ σ' : Sys) (p : Nat) : Prop where
   into : ∀ x, σ'.owner x = σ.owner x ∨ σ'.owner x = .free ∨ (σ'.owner x).belongs p = true
   /-- No ASID was allocated or freed. -/
   asid : σ'.asidUsed = σ.asidUsed
-  /-- `p` stays live, with its ASID. -/
-  pasid : ∀ P, σ.procs p = .some P → ∃ P', σ'.procs p = .some P' ∧ P'.asid = P.asid
+  /-- `p` stays live, with its ASID and its L1 table. -/
+  pasid : ∀ P, σ.procs p = .some P → ∃ P', σ'.procs p = .some P' ∧ P'.asid = P.asid ∧ P'.l1 = P.l1
 
 theorem others_refl (σ : Sys) (p : Nat) : Others σ σ p :=
-  ⟨rfl, fun _ _ => rfl, fun _ _ _ _ => rfl, fun _ => Or.inl rfl, fun _ => Or.inl rfl, rfl, fun P h => ⟨P, h, rfl⟩⟩
+  ⟨rfl, fun _ _ => rfl, fun _ _ _ _ => rfl, fun _ => Or.inl rfl, fun _ => Or.inl rfl, rfl, fun P h => ⟨P, h, rfl, rfl⟩⟩
 
 theorem others_trans {σ1 σ2 σ3 : Sys} {p : Nat} (h1 : Others σ1 σ2 p) (h2 : Others σ2 σ3 p) : Others σ1 σ3 p := by
   refine ⟨h2.K.trans h1.K, fun q hq => (h2.procs q hq).trans (h1.procs q hq), fun x q hq hx => ?_, fun x => ?_,
@@ -217,9 +217,9 @@ theorem others_trans {σ1 σ2 σ3 : Sys} {p : Nat} (h1 : Others σ1 σ2 p) (h2 :
       · rw [e]
         exact Or.inr e1
     · exact Or.inr e
-  · obtain ⟨P1, h1p, e1⟩ := h1.pasid P h
-    obtain ⟨P2, h2p, e2⟩ := h2.pasid P1 h1p
-    exact ⟨P2, h2p, e2.trans e1⟩
+  · obtain ⟨P1, h1p, e1, l1⟩ := h1.pasid P h
+    obtain ⟨P2, h2p, e2, l2⟩ := h2.pasid P1 h1p
+    exact ⟨P2, h2p, e2.trans e1, l2.trans l1⟩
 
 /-- A frame free or owned by `p` belongs to no other address space. -/
 theorem not_other {o : Owner} {p q : Nat} (h : o = .free ∨ o.belongs p = true) (hq : q ≠ p) : o.belongs q = false := by
@@ -231,7 +231,7 @@ theorem not_other {o : Owner} {p q : Nat} (h : o = .free ∨ o.belongs p = true)
     | true => exact absurd (belongs_unique hb h) hq
 
 theorem others_upd {σ : Sys} {p : Nat} {P' : Proc} {x : Nat} {o : Owner} (hx : σ.owner x = .free ∨ (σ.owner x).belongs p = true)
-    (ho : o = .free ∨ o.belongs p = true) (hP : ∀ P, σ.procs p = .some P → P'.asid = P.asid) :
+    (ho : o = .free ∨ o.belongs p = true) (hP : ∀ P, σ.procs p = .some P → P'.asid = P.asid ∧ P'.l1 = P.l1) :
     Others σ { σ with procs := upd σ.procs p (.some P'), owner := upd σ.owner x o } p := by
   refine ⟨rfl, fun q hq => upd_ne _ _ hq, fun y q hq hy => ?_, fun y => ?_, fun y => ?_, rfl,
     fun P h => ⟨P', upd_eq _ _ _, hP P h⟩⟩
@@ -255,7 +255,7 @@ theorem others_allocL3 {σ : Sys} {p : Nat} {P : Proc} {j t : Nat} (pre : AllocL
     rw [pre.live] at h0
     injection h0 with e
     rw [← e]
-    rfl)
+    exact ⟨rfl, rfl⟩)
 
 theorem others_mapLeaf {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (pre : MapLeafPre σ p P j k f r) :
     Others σ (σ.mapLeaf p P j k f r) p :=
@@ -263,7 +263,7 @@ theorem others_mapLeaf {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms}
     rw [pre.live] at h0
     injection h0 with e
     rw [← e]
-    rfl)
+    exact ⟨rfl, rfl⟩)
 
 theorem others_unmap {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (hi : Inv σ) (pre : UnmapPre σ p P j k f r) :
     Others σ (σ.unmap p P j k f) p := by
@@ -274,7 +274,7 @@ theorem others_unmap {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (
   · rw [pre.live] at h0
     injection h0 with e
     rw [← e]
-    rfl
+    exact ⟨rfl, rfl⟩
 
 /-- The instructions neither read nor write memory. -/
 theorem run_with_mem : ∀ (l : List Rust.Arm.Insn) (t : State) (x y : BitVec 64 → BitVec 8),
@@ -1744,7 +1744,7 @@ theorem spawn_rollback {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {
     exact fresh_not_loaded hr.good.ttbr hfresh hr2.good.inv hh2.live ho.K hq
   obtain ⟨hasm3, hs3, hr3, _, _, _, _⟩ := Mmu.drop_refines hc hr2 hh2 hnl hd
   rw [after_after] at hs3 hr3
-  obtain ⟨P2', hP2', eP2⟩ := ho.pasid (Proc.empty a0 l1 l2) (upd_eq _ _ _)
+  obtain ⟨P2', hP2', eP2, _⟩ := ho.pasid (Proc.empty a0 l1 l2) (upd_eq _ _ _)
   have eP : P2.asid = a0 := by
     rw [hh2.live] at hP2'
     injection hP2' with e
