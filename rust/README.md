@@ -547,7 +547,8 @@ allocation aborts the kernel).
   is dropped through it; a value holding `Arc`s nested in `Option`s,
   `Result`s and `Vec`s (`Result<Option<Arc<File>>, Errno>`) is dropped
   through the nested drops (`Rust.dropResM (Rust.dropOptM drop_File)`), also
-  by `let _ = e` of a temporary; `x.clone()` of an `Arc<T>` with an opaque
+  by `let _ = e` of a temporary (a `_` on any other value holding an `Arc`,
+  or of a type not known, is refused); `x.clone()` of an `Arc<T>` with an opaque
   drop is the same address (a new reference, dropped through `drop_T`);
 - `Arc::new(T { .. })` of a counted object (every field given):
   the fields' values in order, an allocation (`Rust.Heap.grow`) at the
