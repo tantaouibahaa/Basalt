@@ -517,6 +517,30 @@ fn translate_multi(
     cx.uses_daif = daif;
     cx.uses_asm |= logs;
     cx.enter(0);
+    // A translated function with a byte array `[0u8; N]` on the stack.
+    for (fi, name) in &entries {
+        let blocks: Vec<&Block> = parsed[*fi]
+            .items
+            .iter()
+            .flat_map(|i| -> Vec<&Block> {
+                match (i, name.split_once("::")) {
+                    (Item::Fn(func), None) if func.sig.ident == name.as_str() => vec![&*func.block],
+                    (Item::Impl(im), Some((t, m))) if matches!(&*im.self_ty, Type::Path(p) if p.path.is_ident(t)) => im
+                        .items
+                        .iter()
+                        .filter_map(|it| match it {
+                            ImplItem::Fn(f) if f.sig.ident == m => Some(&f.block),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => vec![],
+                }
+            })
+            .collect();
+        if blocks.iter().any(|b| stack_buf_in(b)) {
+            cx.stack_bufs = true;
+        }
+    }
     let mut out = String::new();
     out.push_str("import Rust.Core\n");
     if cx.state_has_asm() {
@@ -955,6 +979,9 @@ struct Cx<'s> {
     opaques: HashMap<String, FnSig>,
     /// An `asm!` of the unit reads or writes `DAIF`.
     uses_daif: bool,
+    /// A translated function puts a byte array on the stack (`[0u8; N]`):
+    /// the state has the stack buffers' input `stack` (`Rust.Stack`).
+    stack_bufs: bool,
     /// The type parameters of the function being translated.
     generics: Vec<String>,
     /// Structs with `#[repr(C)]` (field `0` of a tuple struct at offset 0).
@@ -1072,6 +1099,7 @@ impl<'s> Cx<'s> {
             aliases: HashMap::new(),
             opaques: HashMap::new(),
             uses_daif: false,
+            stack_bufs: false,
             generics: Vec::new(),
             repr_c: Vec::new(),
             seen: Vec::new(),
@@ -2518,6 +2546,9 @@ impl<'s> Cx<'s> {
             if self.unit.heap {
                 out.push_str("; `heap` is the kernel heap (`Rust.Heap`)");
             }
+            if self.stack_bufs {
+                out.push_str("; `stack` gives the addresses of the byte arrays put on the stack (`Rust.Stack`)");
+            }
             if self.state_has_dev() {
                 out.push_str("; `dev` is the devices (`Rust.Dev`: the values device reads return, and the log of MMIO accesses)");
             }
@@ -2540,6 +2571,9 @@ impl<'s> Cx<'s> {
         }
         if self.unit.heap {
             out.push_str("  heap : Rust.Heap\n");
+        }
+        if self.stack_bufs {
+            out.push_str("  stack : Rust.Stack\n");
         }
         let dev = self.state_has_dev();
         if dev {
@@ -3655,6 +3689,16 @@ impl<'a> Fcx<'a> {
         }
         let x = self.fresh("x");
         match (p, elem) {
+            // `|&b|` for an integer element: its value.
+            (Pat::Reference(pr), Ty::U8 | Ty::U64) if pr.mutability.is_none() && self.cx.multi => {
+                let Pat::Ident(pi) = &*pr.pat else { return err(p.span(), f, "`&` of a name only") };
+                if pi.by_ref.is_some() || pi.subpat.is_some() || pi.mutability.is_some() {
+                    return err(p.span(), f, "`&` of a name only");
+                }
+                let mut v = Var::new(pi.ident.to_string(), x.clone(), elem.clone());
+                v.owned = false;
+                env2.vars.push(v);
+            }
             (Pat::Ident(pi), _) if pi.by_ref.is_none() && pi.subpat.is_none() && pi.mutability.is_none() => {
                 if has_arc(elem) && !matches!(elem, Ty::Arc(_)) {
                     return err(p.span(), f, "a closure parameter holding an `Arc` must be destructured");
@@ -3932,6 +3976,42 @@ impl<'a> Fcx<'a> {
                 None,
                 Rc::new(move |fx: &mut Fcx<'a>, env: Env, l: Val| k(fx, env, Val { t: format!("Rust.len {}", l.p()), ty: Ty::U64 })),
             ),
+            // `v.extend_from_slice(s)` for a `Vec<u8>` and a byte slice `s`:
+            // the bytes of the memory in `s` appended (it may allocate).
+            ("extend_from_slice", 1, false) if elem == Ty::U8 && self.cx.multi => {
+                if !self.cx.unit.heap {
+                    return err(m.span(), f, "a collection that grows in a unit without a heap (`Unit::heap`)");
+                }
+                let place = self.place(&m.receiver, &env)?;
+                let recv: &'a Expr = &m.receiver;
+                self.expr(
+                    &m.args[0],
+                    env,
+                    None,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, x: Val| {
+                        if !matches!(x.ty, Ty::Slice(_)) {
+                            return err(m.span(), fx.file(), "`extend_from_slice` of a byte slice only");
+                        }
+                        let place = place.clone();
+                        let k = k.clone();
+                        fx.borrow(
+                            recv,
+                            env,
+                            None,
+                            Rc::new(move |fx: &mut Fcx<'a>, env: Env, l: Val| {
+                                let st = fx.st(&env)?;
+                                let h = fx.fresh("h");
+                                let st2 = fx.fresh("st");
+                                let mut env = env;
+                                env.st = Some(st2.clone());
+                                let new = format!("{} ++ Rust.sliceBytes {st}.mem {}", l.p(), x.p());
+                                let body = fx.write_place(&place, new, env, k.clone())?;
+                                Ok(format!("Rust.bind (Rust.Heap.grow {st}.heap) (fun {h} =>\nlet {st2} := {{ {st} with heap := {h} }}\n{body})"))
+                            }),
+                        )
+                    }),
+                )
+            }
             ("push", 1, false) | ("push_back", 1, true) => {
                 if !self.cx.unit.heap {
                     return err(m.span(), f, "a collection that grows in a unit without a heap (`Unit::heap`)");
@@ -4445,8 +4525,50 @@ impl<'a> Fcx<'a> {
                 None => return err(l.span(), f, "the type of this `let` is inferred from an unsuffixed literal: add a suffix or a type"),
             }
         }
+        // `let x = Vec::new();` whose element type a later
+        // `x.extend_from_slice(s)` of a byte slice fixes (as rustc infers).
+        if ascribed.is_none()
+            && self.cx.multi
+            && let Expr::Call(c) = &*init.expr
+            && c.args.is_empty()
+            && path_string(&c.func).as_deref() == Some("Vec::new")
+            && let Pat::Ident(pi) = pat
+            && extends_bytes(&pi.ident.to_string(), self.rest)
+        {
+            ascribed = Some(Ty::Vec(Box::new(Ty::U8)));
+        }
         if let Some((_, els)) = &init.diverge {
             return self.let_else(pat, &init.expr, els, ascribed, env, k);
+        }
+        // `let x = [0u8; N];`: a byte array on the stack, `N` zero bytes of
+        // the memory at the address the run gives the next stack buffer
+        // (`Rust.stackBuf`); `x` is that byte slice.
+        if let Expr::Repeat(r) = &*init.expr
+            && zero_u8(&r.expr)
+            && self.cx.stack_bufs
+        {
+            let Pat::Ident(pi) = pat else { return err(l.span(), f, "a stack byte array must be bound to a name") };
+            if pi.by_ref.is_some() || pi.subpat.is_some() || ascribed.is_some() {
+                return err(l.span(), f, "a stack byte array must be bound to a plain name");
+            }
+            let len = self.cx.const_expr(&r.len)?;
+            let st = self.st(&env)?;
+            let op = format!("Rust.stackBuf {st}.mem {st}.stack {}", paren(&len));
+            let pat: &'a Pat = pat;
+            return self.bind(
+                op,
+                Ty::Infer,
+                env,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, t: Val| {
+                    let k = k.clone();
+                    let st = fx.st(&env)?;
+                    fx.let_("st", &format!("{{ {st} with mem := {}.2.1, stack := {}.2.2 }}", t.t, t.t), move |fx, st2| {
+                        let mut env = env;
+                        env.st = Some(st2);
+                        fx.bind_pat(pat, Val { t: format!("{}.1", t.t), ty: Ty::Slice(true) }, env, k)
+                    })
+                }),
+            );
         }
         // `let mut g = x.f.lock();` (or `lock_irqs_off`) for a lock field
         // `f` of an object `x`: `g` stands for the field of the state
@@ -4759,11 +4881,16 @@ impl<'a> Fcx<'a> {
                     Ty::Ptr(t) if matches!(*t, Ty::Obj(_)) => Some(*t),
                     _ => None,
                 },
+                e @ (Expr::Path(_) | Expr::Index(_)) if self.cx.multi => match self.ty_of(e, env)? {
+                    Ty::Slice(_) => Some(Ty::Slice(r.mutability.is_some())),
+                    _ => None,
+                },
                 _ => None,
             },
             Expr::Index(ix) => match self.ty_of(&ix.expr, env)? {
                 Ty::Array(t, _) => Some(*t),
                 Ty::Slice(_) if range_of(&ix.index).is_none() => Some(Ty::U8),
+                Ty::Slice(m) => Some(Ty::Slice(m)),
                 _ => None,
             },
             Expr::Binary(b) => match b.op {
@@ -5150,6 +5277,24 @@ impl<'a> Fcx<'a> {
                 self.borrow_next = true;
                 self.expr(ue, env, exp, k)
             }
+            // `&s`, `&mut s` for a byte slice `s` (a stack byte array), and
+            // `&s[..]`, `&mut s[..]`: the slice.
+            Expr::Reference(r)
+                if self.cx.multi
+                    && matches!(&*r.expr, Expr::Path(_) | Expr::Index(_))
+                    && matches!(self.ty_of(&r.expr, &env), Some(Ty::Slice(_))) =>
+            {
+                if r.mutability.is_some() && !matches!(self.ty_of(&r.expr, &env), Some(Ty::Slice(true))) {
+                    return err(r.span(), f, "`&mut` of a shared byte slice");
+                }
+                let m = r.mutability.is_some();
+                self.expr(
+                    &r.expr,
+                    env,
+                    None,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| k(fx, env, Val { t: v.t, ty: Ty::Slice(m) })),
+                )
+            }
             // `&x` for a variable: a borrow.
             Expr::Reference(r) if r.mutability.is_none() && matches!(&*r.expr, Expr::Path(_)) => {
                 let x: &'a Expr = &r.expr;
@@ -5190,10 +5335,39 @@ impl<'a> Fcx<'a> {
             }
             // `s[i]` for a byte slice `s`: the byte at `s.ptr + i` of the
             // memory, a panic if `i` is out of bounds.
-            Expr::Index(ix) if self.cx.multi && matches!(self.ty_of(&ix.expr, &env), Some(Ty::Slice(_))) => {
-                if range_of(&ix.index).is_some() {
-                    return err(ix.span(), f, "a subslice of a byte slice other than compared with a byte string");
+            // `s[lo..hi]`, `s[..hi]`, `s[lo..]` for a byte slice `s`: the
+            // subslice, a panic unless `lo <= hi <= s.len()`.
+            Expr::Index(ix)
+                if self.cx.multi && matches!(self.ty_of(&ix.expr, &env), Some(Ty::Slice(_))) && range_of(&ix.index).is_some() =>
+            {
+                let r = range_of(&ix.index).expect("range");
+                if !matches!(r.limits, syn::RangeLimits::HalfOpen(_)) {
+                    return err(r.span(), f, "a range `lo..hi`");
                 }
+                let mutable = matches!(self.ty_of(&ix.expr, &env), Some(Ty::Slice(true)));
+                let mut es: Vec<(&'a Expr, Option<Ty>)> = vec![(&*ix.expr, None)];
+                if let Some(lo) = &r.start {
+                    es.push((&**lo, Some(Ty::U64)));
+                }
+                if let Some(hi) = &r.end {
+                    es.push((&**hi, Some(Ty::U64)));
+                }
+                let (has_lo, has_hi) = (r.start.is_some(), r.end.is_some());
+                self.exprs(
+                    es,
+                    env,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                        if vs[1..].iter().any(|v| v.ty != Ty::U64) {
+                            return err(ix.span(), fx.file(), "`usize` bounds");
+                        }
+                        let lo = if has_lo { vs[1].p() } else { "(0 : UInt64)".into() };
+                        let hi = if has_hi { vs[vs.len() - 1].p() } else { format!("{}.len", vs[0].p()) };
+                        let op = format!("Rust.subslice {} {lo} {hi}", vs[0].p());
+                        fx.bind(op, Ty::Slice(mutable), env, k.clone())
+                    }),
+                )
+            }
+            Expr::Index(ix) if self.cx.multi && matches!(self.ty_of(&ix.expr, &env), Some(Ty::Slice(_))) => {
                 self.exprs(
                     vec![(&*ix.expr, None), (&*ix.index, Some(Ty::U64))],
                     env,
@@ -5398,6 +5572,7 @@ impl<'a> Fcx<'a> {
                     }
                     Expr::MethodCall(m)
                         if m.method == "fill"
+                            || m.method == "extend_from_slice"
                             || self.cx.fns.iter().any(|(k, f)| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method)))
                             || self.cx.dep_fns.iter().any(|(k, (f, _))| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method))) =>
                     {
@@ -5726,6 +5901,12 @@ impl<'a> Fcx<'a> {
         let f = self.file();
         if l.label.is_some() {
             return err(l.span(), f, "labelled loop");
+        }
+        // A `loop` that never `break`s (in a function returning a value)
+        // only leaves by `return`: what would follow it cannot run (`.ub`).
+        if self.cx.multi && self.ret != Ty::Unit && !breaks(&l.body) {
+            let never: K<'a> = Rc::new(|_fx: &mut Fcx<'a>, _env: Env, _v: Val| Ok(".ub".to_string()));
+            return self.measured_loop(&l.body, None, l.span(), env, never);
         }
         self.measured_loop(&l.body, None, l.span(), env, k)
     }
@@ -7245,6 +7426,33 @@ impl<'a> Fcx<'a> {
                 }),
             );
         }
+        // `s.iter().position(f)` for a byte slice `s` and a pure `f`: the
+        // index of the first byte of the memory in `s` satisfying `f`.
+        if method == "position"
+            && self.cx.multi
+            && let Expr::MethodCall(it) = &*m.receiver
+            && it.method == "iter"
+            && it.args.is_empty()
+            && let Some(Ty::Slice(_)) = self.ty_of(&it.receiver, &env)
+        {
+            let [Expr::Closure(cl)] = m.args.iter().collect::<Vec<_>>()[..] else {
+                return err(m.span(), f, "`position` takes a closure");
+            };
+            let (term, rty) = self.pure_closure(cl, &Ty::U8, &env)?;
+            if rty != Ty::Bool {
+                return err(m.span(), f, "a predicate");
+            }
+            return self.expr(
+                &it.receiver,
+                env,
+                None,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, s: Val| {
+                    let st = fx.st(&env)?;
+                    let t = format!("Rust.slicePosition {st}.mem {} {}", s.p(), paren(&term));
+                    k(fx, env, Val { t, ty: Ty::Option(Box::new(Ty::U64)) })
+                }),
+            );
+        }
         // `v.iter().position(f)` for a `Vec`/`VecDeque` `v`.
         if method == "position"
             && let Expr::MethodCall(it) = &*m.receiver
@@ -8162,6 +8370,19 @@ impl<'a> Fcx<'a> {
         let Some(path) = path_string(&c.func) else { return err(c.span(), f, "call of a non-path") };
         let args: Vec<&'a Expr> = c.args.iter().collect();
         match path.as_str() {
+            // `u64::from_le_bytes(b)` for an 8-byte array `b` on the stack:
+            // its bytes in the memory, little endian.
+            "u64::from_le_bytes" if self.cx.multi && args.len() == 1 && matches!(self.ty_of(args[0], &env), Some(Ty::Slice(_))) => {
+                return self.expr(
+                    args[0],
+                    env,
+                    None,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, b: Val| {
+                        let st = fx.st(&env)?;
+                        fx.bind(format!("Rust.readLe64 {st}.mem {}", b.p()), Ty::U64, env, k.clone())
+                    }),
+                );
+            }
             "Some" | "Ok" | "Err" if args.len() == 1 => {
                 let inner = match (&exp, path.as_str()) {
                     (Some(Ty::Option(t)), "Some") => Some((**t).clone()),
@@ -8864,6 +9085,69 @@ fn range_of(e: &Expr) -> Option<&syn::ExprRange> {
         Expr::Paren(p) => range_of(&p.expr),
         _ => None,
     }
+}
+
+/// Whether one of the statements calls `x.extend_from_slice(..)` (before a
+/// `let` hiding `x`).
+fn extends_bytes(x: &str, rest: &[Stmt]) -> bool {
+    struct V<'x>(&'x str, bool);
+    impl<'ast> syn::visit::Visit<'ast> for V<'_> {
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            if m.method == "extend_from_slice" && path_string(&m.receiver).as_deref() == Some(self.0) {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_method_call(self, m);
+        }
+    }
+    let mut v = V(x, false);
+    for st in rest {
+        if let Stmt::Local(l) = st
+            && let Pat::Ident(pi) = &l.pat
+            && pi.ident == x
+        {
+            break;
+        }
+        syn::visit::Visit::visit_stmt(&mut v, st);
+    }
+    v.1
+}
+
+/// Whether a loop body `break`s out of the loop (not of a loop or closure
+/// inside it).
+fn breaks(b: &Block) -> bool {
+    struct V(bool);
+    impl<'ast> syn::visit::Visit<'ast> for V {
+        fn visit_expr_break(&mut self, _: &'ast syn::ExprBreak) {
+            self.0 = true;
+        }
+        fn visit_expr_loop(&mut self, _: &'ast syn::ExprLoop) {}
+        fn visit_expr_while(&mut self, _: &'ast syn::ExprWhile) {}
+        fn visit_expr_for_loop(&mut self, _: &'ast syn::ExprForLoop) {}
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut v = V(false);
+    syn::visit::Visit::visit_block(&mut v, b);
+    v.0
+}
+
+/// Whether a block has a byte array `[0u8; N]` (a stack buffer).
+fn stack_buf_in(b: &Block) -> bool {
+    struct V(bool);
+    impl<'ast> syn::visit::Visit<'ast> for V {
+        fn visit_expr_repeat(&mut self, r: &'ast syn::ExprRepeat) {
+            if zero_u8(&r.expr) {
+                self.0 = true;
+            }
+        }
+    }
+    let mut v = V(false);
+    syn::visit::Visit::visit_block(&mut v, b);
+    v.0
+}
+
+/// The literal `0u8`.
+fn zero_u8(e: &Expr) -> bool {
+    matches!(e, Expr::Lit(l) if matches!(&l.lit, Lit::Int(i) if i.suffix() == "u8" && i.base10_digits() == "0"))
 }
 
 /// Whether evaluating `e` may leave the function or the loop (`?`,

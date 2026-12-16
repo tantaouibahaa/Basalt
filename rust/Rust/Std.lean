@@ -449,4 +449,54 @@ def sliceEqBytes (m : Mem) (s : Slice) (lo hi : UInt64) (b : List UInt8) : Out B
 def sliceGet (s : Slice) (lo hi : UInt64) : Option Slice :=
   if lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ s.len.toNat then .some ⟨s.ptr + lo, hi - lo⟩ else .none
 
+/-! ## Byte arrays on the stack (`os/src/mm.rs`'s `read_u64`, `read_cstr`)
+
+A local `[0u8; N]` whose bytes the code borrows as a slice is in the
+memory: the run gives the address of each such stack buffer (`Stack`, an
+input, as the heap's answers are), and making one zeroes its `N` bytes. -/
+
+/-- The stack buffers of the run: the address of the `k`-th (an input), and
+how many were made so far. -/
+structure Stack where
+  addr : Nat → UInt64
+  n : Nat
+
+/-- `let b = [0u8; len];`: the next stack buffer, its bytes zeroed;
+undefined if its address is null or the buffer wraps around the address
+space. -/
+def stackBuf (m : Mem) (k : Stack) (len : UInt64) : Out (Slice × Mem × Stack) :=
+  let a := k.addr k.n
+  if a.toNat = 0 ∨ UInt64.size < a.toNat + len.toNat then .ub
+  else .ok (⟨a, len⟩, fun x => if a.toNat ≤ x ∧ x < a.toNat + len.toNat then 0 else m x, { k with n := k.n + 1 })
+
+/-- `s[lo..hi]` (also `s[..hi]`, `s[lo..]`) for a byte slice `s`: a panic
+unless `lo ≤ hi ≤ s.len`. -/
+def subslice (s : Slice) (lo hi : UInt64) : Out Slice :=
+  if lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ s.len.toNat then .ok ⟨s.ptr + lo, hi - lo⟩ else .panic
+
+/-- The `n` bytes of the memory from address `a` on. -/
+def bytesFrom (m : Mem) : Nat → Nat → List UInt8
+  | _, 0 => []
+  | a, n + 1 => m a :: bytesFrom m (a + 1) n
+
+/-- The bytes of a byte slice (`v.extend_from_slice(s)` appends them). -/
+def sliceBytes (m : Mem) (s : Slice) : List UInt8 := bytesFrom m s.ptr.toNat s.len.toNat
+
+/-- The index of the first element satisfying `p`, from index `i` on. -/
+def posFrom (p : UInt8 → Bool) : List UInt8 → Nat → Option UInt64
+  | [], _ => .none
+  | x :: l, i => if p x = true then .some (UInt64.ofNat i) else posFrom p l (i + 1)
+
+/-- `s.iter().position(p)` for a byte slice `s` and a pure `p`. -/
+def slicePosition (m : Mem) (s : Slice) (p : UInt8 → Bool) : Option UInt64 := posFrom p (sliceBytes m s) 0
+
+/-- The little-endian value of the `n` bytes from address `a` on. -/
+def leFrom (m : Mem) : Nat → Nat → Nat
+  | _, 0 => 0
+  | a, n + 1 => (m a).toNat + 256 * leFrom m (a + 1) n
+
+/-- `u64::from_le_bytes(b)` for an 8-byte array `b` on the stack. -/
+def readLe64 (m : Mem) (b : Slice) : Out UInt64 :=
+  if b.len.toNat = 8 then .ok (UInt64.ofNat (leFrom m b.ptr.toNat 8)) else .ub
+
 end Rust

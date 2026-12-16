@@ -588,6 +588,8 @@ pub const PTOS_MM: Unit = Unit {
         LoopHint { func: "Mm::sbrk#3", measure: "old_top - va.min(old_top)" },
         // `elf::load`'s `while` moves `va` a page up to `end_page`.
         LoopHint { func: "load", measure: "end_page - va.min(end_page)" },
+        // `read_cstr` moves `cur` up by at least a byte each round it goes on.
+        LoopHint { func: "Mm::read_cstr", measure: "u64::MAX - cur" },
     ],
     sys_regs: &[],
     rust_module: "crate::mm",
@@ -634,6 +636,9 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/elf.rs:u32_at",
         "os/src/elf.rs:u64_at",
         "os/src/elf.rs:load",
+        "os/src/errno.rs:Errno::ENAMETOOLONG",
+        "Mm::read_u64",
+        "Mm::read_cstr",
     ],
     objects: &[],
     opaque: &[

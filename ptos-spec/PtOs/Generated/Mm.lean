@@ -11,7 +11,7 @@ The translation is trusted: `rust/README.md` says how and what it assumes.
 * `src/arch/mmu.rs`: SHA-256 `4c3ecf3bdf3d8ee97268b6f3979357dc480aa4d106071757891b80fa8714676b`
 * `src/mem/frame.rs`: SHA-256 `e2698fa2b8b79218d8d90c297b6472965f331628543863c3338ee1f3b88f085b`
 
-Only these items of the files are translated (`file:item`; the first file's without a prefix): `os/src/errno.rs:Errno`, `os/src/errno.rs:Errno::EINVAL`, `os/src/errno.rs:Errno::ENOMEM`, `os/src/errno.rs:Errno::EFAULT`, `os/src/errno.rs:Errno::EAGAIN`, `os/src/errno.rs:Errno::ENOEXEC`, `os/src/errno.rs:Errno::from`, `STACK_SIZE`, `STACK_TOP`, `STACK_BOTTOM`, `HEAP_LIMIT`, `IMAGE_MIN`, `max_process_pages`, `user_frames_available`, `page_up`, `VmaKind`, `Vma`, `Mm`, `Mm::new`, `Mm::ttbr0`, `Mm::mapped_pages`, `Mm::translate`, `Mm::vma_at`, `Mm::overlaps`, `Mm::map_region`, `Mm::check`, `Mm::copy_raw`, `Mm::copy_from_user`, `Mm::write_unchecked`, `Mm::copy_to_user`, `Mm::init_heap`, `Mm::sbrk`, `os/src/elf.rs:PT_LOAD`, `os/src/elf.rs:PF_X`, `os/src/elf.rs:PF_W`, `os/src/elf.rs:EM_AARCH64`, `os/src/elf.rs:ET_EXEC`, `os/src/elf.rs:MAX_PHDRS`, `os/src/elf.rs:u16_at`, `os/src/elf.rs:u32_at`, `os/src/elf.rs:u64_at`, `os/src/elf.rs:load`. The rest of the files is not.
+Only these items of the files are translated (`file:item`; the first file's without a prefix): `os/src/errno.rs:Errno`, `os/src/errno.rs:Errno::EINVAL`, `os/src/errno.rs:Errno::ENOMEM`, `os/src/errno.rs:Errno::EFAULT`, `os/src/errno.rs:Errno::EAGAIN`, `os/src/errno.rs:Errno::ENOEXEC`, `os/src/errno.rs:Errno::from`, `STACK_SIZE`, `STACK_TOP`, `STACK_BOTTOM`, `HEAP_LIMIT`, `IMAGE_MIN`, `max_process_pages`, `user_frames_available`, `page_up`, `VmaKind`, `Vma`, `Mm`, `Mm::new`, `Mm::ttbr0`, `Mm::mapped_pages`, `Mm::translate`, `Mm::vma_at`, `Mm::overlaps`, `Mm::map_region`, `Mm::check`, `Mm::copy_raw`, `Mm::copy_from_user`, `Mm::write_unchecked`, `Mm::copy_to_user`, `Mm::init_heap`, `Mm::sbrk`, `os/src/elf.rs:PT_LOAD`, `os/src/elf.rs:PF_X`, `os/src/elf.rs:PF_W`, `os/src/elf.rs:EM_AARCH64`, `os/src/elf.rs:ET_EXEC`, `os/src/elf.rs:MAX_PHDRS`, `os/src/elf.rs:u16_at`, `os/src/elf.rs:u32_at`, `os/src/elf.rs:u64_at`, `os/src/elf.rs:load`, `os/src/errno.rs:Errno::ENAMETOOLONG`, `Mm::read_u64`, `Mm::read_cstr`. The rest of the files is not.
 
 Not translated, and called by translated code through a parameter of the same name:
 * `max_process_pages`: a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis
@@ -88,13 +88,14 @@ def IMAGE_MIN (c : Ctx) : UInt64 := ((PtOs.Mmu.USER_BASE c.mmu) + (1048576 : UIn
 /-- The state translated functions read and write: the contents of each
 `static` (accessed only under its lock), the `static`s of the units this
 one calls, raw memory, and the log of the `asm!` instructions executed, oldest
-first (`Rust.Arm.run` gives their meaning in the ARM64 model); `heap` is the kernel heap (`Rust.Heap`). -/
+first (`Rust.Arm.run` gives their meaning in the ARM64 model); `heap` is the kernel heap (`Rust.Heap`); `stack` gives the addresses of the byte arrays put on the stack (`Rust.Stack`). -/
 structure St where
   ASIDS : PtOs.Mmu.Asids
   POOL : PtOs.Frame.Pool
   mem : Rust.Mem
   asm : List Rust.Arm.Insn
   heap : Rust.Heap
+  stack : Rust.Stack
 
 /-! `os/src/mm.rs:44-46`: `max_process_pages` is not translated (a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis); the functions calling it take it as
 a parameter `max_process_pages : St → Rust.Out (UInt64 × St)`. -/
@@ -732,5 +733,79 @@ else
         .ok (Rust.Result.err e_18, mm, st_23))))
   | .err e_19 =>
     .ok (Rust.Result.err e_19, mm, st_1)))))))
+
+/-- `os/src/errno.rs:35`: `const Errno::ENAMETOOLONG`. -/
+def Errno.ENAMETOOLONG (c : Ctx) : Errno := ({ f0 := (36 : UInt32) } : Errno)
+
+/-- `os/src/mm.rs:211-215`: `Mm::read_u64` (`pub fn read_u64(&self, va: u64) -> Result<u64, Errno>`). -/
+def Mm.read_u64 (c : Ctx) (self : Mm) (va : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (Rust.stackBuf st.mem st.stack (8 : UInt64)) (fun t =>
+let st_1 := { st with mem := t.2.1, stack := t.2.2 }
+let b := t.1
+Rust.bind (Mm.copy_from_user c self va b st_1) (fun t_1 =>
+let st_2 := t_1.2
+(match t_1.1 with
+| .ok x =>
+  Rust.bind (Rust.readLe64 st_2.mem b) (fun t_2 =>
+  .ok (Rust.Result.ok t_2, st_2))
+| .err e =>
+  .ok (Rust.Result.err e, st_2))))
+
+/-- `os/src/mm.rs:219-237`: `Mm::read_cstr` (`pub fn read_cstr(&self, va: u64, max: usize) -> Result<Vec<u8>, Errno>`). -/
+def Mm.read_cstr (c : Ctx) (self : Mm) (va : UInt64) (max : UInt64) (st : St) :
+    Rust.Out ((Rust.Result (List UInt8) Errno) × St) :=
+let out := []
+let cur := va
+Rust.bind (@Rust.loopDec ((List UInt8) × UInt64 × St) ((Rust.Result (List UInt8) Errno) × St) (fun s =>
+let out_1 := s.1
+let cur_1 := s.2.1
+let st_1 := s.2.2
+Rust.measureOf (Rust.bind (Rust.sub c.ov (18446744073709551615 : UInt64) cur_1) (fun t =>
+.ok t))) (out, cur, st) (fun s_1 =>
+let out_2 := s_1.1
+let cur_2 := s_1.2.1
+let st_2 := s_1.2.2
+Rust.bind (Rust.rem cur_2 (PtOs.Mmu.PAGE_SIZE c.mmu)) (fun t_1 =>
+Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) t_1) (fun t_2 =>
+let n := t_2
+Rust.bind (Rust.stackBuf st_2.mem st_2.stack (256 : UInt64)) (fun t_3 =>
+let st_3 := { st_2 with mem := t_3.2.1, stack := t_3.2.2 }
+let chunk := t_3.1
+let n_1 := Rust.min n chunk.len
+Rust.bind (Rust.subslice chunk (0 : UInt64) n_1) (fun t_4 =>
+Rust.bind (Mm.copy_from_user c self cur_2 t_4 st_3) (fun t_5 =>
+let st_4 := t_5.2
+(match t_5.1 with
+| .ok x =>
+  Rust.bind (Rust.subslice chunk (0 : UInt64) n_1) (fun t_6 =>
+  (match (Rust.slicePosition st_4.mem t_6 (fun (x_1 : UInt8) => decide (x_1 = (0 : UInt8)))) with
+  | .some z =>
+    Rust.bind (Rust.subslice chunk (0 : UInt64) z) (fun t_7 =>
+    Rust.bind (Rust.Heap.grow st_4.heap) (fun h =>
+    let st_5 := { st_4 with heap := h }
+    let out_3 := out_2 ++ Rust.sliceBytes st_4.mem t_7
+    .ok (Rust.Ctl.ret ((if (decide (max < (Rust.len out_3))) = true then (Rust.Result.err (Errno.ENAMETOOLONG c)) else (Rust.Result.ok out_3)), st_5))))
+  | _ =>
+    Rust.bind (Rust.subslice chunk (0 : UInt64) n_1) (fun t_8 =>
+    Rust.bind (Rust.Heap.grow st_4.heap) (fun h_1 =>
+    let st_6 := { st_4 with heap := h_1 }
+    let out_4 := out_2 ++ Rust.sliceBytes st_4.mem t_8
+    (if (decide (max < (Rust.len out_4))) = true then
+      .ok (Rust.Ctl.ret (Rust.Result.err (Errno.ENAMETOOLONG c), st_6))
+    else
+      (match (Rust.okOr (Rust.checkedAdd cur_2 n_1) (Errno.EFAULT c)) with
+      | .ok x_2 =>
+        let cur_3 := x_2
+        .ok (Rust.Ctl.next (out_4, cur_3, st_6))
+      | .err e =>
+        .ok (Rust.Ctl.ret (Rust.Result.err e, st_6))))))))
+| .err e_1 =>
+  .ok (Rust.Ctl.ret (Rust.Result.err e_1, st_4)))))))))) (fun t_9 =>
+Rust.loopThen t_9 (fun s_2 =>
+let out_5 := s_2.1
+let cur_4 := s_2.2.1
+let st_7 := s_2.2.2
+.ub) (fun r => .ok r))
 
 end PtOs.Mm
