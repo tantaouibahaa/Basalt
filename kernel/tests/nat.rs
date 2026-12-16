@@ -157,6 +157,8 @@ fn exhaustive(op: NatOp) {
     big_stack(move || {
         let mut env = full_env();
         env.set_max_rec_depth(200_000);
+        // One checker for thousands of unary evaluations: ~4M units.
+        env.set_max_memory(1 << 24);
         let mut tc = TypeChecker::new(&env, &[]);
         let (ra, rb): (u64, u64) = match op {
             NatOp::Pow => (12, 4),
@@ -215,6 +217,7 @@ fn accelerated_agrees_with_reduction_large() {
         .spawn(|| {
             let mut env = full_env();
             env.set_max_rec_depth(200_000);
+            env.set_max_memory(1 << 24);
             let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
             let mut rnd = |k: u64| {
                 seed ^= seed << 13;
@@ -448,4 +451,33 @@ fn op_table_is_consistent() {
         // Dependencies come first.
         assert!(op.deps().iter().all(|d| (*d as usize) < i), "{op:?}");
     }
+}
+
+/// `NatOp::result_bits` bounds the length of every result it lets through
+/// (DESIGN.md §9a), and refuses the huge ones without computing them.
+#[test]
+fn result_bits_bounds_every_result() {
+    use kernel::nat::{MAX_BITS, POW_LIMIT};
+    let mut xs: Vec<BigUint> =
+        [0u64, 1, 2, 3, 7, 64, 255, 256, 1 << 40, u64::MAX].iter().map(|x| BigUint::from(*x)).collect();
+    xs.push(BigUint::from(3u32).pow(100));
+    xs.push(BigUint::from(1u32) << 200u32);
+    for op in NatOp::ALL {
+        for a in &xs {
+            for b in &xs {
+                if let Some(kernel::nat::NatValue::Nat(v)) = op.eval(a, b) {
+                    assert!(v.bits() <= op.result_bits(a, b), "{op:?} {a} {b}");
+                }
+            }
+        }
+    }
+    let huge = BigUint::from(1u32) << (MAX_BITS - 1);
+    let (zero, two, limit) = (BigUint::from(0u32), BigUint::from(2u32), BigUint::from(POW_LIMIT));
+    assert!(NatOp::Mul.result_bits(&huge, &huge) > MAX_BITS);
+    assert!(NatOp::Pow.result_bits(&huge, &two) > MAX_BITS);
+    assert!(NatOp::Pow.result_bits(&BigUint::from(3u32), &limit) <= MAX_BITS);
+    assert!(NatOp::ShiftLeft.result_bits(&huge, &limit) > MAX_BITS);
+    assert_eq!(NatOp::Mul.result_bits(&zero, &huge), 0);
+    // Beyond the exponent limit nothing is evaluated: ordinary reduction.
+    assert_eq!(NatOp::Pow.result_bits(&huge, &(limit + 1u32)), 0);
 }

@@ -180,7 +180,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             Err(elab::MetaError::Kernel(e)) if e.is_resource() => {
                 let s = self.el.pp(ty);
                 let m = match &e {
-                    kernel::KernelError::DeepRecursion(m) => m.clone(),
+                    kernel::KernelError::DeepRecursion(m) | kernel::KernelError::MemoryLimit(m) => m.clone(),
                     e => e.to_string(),
                 };
                 err(

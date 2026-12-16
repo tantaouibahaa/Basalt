@@ -56,7 +56,9 @@ impl EquivManager {
         let (Some(&i), Some(&j)) = (self.ids.get(a), self.ids.get(b)) else { return false };
         self.find(i) == self.find(j)
     }
-    fn add_equiv(&mut self, a: &Expr, b: &Expr) {
+    /// Record `a ≡ b`; returns the number of terms new to the store.
+    fn add_equiv(&mut self, a: &Expr, b: &Expr) -> u64 {
+        let n = self.parent.len();
         let i = self.id(a);
         let j = self.id(b);
         let ri = self.find(i);
@@ -64,6 +66,7 @@ impl EquivManager {
         if ri != rj {
             self.parent[ri] = rj;
         }
+        (self.parent.len() - n) as u64
     }
 }
 
@@ -82,6 +85,9 @@ pub struct TypeChecker<'a> {
     /// through one of them, so bounding this bounds the native stack.
     depth: u32,
     max_depth: u32,
+    /// Units of the memory budget used so far (never refunded).
+    mem: u64,
+    max_mem: u64,
 }
 
 /// Default recursion-depth budget of a checker (see
@@ -91,6 +97,18 @@ pub struct TypeChecker<'a> {
 /// (`opt-level = 0`) builds use up to ~8 KiB per unit: run them on a stack of
 /// at least 64 MiB (the CLIs use 256 MiB) or lower the budget.
 pub const DEFAULT_MAX_REC_DEPTH: u32 = 4000;
+
+/// Default memory budget of a checker (DESIGN.md §7a; configurable with
+/// `Environment::set_max_memory`): one unit per entry added to its caches
+/// (`whnf_core` pays for an intermediate term when it records it, before
+/// the entry is written) and one unit per `LIMBS_PER_UNIT` 64-bit
+/// limbs of every Nat literal it computes; past it, `MemoryLimit`. Without
+/// it, a declaration that unfolds unary arithmetic on growing numerals
+/// keeps every intermediate literal alive in the caches and exhausts the
+/// machine's memory.
+pub const DEFAULT_MAX_MEMORY: u64 = 1 << 22;
+/// Limbs of a computed Nat literal per unit of the memory budget.
+pub const LIMBS_PER_UNIT: u64 = 32;
 
 impl<'a> TypeChecker<'a> {
     /// `lparams`: the universe parameters in scope (those of the declaration
@@ -108,7 +126,25 @@ impl<'a> TypeChecker<'a> {
             failure_cache: FxHashSet::default(),
             depth: 0,
             max_depth: env.max_rec_depth(),
+            mem: 0,
+            max_mem: env.max_memory(),
         }
+    }
+
+    /// Charge `n` units against the memory budget. The count only grows, so
+    /// once it is exceeded every later charge fails too.
+    fn charge(&mut self, n: u64) -> KResult<()> {
+        self.mem = self.mem.saturating_add(n);
+        if self.mem > self.max_mem {
+            return Err(KernelError::MemoryLimit(format!("checker memory budget of {} units exceeded", self.max_mem)));
+        }
+        Ok(())
+    }
+
+    /// A Nat literal computed by the checker, charged for its size.
+    fn new_nat_lit(&mut self, n: BigUint) -> KResult<Expr> {
+        self.charge(n.bits() / 64 / LIMBS_PER_UNIT)?;
+        Ok(Expr::nat_lit(n))
     }
 
     /// Enter one of the recursive hubs; fails with `DeepRecursion` once the
@@ -303,7 +339,9 @@ impl<'a> TypeChecker<'a> {
         self.leave();
         let r = r?;
         let cache = if infer_only { &mut self.infer_only_cache } else { &mut self.infer_cache };
-        cache.insert(e.clone(), r.clone());
+        if cache.insert(e.clone(), r.clone()).is_none() {
+            self.charge(1)?;
+        }
         Ok(r)
     }
 
@@ -557,10 +595,13 @@ impl<'a> TypeChecker<'a> {
         let r = r?;
         // Every intermediate term reduces to the same result (as with the
         // recursive formulation, which cached each step).
+        // (`visited` entries were charged when recorded.)
         for v in visited {
             self.whnf_core_cache.insert(v, r.clone());
         }
-        self.whnf_core_cache.insert(e.clone(), r.clone());
+        if self.whnf_core_cache.insert(e.clone(), r.clone()).is_none() {
+            self.charge(1)?;
+        }
         Ok(r)
     }
 
@@ -576,6 +617,7 @@ impl<'a> TypeChecker<'a> {
                     return Ok(r.clone());
                 }
                 if matches!(e.kind(), ExprKind::App(..) | ExprKind::Let(..) | ExprKind::Proj(..)) {
+                    self.charge(1)?;
                     visited.push(e.clone());
                 }
             }
@@ -633,7 +675,7 @@ impl<'a> TypeChecker<'a> {
 
     fn reduce_proj(&mut self, idx: u32, x: &Expr) -> KResult<Option<Expr>> {
         let x = self.whnf(x)?;
-        let x = self.lit_to_ctor(&x).unwrap_or(x);
+        let x = self.lit_to_ctor(&x)?.unwrap_or(x);
         let (h, args) = x.get_app_fn_args();
         let Some((cn, _)) = h.as_const() else { return Ok(None) };
         let Some(ConstantInfo::Constructor(cv)) = self.env.get(cn) else { return Ok(None) };
@@ -656,7 +698,9 @@ impl<'a> TypeChecker<'a> {
         let r = self.whnf_loop(e);
         self.leave();
         let r = r?;
-        self.whnf_cache.insert(e.clone(), r.clone());
+        if self.whnf_cache.insert(e.clone(), r.clone()).is_none() {
+            self.charge(1)?;
+        }
         Ok(r)
     }
 
@@ -709,7 +753,8 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Big-integer evaluation of accelerated Nat operations (see `nat.rs`)
-    /// and of `Nat.succ` on numerals.
+    /// and of `Nat.succ` on numerals. A result that could be longer than
+    /// `nat::MAX_BITS` is not computed: that is `MemoryLimit`.
     fn reduce_nat(&mut self, e: &Expr) -> KResult<Option<Expr>> {
         if !self.env.extensions().nat || e.has_fvar() || !e.is_app() {
             return Ok(None);
@@ -720,7 +765,9 @@ impl<'a> TypeChecker<'a> {
             return Ok(None);
         }
         if *n == names::nat_succ() && args.len() == 1 {
-            return Ok(self.whnf_nat_value(&args[0])?.map(|a| Expr::nat_lit(a + BigUint::one())));
+            let Some(a) = self.whnf_nat_value(&args[0])? else { return Ok(None) };
+            Self::check_result_bits(a.bits() + 1)?;
+            return Ok(Some(self.new_nat_lit(a + BigUint::one())?));
         }
         let Some(op) = crate::nat::NatOp::from_name(n) else { return Ok(None) };
         if !self.env.extensions().nat_op(op) || args.len() != op.arity() {
@@ -735,31 +782,46 @@ impl<'a> TypeChecker<'a> {
         } else {
             BigUint::zero()
         };
-        Ok(op.eval_expr(&a, &b))
+        Self::check_result_bits(op.result_bits(&a, &b))?;
+        Ok(match op.eval(&a, &b) {
+            Some(crate::nat::NatValue::Nat(v)) => Some(self.new_nat_lit(v)?),
+            Some(v) => Some(v.to_expr()),
+            None => None,
+        })
+    }
+
+    fn check_result_bits(bits: u64) -> KResult<()> {
+        if bits > crate::nat::MAX_BITS {
+            return Err(KernelError::MemoryLimit(format!(
+                "Nat literal of more than {} bits (up to {bits})",
+                crate::nat::MAX_BITS
+            )));
+        }
+        Ok(())
     }
 
     /// A literal in constructor form: `n : Nat` becomes `Nat.zero` /
     /// `Nat.succ (n-1)`, a string literal becomes `String.mk [chars]`.
-    fn lit_to_ctor(&self, e: &Expr) -> Option<Expr> {
-        match e.kind() {
-            ExprKind::Lit(Literal::Nat(_)) => self.nat_lit_to_ctor(e),
+    fn lit_to_ctor(&mut self, e: &Expr) -> KResult<Option<Expr>> {
+        Ok(match e.kind() {
+            ExprKind::Lit(Literal::Nat(_)) => self.nat_lit_to_ctor(e)?,
             ExprKind::Lit(Literal::Str(s)) if self.env.extensions().string => Some(crate::string::str_lit_to_ctor(s)),
             _ => None,
-        }
+        })
     }
 
     /// `n : Nat` literal → `Nat.zero` / `Nat.succ (n-1)`.
-    fn nat_lit_to_ctor(&self, e: &Expr) -> Option<Expr> {
-        let ExprKind::Lit(Literal::Nat(n)) = e.kind() else { return None };
+    fn nat_lit_to_ctor(&mut self, e: &Expr) -> KResult<Option<Expr>> {
+        let ExprKind::Lit(Literal::Nat(n)) = e.kind() else { return Ok(None) };
         if !self.env.extensions().nat {
-            return None;
+            return Ok(None);
         }
-        Some(if n.is_zero() {
+        Ok(Some(if n.is_zero() {
             Expr::cnst(names::nat_zero(), Vec::<Level>::new())
         } else {
-            let pred: BigUint = (**n).clone() - BigUint::one();
-            Expr::app(Expr::cnst(names::nat_succ(), Vec::<Level>::new()), Expr::nat_lit(pred))
-        })
+            let pred = self.new_nat_lit((**n).clone() - BigUint::one())?;
+            Expr::app(Expr::cnst(names::nat_succ(), Vec::<Level>::new()), pred)
+        }))
     }
 
     /// `Quot.lift f h (Quot.mk r a) ⇒ f a` and `Quot.ind h (Quot.mk r a) ⇒ h a`
@@ -804,7 +866,7 @@ impl<'a> TypeChecker<'a> {
             major = self.k_major_to_ctor(rv, &major)?;
         }
         let mut major = self.whnf(&major)?;
-        if let Some(c) = self.lit_to_ctor(&major) {
+        if let Some(c) = self.lit_to_ctor(&major)? {
             major = c;
         } else if !self.is_ctor_app(&major) {
             major = self.struct_major_to_ctor(&rv.induct, &major)?;
@@ -894,7 +956,8 @@ impl<'a> TypeChecker<'a> {
     pub fn is_def_eq(&mut self, t: &Expr, s: &Expr) -> KResult<bool> {
         let r = self.is_def_eq_core(t, s)?;
         if r {
-            self.eqv.add_equiv(t, s);
+            let new = self.eqv.add_equiv(t, s);
+            self.charge(new)?;
         }
         Ok(r)
     }
@@ -1017,11 +1080,11 @@ impl<'a> TypeChecker<'a> {
         let is_str = |e: &Expr| matches!(e.kind(), ExprKind::Lit(Literal::Str(_)));
         match (is_str(t), is_str(s)) {
             (true, false) if s.get_app_fn().is_const_named(&names::string_mk()) => {
-                let t2 = self.lit_to_ctor(t).expect("string literal");
+                let t2 = self.lit_to_ctor(t)?.expect("string literal");
                 self.is_def_eq(&t2, s)
             }
             (false, true) if t.get_app_fn().is_const_named(&names::string_mk()) => {
-                let s2 = self.lit_to_ctor(s).expect("string literal");
+                let s2 = self.lit_to_ctor(s)?.expect("string literal");
                 self.is_def_eq(t, &s2)
             }
             _ => Ok(false),
@@ -1106,15 +1169,15 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// `Some(pred)` if `e` is `Nat.succ pred` or a positive Nat literal.
-    fn nat_pred(&self, e: &Expr) -> Option<Expr> {
+    fn nat_pred(&mut self, e: &Expr) -> KResult<Option<Expr>> {
         if !self.env.extensions().nat {
-            return None;
+            return Ok(None);
         }
-        match e.kind() {
-            ExprKind::Lit(Literal::Nat(n)) if !n.is_zero() => Some(Expr::nat_lit((**n).clone() - BigUint::one())),
+        Ok(match e.kind() {
+            ExprKind::Lit(Literal::Nat(n)) if !n.is_zero() => Some(self.new_nat_lit((**n).clone() - BigUint::one())?),
             ExprKind::App(f, a) if f.is_const_named(&names::nat_succ()) => Some(a.clone()),
             _ => None,
-        }
+        })
     }
 
     fn is_nat_zero(&self, e: &Expr) -> bool {
@@ -1132,12 +1195,12 @@ impl<'a> TypeChecker<'a> {
         if self.is_nat_zero(t) && self.is_nat_zero(s) {
             return Ok(Some(true));
         }
-        let (Some(mut a), Some(mut b)) = (self.nat_pred(t), self.nat_pred(s)) else { return Ok(None) };
+        let (Some(mut a), Some(mut b)) = (self.nat_pred(t)?, self.nat_pred(s)?) else { return Ok(None) };
         loop {
             if let (ExprKind::Lit(x), ExprKind::Lit(y)) = (a.kind(), b.kind()) {
                 return Ok(Some(x == y));
             }
-            match (self.nat_pred(&a), self.nat_pred(&b)) {
+            match (self.nat_pred(&a)?, self.nat_pred(&b)?) {
                 (Some(x), Some(y)) => {
                     a = x;
                     b = y;
@@ -1192,6 +1255,9 @@ impl<'a> TypeChecker<'a> {
                                     Err(e) if e.is_resource() => {}
                                     Err(e) => return Err(e),
                                 }
+                                // After an exceeded memory budget this fails:
+                                // the shortcut only falls back from depth.
+                                self.charge(1)?;
                                 self.failure_cache.insert(key);
                             }
                         }

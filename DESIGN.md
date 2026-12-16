@@ -227,8 +227,11 @@ conversion). Both modes have their own caches.
 ## 7a. Resource limits
 
 The kernel never overflows the native stack; pathological depth is reported
-as `KernelError::DeepRecursion` (code `DeepRecursion`). It is a resource
-limit, not a verdict: export replay maps it to `RESOURCE` (EXPORT.md §9.1).
+as `KernelError::DeepRecursion` (code `DeepRecursion`). Nor does it exhaust
+the heap: past its memory budget, or before computing a too-long Nat
+literal, it reports `KernelError::MemoryLimit` (code `MemoryLimit`). Both
+are resource limits, not verdicts: export replay maps them to `RESOURCE`
+(EXPORT.md §9.1).
 
 - **Structural operations are iterative or depth-bounded.** Every `Expr`
   caches its nesting depth. `replace` (and so `instantiate*`,
@@ -255,6 +258,31 @@ limit, not a verdict: export replay maps it to `RESOURCE` (EXPORT.md §9.1).
   stripped in a loop by the offset rule. So 10⁵-argument spines, 10⁵-deep
   `fun`/`Pi`/`let` telescopes are checked, while 10⁵ nested applications in
   argument position are `DeepRecursion`.
+- **Memory budget.** Each checker has a memory budget
+  (`tc::DEFAULT_MAX_MEMORY` = 2^22 units, configurable with
+  `Environment::set_max_memory`): one unit per entry added to its caches
+  (`whnf`, `whnf_core`, both inference caches, the union-find and the
+  failure cache) and one unit per 32 64-bit limbs of every Nat literal it
+  computes (§9a, also `n - 1` in iota and the offset rule). `whnf_core`
+  pays for each intermediate term when it records it, before the entry is
+  written, since its loop can run for a long time between cache writes.
+  The count only grows, so once it is exceeded every later charge fails
+  too. Literals are counted by size because of the class this bounds,
+  unary arithmetic on growing numerals: a `Nat.beq` mutant from difftest's
+  case-mutation suite (`kernel/tests/memory.rs`) recurses on
+  `Nat.mul m₀ m` instead of `m₀`, so each `whnf_core` step creates a
+  numeral 100 bits longer than the last and keeps it alive in the caches;
+  the kernel used 7 GB (38 GB of address space) on it and was killed after
+  155 s. It now stops after 0.5 s with about 1 GiB allocated (2^22 units of
+  at most a few hundred bytes each). The largest use by a declaration in
+  this repository's test suite (elaborated libraries, exports, case files,
+  kernel tests) is 0.97M units (`ptos-spec`), a margin of 4.3×; the Nat
+  tests that run thousands of unary evaluations through one checker
+  (3.8M units) raise the budget. It bounds memory, not time: the kernel
+  has no work budget. **[soundness]** Exceeding it is an error, never a
+  `false`, and the caches and the union-find still receive only completed
+  results (a failed charge leaves an entry unwritten or drops a pending
+  `whnf_core` result).
 - **Universe levels.** Levels cache depth, `has_param`, `has_mvar` and
   "never zero", so building terms never traverses levels. The decision
   procedure recurses on level structure, so the kernel refuses (with
@@ -327,7 +355,10 @@ Order, following Lean's `is_def_eq_core`:
      `DeepRecursion` from the argument comparison is therefore treated like
      `false`: the pair goes into the failure cache and both sides are
      unfolded. Any other error still propagates, and so does a resource
-     error from the unfolding itself. Lean 4 has no depth budget, so it
+     error from the unfolding itself. A `MemoryLimit` from the comparison
+     is caught the same way but cannot be recovered from: the budget only
+     grows, so recording the failure-cache entry fails at once and the
+     error propagates. Lean 4 has no depth budget, so it
      never meets this case; it also takes the shortcut only for regular
      definitions (projection functions are abbreviations), which we don't
      copy, because our `whnf_core` reduces a projection's structure with
@@ -437,19 +468,22 @@ out of that:
 - Evaluation fires only on applications with exactly the operation's arity
   whose arguments reduce to numerals. It is tried in `whnf` before delta,
   and at each lazy-delta step.
-- **Result size (proposed for both checkers; `checker2` implements it).**
+- **Result size (both checkers).**
   The exponent limit does not bound a result: `pow` of a 2^26-bit numeral
-  to the 2^24 would have 2^50 bits. Before evaluating, `checker2` bounds the
+  to the 2^24 would have 2^50 bits. Before evaluating, each checker bounds the
   result's length from its arguments' lengths (`max + 1` for `add` and
   `Nat.succ`, the sum for `mul`, `bits(n)·m` for `pow`, `bits(n) + m` for
   `shiftLeft`, at most the longer argument for the rest) and reports
-  `RESOURCE` if the bound exceeds 2^26 bits (8 MiB; `2^(2^24)` has
-  2^24 + 1). Each computed literal (also the `n - 1` of iota and of the
-  offset rule on a literal) costs one unit of work per 64-bit limb, and the
-  arguments are charged as read. `RESOURCE` is not a verdict, so this can
-  only make `checker2` give up where another checker decides; no file in
-  this repository comes near the bound.
-- **Memory (`checker2`).** Besides the work budget, each checker has a
+  `RESOURCE` (in the kernel `MemoryLimit`: `nat::MAX_BITS`,
+  `NatOp::result_bits`) if the bound exceeds 2^26 bits (8 MiB; `2^(2^24)`
+  has 2^24 + 1). In `checker2` each computed literal (also the `n - 1` of
+  iota and of the offset rule on a literal) costs one unit of work per
+  64-bit limb, and the arguments are charged as read (the kernel has no
+  work budget). `RESOURCE` is not a verdict, so this can only make a
+  checker give up where another decides; no file in this repository comes
+  near the bound.
+- **Memory.** The kernel's memory budget is described in §7a. In
+  `checker2`, besides the work budget, each checker has a
   memory budget (`tc::MEMORY`, 2^20 units): one unit per entry added to its
   caches and one per 32 limbs of every computed literal; past it,
   `RESOURCE`. Without it a declaration that unfolds a huge numeral (a

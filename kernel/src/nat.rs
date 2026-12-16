@@ -92,6 +92,13 @@ impl NatValue {
 /// reduction, as in Lean.
 pub const POW_LIMIT: u64 = 1 << 24;
 
+/// No accelerated result (nor `Nat.succ` of a numeral) longer than this many
+/// bits (8 MiB) is computed: the checker bounds the result with
+/// `NatOp::result_bits` first and reports `KernelError::MemoryLimit` above
+/// it (DESIGN.md §9a). `2^(2^24)`, the largest power of two the exponent
+/// limit allows, has `2^24 + 1` bits.
+pub const MAX_BITS: u64 = 1 << 26;
+
 impl NatOp {
     /// In dependency order: every operation comes after the ones it uses.
     pub const ALL: [NatOp; 16] = [
@@ -356,6 +363,34 @@ impl NatOp {
                     Pred | Log2 => unreachable!("unary"),
                 })
             }),
+        }
+    }
+
+    /// An upper bound on the length in bits of `eval(a, b)`, computed from
+    /// the arguments' lengths without evaluating (0 for a `Bool` result and
+    /// where `eval` declines).
+    pub fn result_bits(self, a: &BigUint, b: &BigUint) -> u64 {
+        use NatOp::*;
+        let (bn, bm) = (a.bits(), b.bits());
+        let small = |x: &BigUint| x.to_u64().filter(|x| *x <= POW_LIMIT);
+        match self {
+            Beq | Ble => 0,
+            Add => bn.max(bm) + 1,
+            Mul if bn == 0 || bm == 0 => 0,
+            Mul => bn + bm,
+            Pow => match small(b) {
+                None => 0,
+                Some(e) if e == 0 || bn <= 1 => 1,
+                Some(e) => bn.saturating_mul(e),
+            },
+            ShiftLeft => match small(b) {
+                None => 0,
+                Some(_) if bn == 0 => 0,
+                Some(s) => bn + s,
+            },
+            Log2 => 64,
+            // At most the longer argument (`b` is zero for unary operations).
+            Pred | Sub | Mod | Div | Gcd | Land | Lor | Xor | ShiftRight => bn.max(bm),
         }
     }
 

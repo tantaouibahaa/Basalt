@@ -38,6 +38,10 @@ pub enum KernelError {
     /// verdict about the declaration (it may be well-typed); the kernel
     /// refuses it instead of exhausting the native stack.
     DeepRecursion(String),
+    /// A resource limit on memory: the checker's memory budget, or a Nat
+    /// literal that would exceed `nat::MAX_BITS` (DESIGN.md §7a). Like
+    /// `DeepRecursion`, not a verdict.
+    MemoryLimit(String),
 }
 
 pub type KResult<T> = Result<T, KernelError>;
@@ -69,12 +73,14 @@ impl KernelError {
             BadConstructor { .. } => "BadConstructor",
             InvalidDecl { .. } => "InvalidDecl",
             DeepRecursion(_) => "DeepRecursion",
+            MemoryLimit(_) => "MemoryLimit",
         }
     }
 
-    /// A resource limit, not a judgment about the input (see `DeepRecursion`).
+    /// A resource limit, not a judgment about the input (see `DeepRecursion`
+    /// and `MemoryLimit`).
     pub fn is_resource(&self) -> bool {
-        matches!(self, KernelError::DeepRecursion(_))
+        matches!(self, KernelError::DeepRecursion(_) | KernelError::MemoryLimit(_))
     }
 }
 
@@ -111,7 +117,7 @@ impl fmt::Display for KernelError {
             UniverseTooBig { ctor, msg } => write!(f, "constructor `{ctor}`: universe too big: {msg}"),
             BadConstructor { ctor, msg } => write!(f, "constructor `{ctor}`: {msg}"),
             InvalidDecl { name, msg } => write!(f, "`{name}`: {msg}"),
-            DeepRecursion(m) => write!(f, "resource limit: {m}"),
+            DeepRecursion(m) | MemoryLimit(m) => write!(f, "resource limit: {m}"),
         }
     }
 }
