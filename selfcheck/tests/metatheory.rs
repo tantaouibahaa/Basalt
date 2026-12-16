@@ -4,7 +4,7 @@
 //! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, and the
 //! consequences of injectivity: `InstSeq.lean`, `Congr.lean`, `Walk.lean`,
 //! `Obstruction.lean`, `Unique.lean`, `ProjIota.lean`, `CtorShape.lean`,
-//! `InjReplay.lean`) elaborates and round trips through both kernels with
+//! `InjReplay.lean`; and the collapse of the judgment, `Collapse.lean`) elaborates and round trips through both kernels with
 //! standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
@@ -37,9 +37,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.InjReplay\n";
+    let src = "import Selfcheck.Collapse\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.InjReplay:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.Collapse:\n{}", errs.join("\n"));
     fe
 }
 
@@ -117,6 +117,15 @@ fn metatheory_round_trip() {
                 "Selfcheck.Replays.unique",
                 "Selfcheck.Replays.beta_sr",
                 "Selfcheck.Replays.projIota_sr",
+                "Selfcheck.IsDefEq.inst_any",
+                "Selfcheck.ctxXYZ_wf",
+                "Selfcheck.kFst_kSnd",
+                "Selfcheck.IsDefEq.total",
+                "Selfcheck.HasType.any_type",
+                "Selfcheck.not_injWF",
+                "Selfcheck.not_injWF_sortPi",
+                "Selfcheck.hasType_false",
+                "Selfcheck.replays_bad",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }
