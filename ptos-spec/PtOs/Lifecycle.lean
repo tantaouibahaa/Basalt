@@ -1784,4 +1784,73 @@ theorem reach_inv {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L
     obtain ⟨s', hs', hI'⟩ := inv_switch (w := ⟨σ, s, st, ph, cur⟩) hI hx
     exact ⟨σ, s', Mmu.steps_trans hs hs', hI'⟩
 
+/-- The invariant at `kernel_main`: no process yet, `RelF`, the kernel's
+tables loaded. -/
+theorem inv_init {c : Mm.Ctx} {s : State} {st0 : Mm.St} (hr : Mmu.RelF c.mmu Boot.σBoot (mmuSt st0) s)
+    (ht : s.sys.TTBR0_EL1 = kernelTtbr Boot.σBoot.K) (hT : st0.TABLE = []) (hS : ∀ a, st0.Process_strong a = 0)
+    (hM : ∀ a, st0.Process_mm a = .none) : Inv c ⟨Boot.σBoot, s, st0, fun _ => .none, .none⟩ := by
+  refine ⟨hr.rel, ⟨hr.flist, hr.asid⟩, ⟨fun a m e => ?_, fun a b ma mb r P R _ ha => ?_⟩, ?_, fun k a e => ?_,
+    fun a => ?_, fun a ha => absurd rfl ha, Or.inl ht⟩
+  · have e' : st0.Process_mm a = .some m := e
+    rw [hM a] at e'
+    cases e'
+  · have e' : st0.Process_mm a = .some ma := ha
+    rw [hM a] at e'
+    cases e'
+  · show KeysNodup st0.TABLE
+    rw [hT]
+    exact True.intro
+  · have e' : Rust.mapGet k st0.TABLE = .some a := e
+    rw [hT] at e'
+    cases e'
+  · show st0.Process_strong a = occ a (Rust.mapValues st0.TABLE) + 0
+    rw [hS a, hT]
+    rfl
+
+/-- **pt-os's v1 isolation theorem.** From reset (`Boot.BootPre`), the
+boot code runs to `boot_primary` (`Boot.boot_correct`) and the Rust boot
+path to `kernel_main` (`KernelFree.reset_to_relF`), with `σBoot`. From
+there, with the `os` crate's state `st0` holding the Rust boot path's page
+allocator, ASID allocator and memory and no process yet, **every state
+reachable by any sequence of system calls (`dispatch`, inside
+`process_main`'s run loop), process starts and exits, the kernel's own
+`spawn` and `wait`, other kernel code (interrupts, the scheduler, kernel
+threads) and switches** (`Reach`), under the contracts of the untranslated
+functions as `Reach` states them, is related by `Mmu.RelF` to a state of
+the isolation model reached by accepted `Steps`, so satisfies the isolation
+invariant `Good`. -/
+theorem ptos_v1_isolation {s0 : State} (h : Boot.BootPre s0) {ci : Init.Ctx} {c : Mm.Ctx} {kr kt : UInt64 × UInt64}
+    {re : UInt64} (hl : InitRust.Link ci kr kt re) (hcm : c.mmu.frame = ci.frame) (hb1 : c.mmu.BOOT_L1.toNat = Boot.L1A)
+    (hc : Frame.CtxOk c.mmu.frame)
+    {pcb : UInt8 → Init.St → Rust.Out (Unit × Init.St)} {hi pbi : Init.St → Rust.Out (Unit × Init.St)}
+    {iit : UInt64 → Init.St → Rust.Out (Unit × Init.St)}
+    (hpcb : ∀ b, InitRust.Calls InitRust.NoMem (pcb b)) (hhi : InitRust.Calls InitRust.InHeap hi)
+    (hpbi : InitRust.Calls InitRust.NoMem pbi) (hiit : ∀ p, InitRust.Calls InitRust.NoMem (iit p)) (o : Ops) :
+    ∃ n s, run n s0 = .normal s ∧ Boot.BootPost s0 s ∧
+      ∀ st : Init.St, st.mem = InitRust.memOf s.mem → st.asm = [] →
+        ∃ st1, (∀ km, Init.boot_primary ci pcb hi pbi iit km kr kt re (UInt64.ofNat (s.rX 0).toNat) st = km st1) ∧
+          ∀ st0 : Mm.St, mmuSt st0 = InitRust.mmuOf c.mmu st1 → st0.TABLE = [] → (∀ a, st0.Process_strong a = 0) →
+            (∀ a, st0.Process_mm a = .none) →
+            ∀ st' ph cur, Reach c o st0 st' ph cur →
+              ∃ σ s', Steps Boot.σBoot s σ s' ∧ Mmu.RelF c.mmu σ (mmuSt st') s' ∧ Good σ s' := by
+  obtain ⟨n, s, r, hp⟩ := Boot.boot_correct h
+  refine ⟨n, s, r, hp, fun st hm ha => ?_⟩
+  obtain ⟨st1, heq, hs1, _, hsame, _⟩ := InitRust.init_rel hp hl hcm hb1 hpcb hhi hpbi hiit st hm ha
+  obtain ⟨st1', heq', _, hrf⟩ := KernelFree.init_relF hp hl hcm hb1 hpcb hhi hpbi hiit st hm ha
+  have e1 := (heq (fun x => .ok ((), x))).symm.trans (heq' (fun x => .ok ((), x)))
+  have est : st1 = st1' := congrArg Prod.snd (Rust.ok_inj e1)
+  subst est
+  refine ⟨st1, heq, fun st0 hmm hT hS hM st' ph cur hR => ?_⟩
+  have hb : c.mmu.BOOT_L1.toNat ≠ 0 := by
+    rw [hb1]
+    decide
+  have hrB : Mmu.RelF c.mmu Boot.σBoot (mmuSt st0) (Mmu.after st1.asm s (InitRust.mmuOf c.mmu st1)) := by
+    rw [hmm]
+    exact hrf
+  have htB : (Mmu.after st1.asm s (InitRust.mmuOf c.mmu st1)).sys.TTBR0_EL1 = kernelTtbr Boot.σBoot.K := by
+    rw [hsame.ttbr]
+    exact hp.ttbr
+  obtain ⟨σ, s', hs, hI⟩ := reach_inv hc hb hrB.rel.good (inv_init hrB htB hT hS hM) hR
+  exact ⟨σ, s', Mmu.steps_trans hs1 hs, hI.relF, hI.rel.good⟩
+
 end PtOs.Life
