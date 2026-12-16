@@ -12,17 +12,18 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 7] = [
+const MODULES: [&str; 8] = [
     "PtOs.Disc",
     "PtOs.Generated.Bin.IrqDispatch",
     "PtOs.Generated.Bin.ScheduleImpl",
     "PtOs.Generated.Disc.IrqDispatch",
     "PtOs.Generated.Disc.ScheduleImpl",
     "PtOs.El1",
+    "PtOs.RustCalls",
     "PtOs.DiscCalls",
 ];
 
-const THEOREMS: [&str; 12] = [
+const THEOREMS: [&str; 13] = [
     "PtOs.Disc.exec_simple",
     "PtOs.Disc.exec_mem",
     "PtOs.Disc.sound_O",
@@ -35,6 +36,7 @@ const THEOREMS: [&str; 12] = [
     "PtOs.returns_of_disc",
     "PtOs.irq_dispatch_returns",
     "PtOs.schedule_impl_returns",
+    "PtOs.el1_irq_round_trip_disc",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

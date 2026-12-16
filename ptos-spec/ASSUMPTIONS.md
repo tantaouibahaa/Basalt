@@ -1074,7 +1074,11 @@ each in `PtOs/Generated/Bin/closure.cfg`; re-checked by
   `__pt_trap_return`'s code and the frame still mapped). This is the
   `Returns` hypothesis of `el1_irq_round_trip_bin` for `irq_dispatch` and,
   through `kx_tail`, for `schedule_impl`, derived from the bytes under the
-  assumptions below.
+  assumptions below. `el1_irq_round_trip_disc` is `el1_irq_round_trip_bin`
+  with `irq_dispatch`'s `Returns` so discharged: it holds for every run of
+  `irq_dispatch` that returns with its own steps satisfying A1 and A2
+  (`DispatchSafe`), given its entry context and its callees' contracts
+  (`DispatchEntry`).
 
 Assumed:
 
