@@ -6,6 +6,7 @@
 //! recorded path must still match). Its disassembly comments agree with
 //! `llvm-objdump` when LLVM is installed.
 
+use basalt_arm64::cfg::closure_files;
 use basalt_arm64::extract::{extract, extract_data, recorded_elf_path, render_lean, render_lean_data};
 use basalt_arm64::tools;
 use std::path::PathBuf;
@@ -173,6 +174,42 @@ fn rust_code_reextracts_identically() {
     for (sym, addr) in RUST_SYMBOLS {
         assert_eq!(elf.symbol(sym).map(|s| s.value), Some(addr), "{sym}");
     }
+}
+
+/// The call closure of `irq_dispatch` and `schedule_impl` (`ptos-spec/PtOs/Generated/Bin/`,
+/// `arm64-oracle closure`): the roots, the sinks (substrings of the
+/// functions that do not return) and the external functions.
+const CLOSURE_ROOTS: [&str; 2] = [
+    "_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12irq_dispatch",
+    "_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl",
+];
+const CLOSURE_SINKS: [&str; 4] = ["9panicking", "expect_failed", "unwrap_failed", "handle_error"];
+const CLOSURE_EXTERNS: [&str; 1] = ["__pt_switch"];
+
+#[test]
+fn closure_reextracts_identically() {
+    let (_, text) = generated();
+    let recorded = recorded_elf_path(&text).expect("header records the ELF path");
+    let Some(data) = elf_bytes(&recorded) else { return };
+    let roots: Vec<String> = CLOSURE_ROOTS.iter().map(|s| s.to_string()).collect();
+    let sinks: Vec<String> = CLOSURE_SINKS.iter().map(|s| s.to_string()).collect();
+    let externs: Vec<String> = CLOSURE_EXTERNS.iter().map(|s| s.to_string()).collect();
+    let (c, files, cfg) = closure_files(&data, &recorded, &roots, "PtOs.Bin", &sinks, &externs).expect("closure");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ptos-spec/PtOs/Generated/Bin");
+    for (name, t) in &files {
+        let p = dir.join(name);
+        let old = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        assert!(&old == t, "{} is stale; re-run `arm64-oracle closure`", p.display());
+    }
+    let p = dir.join("closure.cfg");
+    let old = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    assert!(old == cfg, "{} is stale", p.display());
+    // Every function file in the directory is one of the closure's.
+    let n = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "lean")).count();
+    assert_eq!(n, files.len());
+    assert_eq!(c.funcs.len(), 16);
+    assert_eq!(c.funcs[0].words.len(), 564);
+    assert_eq!(c.funcs[1].words.len(), 634);
 }
 
 /// Our disassembly comments of `file` against `llvm-objdump` on `sym`

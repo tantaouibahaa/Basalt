@@ -7,6 +7,7 @@
 //! arm64-oracle classes
 //! arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]
 //! arm64-oracle extract [--data] --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]
+//! arm64-oracle closure --elf PATH (--symbol NAME)... [--sink SUBSTR]... [--extern NAME]... [--namespace NS] --out-dir DIR --cfg FILE
 //! ```
 
 use basalt_arm64::oracle::{self, Runner};
@@ -19,7 +20,8 @@ fn usage() -> ExitCode {
         "usage:\n  arm64-oracle gen --class CLASS --seed N --count N --out FILE [--qemu]\n  \
          arm64-oracle check (--refsim | --native | --qemu) FILE...\n  arm64-oracle classes\n  \
          arm64-oracle subset ISA_SUBSET_OUTPUT [--source TEXT] [--out FILE]\n  \
-         arm64-oracle extract [--data] --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]"
+         arm64-oracle extract [--data] --elf PATH --symbol NAME [--namespace NS] [--name BASE] [--out FILE]\n  \
+         arm64-oracle closure --elf PATH (--symbol NAME)... [--sink SUBSTR]... [--extern NAME]... [--namespace NS] --out-dir DIR --cfg FILE"
     );
     ExitCode::from(2)
 }
@@ -31,6 +33,7 @@ fn main() -> ExitCode {
         Some("check") => check(&args[1..]),
         Some("subset") => cmd_subset(&args[1..]),
         Some("extract") => cmd_extract(&args[1..]),
+        Some("closure") => cmd_closure(&args[1..]),
         Some("classes") => {
             println!("integer (native or --qemu): {}", cases::INT_CLASSES.join(" "));
             println!("system (--qemu only): {}", sys::all_classes().join(" "));
@@ -218,6 +221,53 @@ fn cmd_extract(args: &[String]) -> ExitCode {
     let base = name.unwrap_or_else(|| basalt_arm64::extract::lean_base_name(&symbol));
     let text = basalt_arm64::extract::render_lean(&x, &elf, &ns, &base);
     write_out(out, &text, &format!("{} words of `{symbol}` at {:#x}", x.words.len(), x.start))
+}
+
+/// Extract a function and its call closure: one `.lean` file per function
+/// in `--out-dir`, and the basic blocks of each in `--cfg`.
+fn cmd_closure(args: &[String]) -> ExitCode {
+    let (mut elf, mut ns, mut dir, mut cfg) = (None, String::from("PtOs.Bin"), None, None);
+    let (mut symbols, mut sinks, mut externs) = (Vec::new(), Vec::new(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--elf" => elf = it.next().cloned(),
+            "--symbol" => symbols.extend(it.next().cloned()),
+            "--namespace" => ns = it.next().cloned().unwrap_or(ns),
+            "--sink" => sinks.extend(it.next().cloned()),
+            "--extern" => externs.extend(it.next().cloned()),
+            "--out-dir" => dir = it.next().cloned(),
+            "--cfg" => cfg = it.next().cloned(),
+            _ => return usage(),
+        }
+    }
+    let (Some(elf), Some(dir), Some(cfg)) = (elf, dir, cfg) else { return usage() };
+    if symbols.is_empty() {
+        return usage();
+    }
+    let data = match std::fs::read(&elf) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{elf}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (c, files, text) = match basalt_arm64::cfg::closure_files(&data, &elf, &symbols, &ns, &sinks, &externs) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("{elf}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for (name, t) in &files {
+        let p = std::path::Path::new(&dir).join(name);
+        if let Err(e) = std::fs::write(&p, t) {
+            eprintln!("{}: {e}", p.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    let words: usize = c.funcs.iter().map(|f| f.words.len()).sum();
+    write_out(Some(cfg), &text, &format!("{} functions ({words} words), {} sinks, {} externs", c.funcs.len(), c.sinks.len(), c.externs.len()))
 }
 
 fn write_out(out: Option<String>, text: &str, what: &str) -> ExitCode {
