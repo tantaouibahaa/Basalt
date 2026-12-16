@@ -467,6 +467,7 @@ fn translate_multi(
         cx.scopes[i].imports = cx.imports.clone();
         cx.scopes[i].child_mods = cx.child_mods.clone();
         cx.scan_static_muts(&parsed[i])?;
+        cx.scan_const_ctors(&parsed[i]);
     }
     cx.enter(0);
     cx.parse_hints()?;
@@ -506,12 +507,15 @@ fn translate_multi(
     }
     cx.enter(0);
     let mut daif = false;
+    let mut logs = false;
     for (fi, f) in parsed.iter().enumerate() {
         cx.enter(fi);
         cx.scan_daif(f);
         daif |= cx.uses_daif;
+        logs |= cx.logs_asm;
     }
     cx.uses_daif = daif;
+    cx.uses_asm |= logs;
     cx.enter(0);
     let mut out = String::new();
     out.push_str("import Rust.Core\n");
@@ -869,6 +873,10 @@ struct FnSig {
     stateful: bool,
     /// Calls functions outside the unit (whose results are parameters).
     has_externs: bool,
+    /// Those calls: the function's path, and the parameter (name and
+    /// type) that stands for its result, in the order of the Lean
+    /// definition's parameters.
+    extern_ins: Vec<(String, (String, Ty))>,
     /// The opaque functions (`Unit::opaque`) it calls, directly or not:
     /// parameters of its Lean definition (after `c`), which its callers
     /// pass on; name and Lean type.
@@ -970,6 +978,14 @@ struct Cx<'s> {
     /// The methods and associated functions of the dependencies' types, by
     /// `Qualified::name`, with the dependency's path.
     dep_fns: HashMap<String, (FnSig, String)>,
+    /// `const fn`s of the unit's structs whose body is a struct expression
+    /// of their parameters (`const fn new(base: usize) -> Self { Self { base
+    /// } }`), by `Type::f`: parameter names and the expression, inlined in
+    /// constant initializers.
+    const_ctors: HashMap<String, (Vec<String>, syn::ExprStruct)>,
+    /// A translated function of the file being scanned has an `asm!` with
+    /// an instruction of the log (`scan_daif`).
+    logs_asm: bool,
 }
 
 /// An item of a dependency that the unit may name (`DepInfo`).
@@ -1064,6 +1080,8 @@ impl<'s> Cx<'s> {
             dep_items: HashMap::new(),
             froms: Vec::new(),
             dep_fns: HashMap::new(),
+            const_ctors: HashMap::new(),
+            logs_asm: false,
         }
     }
 
@@ -1452,15 +1470,23 @@ impl<'s> Cx<'s> {
 
     /// Whether an `asm!` of a translated function names `daif`.
     fn scan_daif(&mut self, file: &syn::File) {
-        struct V(bool);
+        struct V(bool, bool);
         impl<'ast> syn::visit::Visit<'ast> for V {
             fn visit_macro(&mut self, m: &'ast syn::Macro) {
-                if m.path.segments.last().is_some_and(|s| s.ident == "asm") && m.tokens.to_string().contains("daif") {
-                    self.0 = true;
+                if m.path.segments.last().is_some_and(|s| s.ident == "asm") {
+                    let t = m.tokens.to_string();
+                    if t.contains("daif") {
+                        self.0 = true;
+                    }
+                    // An instruction the log records (`core::arch::asm!`
+                    // written out in full, without `use core::arch::asm`).
+                    if ASM_INSNS.iter().any(|(i, _, _)| t.contains(&format!("\"{i}"))) {
+                        self.1 = true;
+                    }
                 }
             }
         }
-        let mut v = V(false);
+        let mut v = V(false, false);
         for item in &file.items {
             if let Item::Fn(func) = item
                 && self.selected(&func.sig.ident.to_string())
@@ -1471,10 +1497,44 @@ impl<'s> Cx<'s> {
             }
         }
         self.uses_daif = v.0;
+        self.logs_asm = v.1;
     }
 
     /// `static mut`s are raw memory at an address that is a field of
     /// `Ctx`; their initializers are not translated.
+    /// The `const fn`s whose body is one struct expression (`const_ctors`).
+    fn scan_const_ctors(&mut self, file: &syn::File) {
+        for item in &file.items {
+            let Item::Impl(im) = item else { continue };
+            if im.trait_.is_some() || !im.generics.params.is_empty() {
+                continue;
+            }
+            let Type::Path(tp) = &*im.self_ty else { continue };
+            let Some(tname) = tp.path.get_ident().map(|i| i.to_string()) else { continue };
+            for it in &im.items {
+                let ImplItem::Fn(m) = it else { continue };
+                if m.sig.constness.is_none() || m.block.stmts.len() != 1 {
+                    continue;
+                }
+                let Stmt::Expr(Expr::Struct(es), None) = &m.block.stmts[0] else { continue };
+                let mut ps = Vec::new();
+                for a in &m.sig.inputs {
+                    match a {
+                        FnArg::Typed(pt) => match &*pt.pat {
+                            Pat::Ident(pi) => ps.push(pi.ident.to_string()),
+                            _ => continue,
+                        },
+                        FnArg::Receiver(_) => continue,
+                    }
+                }
+                if ps.len() != m.sig.inputs.len() {
+                    continue;
+                }
+                self.const_ctors.insert(format!("{tname}::{}", m.sig.ident), (ps, es.clone()));
+            }
+        }
+    }
+
     fn scan_static_muts(&mut self, file: &syn::File) -> R<()> {
         for item in &file.items {
             if let Item::Static(s) = item
@@ -1946,6 +2006,29 @@ impl<'s> Cx<'s> {
                 };
                 Ok((format!("({l} {op} {r})"), lt))
             }
+            // `T::new(args)` for a `const fn` of `const_ctors`: its struct
+            // expression, with the arguments for the parameters.
+            Expr::Call(call)
+                if let Some(p) = path_string(&call.func)
+                    && let Some((ps, es)) = self.const_ctors.get(&p).cloned() =>
+            {
+                let tname = p.split_once("::").map(|(t, _)| t.to_string()).unwrap_or_default();
+                if es.rest.is_some() || ps.len() != call.args.len() {
+                    return err(e.span(), f, "unsupported constructor in a constant");
+                }
+                let fields = self.structs.get(&tname).ok_or_else(|| format!("{f}: unknown struct `{tname}`"))?.clone();
+                let mut parts = Vec::new();
+                for fv in &es.fields {
+                    let Member::Named(id) = &fv.member else { return err(fv.span(), f, "unnamed field") };
+                    let fty = fields.iter().find(|(n, _)| id == n).map(|(_, t)| t.clone());
+                    let v = match path_string(&fv.expr).and_then(|n| ps.iter().position(|q| *q == n)) {
+                        Some(i) => self.const_val_self(&call.args[i], fty.as_ref(), self_ty)?.0,
+                        None => self.const_val_self(&fv.expr, fty.as_ref(), Some(&tname))?.0,
+                    };
+                    parts.push(format!("{} := {v}", lean_ident(&id.to_string())));
+                }
+                Ok((format!("({{ {} }} : {tname})", parts.join(", ")), Ty::Adt(tname)))
+            }
             // `Vec::new()`: the empty list.
             Expr::Call(call)
                 if call.args.is_empty()
@@ -2230,6 +2313,25 @@ impl<'s> Cx<'s> {
                     );
                     let _ = writeln!(out, "def {name}.init (c : Ctx) : {} := {v}\n", self.lean_ty(&inner));
                     self.atomic_statics.push((name, *inner));
+                    return Ok(());
+                }
+                // `static NAME: T = init;` for a struct `T` of the unit whose
+                // fields are plain integers and `bool`s (no interior
+                // mutability: the value never changes): a constant.
+                if self.multi
+                    && let Ok(Ty::Adt(tn)) = self.ty(&s.ty, None)
+                    && let Some(fs) = self.structs.get(&tn)
+                    && fs.iter().all(|(_, t)| matches!(t, Ty::U64 | Ty::U8 | Ty::U32 | Ty::Bool))
+                {
+                    let ty = Ty::Adt(tn);
+                    let v = self.const_val(&s.expr, Some(&ty))?.0;
+                    let _ = writeln!(
+                        out,
+                        "/-- {}: `static {name}`, a value of plain fields that never changes. -/",
+                        self.lines(a, line_of(s.semi_token.span))
+                    );
+                    let _ = writeln!(out, "def {} (c : Ctx) : {} := {v}\n", lean_ident(&name), self.lean_ty(&ty));
+                    self.consts.insert(name, ty);
                     return Ok(());
                 }
                 // `static NAME: Lock<T> = Lock::new(init);`
@@ -2531,6 +2633,7 @@ impl<'s> Cx<'s> {
                 recv: Recv::None,
                 stateful: true,
                 has_externs: false,
+                extern_ins: Vec::new(),
                 opaques: vec![(lean_ident(&name), lean_t)],
                 unsafe_,
                 params,
@@ -2633,6 +2736,10 @@ impl<'s> Cx<'s> {
         }
         let ret = match &sig.output {
             ReturnType::Default => Ty::Unit,
+            // `-> !` (in a unit of several files): the function ends in a
+            // call that does not return (`kernel_main()`), whose outcome is
+            // the function's; its result type is `()`.
+            ReturnType::Type(_, t) if matches!(&**t, Type::Never(_)) && self.multi => Ty::Unit,
             ReturnType::Type(_, t) => self.ty(t, self_ty)?,
         };
         if matches!(ret, Ty::Fn(..)) {
@@ -2753,6 +2860,7 @@ impl<'s> Cx<'s> {
                 recv,
                 stateful,
                 has_externs: !externs.is_empty(),
+                extern_ins: externs.clone(),
                 opaques,
                 unsafe_,
                 params: params.iter().map(|(_, t)| t.clone()).collect(),
@@ -3199,6 +3307,9 @@ struct Fcx<'a> {
     /// The function's `while let` runs while a device answers
     /// (`DEVICE_MEASURE`).
     dev_loop: bool,
+    /// Functions an `extern` block of the function declares: their names
+    /// resolve to the module's path (`crate::kernel::kernel_main`).
+    foreign: Vec<String>,
 }
 
 /// What runs after the drops at the end of a scope.
@@ -3251,6 +3362,7 @@ impl<'a> Fcx<'a> {
             joins: Vec::new(),
             mmio: false,
             dev_loop: false,
+            foreign: Vec::new(),
         }
     }
 
@@ -4219,6 +4331,28 @@ impl<'a> Fcx<'a> {
                 check_attrs(&m.attrs, f)?;
                 self.mac(&m.mac, env, next)
             }
+            // `extern "Rust" { fn kernel_main() -> !; }`: a declaration of
+            // functions of other crates, each one of the unit's
+            // `extern_opaque` (by the path of the module, with the same
+            // signature); nothing happens here.
+            Stmt::Item(Item::ForeignMod(fm)) if fm.attrs.is_empty() && fm.unsafety.is_none() => {
+                for it in &fm.items {
+                    let syn::ForeignItem::Fn(ff) = it else { return err(it.span(), f, "an `extern` block of functions only") };
+                    check_attrs(&ff.attrs, f)?;
+                    let path = format!("{}::{}", self.cx.module, ff.sig.ident);
+                    let declared = syn::Signature { abi: None, ..ff.sig.clone() };
+                    let ok = self.cx.unit.extern_opaque.iter().any(|o| {
+                        o.path == path
+                            && syn::parse_str::<syn::Signature>(o.sig)
+                                .is_ok_and(|g| quote_sig(&g) == quote_sig(&declared))
+                    });
+                    if !ok {
+                        return err(ff.span(), f, format!("`{path}` is declared but is not an `extern_opaque` of the unit with this signature"));
+                    }
+                    self.foreign.push(ff.sig.ident.to_string());
+                }
+                self.stmts(rest, env, exp, k)
+            }
             Stmt::Item(i) => err(i.span(), f, "items inside functions"),
         }
     }
@@ -4637,6 +4771,14 @@ impl<'a> Fcx<'a> {
             }
             Expr::Call(c) => {
                 let p = path_string(&c.func)?;
+                // A device read in a device function: a `u32`.
+                if self.mmio
+                    && self.cx.resolve(&p) == "core::ptr::read_volatile"
+                    && let [a] = &c.args.iter().collect::<Vec<_>>()[..]
+                    && raw_ptr(a, "u64").is_none()
+                {
+                    return Some(Ty::U32);
+                }
                 if let Some((en, v)) = p.split_once("::")
                     && let en = if en == "Self" { self.self_ty.unwrap_or("Self") } else { en }
                     && self.cx.variant_fields.contains_key(&format!("{en}::{v}"))
@@ -4798,14 +4940,18 @@ impl<'a> Fcx<'a> {
                 match (&from, &to) {
                     (Some(Ty::U64) | None, Ty::U64) => self.expr(&c.expr, env, Some(Ty::U64), k),
                     (Some(Ty::Ptr(_)), Ty::U64 | Ty::Ptr(_)) | (Some(Ty::U64) | None, Ty::Ptr(_)) => {
-                        let exp = if from.is_none() { Some(Ty::U64) } else { None };
+                        let is_ref = matches!(&*c.expr, Expr::Reference(r) if r.mutability.is_none());
+                        let exp = if from.is_none() && !is_ref { Some(Ty::U64) } else { None };
                         self.expr(
                             &c.expr,
                             env,
                             exp,
                             Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
-                                if !matches!(v.ty, Ty::U64 | Ty::Ptr(_)) {
-                                    return err(c.span(), fx.file(), "unsupported cast");
+                                // `&o as *const T` for an object `o` of type
+                                // `T`: its address.
+                                let obj_ok = matches!((&v.ty, &to), (Ty::Obj(a), Ty::Ptr(b)) if **b == Ty::Obj(a.clone()));
+                                if !matches!(v.ty, Ty::U64 | Ty::Ptr(_)) && !obj_ok {
+                                    return err(c.span(), fx.file(), format!("unsupported cast {:?} {:?}", v.ty, to));
                                 }
                                 k(fx, env, Val { t: v.t, ty: to.clone() })
                             }),
@@ -4852,6 +4998,17 @@ impl<'a> Fcx<'a> {
                             k(fx, env, Val { t: format!("Rust.sext32 {}", v.p()), ty: Ty::I64 })
                         }),
                     ),
+                    // `u32` to `usize`/`u64` (zero extension), and back
+                    // (truncation), in a unit of several files.
+                    (Some(Ty::U32), Ty::U64) if self.cx.multi => self.expr(
+                        &c.expr,
+                        env,
+                        Some(Ty::U32),
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                            k(fx, env, Val { t: format!("UInt32.toUInt64 {}", v.p()), ty: Ty::U64 })
+                        }),
+                    ),
+                    (Some(Ty::U32), Ty::U32) if self.cx.multi => self.expr(&c.expr, env, Some(Ty::U32), k),
                     _ => err(c.span(), f, "unsupported cast"),
                 }
             }
@@ -5389,6 +5546,51 @@ impl<'a> Fcx<'a> {
             Pat::Wild(_) => "_".to_string(),
             _ => return err(fl.pat.span(), f, "only `for i in lo..hi`"),
         };
+        // `(lo..hi).step_by(k)` over `u32` (in a unit of several files),
+        // `k` a nonzero literal: `lo`, `lo + k`, ... below `hi`.
+        if let Expr::MethodCall(mc) = &*fl.expr
+            && mc.method == "step_by"
+        {
+            let (Some(range), [step]) = (range_of(&mc.receiver), &mc.args.iter().collect::<Vec<_>>()[..]) else {
+                return err(fl.expr.span(), f, "only `(lo..hi).step_by(k)`");
+            };
+            let Some(k_lit) = int_lit(step).filter(|v| *v > 0 && *v <= u32::MAX as u128) else {
+                return err(step.span(), f, "`step_by` takes a nonzero literal");
+            };
+            let (Some(lo), Some(hi), syn::RangeLimits::HalfOpen(_)) = (&range.start, &range.end, &range.limits) else {
+                return err(range.span(), f, "only `(lo..hi).step_by(k)`");
+            };
+            if !self.cx.multi {
+                return err(fl.expr.span(), f, "`step_by` only in a unit of several files");
+            }
+            let body = &fl.body;
+            return self.exprs(
+                vec![(&**lo, Some(Ty::U32)), (&**hi, Some(Ty::U32))],
+                env,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                    if vs[0].ty != Ty::U32 || vs[1].ty != Ty::U32 {
+                        return err(range.span(), fx.file(), "`step_by` over a range of `u32` only");
+                    }
+                    let (lo, hi) = (vs[0].p(), vs[1].p());
+                    fx.loop_common(
+                        body,
+                        None,
+                        env,
+                        Some((name.clone(), Ty::U32)),
+                        None,
+                        move |_fx, sty, rty, init, lam| {
+                            Ok(format!(
+                                "@Rust.forRangeStep32 {} {} {lo} {hi} ({k_lit} : UInt32) {} {lam}",
+                                paren(&sty),
+                                paren(&rty),
+                                paren(&init)
+                            ))
+                        },
+                        k.clone(),
+                    )
+                }),
+            );
+        }
         // `(lo..hi).rev()`: from `hi - 1` down to `lo`.
         let (iter, rev) = match &*fl.expr {
             Expr::MethodCall(mc) if mc.method == "rev" && mc.args.is_empty() => (&*mc.receiver, true),
@@ -5567,6 +5769,9 @@ impl<'a> Fcx<'a> {
             [en, v] if (en == "u64" || en == "usize") && v == "MAX" => {
                 Ok(Val { t: format!("({} : UInt64)", u64::MAX), ty: Ty::U64 })
             }
+            [en, v] if en == "u32" && v == "MAX" && self.cx.multi => {
+                Ok(Val { t: format!("({} : UInt32)", u32::MAX), ty: Ty::U32 })
+            }
             [en, v] => {
                 let en = if en == "Self" { self.self_ty.unwrap_or("Self").to_string() } else { en.clone() };
                 if let Some(t) = self.cx.assoc_consts.get(&format!("{en}::{v}")) {
@@ -5695,9 +5900,18 @@ impl<'a> Fcx<'a> {
                 let rt = self.ty_of(&b.right, &env);
                 let is_shift = matches!(b.op, BinOp::Shl(_) | BinOp::Shr(_));
                 let is_cmp = matches!(b.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_));
-                let operand = if is_cmp { lt.clone().or(rt.clone()) } else { exp.clone().filter(|t| t.is_int()).or(lt.clone()).or(rt.clone()) };
-                let le = if is_shift { exp.clone().filter(|t| t.is_int()).or(lt) } else { operand.clone() };
-                let re = if is_shift { rt.or(Some(Ty::U64)) } else { operand };
+                // A `u32` context types literal operands (in a unit of several files).
+                let multi = self.cx.multi;
+                let int_exp = exp.clone().filter(|t| t.is_int() || (multi && *t == Ty::U32));
+                let operand = if is_cmp { lt.clone().or(rt.clone()) } else { int_exp.clone().or(lt.clone()).or(rt.clone()) };
+                let le = if is_shift { int_exp.or(lt) } else { operand.clone() };
+                // A literal amount of a `u32` shift is a `u32` (Lean's
+                // `<<<` takes the same type on both sides).
+                let re = if is_shift {
+                    rt.or(if multi && le == Some(Ty::U32) && int_lit(&b.right).is_some() { Some(Ty::U32) } else { Some(Ty::U64) })
+                } else {
+                    operand
+                };
                 let op = b.op;
                 let right_lit = int_lit(&b.right);
                 self.exprs(
@@ -5774,6 +5988,12 @@ impl<'a> Fcx<'a> {
             // `u32` `+` and `-` (in a unit of several files), checked as for `usize`.
             BinOp::Add(_) if ty == Ty::U32 && r.ty == Ty::U32 && self.cx.multi => Ok((format!("Rust.add32 c.ov {a} {b}"), ty, true)),
             BinOp::Sub(_) if ty == Ty::U32 && r.ty == Ty::U32 && self.cx.multi => Ok((format!("Rust.sub32 c.ov {a} {b}"), ty, true)),
+            // `u32` `*` and shifts (in a unit of several files): checked as
+            // for `usize`; a literal amount below 32 cannot overflow.
+            BinOp::Mul(_) if ty == Ty::U32 && r.ty == Ty::U32 && self.cx.multi => Ok((format!("Rust.mul32 c.ov {a} {b}"), ty, true)),
+            BinOp::Shl(_) if ty == Ty::U32 && self.cx.multi && right_lit.is_some_and(|v| v < 32) => pure(format!("({a} <<< {b})"), ty),
+            BinOp::Shr(_) if ty == Ty::U32 && self.cx.multi && right_lit.is_some_and(|v| v < 32) => pure(format!("({a} >>> {b})"), ty),
+            BinOp::Shl(_) if ty == Ty::U32 && r.ty == Ty::U32 && self.cx.multi => Ok((format!("Rust.shl32 c.ov {a} {b}"), ty, true)),
             _ if ty != Ty::U64 => err(Span::call_site(), f, "arithmetic is only supported on `usize`/`u64`"),
             BinOp::Add(_) => Ok((format!("Rust.add c.ov {a} {b}"), ty, true)),
             BinOp::Sub(_) => Ok((format!("Rust.sub c.ov {a} {b}"), ty, true)),
@@ -7269,27 +7489,32 @@ impl<'a> Fcx<'a> {
     /// opaque (`Unit::extern_opaque`); `None` for any other call.
     fn lib_call(&mut self, c: &'a syn::ExprCall, path: &str, args: &[&'a Expr], env: Env, k: K<'a>) -> Option<R<String>> {
         let f = self.file();
-        let full = self.cx.resolve(path);
+        let full = if self.foreign.iter().any(|n| n == path) { format!("{}::{path}", self.cx.module) } else { self.cx.resolve(path) };
         let unsafe_needed = |env: &Env| -> R<()> {
             if env.in_unsafe { Ok(()) } else { err(c.span(), f, format!("`{path}` called outside `unsafe`")) }
         };
         // A volatile 32-bit access: a device access, only in the unit's
         // device functions (`Unit::mmio`).
         match (full.as_str(), args) {
-            ("core::ptr::read_volatile", [a]) if raw_ptr(a, "u32").is_some() => {
+            ("core::ptr::read_volatile", [a]) if raw_ptr(a, "u64").is_none() => {
                 return Some((|| {
                     unsafe_needed(&env)?;
                     if !self.mmio {
                         return err(c.span(), f, "a volatile 32-bit access outside the unit's device functions (`Unit::mmio`)");
                     }
-                    let (addr, _) = raw_ptr(a, "u32").expect("checked");
+                    // `a as *const u32` (a `usize` address), or a value of
+                    // type `*mut u32`/`*const u32` (`self.reg(FR)`).
+                    let (addr, exp) = match raw_ptr(a, "u32") {
+                        Some((addr, _)) => (addr, Ty::U64),
+                        None => (*a, Ty::Ptr(Box::new(Ty::U32))),
+                    };
                     self.expr(
                         addr,
                         env,
-                        Some(Ty::U64),
+                        Some(exp.clone()),
                         Rc::new(move |fx: &mut Fcx<'a>, env: Env, a: Val| {
-                            if a.ty != Ty::U64 {
-                                return err(c.span(), fx.file(), "a device address must be a `usize`");
+                            if a.ty != exp {
+                                return err(c.span(), fx.file(), "a device address must be a `usize` or a `*const u32`");
                             }
                             let st = fx.st(&env)?;
                             let op = format!("Rust.mmioRead32 {st}.dev {}", a.p());
@@ -7313,22 +7538,25 @@ impl<'a> Fcx<'a> {
                     )
                 })());
             }
-            ("core::ptr::write_volatile", [a, v]) if raw_ptr(a, "u32").is_some() => {
+            ("core::ptr::write_volatile", [a, v]) if raw_ptr(a, "u64").is_none() => {
                 return Some((|| {
                     unsafe_needed(&env)?;
                     if !self.mmio {
                         return err(c.span(), f, "a volatile 32-bit access outside the unit's device functions (`Unit::mmio`)");
                     }
-                    let (addr, mutable) = raw_ptr(a, "u32").expect("checked");
-                    if !mutable {
-                        return err(c.span(), f, "`write_volatile` through a `*const` pointer");
-                    }
+                    // `a as *mut u32`, or a value of type `*mut u32` (rustc
+                    // rejects a write through a `*const u32` value).
+                    let (addr, exp) = match raw_ptr(a, "u32") {
+                        Some((addr, true)) => (addr, Ty::U64),
+                        Some((_, false)) => return err(c.span(), f, "`write_volatile` through a `*const` pointer"),
+                        None => (*a, Ty::Ptr(Box::new(Ty::U32))),
+                    };
                     self.exprs(
-                        vec![(addr, Some(Ty::U64)), (*v, Some(Ty::U32))],
+                        vec![(addr, Some(exp.clone())), (*v, Some(Ty::U32))],
                         env,
                         Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
-                            if vs[0].ty != Ty::U64 || vs[1].ty != Ty::U32 {
-                                return err(c.span(), fx.file(), "`write_volatile(a as *mut u32, v)` with a `usize` address and a `u32`");
+                            if vs[0].ty != exp || vs[1].ty != Ty::U32 {
+                                return err(c.span(), fx.file(), format!("`write_volatile(a as *mut u32, v)` with a `usize` address (or a `*mut u32`) and a `u32`: {:?} {:?}", vs[0].ty, vs[1].ty));
                             }
                             let st = fx.st(&env)?;
                             let op = format!("Rust.mmioWrite32 {st}.dev {} {}", vs[0].p(), vs[1].p());
@@ -7345,6 +7573,8 @@ impl<'a> Fcx<'a> {
             _ => {}
         }
         match (full.as_str(), args) {
+            // A hint to the core (`yield`) that does nothing else.
+            ("core::hint::spin_loop", []) => Some(k(self, env, Val::unit())),
             ("alloc::alloc::Layout::from_size_align", [a, b]) => Some(self.exprs(
                 vec![(a, Some(Ty::U64)), (b, Some(Ty::U64))],
                 env,
@@ -7537,6 +7767,9 @@ impl<'a> Fcx<'a> {
         }
         let ret = match &sig.output {
             ReturnType::Default => Ty::Unit,
+            // `-> !`: the parameter's outcome is the call's (its result
+            // type is `()`).
+            ReturnType::Type(_, t) if matches!(&**t, Type::Never(_)) => Ty::Unit,
             ReturnType::Type(_, t) => self.cx.ty(t, None)?,
         };
         if args.len() != ps.len() {
@@ -7912,8 +8145,14 @@ impl<'a> Fcx<'a> {
     fn call_dep(&mut self, c: &'a syn::ExprCall, path: &str, sig: FnSig, alias: String, args: Vec<&'a Expr>, env: Env, k: K<'a>) -> R<String> {
         let f = self.file();
         let span = c.span();
-        if sig.has_externs {
-            return err(span, f, "calls of functions with extern inputs are not supported");
+        // Its extern inputs (`frame::init`'s `kernel_region()`, ...) are the
+        // caller's too: each is called once in the run.
+        for (p, (n, t)) in &sig.extern_ins {
+            if self.externs.iter().any(|(q, _)| q == p) {
+                return err(span, f, format!("`{p}` is called twice"));
+            }
+            self.externs.push((p.clone(), (n.clone(), t.clone())));
+            self.reserve(n);
         }
         if !sig.generics.is_empty() {
             return err(span, f, "calls of generic functions of another unit are not supported");
@@ -7938,6 +8177,7 @@ impl<'a> Fcx<'a> {
             env,
             Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
                 let mut a: Vec<String> = sig.opaques.iter().map(|(n, _)| n.clone()).collect();
+                a.extend(sig.extern_ins.iter().map(|(_, (n, _))| n.clone()));
                 a.extend(vs.iter().map(|v| v.p()));
                 if !sig.stateful {
                     let op = format!("{} c.{field} {}", sig.lean, a.join(" "));
@@ -8037,11 +8277,14 @@ impl<'a> Fcx<'a> {
             let Some(t) = inst.get(g) else { return err(c.span(), f, format!("type parameter `{g}` not determined")) };
             targs.push(self.cx.lean_ty(t));
         }
+        // In a unit of several files, a `u8`/`u32` parameter types the
+        // argument (`wr(addr, 0)`: the literal is a `u32`).
+        let multi = self.cx.multi;
         let es: Vec<(&'a Expr, Option<Ty>)> = args
             .iter()
             .zip(&sig.params)
             .filter(|(_, t)| !matches!(t, Ty::Fn(..)))
-            .map(|(a, _)| (*a, self.ty_of(a, &env)))
+            .map(|(a, t)| (*a, self.ty_of(a, &env).or_else(|| (multi && matches!(t, Ty::U8 | Ty::U32)).then(|| t.clone()))))
             .collect();
         self.exprs(
             es,
@@ -8416,6 +8659,12 @@ fn raw_ptr<'e>(e: &'e Expr, pointee: &str) -> Option<(&'e Expr, bool)> {
     Some((&c.expr, matches!(p.mutability, syn::PointerMutability::Mut(_))))
 }
 
+/// A signature as tokens, for comparison.
+fn quote_sig(s: &syn::Signature) -> String {
+    use syn::__private::ToTokens;
+    s.to_token_stream().to_string()
+}
+
 /// `lo..hi`, possibly in parentheses.
 fn range_of(e: &Expr) -> Option<&syn::ExprRange> {
     match e {
@@ -8615,6 +8864,7 @@ const ASM_INSNS: &[(&str, &str, bool)] = &[
     ("ic ialluis", "Rust.Arm.Insn.icIalluis", false),
     ("msr cntp_cval_el0, {}", "Rust.Arm.Insn.msrCntpCval", true),
     ("msr cntp_ctl_el0, {}", "Rust.Arm.Insn.msrCntpCtl", true),
+    ("msr tpidr_el1, {}", "Rust.Arm.Insn.msrTpidr", true),
 ];
 
 /// The instructions an `asm!` block with `options(nomem)` may consist of

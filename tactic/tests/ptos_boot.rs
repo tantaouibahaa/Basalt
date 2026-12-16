@@ -3,10 +3,14 @@
 //! `BOOT_L1`/`BOOT_L2` patches, the `BOOT_L3` loop (all 512 iterations, by
 //! induction), `__pt_cpu_setup` (the MMU on) and the `.bss` loop, to the
 //! call of `boot_primary`; the state it leaves is `Good` (`init_good`) and
-//! discharges `rel_boot`'s hypotheses about the model. Every module
-//! elaborates, every declaration is kernel-checked, and the export round
-//! trips through `export::replay` and `checker2` with the standard axioms
-//! only.
+//! discharges `rel_boot`'s hypotheses about the model. Then the Rust code
+//! from `boot_primary` to its call of `kernel_main`, as `basalt-rust`
+//! translates it (`ptos-spec/PtOs/Generated/Init.lean`): it returns and is
+//! `Kept` (`ptos-spec/PtOs/InitRust.lean`), and composed with the assembly
+//! path it establishes `Mmu.Rel` from reset (`ptos-spec/PtOs/InitMain.lean`:
+//! `init_rel`, `reset_to_rel`). Every module elaborates, every declaration
+//! is kernel-checked, and the export round trips through `export::replay`
+//! and `checker2` with the standard axioms only.
 
 mod common;
 
@@ -14,7 +18,7 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 19] = [
+const MODULES: [&str; 23] = [
     "Rust.Core",
     "Rust.Arm",
     "Arm64.Program",
@@ -34,9 +38,13 @@ const MODULES: [&str; 19] = [
     "PtOs.BootLoop",
     "PtOs.MmuBoot",
     "PtOs.BootMain",
+    "Rust.Std",
+    "PtOs.Generated.Init",
+    "PtOs.InitRust",
+    "PtOs.InitMain",
 ];
 
-const THEOREMS: [&str; 22] = [
+const THEOREMS: [&str; 34] = [
     "PtOs.Boot.l1_data",
     "PtOs.Boot.l2_data",
     "PtOs.Boot.l3v_all",
@@ -59,6 +67,18 @@ const THEOREMS: [&str; 22] = [
     "PtOs.Boot.boot_pool",
     "PtOs.Boot.boot_l1",
     "PtOs.Boot.boot_rel",
+    "PtOs.InitRust.pl011_init_total",
+    "PtOs.InitRust.init_distributor_total",
+    "PtOs.InitRust.init_cpu_total",
+    "PtOs.InitRust.init_this_cpu_total",
+    "PtOs.InitRust.frame_init_ok",
+    "PtOs.InitRust.boot_primary_spec",
+    "PtOs.InitRust.heap_not_protected",
+    "PtOs.InitRust.heap_not_pool",
+    "PtOs.InitRust.init_rel",
+    "PtOs.InitRust.reset_to_rel",
+    "PtOs.InitRust.link_elf",
+    "PtOs.InitRust.reset_to_rel_elf",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

@@ -136,9 +136,21 @@ const RUST_CODE: [(&str, &str, &str, usize); 2] = [
 /// Symbols whose addresses the proofs about `RUST_CODE` name as numbers:
 /// `IRQ_STACKS` (what `adr` in `irq_stack_top` computes) and
 /// `schedule_impl` (the target of `irq_exit`'s tail call).
-const RUST_SYMBOLS: [(&str, u64); 2] = [
+const RUST_SYMBOLS: [(&str, u64); 12] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu10IRQ_STACKS", 0x40120030),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl", 0x40089220),
+    // The link-time facts of the Rust boot path (`PtOs.InitRust.Link`,
+    // `PtOs.InitRust.InHeap`, `initElf`, `mmuElf`, `kregion`, `ktext`).
+    ("__kernel_start", 0x40080000),
+    ("__text_end", 0x400ab000),
+    ("__kernel_end", 0x44171000),
+    ("__heap_start", 0x40171000),
+    ("__heap_end", 0x44171000),
+    ("BOOT_L1", 0x40118000),
+    ("BOOT_L2", 0x40119000),
+    ("BOOT_L3", 0x4011a000),
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu6PERCPU", 0x4011b1b0),
+    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12boot_primary", 0x4008e770),
 ];
 
 #[test]

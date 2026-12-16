@@ -55,6 +55,9 @@ inductive Insn where
   | msrCntpCval (x : UInt64)
   /-- `msr cntp_ctl_el0, Xt` with `Xt = x`: its control (`ENABLE`, `IMASK`) -/
   | msrCntpCtl (x : UInt64)
+  /-- `msr tpidr_el1, Xt` with `Xt = x`: the EL1 software thread ID
+  register (pt-os keeps the core's `PerCpu` address there) -/
+  | msrTpidr (x : UInt64)
 
 /-- The 64-bit value of a register operand. -/
 def bv (x : UInt64) : BitVec 64 := BitVec.ofNat 64 x.toNat
@@ -79,6 +82,7 @@ def Insn.exec : Insn → State → State
   | .msrDaif x, s => s.setDAIF (fld (bv x) 6 4)
   | .msrCntpCval x, s => { s with sys := { s.sys with CNTP_CVAL_EL0 := bv x } }
   | .msrCntpCtl x, s => { s with sys := { s.sys with CNTP_CTL_EL0 := BitVec.ofNat 64 (fld (bv x) 0 2) } }
+  | .msrTpidr x, s => { s with sys := { s.sys with TPIDR_EL1 := bv x } }
 
 /-- A sequence of instructions, oldest first. -/
 def run : List Insn → State → State
@@ -225,6 +229,27 @@ theorem msrCntpCtl_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) (x
 (`0xd51be229`) decode to these operations. -/
 theorem decode_msr_cntp_cval : Arm64.decode 0xd51be248 = .MSR_REG (sreg 3 3 14 2 2) 8 := rfl
 theorem decode_msr_cntp_ctl : Arm64.decode 0xd51be229 = .MSR_REG (sreg 3 3 14 2 1) 9 := rfl
+
+/-- `msr tpidr_el1, Xt` at EL1, if `Xt` holds the operand. -/
+theorem msrTpidr_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) (x : UInt64)
+    (hel : s.PSTATE.EL = .EL1) (hx : s.rX t = bv x) :
+    Arm64.exec fail tr (.MSR_REG (sreg 3 0 13 0 4) t) s = .ok ((Insn.msrTpidr x).exec s).next := by
+  have hw : sysWrite s (sreg 3 0 13 0 4) (s.rX t) = .some { s with sys := { s.sys with TPIDR_EL1 := s.rX t } } := rfl
+  have e : Arm64.exec fail tr (.MSR_REG (sreg 3 0 13 0 4) t) s = (match s.PSTATE.EL with
+      | .EL1 => (match sysWrite s (sreg 3 0 13 0 4) (s.rX t) with
+        | .some s' => Res.ok s'.next
+        | .none => .exc .UNDEFINED)
+      | .EL0 => (match el0Access s (sreg 3 0 13 0 4) true with
+        | .ok => (match sysWrite s (sreg 3 0 13 0 4) (s.rX t) with
+          | .some s' => Res.ok s'.next
+          | .none => .exc .UNDEFINED)
+        | .undef => .exc .UNDEFINED
+        | .trap => .exc (.SYSTRAP (sysTrapIss (sreg 3 0 13 0 4) t (!true))))) := rfl
+  rw [e, hel, hw, hx]
+  rfl
+
+/-- `msr tpidr_el1, x8` (`0xd518d088`) decodes to this operation. -/
+theorem decode_msr_tpidr : Arm64.decode 0xd518d088 = .MSR_REG (sreg 3 0 13 0 4) 8 := rfl
 
 theorem tlbiVmalle1is_exec (fail : Bool) (tr : Translator) (s : State) (hel : s.PSTATE.EL = .EL1) :
     Arm64.exec fail tr (.TLBI .VMALLE1 31) s = .ok ((Insn.tlbiVmalle1is).exec s).next := by

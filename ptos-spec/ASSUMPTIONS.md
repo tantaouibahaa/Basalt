@@ -126,6 +126,19 @@ PR #2), which the model follows.
   `TTBR0_EL1 = kernelTtbr bootK`, an empty TLB, `VBAR_EL1 = __pt_vectors`,
   `SP_EL1 = __boot_stacks_top`, `.bss` zero. `boot_isolation`: that state
   is `Good σBoot`. `boot_rel` instantiates `rel_boot` for `σBoot`.
+* `PtOs.InitRust.boot_primary_spec`, `PtOs.InitRust.init_rel`,
+  `reset_to_rel`, `reset_to_rel_elf` (`PtOs/InitRust.lean`,
+  `PtOs/InitMain.lean`, section "The Rust boot path" below): the Rust
+  code from `boot_primary` to its call of `kernel_main`, translated,
+  returns for every device input and establishes exactly what `boot_rel`
+  needs: `frame::init` called once with `kernel_region()` (so the pool
+  starts at `__kernel_end` and `PoolInv` holds), the ASID allocator
+  untouched, memory written only in the heap region, which holds no
+  protected frame and no pool frame, no TTBR0 write, `TTBR0_EL1`,
+  `TCR_EL1`, `SCTLR_EL1` and `VBAR_EL1` unchanged. Composed with
+  `boot_correct`: from `BootPre`, the machine reaches `boot_primary`,
+  and the state at `kernel_main` is in `Mmu.Rel` for `σBoot`, reached by
+  `Steps` of the isolation model.
 * `PtOs.Concrete`: pt-os's boot tables for both boards, `TCR`,
   `SCTLR_MMU_ON` and the descriptor expressions satisfy the hypotheses
   (by evaluation). For `virt` the tables are also what the boot code
@@ -228,8 +241,11 @@ PR #2), which the model follows.
        `DSB`/`ISB` and the cache maintenance `DC CVAU`/`IC IALLUIS` as
        no-ops (hardware assumption 3), and `mrs {}, ctr_el0` as the
        constant `Ctx.CTR_EL0` (a read-only identification register);
-     - `init` runs once at boot, and what boot passes it (the kernel image
-       ends at a non-zero address below 2^48).
+     - that `init` runs once at boot, with the kernel image ending at
+       `__kernel_end`, is now proved for the boot path (`boot_primary`
+       calls it once, before any other allocator call; section "The Rust
+       boot path"); what `kernel_region()` returns is a link-time fact
+       checked against the ELF.
    * **The glue in `mmu.rs`: proved.** `basalt-rust` translates all of
      `mmu.rs` except `is_mapped` (an `AT S1E1R` probe, which the model
      does not have, read back from `PAR_EL1`, between
@@ -274,14 +290,19 @@ PR #2), which the model follows.
      frame (`boot_l1`), and every frame of the pool `frame::init` sets
      up is `free` if `boot_primary` passes it `__kernel_end` as the end
      of the kernel image (`init_start`, `boot_pool`); `boot_rel` is
-     `rel_boot` with these. Still assumed: what the Rust code from
-     `boot_primary` to the first address-space operation does, namely
-     that it keeps `Good σBoot` (its writes are `KStep.other`: no table
-     frame written, `TTBR0_EL1`/`TCR_EL1`/`SCTLR_EL1` untouched), that it
-     calls `frame::init` once with `__kernel_end` (`0x44171000`), that
-     the ASID allocator is in its initial state, and that the
-     translation's `Ctx.BOOT_L1` is the ELF's symbol (a link-time
-     constant).
+     `rel_boot` with these. The Rust code from `boot_primary` to its call
+     of `kernel_main` is now translated and proved (section "The Rust
+     boot path"): it keeps `Good σBoot` (a run of `Steps`: no table frame
+     written, `TTBR0_EL1`/`TCR_EL1`/`SCTLR_EL1`/`VBAR_EL1` untouched), it
+     calls `frame::init` once with `kernel_region()`, it does not touch
+     the ASID allocator, and `init_rel` gives `Rel` at `kernel_main`.
+     Still assumed there: what its untranslated calls do (`Calls`), that
+     a `static`'s value when the Rust code starts is its initializer
+     (`ASIDS`, in `.data`), and the link-time constants (`Ctx.BOOT_L1 =
+     0x40118000`, `__kernel_end`, `__heap_start`/`__heap_end`, checked
+     against the ELF by `arm64/tests/extract.rs` when it is present).
+     From `kernel_main` to the first address-space operation (the `os`
+     crate's start-up: `Mm::init_heap`, `kernel::start`) is not covered.
    * **Panics.** `map_ok` assumes, for each `alloc_frame` call `map`
      makes (at most two), `AllocSafe` of the allocator state: the free
      list's head, if any, is a frame handed out and free, and in debug
@@ -386,7 +407,9 @@ PR #2), which the model follows.
 9. **Control registers.** `cpu_setup` (`boot.rs:205-238`) sets `TCR_EL1`
    and `SCTLR_EL1` so that `CtrlOk` holds (proved on its machine code for
    `virt`, `BootPost.tcr`/`sctlr`, `ctrl_post`). That they stay so after
-   boot is assumed (the Rust code does not write them); only `TTBR0_EL1` changes, by
+   boot is proved up to `kernel_main` (`init_rel`: the Rust boot path
+   leaves them, and `VBAR_EL1`, unchanged) and assumed after it (the Rust
+   code does not write them); only `TTBR0_EL1` changes, by
    `set_ttbr0` with the kernel's tables or a live address space's
    (`TtbrOk`). The ASID is the 8-bit `TTBR0_EL1[55:48]` (`TCR.AS = 0`).
 10. **EL0 steps.** An EL0 instruction is one `stepWith` of the model,
@@ -529,8 +552,10 @@ PR #2), which the model follows.
 * Boot, beyond the section "Boot path": entry at EL2 or EL3
   (`__pt_el_to_el1`'s `eret` paths; the model has EL0 and EL1 only), the
   secondary cores' path (`_start` with `MPIDR_EL1.Aff0 ≠ 0`), the Pi
-  image, and the Rust code from `boot_primary` to the first address-space
-  operation (item 2, "Boot").
+  image, the untranslated calls of the Rust boot path (the console
+  breadcrumbs, the heap's `init`, `sched::init_idle_thread`: assumed by
+  `Calls`, section "The Rust boot path"), and the code from `kernel_main`
+  to the first address-space operation (the `os` crate's start-up).
 
 ## Context switch (`PtOs/Switch*.lean`)
 
@@ -1445,3 +1470,89 @@ are walks of `bootK`, which does not change after the MMU goes on, but
 Caches are hardware assumption 3 (see "Findings" for the tables written
 with the MMU off). The Pi image (`kernel8.img`, `rpi0w2.ld`) is not
 covered: its tables are checked by evaluation only (item 8).
+
+## The Rust boot path (`PtOs/InitRust.lean`, `PtOs/InitMain.lean`)
+
+`boot_primary` (`kernel.rs:46-83`) and what it calls before
+`kernel_main` on the `virt` board are translated by `basalt-rust` (unit
+`ptos-init`, `PtOs/Generated/Init.lean`) from seven SHA-256-pinned files:
+`kernel.rs` (`boot_primary`, `BOOT_EL`), `platform/mod.rs`,
+`platform/pl011.rs` (`Pl011::reg`, `Pl011::init`), `platform/gic.rs`
+(`rd`, `wr`, `init_distributor`, `init_cpu`), `platform/psci.rs`
+(`set_conduit_from_boot_el`, `USE_SMC`), `platform/virt.rs` (`UART`,
+`early_init`, `irq_init_global`, `irq_init_cpu`) and `sched/percpu.rs`
+(`init_this_cpu`, `PERCPU`), with `frame::init` a call into the frame
+allocator's translation. The features are `qemu-virt` only
+(`stack-paint` and `garbage-reset` off: their statements are left out).
+
+What is proved:
+
+* Each piece returns, for every device input: `pl011_init_total` (the
+  bounded wait for `BUSY`, at most a million reads of `FR`, and eight
+  register writes), `init_distributor_total` (whatever `GICD_TYPER`
+  reads), `init_cpu_total`, `early_init_total`, `init_this_cpu_total`
+  (`msr tpidr_el1` of `PERCPU[0]`), `frame_init_ok` (`frame::init`
+  returns and writes no memory). Their device accesses are at the PL011
+  (`0x0900_0000`) and the GIC (`0x0800_0000`, `0x0801_0000`), below
+  RAM.
+* `boot_primary_spec`: in both overflow modes, for every initial state,
+  `boot_primary` is `kernel_main` run on a state `st1` that does not
+  depend on `kernel_main`, with: no TTBR0 write logged; memory written
+  only in the heap region; device accesses below RAM; the frame
+  allocator exactly what one call of `frame::init` with
+  `kernel_region()`, `kernel_text()` and `ram_end()` leaves (it writes
+  the whole `Pool`).
+* `heap_not_protected`, `heap_not_pool`: the heap region
+  `0x40171000..0x44171000` holds no frame of the boot tables
+  (`0x40118`-`0x4011a`), no other protected frame of `σBoot`, and no frame
+  of the pool (which starts at `__kernel_end`): the disjointness the
+  heap's `init` needs, from the layout.
+* `init_rel`: from `BootPost`, the machine after the Rust code (its
+  instructions run, its memory the translation's) is reached by `Steps`
+  with `σBoot`, has `TTBR0_EL1`, `TCR_EL1`, `SCTLR_EL1` and `VBAR_EL1` as
+  at `boot_primary`, and is in `Mmu.Rel` with the ASID allocator in its
+  initial state and the frame allocator as `frame::init` left it.
+* `reset_to_rel`, `reset_to_rel_elf`: `BootPre` → `boot_correct` → the
+  Rust code → `Mmu.Rel`. For the pinned ELF's contexts (`initElf`,
+  `mmuElf`, `kregion`, `ktext`, `link_elf`) the hypotheses are `BootPre`
+  and the `Calls` assumptions below.
+
+Assumed, beyond the translator's trusted base (`rust/README.md`, items
+1-17 and 21):
+
+* **The untranslated calls** (`Calls R f`: `f` returns from every state,
+  logs no TTBR0 write, writes no memory of the translation outside `R`,
+  accesses devices only below RAM, leaves the frame allocator):
+  `print_cpu_breadcrumb` and `print_boot_info` (`println!`: `core::fmt`,
+  the console's lock, the PL011's data register; and `mrs` of
+  `MIDR_EL1`/`SCTLR_EL1`), with `R` empty; `mem::heap::init`
+  (`linked_list_allocator::Heap::init` on `__heap_start..__heap_end`),
+  with `R` the heap region; `sched::init_idle_thread(&PERCPU[0])` (the
+  idle thread's `Arc<Tcb>` on the heap, `PERCPU[0].current`/`idle`), with
+  `R` empty. As elsewhere, what they write outside `St.mem` (the heap's
+  blocks, statics, the stack) is outside the page-table frames (trusted
+  base items 11 and 13). `calls_skip` shows the assumption can hold.
+* **Initial values.** The translation starts with the machine's memory
+  (`memOf`) and an empty instruction log, and any value of the statics it
+  sets (`BOOT_EL`, `USE_SMC`, `PERCPU[0].online`, `POOL`): the theorems
+  hold for all of them. The ASID allocator is taken in its initializer's
+  state (`ASIDS.init`), which the loader puts in `.data`.
+* **Link-time facts** (`Link`): `kernel_region() = (0x40080000,
+  0x44171000)`, `kernel_text() = (0x40080000, 0x400ab000)`, `ram_end() =
+  RAM_END`, `MAX_CPUS = 4`, the board's frame constants, `BOOT_L1 =
+  0x40118000`; `__heap_start..__heap_end` in `InHeap`. The symbols are
+  checked against the pinned ELF (`arm64/tests/extract.rs`, skipped when
+  the ELF is absent).
+* **No interrupts** during the path (DAIF as `_start` left it; nothing is
+  enabled before `kernel_main`).
+* The secondary cores do not run (they are released only by
+  `kernel::start`, after `kernel_main`).
+
+Not proved: the untranslated calls above; `boot_primary` on its compiled
+bytes (the run from the call of `boot_primary` is the translation's,
+not the machine code's); the `rpi` board's path (`early_init`'s mailbox
+and the BCM2836 controller); the code after `kernel_main`.
+
+Findings: no bug on this path. `Pl011::init`'s wait for `BUSY` is bounded
+(a million reads), so `early_init` returns whatever the UART answers;
+`init_distributor` reads `GICD_TYPER` once and loops at most 32 times.

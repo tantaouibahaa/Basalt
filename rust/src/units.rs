@@ -646,6 +646,116 @@ pub const PTOS_MM: Unit = Unit {
     dev_regs: &[],
 };
 
+/// pt-os's boot-time initialisation on the boot core, from `boot_primary`
+/// (`src/kernel.rs`) to its call of the application's `kernel_main`, on
+/// the QEMU `virt` board (GICv2): the per-core pointer, the PSCI conduit,
+/// the PL011 and the GIC set-up (MMIO) and the frame allocator's `init`;
+/// the boot breadcrumbs, the heap's `init`, the idle thread and
+/// `kernel_main` are parameters.
+pub const PTOS_INIT: Unit = Unit {
+    name: "ptos-init",
+    file: "src/kernel.rs",
+    namespace: "PtOs.Init",
+    output: "ptos-spec/PtOs/Generated/Init.lean",
+    extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
+    extern_fns: &[],
+    boards: &[],
+    lock_type: "crate::sync::spin::IrqSpinLock",
+    revision: REVISION,
+    copies: "rust/tests/ptos-src",
+    module: "PtOs.Generated.Init",
+    test: "rust/tests/ptos_init.rs",
+    deps: &[Dep { path: "crate::mem::frame", unit: &PTOS_FRAME, field: "frame" }],
+    ignored_imports: &[],
+    skip: &[],
+    loop_hints: &[],
+    sys_regs: &[],
+    rust_module: "crate::kernel",
+    only: &[
+        "src/platform/pl011.rs:FR",
+        "src/platform/pl011.rs:IBRD",
+        "src/platform/pl011.rs:FBRD",
+        "src/platform/pl011.rs:LCRH",
+        "src/platform/pl011.rs:CR",
+        "src/platform/pl011.rs:IMSC",
+        "src/platform/pl011.rs:ICR",
+        "src/platform/pl011.rs:FR_BUSY",
+        "src/platform/pl011.rs:Pl011",
+        "src/platform/gic.rs:GICD",
+        "src/platform/gic.rs:GICC",
+        "src/platform/gic.rs:GICD_CTLR",
+        "src/platform/gic.rs:GICD_TYPER",
+        "src/platform/gic.rs:GICD_ISENABLER",
+        "src/platform/gic.rs:GICD_ICENABLER",
+        "src/platform/gic.rs:GICD_ICPENDR",
+        "src/platform/gic.rs:GICD_IPRIORITYR",
+        "src/platform/gic.rs:GICC_CTLR",
+        "src/platform/gic.rs:GICC_PMR",
+        "src/platform/gic.rs:GICC_BPR",
+        "src/platform/gic.rs:TIMER_INTID",
+        "src/platform/virt.rs:UART",
+        "src/sched/percpu.rs:PERCPU",
+        "src/platform/psci.rs:USE_SMC",
+        "BOOT_EL",
+        "src/platform/pl011.rs:Pl011::reg",
+        "src/platform/pl011.rs:Pl011::init",
+        "src/platform/gic.rs:rd",
+        "src/platform/gic.rs:wr",
+        "src/platform/gic.rs:init_distributor",
+        "src/platform/gic.rs:init_cpu",
+        "src/platform/psci.rs:set_conduit_from_boot_el",
+        "src/platform/virt.rs:early_init",
+        "src/platform/virt.rs:irq_init_global",
+        "src/platform/virt.rs:irq_init_cpu",
+        "src/sched/percpu.rs:init_this_cpu",
+        "print_cpu_breadcrumb",
+        "boot_primary",
+    ],
+    objects: &[Object { name: "PerCpu", fields: &["online"] }],
+    opaque: &[Opaque {
+        name: "print_cpu_breadcrumb",
+        reason: "`println!` (`core::fmt` and the console's lock and UART output), and `mrs` of `MIDR_EL1` and \
+                 `SCTLR_EL1` into `BOOT_MIDR`: the boot breadcrumb, which writes only the console",
+    }],
+    files: &[
+        UnitFile { file: "src/platform/mod.rs", rust_module: "crate::platform" },
+        UnitFile { file: "src/platform/pl011.rs", rust_module: "crate::platform::pl011" },
+        UnitFile { file: "src/platform/gic.rs", rust_module: "crate::platform::gic" },
+        UnitFile { file: "src/platform/psci.rs", rust_module: "crate::platform::psci" },
+        UnitFile { file: "src/platform/virt.rs", rust_module: "crate::platform::virt" },
+        UnitFile { file: "src/sched/percpu.rs", rust_module: "crate::sched::percpu" },
+    ],
+    features: &["qemu-virt"],
+    prims: &[],
+    extern_opaque: &[
+        ExternOpaque {
+            path: "crate::mem::heap::init",
+            sig: "fn heap_init()",
+            reason: "`linked_list_allocator::Heap::init` on `__heap_start..__heap_end` under the heap's lock",
+        },
+        ExternOpaque {
+            path: "crate::platform::print_boot_info",
+            sig: "fn print_boot_info()",
+            reason: "`println!`: the boot breadcrumb, which writes only the console",
+        },
+        ExternOpaque {
+            path: "crate::kernel::kernel_main",
+            sig: "fn kernel_main() -> !",
+            reason: "the application's entry point (`extern \"Rust\"`), where the boot path ends",
+        },
+        ExternOpaque {
+            path: "crate::sched::init_idle_thread",
+            sig: "fn init_idle_thread(cpu: &PerCpu)",
+            reason: "the boot core's idle thread: an `Arc<Tcb>` allocated on the kernel heap (`Arc::new` of a \
+                     `Tcb` literal) and stored in `PERCPU[0].idle` and `.current`",
+        },
+    ],
+    heap: false,
+    arcs: &[],
+    mmio: &["src/platform/gic.rs:rd", "src/platform/gic.rs:wr", "src/platform/pl011.rs:Pl011::init"],
+    dev_regs: &[],
+};
+
 /// Every unit, by command-line name.
 pub const UNITS: &[&Unit] = &[
     &PTOS_FRAME,
@@ -658,4 +768,5 @@ pub const UNITS: &[&Unit] = &[
     &PTOS_SCHEDULE,
     &PTOS_IRQ,
     &PTOS_MM,
+    &PTOS_INIT,
 ];

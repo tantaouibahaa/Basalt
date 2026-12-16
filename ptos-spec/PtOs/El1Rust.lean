@@ -101,6 +101,7 @@ theorem insn_steps {σ : Sys} (s : State) (i : Rust.Arm.Insn) (h : InsOk σ i) :
   | msrDaif x => exact steps_other rfl rfl rfl
   | msrCntpCval x => exact steps_one (KStep.other rfl rfl rfl rfl (fun _ _ => rfl))
   | msrCntpCtl x => exact steps_one (KStep.other rfl rfl rfl rfl (fun _ _ => rfl))
+  | msrTpidr x => exact steps_one (KStep.other rfl rfl rfl rfl (fun _ _ => rfl))
 
 /-- A list of accepted instructions is a run of `Steps`. -/
 theorem run_steps {σ : Sys} : ∀ (ins : List Rust.Arm.Insn) (s : State), AllOk σ ins → Steps σ s σ (Rust.Arm.run ins s)

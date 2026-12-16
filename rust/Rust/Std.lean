@@ -236,6 +236,39 @@ def sub32 (ov : Overflow) (a b : UInt32) : Out UInt32 :=
     | .panic => .panic
     | .wrap => .ok (a - b)
 
+/-- `a * b` on `u32`. -/
+def mul32 (ov : Overflow) (a b : UInt32) : Out UInt32 :=
+  if a.toNat * b.toNat < UInt32.size then .ok (a * b)
+  else match ov with
+    | .panic => .panic
+    | .wrap => .ok (a * b)
+
+/-- `a << b` on `u32` with a `u32` amount: a shift by 32 or more overflows
+(without overflow checks the amount is taken modulo 32, which `<<<` on
+`UInt32` already does). -/
+def shl32 (ov : Overflow) (a b : UInt32) : Out UInt32 :=
+  if b.toNat < 32 then .ok (a <<< b)
+  else match ov with
+    | .panic => .panic
+    | .wrap => .ok (a <<< b)
+
+/-- At most `n` iterations from index `i`, by `step`, on `u32`; structural
+on `n`. -/
+def forStep32N {σ ρ : Type} : Nat → UInt32 → UInt32 → σ → (UInt32 → σ → Out (Ctl σ ρ)) → Out (Ctl σ ρ)
+  | 0, _, _, s, _ => .ok (.next s)
+  | n + 1, i, step, s, body => bind (body i s) (fun c => match c with
+    | .next s' => forStep32N n (i + step) step s' body
+    | .brk s' => .ok (.brk s')
+    | .ret r => .ok (.ret r))
+
+/-- `for i in (lo..hi).step_by(step)` over `u32`, `step` a nonzero
+literal: the body runs for `i = lo, lo + step, …` while `i < hi`, that is
+`⌈(hi - lo) / step⌉` times (none if `hi ≤ lo`); every such `i` is below
+`hi`, so `i + step` is only computed past the last one when it no longer
+matters (the iterator adds `step` only to yield the next element). -/
+def forRangeStep32 {σ ρ : Type} (lo hi step : UInt32) (s : σ) (body : UInt32 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
+  forStep32N ((hi.toNat - lo.toNat + (step.toNat - 1)) / step.toNat) lo step s body
+
 /-! ## `Result`, `Option` and lists, as the interrupt path uses them -/
 
 /-- `r.is_ok()`. -/
