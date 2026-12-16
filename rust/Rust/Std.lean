@@ -499,4 +499,216 @@ def leFrom (m : Mem) : Nat → Nat → Nat
 def readLe64 (m : Mem) (b : Slice) : Out UInt64 :=
   if b.len.toNat = 8 then .ok (UInt64.ofNat (leFrom m b.ptr.toNat 8)) else .ub
 
+/-! ## The system call layer (`os/src/syscall.rs`)
+
+Strings, byte lists borrowed as slices, byte buffers on the heap, the
+`Option`/`Result` combinators with closures that use the state, and the
+integer conversions the system call layer uses (`rust/README.md`, "The
+system call layer's constructs"). A `String` or `&str` is its UTF-8 bytes. -/
+
+/-- The byte buffers of the run on the heap (`vec![0u8; n]`), and the
+buffers byte lists are placed in when they are borrowed as slices: the
+address of the `k`-th, of length `len` (an input), and how many were made
+so far. -/
+structure Bufs where
+  addr : Nat → UInt64 → UInt64
+  n : Nat
+
+/-- `vec![0u8; len]`: the next buffer, its bytes zeroed; undefined if its
+address is null or the buffer wraps around the address space. -/
+def heapBuf (m : Mem) (b : Bufs) (len : UInt64) : Out (Slice × Mem × Bufs) :=
+  let a := b.addr b.n len
+  if a.toNat = 0 ∨ UInt64.size < a.toNat + len.toNat then .ub
+  else .ok (⟨a, len⟩, fun x => if a.toNat ≤ x ∧ x < a.toNat + len.toNat then 0 else m x, { b with n := b.n + 1 })
+
+/-- Byte `i` of a list (0 past its end). -/
+def byteAt : List UInt8 → Nat → UInt8
+  | [], _ => 0
+  | x :: _, 0 => x
+  | _ :: l, i + 1 => byteAt l i
+
+/-- A byte list (a `Vec<u8>`, a string, an integer's bytes) borrowed as a
+`&[u8]`: its bytes in the next buffer; undefined if its address is null or
+the buffer wraps. -/
+def placeBytes (m : Mem) (b : Bufs) (l : List UInt8) : Out (Slice × Mem × Bufs) :=
+  let a := b.addr b.n (UInt64.ofNat l.length)
+  if a.toNat = 0 ∨ UInt64.size ≤ l.length ∨ UInt64.size < a.toNat + l.length then .ub
+  else .ok (⟨a, UInt64.ofNat l.length⟩, fun x => if a.toNat ≤ x ∧ x < a.toNat + l.length then byteAt l (x - a.toNat) else m x,
+    { b with n := b.n + 1 })
+
+/-- `v.iter().map(|a| a.as_slice()).collect()` for a list of byte lists:
+each placed in turn (`placeBytes`). -/
+def placeAll (m : Mem) (b : Bufs) : List (List UInt8) → Out (List Slice × Mem × Bufs)
+  | [] => .ok ([], m, b)
+  | l :: ls => bind (placeBytes m b l) (fun r => bind (placeAll r.2.1 r.2.2 ls) (fun q => .ok (r.1 :: q.1, q.2.1, q.2.2)))
+
+/-- `d.copy_from_slice(b)` for a byte slice `d` of the memory and a byte
+list `b`: `b`'s bytes at `d`; a panic if the lengths differ (undefined if
+`d` wraps). -/
+def copyFromList (m : Mem) (d : Slice) (l : List UInt8) : Out Mem :=
+  if d.len.toNat ≠ l.length then .panic
+  else if UInt64.size < d.ptr.toNat + l.length then .ub
+  else .ok (fun x => if d.ptr.toNat ≤ x ∧ x < d.ptr.toNat + l.length then byteAt l (x - d.ptr.toNat) else m x)
+
+/-- `u32::from_le_bytes(s.try_into().unwrap())` for a byte slice `s` of the
+memory: a panic unless it has 4 bytes. -/
+def readLe32 (m : Mem) (s : Slice) : Out UInt32 :=
+  if s.len.toNat = 4 then .ok (UInt32.ofNat (leFrom m s.ptr.toNat 4)) else .panic
+
+/-- `v.to_le_bytes()` of a `u64`/`i64`. -/
+def leBytes64 (v : UInt64) : List UInt8 :=
+  [byteOf v 0, byteOf v 1, byteOf v 2, byteOf v 3, byteOf v 4, byteOf v 5, byteOf v 6, byteOf v 7]
+
+/-- `v.to_le_bytes()` of a `u32`/`i32`. -/
+def leBytes32 (v : UInt32) : List UInt8 :=
+  let w := v.toUInt64
+  [byteOf w 0, byteOf w 1, byteOf w 2, byteOf w 3]
+
+/-- `l[lo..hi]` of a byte list: a panic unless `lo ≤ hi ≤ l.len()`. -/
+def listSlice (l : List UInt8) (lo hi : UInt64) : Out (List UInt8) :=
+  if lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ l.length then .ok ((l.drop lo.toNat).take (hi.toNat - lo.toNat)) else .panic
+
+/-- The bytes of `s` after its last byte `c` (all of `s` without one):
+`s.rsplit(c).next()` for an ASCII `c` (never `None`). -/
+def strAfterLast (s : List UInt8) (c : UInt8) : List UInt8 :=
+  match s with
+  | [] => []
+  | x :: l => if (l.any (fun y => y == c)) = true then strAfterLast l c else if x == c then l else x :: l
+
+/-- `s.ends_with(c)` for an ASCII `c`. -/
+def strEndsWith (s : List UInt8) (c : UInt8) : Bool :=
+  match s.reverse with
+  | [] => false
+  | x :: _ => x == c
+
+/-- `s.contains(c)` for an ASCII `c`. -/
+def strContains (s : List UInt8) (c : UInt8) : Bool := s.any (fun x => x == c)
+
+/-- `a == b` of strings. -/
+def strEq : List UInt8 → List UInt8 → Bool
+  | [], [] => true
+  | x :: a, y :: b => x == y && strEq a b
+  | _, _ => false
+
+/-- The UTF-8 decoder's state: the continuation bytes still needed, and
+the range the next one must be in (Unicode, table 3-7). -/
+def utf8Go (need lo hi : Nat) : List UInt8 → Bool
+  | [] => need == 0
+  | b :: l =>
+    if need = 0 then
+      let n := b.toNat
+      if n < 0x80 then utf8Go 0 0x80 0xBF l
+      else if 0xC2 ≤ n ∧ n ≤ 0xDF then utf8Go 1 0x80 0xBF l
+      else if n = 0xE0 then utf8Go 2 0xA0 0xBF l
+      else if (0xE1 ≤ n ∧ n ≤ 0xEC) ∨ n = 0xEE ∨ n = 0xEF then utf8Go 2 0x80 0xBF l
+      else if n = 0xED then utf8Go 2 0x80 0x9F l
+      else if n = 0xF0 then utf8Go 3 0x90 0xBF l
+      else if 0xF1 ≤ n ∧ n ≤ 0xF3 then utf8Go 3 0x80 0xBF l
+      else if n = 0xF4 then utf8Go 3 0x80 0x8F l
+      else false
+    else if lo ≤ b.toNat ∧ b.toNat ≤ hi then utf8Go (need - 1) 0x80 0xBF l
+    else false
+
+/-- `core::str::from_utf8(&v)`: the bytes, if they are UTF-8. -/
+def fromUtf8 (l : List UInt8) : Result (List UInt8) Unit := if utf8Go 0 0x80 0xBF l = true then .ok l else .err ()
+
+/-- `u32::try_from(x)` of a `u64`. -/
+def tryU32 (x : UInt64) : Result UInt32 Unit := if x.toNat < 2 ^ 32 then .ok (UInt32.ofNat x.toNat) else .err ()
+
+/-- `x as u32` (`as i32`) of a `u64`/`i64`: the low 32 bits. -/
+def trunc32 (x : UInt64) : UInt32 := UInt32.ofNat x.toNat
+
+/-- `x as u8` of a `u32`: the low 8 bits. -/
+def trunc8of32 (x : UInt32) : UInt8 := UInt8.ofNat x.toNat
+
+/-- `[x; n]`: `n` copies of `x`. -/
+def replicate {α : Type} : Nat → α → List α
+  | 0, _ => []
+  | n + 1, x => x :: replicate n x
+
+/-- `x as u32` of a `u8`. -/
+def u8ToU32 (x : UInt8) : UInt32 := UInt32.ofNat x.toNat
+
+/-- `b as u32`. -/
+def boolToU32 (b : Bool) : UInt32 := if b then 1 else 0
+
+/-- `b as u64` (`as i64`). -/
+def boolToU64 (b : Bool) : UInt64 := if b then 1 else 0
+
+/-- `-a` of the `i64` with bits `a`: overflows for `i64::MIN` (a panic with
+overflow checks, else `i64::MIN` again). -/
+def negI64 (ov : Overflow) (a : UInt64) : Out UInt64 :=
+  if a.toNat = 2 ^ 63 then (match ov with | .panic => .panic | .wrap => .ok a) else .ok (0 - a)
+
+/-- `for i in lo..=hi { body }`: the body runs for `i = lo, …, hi` (not at
+all if `hi < lo`). -/
+def forRangeIncl {σ ρ : Type} (lo hi : UInt64) (s : σ) (body : UInt64 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
+  forN (hi.toNat + 1 - lo.toNat) lo s body
+
+/-- `o.filter(p)`. -/
+def optFilter {α : Type} (p : α → Bool) (o : Option α) : Option α :=
+  match o with
+  | .some a => if p a = true then .some a else .none
+  | .none => .none
+
+/-- `o.map_or(d, f)` with a pure `f`. -/
+def optMapOr {α β : Type} (o : Option α) (d : β) (f : α → β) : β :=
+  match o with
+  | .some a => f a
+  | .none => d
+
+/-- `r.map_err(f)` with a pure `f`. -/
+def mapErr {α ε φ : Type} (f : ε → φ) (r : Result α ε) : Result α φ :=
+  match r with
+  | .ok a => .ok a
+  | .err e => .err (f e)
+
+/-- `r.map(f)` with a pure `f`. -/
+def mapRes {α β ε : Type} (f : α → β) (r : Result α ε) : Result β ε :=
+  match r with
+  | .ok a => .ok (f a)
+  | .err e => .err e
+
+/-- `r.map(f)`, `f` using the state. -/
+def mapResM {α β ε σ : Type} (f : α → σ → Out (β × σ)) (r : Result α ε) (s : σ) : Out (Result β ε × σ) :=
+  match r with
+  | .ok a => bind (f a s) (fun q => .ok (.ok q.1, q.2))
+  | .err e => .ok (.err e, s)
+
+/-- `r.and_then(f)`, `f` using the state. -/
+def andThenM {α β ε σ : Type} (f : α → σ → Out (Result β ε × σ)) (r : Result α ε) (s : σ) : Out (Result β ε × σ) :=
+  match r with
+  | .ok a => f a s
+  | .err e => .ok (.err e, s)
+
+/-- `o.is_some_and(f)`, `f` using the state. -/
+def isSomeAndM {α σ : Type} (f : α → σ → Out (Bool × σ)) (o : Option α) (s : σ) : Out (Bool × σ) :=
+  match o with
+  | .some a => f a s
+  | .none => .ok (false, s)
+
+/-- `r.is_ok_and(f)`, `f` using the state. -/
+def isOkAndM {α ε σ : Type} (f : α → σ → Out (Bool × σ)) (r : Result α ε) (s : σ) : Out (Bool × σ) :=
+  match r with
+  | .ok a => f a s
+  | .err _ => .ok (false, s)
+
+/-- The drop of an `Option` of a value whose drop is `d`. -/
+def dropOptM {α σ : Type} (d : α → σ → Out (Unit × σ)) (o : Option α) (s : σ) : Out (Unit × σ) :=
+  match o with
+  | .some a => d a s
+  | .none => .ok ((), s)
+
+/-- The drop of a `Result` whose `Ok` value's drop is `d` (the error owns
+nothing). -/
+def dropResM {α ε σ : Type} (d : α → σ → Out (Unit × σ)) (r : Result α ε) (s : σ) : Out (Unit × σ) :=
+  match r with
+  | .ok a => d a s
+  | .err _ => .ok ((), s)
+
+/-- The drop of a `Vec` of values whose drop is `d`: front to back. -/
+def dropListM {α σ : Type} (d : α → σ → Out (Unit × σ)) : List α → σ → Out (Unit × σ)
+  | [], s => .ok ((), s)
+  | a :: l, s => bind (d a s) (fun q => dropListM d l q.2)
+
 end Rust

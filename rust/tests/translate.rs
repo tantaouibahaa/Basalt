@@ -15,6 +15,7 @@ const T: Unit = Unit {
     extern_fns: &[],
     boards: &[],
     lock_type: "crate::sync::IrqSpinLock",
+    mutex_type: "",
     revision: "test",
     copies: "",
     module: "T",
@@ -36,6 +37,9 @@ const T: Unit = Unit {
     arcs: &[],
     mmio: &[],
     dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
