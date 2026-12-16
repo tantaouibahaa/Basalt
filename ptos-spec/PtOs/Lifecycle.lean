@@ -607,4 +607,149 @@ theorem iter_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L
       cases h
       exact life_uk E (uk_same k17 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
 
+/-! ## `process_main`'s prologue: its tables loaded -/
+
+theorem bv_boot {σ : Sys} {c : Mmu.Ctx} (hb : c.BOOT_L1.toNat = σ.K.l1f * 4096) : Rust.Arm.bv c.BOOT_L1 = kernelTtbr σ.K := by
+  show BitVec.ofNat 64 c.BOOT_L1.toNat = BitVec.ofNat 64 (σ.K.l1f * 4096 + 2 ^ 48 * 0)
+  rw [hb, Nat.mul_zero, Nat.add_zero]
+
+/-- `AddressSpace::ttbr0()` of a live address space's handle is its TTBR0. -/
+theorem ttbr0_eq {σ : Sys} {c : Mmu.Ctx} {self : Mmu.AddressSpace} {p : Nat} {P : Proc} {v : UInt64}
+    (hh : Mmu.Handle σ p P self) (hl1 : P.l1 < 2 ^ 36) (h : Mmu.AddressSpace.ttbr0 c self = .ok v) :
+    Rust.Arm.bv v = ttbrOf P.l1 P.asid := by
+  have hv := (Rust.ok_inj h).symm
+  subst hv
+  show BitVec.ofNat 64 (self.l1 ||| (Rust.u8ToU64 self.asid <<< (48 : UInt64))).toNat = BitVec.ofNat 64 (P.l1 * 4096 + 2 ^ 48 * P.asid)
+  have hlt8 : self.asid.toNat < 256 := self.asid.toNat_lt
+  have ha : (Rust.u8ToU64 self.asid).toNat = P.asid := by
+    show self.asid.toNat % UInt64.size = P.asid
+    rw [Nat.mod_eq_of_lt (by show _ < 2 ^ 64; omega), hh.asid]
+  have hlt : P.asid < 256 := by
+    rw [← hh.asid]
+    exact hlt8
+  have e : (Rust.u8ToU64 self.asid <<< (48 : UInt64)).toNat = 2 ^ 48 * P.asid := by
+    rw [UInt64.toNat_shiftLeft, ha, Nat.shiftLeft_eq]
+    show P.asid * 2 ^ 48 % 2 ^ 64 = 2 ^ 48 * P.asid
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+  have k : 2 ^ 12 * P.l1 ||| (0 + 2 ^ 12 * (2 ^ 36 * P.asid)) = 0 + 2 ^ 12 * (P.l1 + 2 ^ 36 * P.asid) := or_desc hl1 (by decide)
+  have e1 : self.l1.toNat = 2 ^ 12 * P.l1 := by
+    rw [hh.l1]
+    omega
+  have e2 : 2 ^ 48 * P.asid = 0 + 2 ^ 12 * (2 ^ 36 * P.asid) := by omega
+  have key : self.l1.toNat ||| (Rust.u8ToU64 self.asid <<< (48 : UInt64)).toNat = P.l1 * 4096 + 2 ^ 48 * P.asid := by
+    rw [e, e1, e2, k]
+    omega
+  rw [UInt64.toNat_or, key]
+
+/-- The `TTBR0_EL1` write `set_address_space` logs: accepted when the
+value is the kernel's tables or a live address space's, and memory unchanged. -/
+theorem setas_steps {c : Mm.Ctx} {σ : Sys} {s : State} {st : Mm.St} {x : UInt64} (hr : Mmu.Rel c.mmu σ (mmuSt st) s)
+    (hx : TtbrOk σ (Rust.Arm.bv x)) :
+    Steps σ s σ (Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] s (mmuSt st)) ∧
+      Mmu.Rel c.mmu σ (mmuSt { st with asm := st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] })
+        (Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] s (mmuSt st)) ∧
+      (Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] s (mmuSt st)).sys.TTBR0_EL1 = Rust.Arm.bv x := by
+  have hs : Steps σ s σ (Rust.Arm.run [.dsbIshst, .msrTtbr0 x, .isb] s) :=
+    El1Rust.run_steps _ s (by
+      show El1Rust.InsOk σ .dsbIshst ∧ El1Rust.InsOk σ (.msrTtbr0 x) ∧ El1Rust.InsOk σ .isb ∧ True
+      exact ⟨True.intro, hx, True.intro, True.intro⟩)
+  have e : Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] s (mmuSt st) = Rust.Arm.run [.dsbIshst, .msrTtbr0 x, .isb] s := by
+    have hm : armMem (mmuSt st).mem = (Rust.Arm.run [.dsbIshst, .msrTtbr0 x, .isb] s).mem := by
+      rw [El1Rust.run_mem]
+      exact hr.mem.symm
+    show { Rust.Arm.run [.dsbIshst, .msrTtbr0 x, .isb] s with mem := armMem (mmuSt st).mem } = _
+    rw [hm]
+  rw [e]
+  exact ⟨hs, ⟨steps_good hr.good hs, by rw [El1Rust.run_mem]; exact hr.mem, hr.pool, hr.coupled, hr.live,
+    hr.asids, hr.boot⟩, rfl⟩
+
+/-- A kernel-only run (`OK`: no guarded byte, nor the allocators, the
+memory maps, the table, the counts or the pids changed) keeps the
+invariant, the phases' references the same. -/
+theorem inv_ok {c : Mm.Ctx} {w : W} {st' : Mm.St} {ph : UInt64 → Ph} (hI : Inv c w) (o : OK w.σ w.st st')
+    (hph : ∀ a, ph a ≠ .none → w.ph a ≠ .none) (hthr : ∀ a, thr (ph a) = thr (w.ph a)) :
+    ∃ s', Steps w.σ w.s w.σ s' ∧ s'.sys.TTBR0_EL1 = w.s.sys.TTBR0_EL1 ∧ Inv c ⟨w.σ, s', st', ph, w.cur⟩ := by
+  obtain ⟨hs, hr⟩ := rel_mem (m' := mmuSt st') hI.rel o.pool o.asids (fun x hx => o.mem x (Or.inl hx))
+  refine ⟨_, hs, rfl, ⟨hr, fl_mem hI.rel hI.fl o.pool o.asids (fun x hx => o.mem x (Or.inr (Or.inr hx))),
+    ⟨fun a m hm => hI.obj.live a m (by rw [← o.mm]; exact hm), fun a b ma mb r P R hab ha hb =>
+      hI.obj.inj a b ma mb r P R hab (by rw [← o.mm]; exact ha) (by rw [← o.mm]; exact hb)⟩,
+    by show KeysNodup st'.TABLE; rw [o.table]; exact hI.keys,
+    fun k a hk => by show st'.Process_pid a = k; rw [o.pid]; exact hI.pidk k a (by rw [← o.table]; exact hk),
+    fun a => by show st'.Process_strong a = _; rw [o.strong, o.table, hthr a]; exact hI.cnt a,
+    fun a ha => by
+      show (∃ m, st'.Process_mm a = .some m) ∧ 1 ≤ occ a (Rust.mapValues st'.TABLE)
+      rw [o.mm, o.table]
+      exact hI.live a (hph a ha), ?_⟩⟩
+  rcases hI.ttbr with hk | ⟨p, m, r, P, hc, hm, hh, ht⟩
+  · exact Or.inl hk
+  · exact Or.inr ⟨p, m, r, P, hc, by show st'.Process_mm p = _; rw [o.mm]; exact hm, hh, ht⟩
+
+/-- `set_address_space(v)` for the kernel's tables or the current
+process's keeps the invariant. -/
+theorem inv_setas {c : Mm.Ctx} {w : W} {x : UInt64} (hI : Inv c w)
+    (hx : Rust.Arm.bv x = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.st.Process_mm p = .some m ∧
+      Mmu.Handle w.σ r P m.space ∧ Rust.Arm.bv x = ttbrOf P.l1 P.asid) :
+    ∃ s', Steps w.σ w.s w.σ s' ∧
+      Inv c ⟨w.σ, s', { w.st with asm := w.st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] }, w.ph, w.cur⟩ := by
+  have hok : TtbrOk w.σ (Rust.Arm.bv x) := by
+    rcases hx with hk | ⟨p, m, r, P, _, _, hh, ht⟩
+    · exact Or.inl hk
+    · exact Or.inr ⟨r, P, hh.live, ht⟩
+  obtain ⟨hs, hr, ht⟩ := setas_steps (st := w.st) hI.rel hok
+  refine ⟨_, hs, ⟨hr, hI.fl, ⟨hI.obj.live, hI.obj.inj⟩, hI.keys, hI.pidk, hI.cnt, hI.live, ?_⟩⟩
+  show (Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] w.s (mmuSt w.st)).sys.TTBR0_EL1 = _ ∨ _
+  rw [ht]
+  exact hx
+
+/-- **`process_main`'s prologue** (`process.rs:430-436`): the thread
+published, the process's tables loaded (`set_address_space`), nothing else
+that the invariant constrains changed; the thread enters its run loop. -/
+theorem pre_life {c : Mm.Ctx} {w : W} {p : UInt64} {o : Ops} (hI : Inv c w) (hcur : w.cur = .some p)
+    (hph : w.ph p ≠ .none) {q : Nat} (mo : MainOk c w.σ q o) {frame : Mm.TrapFrame} {r : Mm.TrapFrame × UInt32 × Mm.St}
+    (h : o.pre c p frame w.st = .ok r) :
+    ∃ s', Steps w.σ w.s w.σ s' ∧ Inv c ⟨w.σ, s', r.2.2, w.ph, w.cur⟩ := by
+  obtain ⟨⟨m, hm⟩, _⟩ := hI.live p hph
+  obtain ⟨q', P, hh⟩ := hI.obj.live p m hm
+  unfold Ops.pre Mm.process_main.pre at h
+  obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+  have o1 := mo.current w.st t ht
+  have o2 : OK w.σ w.st { t.2 with Process_thread := Rust.Field.set t.2.Process_thread p (Option.some t.1) } :=
+    ⟨o1.asids, o1.pool, o1.asm, o1.stack, o1.bufs, o1.mm, o1.mem, o1.strong, o1.table, o1.pid⟩
+  obtain ⟨s1, hs1, _, hI1⟩ := inv_ok (ph := w.ph) hI o2 (fun _ h => h) (fun _ => rfl)
+  have hm2 : (t.2).Process_mm p = .some m := by rw [o1.mm]; exact hm
+  rw [hm2] at h
+  obtain ⟨t2, ht2, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨v, hv, ht2'⟩ := Rust.bind_eq_ok ht2
+  have e2 := (Rust.ok_inj ht2').symm
+  subst e2
+  obtain ⟨v', hv', hvv⟩ := Rust.bind_eq_ok hv
+  have e3 := (Rust.ok_inj hvv).symm
+  subst e3
+  obtain ⟨t3, ht3, h⟩ := Rust.bind_eq_ok h
+  have e4 := Rust.ok_inj ht3
+  subst e4
+  obtain ⟨t4, ht4, h⟩ := Rust.bind_eq_ok h
+  have e5 := (Rust.ok_inj h).symm
+  subst e5
+  have hset := mo.setas _ _ _ ht4
+  have hl1 := (hI.rel.good.inv.procs q' P hh.live).l1_lt
+  obtain ⟨v'', hv'', ev⟩ := Rust.bind_eq_ok hv'
+  have ev' := Rust.ok_inj ev
+  subst ev'
+  have hbv := ttbr0_eq hh hl1 hv''
+  let w1 : W := ⟨w.σ, s1, { t.2 with Process_thread := Rust.Field.set t.2.Process_thread p (Option.some t.1) }, w.ph, w.cur⟩
+  have hx : Rust.Arm.bv (if v'' = 0 then c.mmu.BOOT_L1 else v'') = kernelTtbr w1.σ.K ∨ ∃ p m r P, w1.cur = .some p ∧
+      w1.st.Process_mm p = .some m ∧ Mmu.Handle w1.σ r P m.space ∧ Rust.Arm.bv (if v'' = 0 then c.mmu.BOOT_L1 else v'') = ttbrOf P.l1 P.asid := by
+    by_cases e : v'' = 0
+    · rw [if_pos e]
+      exact Or.inl (bv_boot hI.rel.boot)
+    · rw [if_neg e]
+      exact Or.inr ⟨p, m, q', P, hcur, hm2, hh, hbv⟩
+  obtain ⟨s2, hs2, hI2⟩ := inv_setas (w := w1) hI1 hx
+  refine ⟨s2, Mmu.steps_trans hs1 hs2, ?_⟩
+  show Inv c ⟨w.σ, s2, t4.2, w.ph, w.cur⟩
+  rw [hset]
+  exact hI2
+
 end PtOs.Life
