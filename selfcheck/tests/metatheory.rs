@@ -1,11 +1,11 @@
 //! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
 //! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
 //! `Metatheory.lean`, `Closed.lean`, `ParRed.lean`, `Confluence.lean`,
-//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, and the
+//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, the
 //! consequences of injectivity: `InstSeq.lean`, `Congr.lean`, `Walk.lean`,
 //! `Obstruction.lean`, `Unique.lean`, `ProjIota.lean`, `CtorShape.lean`,
-//! `InjReplay.lean`) elaborates and round trips through both kernels with
-//! standard axioms only.
+//! `InjReplay.lean`, and its refutation, `Collapse.lean`) elaborates and
+//! round trips through both kernels with standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
 //! reference checker (`Selfcheck.NestedSound`) for the corpus: the
@@ -37,9 +37,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.InjReplay\n";
+    let src = "import Selfcheck.Collapse\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.InjReplay:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.Collapse:\n{}", errs.join("\n"));
     fe
 }
 
@@ -117,6 +117,13 @@ fn metatheory_round_trip() {
                 "Selfcheck.Replays.unique",
                 "Selfcheck.Replays.beta_sr",
                 "Selfcheck.Replays.projIota_sr",
+                "Selfcheck.IsDefEq.collapse",
+                "Selfcheck.Replays.collapse",
+                "Selfcheck.sort_eq_pi",
+                "Selfcheck.not_injWF",
+                "Selfcheck.falsum_proof",
+                "Selfcheck.every_prop",
+                "Selfcheck.falsum_replays",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }

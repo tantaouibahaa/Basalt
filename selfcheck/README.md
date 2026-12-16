@@ -67,7 +67,9 @@ inductive types (fourth). It contains:
   `Selfcheck/ProjIota.lean` (subject reduction for projection reduction),
   `Selfcheck/CtorShape.lean` (the shape of structures in replayed
   environments) and `Selfcheck/InjReplay.lean` (the results in replayed
-  environments).
+  environments); and `Selfcheck/Collapse.lean`, which refutes `InjWF`:
+  proof irrelevance with untyped beta and congruence makes any two terms
+  of a common type definitionally equal (see "The judgment collapses").
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
@@ -518,7 +520,10 @@ consequences without hypotheses). (c) holds for the untyped fragment: any
 structure eta is a `DefEqU` derivation, and for those Π-injectivity
 holds in exactly the form `PiInj` states.
 
-**Where it stops.** For full `IsDefEq` no injectivity is proved, and
+**Where it stops.** For full `IsDefEq` injectivity is false as the rules
+stand, even in the empty context (`not_injWF`, "The judgment
+collapses"). Before that was known, the analysis was: no injectivity
+is proved, and
 `PiInj` as stated (every context) cannot be proved without also
 refuting sort injectivity: typing does not require well-formed contexts,
 and in `x : Prop := Prop` both `Prop → x` and `Type → x` are proofs of
@@ -583,13 +588,163 @@ every recursor's rules have `GenOK`'s typing in the final environment
 (through nested restoration), substitution along the rule's telescope,
 and 3 (`ProjInstOK`, see below).
 
+### The judgment collapses: `InjWF` is false
+
+`InjWF` is false, in every environment, and the judgment as written is
+inconsistent: any two terms of a common type are definitionally equal,
+and `fun p h => h` proves `∀ p : Prop, p` in the empty environment
+(`Selfcheck/Collapse.lean`). No rule is changed by this file; the fix
+needs one (below).
+
+```lean
+-- probe A a = fun (x : A → ∀ p : Prop, p) => x a, a proof of (A → ∀ p, p) → ∀ p, p.
+theorem probe_eval (A a : Expr) : IsDefEq env U Γ (.app (probe A a) (idOn A)) a  -- two untyped beta steps
+theorem IsDefEq.collapse (hc : Env.Closed env) (hA : HasType env U Γ A (.sort u))
+    (ha : HasType env U Γ a A) (hb : HasType env U Γ b A) : IsDefEq env U Γ a b
+theorem Replays.collapse (hr : Replays .nil ds env) ... -- the same in replayed environments
+theorem sort_eq_pi (Γ : Ctx) : IsDefEq env U Γ (.sort .zero) (.pi (.sort .zero) (.sort .zero))
+theorem not_injWF : ¬ InjWF env U                     -- every env, every U
+theorem falsum_proof (Γ : Ctx) : HasType env U Γ idProof falsum   -- falsum = ∀ p : Prop, p
+theorem every_prop (hP : HasType env U Γ P (.sort .zero)) : HasType env U Γ (.app idProof P) P
+theorem falsum_replays (c : Nat) :
+    Replays .nil [Decl.thm c 0 falsum idProof] [(c, ConstInfo.mk 0 falsum (.some idProof) .thm)]
+```
+
+**The derivation.** For `a b : A` (`A : Sort u`), let `probe A a` be
+`fun (x : A → ∀ p : Prop, p) => x a`. It is a proof of the proposition
+`(A → ∀ p, p) → ∀ p, p`, and so is `probe A b`, so `proofIrrel` equates
+them. `IsDefEq.app` is untyped, so it applies both to the identity
+`fun (y : A) => y`, which does not have the domain type `A → ∀ p, p`;
+`IsDefEq.beta` is untyped, so `probe A a (fun y => y)` is `(fun y => y)
+a`, which is `a`. Hence `a ≡ b`. With `A = Type`, `a = Prop`, `b = Prop →
+Prop` this is `sort ≡ pi` in the empty context, refuting
+`InjWF.sortPi` (`InjWF.spinePi` and `InjWF.spine` fail the same way,
+for inductive types of a common sort); with `A = Prop`, `a = ∀ p, p → p`, `b = ∀ p, p`
+and `conv`, the identity proof of the first is a proof of the second. The
+concrete instances mention no constant (their typings use `sort`, `pi`,
+`lam`, `bvar`, `app` and `conv` between equivalent sorts), so they hold in
+every environment, with no hypothesis.
+
+**Why the existing safeguard missed it.** It is the failure the typed
+iota rule was introduced against (`Or.inl h ≡ Or.inr h'`, then an
+ill-typed `Or.rec` computes `0 ≡ 1`; see "Why iota on propositions is
+typed"): two proofs equated by `proofIrrel`, placed by untyped
+congruence in a context that does not type them, where a reduction makes
+them compute. There the proof is eliminated by a recursor; here it is a
+function, eliminated by beta, which is untyped. Restricting `proofIrrel`
+does not help: a function-valued proof can be extracted from a
+constructor-headed one by typed projection reduction (`proj And 0
+(And.intro h_a x)`, a typed redex) and then applied by untyped beta, and
+K-like reduction needs `proofIrrel` on constructors.
+
+**What it means for what is proved.** `checkDecls_sound` still holds,
+and the reference checker still rejects `falsum_replays`'s declaration;
+but the judgment it is sound against accepts it, so the theorem no
+longer separates the checker from one that accepts false theorems.
+Everything stated "given `InjWF`" (`HasType.unique`, `beta_sr_inj`,
+`projIota_sr` and their `Replays` forms) is vacuous as stated; their
+proofs use the rules only through inversion, substitution and
+congruence, and should carry over to the fixed judgment unchanged except
+for the beta premise. The results about `DefEqU`, `PConv` and the replay
+invariants are not affected. The Rust kernels are not affected: they
+only reduce terms they have typed, and they reject `falsum_replays`'s
+declaration, since their conversion check never equates `∀ p, p → p`
+with `∀ p, p`.
+
+**The fix (a typing-rule change, not made: it needs approval).** Type
+the argument of beta:
+
+```lean
+  | beta {Γ : Ctx} {A b a : Expr} :
+      HasType env U Γ a A → IsDefEq env U Γ (.app (.lam A b) a) (Expr.inst b a)
+```
+
+- *Why this rule.* Beta is the only rule that consumes a λ. Every other
+  rule through which a proof could compute is typed already (iota and
+  projection reduction on propositions, eta, structure eta) or only moves
+  terms (zeta, zeta-delta, delta, iota and projection reduction on data,
+  the quotient rules), after which the λ still needs beta. With the
+  premise, a λ-proof `fun (x : D) => t` computes only on an argument of
+  type `D`, where the result is again a proof of the instantiated type
+  (substitution, `HasType.subst`), so the probe no longer computes on the
+  identity. A premise on the argument is what the checker can supply
+  cheaply; typing the whole redex (as `iota` does) also works but costs
+  an inference of the λ's body at every step.
+- *Why it keeps `checkDecls_sound`.* The reference checker's beta step
+  (`whnfApp`, case `lam`) gets the guard `isDefEq Γ (infer Γ a) A`, the
+  pattern `projStep` already uses for propositions; `whnfApp_sound` then
+  gets the premise from `Sound r` (inference gives `a : T`, `isDefEq`
+  gives `T ≡ A`, `conv`). That is one more instance of a rule, no
+  metatheory, so the proof keeps its one-level-at-a-time structure. The
+  metatheory files (`Weakening`, `Substitution`, `CtxConv`, `instL`) get
+  the premise through their induction hypotheses; `NatOp.eval_sound`
+  needs the typings of the arguments its beta steps contract (literals,
+  `Bool` constants, the reference bodies' motives and minors, all typed
+  under the gate), which is real but bounded work. `DefEqU` stays as it
+  is; the fixed judgment's fragment without eta, proof irrelevance and
+  structure eta is still contained in it.
+- *Why it should keep corpus agreement.* The kernels and `checker2` are
+  unchanged. The reference checker can only change a verdict where a
+  redex of an accepted declaration has an argument it cannot type
+  against the binder; every redex it contracts there comes from a typed
+  term, and it already infers each application's argument when it
+  infers the application, so this is not expected, but it is not
+  measured. The cost is one inference and one comparison per beta step,
+  including the iota right-hand sides' motives and minors, so the corpus
+  (default and `SELFCHECK_HEAVY=1`) has to be rerun on the change before
+  it lands.
+- *Alternatives rejected.* Typed application congruence, or typed
+  conversion as in lean4lean (`IsDefEq Γ a b A`), make the checker's
+  soundness depend on subject reduction of its `whnf`, which needs
+  injectivity: circular. Restricting `proofIrrel` (to non-Π
+  propositions, or to neutral proofs) fails for the reason above.
+
+**The plan for injectivity after the fix.** Two facts shape it.
+
+1. *Normalization is not available.* Impredicative `Prop` with
+   definitionally proof-irrelevant equality and large elimination
+   (Lean's `Eq` with K-like reduction, and `Acc`) is not normalizing
+   (Abel and Coquand, "Failure of normalization in impredicative type
+   theory with proof-irrelevant propositional equality", 2020), and every
+   replayed environment may contain them. So a logical relation that
+   proves normalization (Abel–Öhman–Vezzosi; the SProp relation of
+   Gilbert, Cockx, Sozeau and Tabareau, which is for a predicative,
+   terminating theory) cannot cover the theory; and a relation
+   interpreting every universe level would need a universe above all of
+   Basalt's in the metatheory, which Basalt does not have. Injectivity
+   has to come from confluence, which does not need termination.
+2. *The invariant is "nothing ill-typed computes".* The collapse and
+   `isDefEq_not_pconv` are the same phenomenon: a proof in an untyped
+   position reduces. With typed beta, the reductions that consume a term
+   (beta, iota and projection reduction on propositions) are typed, so
+   the plan is Church–Rosser *modulo* proof irrelevance and eta for a
+   parallel reduction whose consuming steps carry their typing premises,
+   by an induction on derivations that proves, together, (a) that the
+   typed equivalence commutes with the reduction (needs subject
+   reduction of the typed steps) and (b) subject reduction (needs
+   injectivity, from (a) on smaller derivations). Where height fails
+   (substitution copies derivations, route 1 below), the measure should
+   count consuming steps rather than derivation nodes, since
+   substitution copies typings but creates no consuming step.
+
+The stratification to make progress measurable: (i) the fragment
+without eta, proof irrelevance and structure eta (now with typed beta),
+which reduces to `DefEqU`; (ii) adding proof irrelevance for
+environments without large elimination from propositions (no K-like
+reduction, so the typed steps never feed a data recursor); (iii) adding
+eta and structure eta; (iv) the full theory. None of these is proved
+here: the counterexample came first, and the statement to prove depends
+on the fix.
+
 ### Injectivity of the full judgment
 
 Π-injectivity, sort injectivity, `sort ≢ pi` and injectivity of inert
 spines for full `IsDefEq` (proof irrelevance, function eta and structure
-eta included) are **not proved**. What is proved is everything this
-development needs from them, with injectivity as one hypothesis, and a
-formal reason why the confluence proved above cannot give it.
+eta included) are **false** as the rules stand (above, `not_injWF`).
+What follows was written before that was known: everything this
+development needs from injectivity, with injectivity as one hypothesis,
+and a formal reason why the confluence proved above cannot give it. The
+proofs are kept as the template for the fixed judgment.
 
 ```lean
 -- InstSeq.lean: the hypothesis. DefEqU has all five fields
@@ -747,17 +902,20 @@ exactly `InjWF` and the rest of subject reduction does not wait for it;
 and record the obstruction formally. `InjWF` is stated for well-formed
 contexts, which is all its uses need.
 
-**Findings about the rules.** No proof here needs a rule change, and none
-is made.
+**Findings about the rules.** The first finding is the collapse above:
+untyped beta with proof irrelevance and congruence makes the judgment
+inconsistent, and the fix is a rule change (typed beta, proposed above,
+not made). The others:
 
 - `IsDefEq.lam` and `IsDefEq.pi` compare bodies under the left-hand
   binder type, which nothing requires to be a type, so the subderivations
   of an `IsDefEq` derivation need not have well-formed contexts (those of
   `HasType` do). An inductive proof of injectivity therefore has to run
   over contexts whose `let` values have their types but whose binder
-  types are arbitrary; every rule preserves that class, and no
-  counterexample to injectivity is known in it (variables without values
-  do not reduce, so they cannot make a sort a proof). A typing premise on
+  types are arbitrary; every rule preserves that class (the collapse
+  happens already in the empty context, so this class is not where the
+  rules fail; variables without values do not reduce, so they cannot make
+  a sort a proof). A typing premise on
   binder congruence would make `CtxWF` itself an invariant; nothing here
   needed it.
 - `ProjInstOK` quantifies over every context (universe instantiation goes
@@ -957,7 +1115,9 @@ Opaque constants and axioms are never unfolded; theorems are.
   needs types (function eta, proof irrelevance, structure eta) and for
   iota and projection reduction on types that may be propositions. Beta,
   zeta and delta hold for any terms; the kernel's `whnf` reduces without
-  looking at types either. Lean4lean instead uses a typed
+  looking at types either. With proof irrelevance, untyped beta makes the
+  judgment collapse ("The judgment collapses"): beta needs the argument
+  typed, as iota on propositions does. Lean4lean instead uses a typed
   `IsDefEq Γ a b A`.
 - **Why iota on propositions is typed.** Untyped iota together with proof
   irrelevance and congruence is inconsistent: `Or.inl h ≡ Or.inr h'` (two
@@ -1168,10 +1328,12 @@ own, so it is far slower than `checker2`.
 
 ## What is not proved
 
-- **Consistency of the judgment.** Nothing here shows that `HasType` has
-  no closed proof of `False`-like types; that needs a model, which is
-  Phase 3 (and, by Gödel, a stronger metatheory). The judgment could be
-  wrong (too permissive) and the soundness theorem would still hold.
+- **Consistency of the judgment.** As written, the judgment is
+  *inconsistent*: `falsum_proof` gives a closed proof of `∀ p : Prop, p`
+  in every environment ("The judgment collapses"). Consistency of the
+  fixed judgment needs a model, which is Phase 3 (and, by Gödel, a
+  stronger metatheory). The soundness theorem holds either way, which is
+  why it does not by itself rule out a too permissive judgment.
 - **Agreement with DESIGN.md is by inspection.** Each rule cites the
   section it formalizes; nothing checks that the Rust kernel's behaviour
   matches the rules.
@@ -1189,14 +1351,15 @@ own, so it is far slower than `checker2`.
   instantiation, `ProjInstOK`. Parallel reduction is confluent for every
   reduction rule in every replayed environment (`Env.Ortho` is proved
   for them, `Replays.ortho_nil`), so the untyped fragment of `IsDefEq` is
-  Π-, sort- and spine-injective there ("Confluence" above). Not proved:
-  Π-, sort and spine injectivity of `IsDefEq` with eta, proof
-  irrelevance and structure eta (`InjWF`; open, as in lean4lean, and
-  `PiInj` needs well-formed contexts; see "Injectivity of the full
-  judgment" for why confluence of untyped reduction cannot give it,
-  `isDefEq_not_pconv`). Given `InjWF`, uniqueness of types and subject
-  reduction for beta and projection reduction are proved
-  (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`); zeta is
+  Π-, sort- and spine-injective there ("Confluence" above). Π-, sort
+  and spine injectivity of `IsDefEq` with eta, proof irrelevance and
+  structure eta (`InjWF`) are *false* as the rules stand (`not_injWF`,
+  "The judgment collapses"); for the judgment with typed beta they are
+  open (as in lean4lean; see "Injectivity of the full judgment" for why
+  confluence of untyped reduction cannot give them, `isDefEq_not_pconv`).
+  Given `InjWF`, uniqueness of types and subject reduction for beta and
+  projection reduction are proved (`Replays.unique`, `Replays.beta_sr`,
+  `Replays.projIota_sr`), vacuously until the rule is fixed; zeta is
   proved outright and delta given `ProjInstOK`. Still open: subject
   reduction for iota (the pieces are listed under "Iota and projection
   reduction"), discharging `ProjInstOK` (it quantifies over every

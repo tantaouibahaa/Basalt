@@ -10,8 +10,8 @@
 * `IsDefEqs`: pointwise definitional equality of two lists.
 * `InjWF`: the injectivity statements of the full judgment in
   well-formed contexts (Π, sorts, `sort ≢ pi`, inert spines). They are
-  hypotheses here: see `selfcheck/README.md`, "Injectivity of the full
-  judgment".
+  hypotheses here, and false as the rules stand (`not_injWF`,
+  `Collapse.lean`): see `selfcheck/README.md`, "The judgment collapses".
 * `Env.StructShape`: a structure is inert and its constructor's type is a
   Π-telescope that does not end in a variable, so walking it never enters
   a parameter.
@@ -61,7 +61,7 @@ sorts, sorts against Π-types, spines of inert constants (inductive types
 and constructors), and inert spines against Π-types. `DefEqU` has all
 five (`DefEqU.pi_inj`, `DefEqU.sort_inj`, `DefEqU.sort_ne_pi`,
 `DefEqU.spine_inj`, and `PConv` for the last); for `IsDefEq` they are
-open. -/
+false (`not_injWF`). -/
 structure InjWF (env : Env) (U : Nat) : Prop where
   pi : ∀ (Γ : Ctx), CtxWF env U Γ → ∀ (A B A' B' : Expr), IsDefEq env U Γ (.pi A B) (.pi A' B') →
     IsDefEq env U Γ A A' ∧ IsDefEq env U (LocalDecl.mk A .none :: Γ) B B'
