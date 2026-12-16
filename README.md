@@ -178,8 +178,9 @@ Every night on `main` (`.github/workflows/nightly.yml`, also started by
 hand from the Actions tab), the heavy runs, each in its own job:
 `SELFCHECK_HEAVY=1` (the selfcheck corpus with the whole Prelude and the
 slow cases), `DIFF_SCALE=20` (twenty times the difftest mutants) and
-`ARM64_VECTORS=all` (every recorded ARM64 vector rather than 50 per
-class).
+`ARM64_VECTORS=all` (every recorded ARM64 vector rather than a sample of
+each class). The validation against QEMU (`ARM64_FULL`) needs QEMU and is
+not run in CI.
 
 ## Known limitations
 
