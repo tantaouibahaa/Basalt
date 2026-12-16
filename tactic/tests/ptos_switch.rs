@@ -20,8 +20,10 @@ const MODULES: [&str; 8] = [
     "PtOs.SwitchCheck",
 ];
 
-const THEOREMS: [&str; 11] = [
+const THEOREMS: [&str; 13] = [
     "Arm64.xstep_conservative",
+    "Arm64.decodeFpPair_undefined",
+    "Arm64.decodeSimd_undefined",
     "PtOs.sw_run",
     "PtOs.pt_switch",
     "PtOs.pt_switch_round_trip",

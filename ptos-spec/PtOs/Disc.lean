@@ -12,7 +12,15 @@ through pointers it did not derive from `SP`.
 The abstract state at an instruction (`AS`) records the stack depth `d`
 (`SP = SP₀ - d`, `SP₀` the entry `SP`), which registers hold which entry
 register's value (`regs`), and which 8-byte stack slots (`SP₀ - o`) hold
-which entry register's value (`slots`: the saved callee-saved registers).
+which entry register's value (`slots`: the saved callee-saved registers),
+whether `PerCpu::current` (8 bytes at `TPIDR_EL1 + 8`) still holds its entry
+value (`cur`; registers may also hold `TPIDR_EL1` or that value, the
+pseudo-registers `kTp` and `kCur`), and which registers may hold a value
+derived from `SP` (`sp`, checked by `taintOk`, not used by the soundness
+proof). Stores at `SP + imm` and at `TPIDR_EL1 + imm` into the `PerCpu`
+are proved exactly; A1 is assumed only of the other stores the
+certificate lists. The SIMD&FP instructions of the model's two extensions
+are handled too (`tfP`, `tfS`).
 `tf` is the transfer of one decoded instruction; `Sound` (this file) says
 that every normal step of the model from a state the abstract state
 describes (`Gam`) reaches a state the successor's abstract state
@@ -1076,18 +1084,35 @@ def tfI (D pc : Nat) (a1 : Bool) (i : Instr) (a : AS) : TF :=
       else .next { a with regs := cellLoad a i (delAll a.regs ws) }
     | .none => tfO D pc i a
 
-/-- The transfer of a word: the SIMD&FP pairs of the extension are not
-handled. -/
+/-- The transfer of an instruction of the second SIMD&FP extension
+(`decodeSimd`): a load or `DUP` changes only vector registers (and, for a
+pair, the base on write-back); a store is one A1 covers. -/
+def tfS (a1 : Bool) (j : SimdOp) (a : AS) : TF :=
+  match j with
+  | .ldstQ load _ n _ => if load = true then .next a else if a1 = true ∧ n < 31 then .next a else .bad
+  | .dupD _ _ _ => .next a
+  | .dpairWb load _ _ n _ _ =>
+    if n < 31 ∧ (load = true ∨ a1 = true) then .next { a with regs := del a.regs n } else .bad
+
+/-- The transfer of a SIMD&FP pair of the first extension (`decodeFpPair`):
+a load changes only vector registers; a store is one A1 covers. -/
+def tfP (a1 : Bool) (i : FpPair) (a : AS) : TF :=
+  if i.load = true then .next a else if a1 = true ∧ i.n < 31 then .next a else .bad
+
+/-- The transfer of a word. -/
 def tfW (D pc : Nat) (a1 : Bool) (w : BitVec 32) (a : AS) : TF :=
   match decodeFpPair w with
-  | .some _ => .bad
-  | .none => tfI D pc a1 (decode w) a
+  | .some i => tfP a1 i a
+  | .none =>
+    match decodeSimd w with
+    | .some j => tfS a1 j a
+    | .none => tfI D pc a1 (decode w) a
 
 /-! ## Soundness of the transfer -/
 
 /-- A normal step of a core word is the model's `exec` of it. -/
 theorem xstep_core_ok {x x' : XState} {w : BitVec 32} (hf : fetch (translate x.core) x.core = .ok w)
-    (hfp : decodeFpPair w = .none) (hil : x.core.PSTATE.IL = false) (h : xstep x = .normal x') :
+    (hfp : coreWord w = true) (hil : x.core.PSTATE.IL = false) (h : xstep x = .normal x') :
     exec false (translate x.core) (decode w) x.core = .ok x'.core := by
   rw [xstep_core_word x w hf hfp] at h
   unfold execWord at h
@@ -1101,17 +1126,10 @@ theorem xstep_core_ok {x x' : XState} {w : BitVec 32} (hf : fetch (translate x.c
     rw [he] at h
     cases h
 
-/-- A store through a register other than `SP` (its bytes are outside
-the protected set, by assumption). -/
-def nonSpStore (i : Instr) : Bool :=
-  match memDst i with
-  | .some _ => isStore i
-  | .none => false
-
-/-- **Assumption A1** on one step: a store through a register other than
-`SP` changes no protected byte. -/
-def StoreSafe (prot : Nat → Prop) (i : Instr) (s s' : State) : Prop :=
-  nonSpStore i = true → ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat
+/-- **Assumption A1** on one step (of the stores the certificate lists):
+it changes no protected byte. -/
+def StoreSafe (prot : Nat → Prop) (s s' : State) : Prop :=
+  ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat
 
 /-- **Assumption A2** on one step: an `MSR TTBR0_EL1` keeps the
 translation context the code needs (the new table maps the kernel as the
@@ -1374,7 +1392,7 @@ theorem tpStore_cases (i : Instr) (a : AS) : (∃ a', tpStore i a = .next a') �
 
 theorem sound_mem (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Translator} {a : AS} {s s' : State}
     {i : Instr} {l : List Nat} (hd : memDst i = .some l) (hx : exec false tr i s = .ok s') (hg : Gam e G keep m0 a s)
-    (hsafe : isStore i = true → StoreSafe prot i s s') :
+    (hsafe : isStore i = true → StoreSafe prot s s') :
     Gam e G keep m0 { a with regs := delAll a.regs l } s' ∧ s'.PC = s.PC + 4 := by
   have h := exec_mem (tr := tr) (s := s) i l hd
   rw [hx] at h
@@ -1382,11 +1400,7 @@ theorem sound_mem (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Transla
   have hm : ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat := by
     intro v hv
     by_cases hst : isStore i = true
-    · have hns : nonSpStore i = true := by
-        show (match memDst i with | .some _ => isStore i | .none => false) = true
-        rw [hd]
-        exact hst
-      exact hsafe hst hns v hv
+    · exact hsafe hst v hv
     · have hM : MemOf i s s'.mem := hP.mem
       unfold MemOf at hM
       rw [if_neg hst] at hM
@@ -1957,66 +1971,357 @@ section
 variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → Prop} {m0 : BitVec 64 → BitVec 8}
   {B : Nat} {ws : List (BitVec 32)}
 
+theorem execSimd_ok {tr : Translator} {j : SimdOp} {x x' : XState} (h : execSimd tr j x = .ok x') :
+    match j with
+    | .ldstQ load _ _ _ => if load = true then x'.core = x.core.next else ∃ s1 : State, s1 = { x.core with mem := s1.mem } ∧
+        x'.core = s1.next
+    | .dupD _ _ _ => x'.core = x.core.next
+    | .dpairWb load _ _ n off _ => if load = true then x'.core = (x.core.wXSP n (x.core.rXSP n + off)).next else
+        ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = (s2.wXSP n (x.core.rXSP n + off)).next := by
+  cases j with
+  | ldstQ load t n off =>
+    cases load
+    · have h2 : ((memWrite tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false).bind fun s1 =>
+          Res.ok ({ core := s1.next, V := x.V } : XState)) = .ok x' := h
+      cases e1 : memWrite tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok s1 =>
+        rw [e1] at h2
+        injection h2 with h3
+        have hs := memWrite_shape tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false
+        rw [e1] at hs
+        exact ⟨s1, hs, by rw [← h3]⟩
+    · have h2 : ((memRead tr x.core (x.core.rXSP n + off) 16 false).bind fun v =>
+          Res.ok ({ core := x.core.next, V := (x.wQ t (BitVec.ofNat 128 v)).V } : XState)) = .ok x' := h
+      cases e1 : memRead tr x.core (x.core.rXSP n + off) 16 false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok v =>
+        rw [e1] at h2
+        injection h2 with h3
+        show x'.core = x.core.next
+        rw [← h3]
+  | dupD d n idx =>
+    injection h with h3
+    show x'.core = x.core.next
+    rw [← h3]
+  | dpairWb load t t2 n off post =>
+    cases load
+    · have h2 : ((memWrite tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false).bind
+          fun s1 => (memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false).bind fun s2 =>
+              Res.ok ({ core := (s2.wXSP n (x.core.rXSP n + off)).next, V := x.V } : XState)) = .ok x' := h
+      cases e1 : memWrite tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok s1 =>
+        rw [e1] at h2
+        have h2b : (memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false).bind (fun s2 =>
+              Res.ok ({ core := (s2.wXSP n (x.core.rXSP n + off)).next, V := x.V } : XState)) = .ok x' := h2
+        have hs1 := memWrite_shape tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false
+        rw [e1] at hs1
+        cases e2 : memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok s2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          have hs2 := memWrite_shape tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8)
+            8 (x.rD t2).toNat false
+          rw [e2] at hs2
+          have hs1' : s1 = { x.core with mem := s1.mem } := hs1
+          have hs2' : s2 = { s1 with mem := s2.mem } := hs2
+          refine ⟨s2, ?_, by rw [← h3]⟩
+          rw [hs2', hs1']
+    · have h2 : ((memRead tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 false).bind fun v1 =>
+          (memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8 false).bind
+            fun v2 => Res.ok ({ core := (x.core.wXSP n (x.core.rXSP n + off)).next,
+              V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = .ok x' := h
+      cases e1 : memRead tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok v1 =>
+        rw [e1] at h2
+        have h2b : (memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            false).bind (fun v2 => Res.ok ({ core := (x.core.wXSP n (x.core.rXSP n + off)).next,
+              V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = .ok x' := h2
+        cases e2 : memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok v2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          show x'.core = (x.core.wXSP n (x.core.rXSP n + off)).next
+          rw [← h3]
+
+/-- **An instruction of the second SIMD&FP extension** keeps every fact
+of the abstract state but those about the written-back base, given A1 for
+a store. -/
+theorem sound_simd (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {x x' : XState} {pc : Nat}
+    {a1 : Bool} {w : BitVec 32} {j : SimdOp} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
+    (hf : fetch (translate x.core) x.core = .ok w) (hfp : decodeFpPair w = .none) (hsd : decodeSimd w = .some j)
+    (hx : xstep x = .normal x') (hsafe : a1 = true → StoreSafe prot x.core x'.core) :
+    NextS e G keep m0 pc a x.core x'.core (tfS a1 j a) := by
+  rw [xstep_simd_word x w j hf hfp hsd, hg.il] at hx
+  have hx' : (match execSimd (translate x.core) j x with
+    | .ok x' => XStepResult.normal x'
+    | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = .normal x' := hx
+  cases he : execSimd (translate x.core) j x with
+  | exc e1 => rw [he] at hx'; cases hx'
+  | ok x1 =>
+    rw [he] at hx'
+    injection hx' with hx1
+    subst hx1
+    have hok := execSimd_ok he
+    have r0 := pre_refl (wr := fun _ => False) x.core
+    cases j with
+    | ldstQ load t n off =>
+      cases load
+      · show NextS e G keep m0 pc a x.core x1.core (if false = true then .next a else
+          if a1 = true ∧ n < 31 then .next a else .bad)
+        rw [if_neg Bool.false_ne_true]
+        by_cases hc : a1 = true ∧ n < 31
+        · rw [if_pos hc]
+          have hok' : ∃ s1 : State, s1 = { x.core with mem := s1.mem } ∧ x1.core = s1.next := hok
+          obtain ⟨s1, hs1, hc1⟩ := hok'
+          have hre : RegEff (fun _ => False) (fun _ => True) x.core x1.core := by
+            rw [hc1]
+            refine regEff_next ?_
+            rw [hs1]
+            exact pre_mem (pre_any x.core) True.intro
+          exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre (hsafe hc.1) rfl
+            (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+        · rw [if_neg hc]
+          exact True.intro
+      · show NextS e G keep m0 pc a x.core x1.core (if true = true then .next a else _)
+        rw [if_pos rfl]
+        have hok' : x1.core = x.core.next := hok
+        have hre : RegEff (fun _ => False) (Same x.core) x.core x1.core := by
+          rw [hok']
+          exact regEff_next r0
+        exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre
+          (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+    | dupD d n idx =>
+      show NextS e G keep m0 pc a x.core x1.core (.next a)
+      have hok' : x1.core = x.core.next := hok
+      have hre : RegEff (fun _ => False) (Same x.core) x.core x1.core := by
+        rw [hok']
+        exact regEff_next r0
+      exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre
+        (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+    | dpairWb load t t2 n off post =>
+      show NextS e G keep m0 pc a x.core x1.core
+        (if n < 31 ∧ (load = true ∨ a1 = true) then .next { a with regs := del a.regs n } else .bad)
+      by_cases hc : n < 31 ∧ (load = true ∨ a1 = true)
+      · rw [if_pos hc]
+        have hreg : ∀ j k, look (del a.regs n) j = .some k → ¬ (j = n) ∧ look a.regs j = .some k :=
+          fun j k hk => look_del hk
+        cases load
+        · have hok' : ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧
+              x1.core = (s2.wXSP n (x.core.rXSP n + off)).next := hok
+          obtain ⟨s2, hs2, hc2⟩ := hok'
+          have ha1 : a1 = true := by
+            rcases hc.2 with h | h
+            · cases h
+            · exact h
+          have hre : RegEff (fun j => j = n) (fun _ => True) x.core x1.core := by
+            rw [hc2]
+            refine regEff_next (pre_wXSP ?_ rfl hc.1)
+            rw [hs2]
+            exact pre_mem (pre_any x.core) True.intro
+          exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff (a' := { a with regs := del a.regs n }) hG hp hg hre
+            (hsafe ha1) rfl hreg rfl (fun h => h)⟩
+        · have hok' : x1.core = (x.core.wXSP n (x.core.rXSP n + off)).next := hok
+          have hre : RegEff (fun j => j = n) (Same x.core) x.core x1.core := by
+            rw [hok']
+            exact regEff_next (pre_wXSP (pre_refl _) rfl hc.1)
+          exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff (a' := { a with regs := del a.regs n }) hG hp hg hre
+            (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl hreg rfl (fun h => h)⟩
+      · rw [if_neg hc]
+        exact True.intro
+
+theorem execFpPair_ok {tr : Translator} {i : FpPair} {x x' : XState} (h : execFpPair tr i x = .ok x') :
+    if i.load = true then x'.core = x.core.next else
+      ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = s2.next := by
+  have gen : ∀ (b : Nat) (v1 v2 : Nat) (f : Nat → Nat → XState),
+      (if i.load = true then
+        (memRead tr x.core (x.core.rXSP i.n + i.off) b false).bind fun u1 =>
+        (memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false).bind fun u2 =>
+          Res.ok ({ core := x.core.next, V := (f u1 u2).V } : XState)
+      else
+        (memWrite tr x.core (x.core.rXSP i.n + i.off) b v1 false).bind fun s1 =>
+        (memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false).bind fun s2 =>
+          Res.ok ({ core := s2.next, V := x.V } : XState)) = .ok x' →
+      if i.load = true then x'.core = x.core.next else
+        ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = s2.next := by
+    intro b v1 v2 f hh
+    cases hl : i.load
+    · rw [hl] at hh
+      have hh' : ((memWrite tr x.core (x.core.rXSP i.n + i.off) b v1 false).bind fun s1 =>
+          (memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false).bind fun s2 =>
+            Res.ok ({ core := s2.next, V := x.V } : XState)) = .ok x' := hh
+      cases e1 : memWrite tr x.core (x.core.rXSP i.n + i.off) b v1 false with
+      | exc e => rw [e1] at hh'; cases hh'
+      | ok s1 =>
+        rw [e1] at hh'
+        have h2b : (memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false).bind (fun s2 =>
+            Res.ok ({ core := s2.next, V := x.V } : XState)) = .ok x' := hh'
+        have hs1 := memWrite_shape tr x.core (x.core.rXSP i.n + i.off) b v1 false
+        rw [e1] at hs1
+        cases e2 : memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok s2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          have hs2 := memWrite_shape tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false
+          rw [e2] at hs2
+          have hs1' : s1 = { x.core with mem := s1.mem } := hs1
+          have hs2' : s2 = { s1 with mem := s2.mem } := hs2
+          show ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = s2.next
+          refine ⟨s2, ?_, by rw [← h3]⟩
+          rw [hs2', hs1']
+    · rw [hl] at hh
+      have hh' : ((memRead tr x.core (x.core.rXSP i.n + i.off) b false).bind fun u1 =>
+          (memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false).bind fun u2 =>
+            Res.ok ({ core := x.core.next, V := (f u1 u2).V } : XState)) = .ok x' := hh
+      cases e1 : memRead tr x.core (x.core.rXSP i.n + i.off) b false with
+      | exc e => rw [e1] at hh'; cases hh'
+      | ok u1 =>
+        rw [e1] at hh'
+        have h2b : (memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false).bind (fun u2 =>
+            Res.ok ({ core := x.core.next, V := (f u1 u2).V } : XState)) = .ok x' := hh'
+        cases e2 : memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok u2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          show x'.core = x.core.next
+          rw [← h3]
+  unfold execFpPair at h
+  cases hq : i.q
+  · rw [hq] at h
+    have h1 : execDPair tr i x = .ok x' := h
+    unfold execDPair at h1
+    exact gen 8 (x.rD i.t).toNat (x.rD i.t2).toNat
+      (fun u1 u2 => (x.wD i.t (BitVec.ofNat 64 u1)).wD i.t2 (BitVec.ofNat 64 u2)) h1
+  · rw [hq] at h
+    have h1 : execQPair tr i x = .ok x' := h
+    unfold execQPair at h1
+    exact gen 16 (x.rQ i.t).toNat (x.rQ i.t2).toNat
+      (fun u1 u2 => (x.wQ i.t (BitVec.ofNat 128 u1)).wQ i.t2 (BitVec.ofNat 128 u2)) h1
+
+/-- **A SIMD&FP pair of the first extension** keeps every fact of the
+abstract state, given A1 for a store. -/
+theorem sound_fp (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {x x' : XState} {pc : Nat}
+    {a1 : Bool} {w : BitVec 32} {i : FpPair} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
+    (hf : fetch (translate x.core) x.core = .ok w) (hfp : decodeFpPair w = .some i)
+    (hx : xstep x = .normal x') (hsafe : a1 = true → StoreSafe prot x.core x'.core) :
+    NextS e G keep m0 pc a x.core x'.core (tfP a1 i a) := by
+  rw [xstep_fp_word x w i hf hfp, hg.il] at hx
+  have hx' : (match execFpPair (translate x.core) i x with
+    | .ok x' => XStepResult.normal x'
+    | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = .normal x' := hx
+  cases he : execFpPair (translate x.core) i x with
+  | exc e1 => rw [he] at hx'; cases hx'
+  | ok x1 =>
+    rw [he] at hx'
+    injection hx' with hx1
+    subst hx1
+    have hok := execFpPair_ok he
+    unfold tfP
+    cases hl : i.load
+    · rw [hl] at hok
+      rw [if_neg Bool.false_ne_true]
+      by_cases hc : a1 = true ∧ i.n < 31
+      · rw [if_pos hc]
+        have hok' : ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x1.core = s2.next := hok
+        obtain ⟨s2, hs2, hc2⟩ := hok'
+        have hre : RegEff (fun _ => False) (fun _ => True) x.core x1.core := by
+          rw [hc2]
+          refine regEff_next ?_
+          rw [hs2]
+          exact pre_mem (pre_any x.core) True.intro
+        exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre (hsafe hc.1) rfl
+          (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+      · rw [if_neg hc]
+        exact True.intro
+    · rw [hl] at hok
+      rw [if_pos rfl]
+      have hok' : x1.core = x.core.next := hok
+      have hre : RegEff (fun _ => False) (Same x.core) x.core x1.core := by
+        rw [hok']
+        exact regEff_next (pre_refl _)
+      exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre
+        (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+
 /-- **Soundness of the transfer**: a normal step of the model from a state
 the abstract state `a` describes, at `pc`, executing the word `w`,
 satisfies what `tfW` says (given A1 for the step). -/
 theorem tf_sound (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {x x' : XState} {pc : Nat}
     {a1 : Bool} {w : BitVec 32} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
     (hf : fetch (translate x.core) x.core = .ok w) (hx : xstep x = .normal x')
-    (hsafe : a1 = true → StoreSafe prot (decode w) x.core x'.core) (hA2 : TtbrSafe G (decode w) x'.core) :
+    (hsafe : a1 = true → StoreSafe prot x.core x'.core) (hA2 : TtbrSafe G (decode w) x'.core) :
     NextS e G keep m0 pc a x.core x'.core (tfW e.D pc a1 w a) := by
   unfold tfW
   cases hfp : decodeFpPair w with
-  | some _ => exact True.intro
+  | some i =>
+    show NextS e G keep m0 pc a x.core x'.core (tfP a1 i a)
+    exact sound_fp hG hp hg hpc hf hfp hx hsafe
   | none =>
-    have hex := xstep_core_ok hf hfp hg.il hx
-    obtain ⟨r, W, hc, hgw⟩ := hg.good
-    have hgrd : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
-        ∃ d, translate x.core .READ (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
-      fun a h1 h2 => ctx_tr hc (hG.rd r W hgw a h1 h2)
-    have hgwr : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
-        ∃ d, translate x.core .WRITE (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
-      fun a h1 h2 => ctx_tr hc (hG.wr r W hgw a h1 h2)
-    have hpwr : ∀ v, e.P ≤ v → v < e.P + pcpuSize →
-        ∃ d, translate x.core .WRITE (BitVec.ofNat 64 v) = .ok (BitVec.ofNat 64 v) d :=
-      fun v h1 h2 => ctx_tr hc (hG.pwr r W hgw v h1 h2)
-    show NextS e G keep m0 pc a x.core x'.core (tfI e.D pc a1 (decode w) a)
-    unfold tfI
-    cases hs : simpleDst (decode w) with
-    | some d =>
-      obtain ⟨h1, h2⟩ := sound_simple hG hp hs hex hg
-      exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
+    cases hsd : decodeSimd w with
+    | some j =>
+      show NextS e G keep m0 pc a x.core x'.core (tfS a1 j a)
+      exact sound_simd hG hp hg hpc hf hfp hsd hx hsafe
     | none =>
-      cases hm : memDst (decode w) with
-      | some l =>
-        show NextS e G keep m0 pc a x.core x'.core (if isStore (decode w) = true then
-          (if a1 = true then .next { a with regs := delAll a.regs l } else tpStore (decode w) a)
-          else .next { a with regs := cellLoad a (decode w) (delAll a.regs l) })
-        by_cases hst : isStore (decode w) = true
-        · rw [if_pos hst]
-          cases ha1 : a1 with
-          | true =>
-            obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg (fun _ => hsafe ha1)
-            exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
-          | false =>
-            show NextS e G keep m0 pc a x.core x'.core (tpStore (decode w) a)
-            rcases tpStore_cases (decode w) a with ⟨a', ht⟩ | ht
-            · rw [ht]
-              obtain ⟨h1, h2⟩ := sound_tp hG hp ht hex hg hpwr
+      have hcw : coreWord w = true := by
+        unfold coreWord
+        rw [hfp, hsd]
+      have hex := xstep_core_ok hf hcw hg.il hx
+      obtain ⟨r, W, hc, hgw⟩ := hg.good
+      have hgrd : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
+          ∃ d, translate x.core .READ (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
+        fun a h1 h2 => ctx_tr hc (hG.rd r W hgw a h1 h2)
+      have hgwr : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
+          ∃ d, translate x.core .WRITE (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
+        fun a h1 h2 => ctx_tr hc (hG.wr r W hgw a h1 h2)
+      have hpwr : ∀ v, e.P ≤ v → v < e.P + pcpuSize →
+          ∃ d, translate x.core .WRITE (BitVec.ofNat 64 v) = .ok (BitVec.ofNat 64 v) d :=
+        fun v h1 h2 => ctx_tr hc (hG.pwr r W hgw v h1 h2)
+      show NextS e G keep m0 pc a x.core x'.core (tfI e.D pc a1 (decode w) a)
+      unfold tfI
+      cases hs : simpleDst (decode w) with
+      | some d =>
+        obtain ⟨h1, h2⟩ := sound_simple hG hp hs hex hg
+        exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
+      | none =>
+        cases hm : memDst (decode w) with
+        | some l =>
+          show NextS e G keep m0 pc a x.core x'.core (if isStore (decode w) = true then
+            (if a1 = true then .next { a with regs := delAll a.regs l } else tpStore (decode w) a)
+            else .next { a with regs := cellLoad a (decode w) (delAll a.regs l) })
+          by_cases hst : isStore (decode w) = true
+          · rw [if_pos hst]
+            cases ha1 : a1 with
+            | true =>
+              obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg (fun _ => hsafe ha1)
               exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
-            · rw [ht]
-              exact True.intro
-        · rw [if_neg hst]
-          obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg (fun h => absurd h hst)
-          refine ⟨by rw [h2]; exact pc_four _ pc hpc, ?_⟩
-          rcases cellLoad_cases a (decode w) (delAll a.regs l) with e1 | ⟨t, n, off, ei, hn, ht, hnt, hl, ho, hcu, e2⟩
-          · rw [e1]
-            exact h1
-          · rw [e2]
-            apply gam_addReg h1
-            rw [ei] at hex
-            exact sound_cellLoad hp hex hg hn ht hnt hl ho hcu (ctx_tr hc (hG.crd r W hgw))
-      | none => exact sound_O hG hp (decode w) hex hg hpc hA2 hgrd hgwr
+            | false =>
+              show NextS e G keep m0 pc a x.core x'.core (tpStore (decode w) a)
+              rcases tpStore_cases (decode w) a with ⟨a', ht⟩ | ht
+              · rw [ht]
+                obtain ⟨h1, h2⟩ := sound_tp hG hp ht hex hg hpwr
+                exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
+              · rw [ht]
+                exact True.intro
+          · rw [if_neg hst]
+            obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg (fun h => absurd h hst)
+            refine ⟨by rw [h2]; exact pc_four _ pc hpc, ?_⟩
+            rcases cellLoad_cases a (decode w) (delAll a.regs l) with e1 | ⟨t, n, off, ei, hn, ht, hnt, hl, ho, hcu, e2⟩
+            · rw [e1]
+              exact h1
+            · rw [e2]
+              apply gam_addReg h1
+              rw [ei] at hex
+              exact sound_cellLoad hp hex hg hn ht hnt hl ho hcu (ctx_tr hc (hG.crd r W hgw))
+        | none => exact sound_O hG hp (decode w) hex hg hpc hA2 hgrd hgwr
 
 end
 
@@ -2129,18 +2434,27 @@ def taintNext (w : BitVec 32) (a : AS) : List Nat :=
     | .some d => if d < 31 && (readsSP (decode w) || !emptyL a.sp) then d :: rmL a.sp d else rmL a.sp d
     | .none => rmAll a.sp (loadedRegs (decode w))
 
+/-- The base register of a load or store of the second extension. -/
+def simdBase : SimdOp → Nat
+  | .ldstQ _ _ n _ => n
+  | .dupD _ _ _ => 31
+  | .dpairWb _ _ _ n _ _ => n
+
 /-- No access through, and no store of, a register that may hold a value
 derived from `SP`. -/
 def taintOk (w : BitVec 32) (a : AS) : Bool :=
   match decodeFpPair w with
-  | .some _ => true
+  | .some i => !(i.n < 31 && inl a.sp i.n)
   | .none =>
-    match simpleDst (decode w) with
-    | .some _ => true
+    match decodeSimd w with
+    | .some j => !(simdBase j < 31 && inl a.sp (simdBase j))
     | .none =>
-      (match baseReg (decode w) with
-        | .some n => !(n < 31 && inl a.sp n)
-        | .none => true) && allL (fun t => !inl a.sp t) (storedRegs (decode w))
+      match simpleDst (decode w) with
+      | .some _ => true
+      | .none =>
+        (match baseReg (decode w) with
+          | .some n => !(n < 31 && inl a.sp n)
+          | .none => true) && allL (fun t => !inl a.sp t) (storedRegs (decode w))
 
 /-- The word of `ws` (at `B`) at `pc`, if `pc` is one of its words. -/
 def wordIn (B : Nat) (ws : List (BitVec 32)) (pc : Nat) : Option (BitVec 32) :=
@@ -2351,7 +2665,7 @@ translation context. -/
 def BodySafe (G : State → (Nat → Prop) → Prop) (prot : Nat → Prop) (B : Nat) (ws : List (BitVec 32)) (a1 : List Nat)
     (x x' : XState) : Prop :=
   ∀ pc w, x.core.PC = BitVec.ofNat 64 pc → wordIn B ws pc = .some w →
-    (inl a1 pc = true → StoreSafe prot (decode w) x.core x'.core) ∧ TtbrSafe G (decode w) x'.core
+    (inl a1 pc = true → StoreSafe prot x.core x'.core) ∧ TtbrSafe G (decode w) x'.core
 
 /-- The predicate along every step of a run of `n` steps. -/
 def Along (P : XState → XState → Prop) : Nat → XState → Prop

@@ -17,6 +17,7 @@ pub fn classes() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = cases::INT_CLASSES.to_vec();
     out.extend(sys::all_classes());
     out.push(crate::fppair::CLASS);
+    out.extend(crate::simd::CLASSES);
     out.extend(probe::CLASSES);
     out
 }
@@ -74,6 +75,8 @@ impl Stream {
             AnyCase::Int(cases::gen_case(class, &mut self.rng).expect("integer class"))
         } else if class == crate::fppair::CLASS {
             AnyCase::Fp(crate::fppair::gen_case(&mut self.rng))
+        } else if crate::simd::CLASSES.contains(&class) {
+            AnyCase::Fp(crate::simd::gen_case(class, &mut self.rng))
         } else if probe::CLASSES.contains(&class) {
             AnyCase::Probe(probe::gen_case(class, &mut self.rng))
         } else {
@@ -110,6 +113,7 @@ pub fn record_each(class: &str, cases: &[AnyCase], first: usize) -> Result<Vec<R
                     Ok(record::int_vector(i, c, f, with_mem))
                 }
             }
+            AnyCase::Fp(c) if crate::simd::CLASSES.contains(&class) => crate::simd::vector(i, c, f),
             AnyCase::Fp(c) => crate::fppair::vector(i, c, f),
             AnyCase::Sys(s) => sys::sys_vector(class, i, s, f),
             AnyCase::Probe(p) => probe::probe_vector(i, p, f),

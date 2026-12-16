@@ -465,7 +465,7 @@ theorem core_with_pc (s : State) (pc : BitVec 64) (h : s.PC = pc) : { s with PC 
   rw [← h]
 
 theorem xstep_exec_at (x : XState) (pc : BitVec 64) (hpc : x.core.PC = pc) (w : BitVec 32) (i : Instr) (s' : State)
-    (hf : fetch (translate x.core) x.core = .ok w) (hIL : x.core.PSTATE.IL = false) (hfp : decodeFpPair w = .none)
+    (hf : fetch (translate x.core) x.core = .ok w) (hIL : x.core.PSTATE.IL = false) (hfp : coreWord w = true)
     (hd : decode w = i) (he : exec false (translate x.core) i { x.core with PC := pc } = .ok s') :
     xstep x = .normal ⟨s', x.V⟩ := by
   rw [core_with_pc x.core pc hpc] at he
@@ -506,17 +506,52 @@ theorem xstep_fetch_exc (x : XState) (e : Exception) (hf : fetch (translate x.co
   rw [hf]
 
 theorem xstep_core_word (x : XState) (w : BitVec 32) (hf : fetch (translate x.core) x.core = .ok w)
-    (hw : decodeFpPair w = .none) : xstep x = XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V := by
+    (hcw : coreWord w = true) : xstep x = XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V := by
+  obtain ⟨hw, hs⟩ := coreWord_none hcw
   unfold xstep
   rw [hf]
   show (match decodeFpPair w with
-    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .none => xstepSimd x w
     | .some i =>
       if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
       else match execFpPair (translate x.core) i x with
         | .ok x' => .normal x'
         | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
   rw [hw]
+  show (match decodeSimd w with
+    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .some j =>
+      if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execSimd (translate x.core) j x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
+  rw [hs]
+
+/-- A word of the second extension. -/
+theorem xstep_simd_word (x : XState) (w : BitVec 32) (j : SimdOp) (hf : fetch (translate x.core) x.core = .ok w)
+    (hw : decodeFpPair w = .none) (hs : decodeSimd w = .some j) : xstep x =
+      if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execSimd (translate x.core) j x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩ := by
+  unfold xstep
+  rw [hf]
+  show (match decodeFpPair w with
+    | .none => xstepSimd x w
+    | .some i =>
+      if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execFpPair (translate x.core) i x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
+  rw [hw]
+  show (match decodeSimd w with
+    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .some j =>
+      if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execSimd (translate x.core) j x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = _
+  rw [hs]
 
 theorem xstep_fp_word (x : XState) (w : BitVec 32) (i : FpPair) (hf : fetch (translate x.core) x.core = .ok w)
     (hw : decodeFpPair w = .some i) : xstep x =
@@ -527,7 +562,7 @@ theorem xstep_fp_word (x : XState) (w : BitVec 32) (i : FpPair) (hf : fetch (tra
   unfold xstep
   rw [hf]
   show (match decodeFpPair w with
-    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .none => xstepSimd x w
     | .some i =>
       if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
       else match execFpPair (translate x.core) i x with
@@ -547,15 +582,35 @@ theorem xstep_exception (x : XState) (e : Exception) (x' : XState) (h : xstep x 
   | ok w =>
     cases hd : decodeFpPair w with
     | none =>
-      rw [xstep_core_word x w hf hd] at h
-      cases hw : execWord false (translate x.core) w x.core with
-      | normal s1 =>
-        rw [hw] at h
-        injection h
-      | exception e1 s1 =>
-        rw [hw] at h
-        injection h with h1 h2
-        rw [← h1, ← h2, execWord_exception false _ w x.core s1 e1 hw]
+      cases hs : decodeSimd w with
+      | none =>
+        have hcw : coreWord w = true := by
+          unfold coreWord
+          rw [hd, hs]
+        rw [xstep_core_word x w hf hcw] at h
+        cases hw : execWord false (translate x.core) w x.core with
+        | normal s1 =>
+          rw [hw] at h
+          injection h
+        | exception e1 s1 =>
+          rw [hw] at h
+          injection h with h1 h2
+          rw [← h1, ← h2, execWord_exception false _ w x.core s1 e1 hw]
+      | some j =>
+        rw [xstep_simd_word x w j hf hd hs] at h
+        by_cases hil : x.core.PSTATE.IL = true
+        · rw [if_pos hil] at h
+          injection h with h1 h2
+          rw [← h1, ← h2]
+        · rw [if_neg hil] at h
+          cases he : execSimd (translate x.core) j x with
+          | ok x1 =>
+            rw [he] at h
+            injection h
+          | exc e1 =>
+            rw [he] at h
+            injection h with h1 h2
+            rw [← h1, ← h2]
     | some i =>
       rw [xstep_fp_word x w i hf hd] at h
       by_cases hil : x.core.PSTATE.IL = true

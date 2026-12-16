@@ -78,9 +78,10 @@ explicit, justified assumption.
      `irq_dispatch`'s calling-convention discipline is proved on their
      bytes, `TPIDR_EL1` and `PerCpu::current` included, and composed into
      both IRQ round trips (`el1_irq_round_trip_disc`,
-     `el0_irq_round_trip_disc`, for the runs that return, under A1 at 74
-     listed stores, A2 and their callees' contracts); their callees'
-     bytes, the vectorized copy the model does not decode, and a
+     `el0_irq_round_trip_disc`, for the runs that return, under A1 at 78
+     listed stores, A2 and their callees' contracts), with the SIMD&FP
+     forms of `irq_dispatch`'s vectorized copy modelled (a conservative
+     extension validated against QEMU); their callees' bytes and a
      functional simulation against the translation remain;
    - freedom from panics where isolation depends on it: proved for the
      frame allocator (its free list stays intact in every reachable

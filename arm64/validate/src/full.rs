@@ -154,12 +154,21 @@ struct Batch {
 }
 
 /// The Lean decoder's verdict on a word: `FpPair` if `decodeFpPair`
-/// accepts it, else the constructor of `decode`.
+/// accepts it, `SimdOp.<ctor>` if `decodeSimd` does, else the constructor
+/// of `decode`.
 pub fn lean_ctor(ev: &Evaluator, w: u32) -> Result<String, String> {
     let fp = ev.eval(&term::decode_fp_term(w)).map_err(|e| e.to_string())?;
     let name = ev.ctor_name(&fp).ok_or("decodeFpPair: not a constructor")?;
     if name.to_string() == "Option.some" {
         return Ok("FpPair".into());
+    }
+    let sd = ev.eval(&term::decode_simd_ctor_term(w)).map_err(|e| e.to_string())?;
+    let name = ev.ctor_name(&sd).ok_or("decodeSimd: not a constructor")?;
+    if name.to_string() == "Option.some" {
+        let op = ev.eval(&term::simd_op_term(w)).map_err(|e| e.to_string())?;
+        let name = ev.ctor_name(&op).ok_or("decodeSimd: not a constructor")?;
+        let s = name.to_string();
+        return Ok(s.strip_prefix("Arm64.").unwrap_or(&s).to_string());
     }
     let d = ev.eval(&term::decode_term(w)).map_err(|e| e.to_string())?;
     let name = ev.ctor_name(&d).ok_or("decode: not a constructor")?;

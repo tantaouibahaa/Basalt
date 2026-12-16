@@ -509,7 +509,7 @@ theorem fetch_of (s0 s : State) (W : Nat → Prop) (pc : BitVec 64) (w : BitVec 
 
 /-- A core instruction: `xstep` is the model's execution of the decoded word. -/
 theorem xstep_exec (x : XState) (w : BitVec 32) (i : Instr) (s' : State) (hf : fetch (translate x.core) x.core = .ok w)
-    (hIL : x.core.PSTATE.IL = false) (hfp : decodeFpPair w = .none) (hd : decode w = i)
+    (hIL : x.core.PSTATE.IL = false) (hfp : coreWord w = true) (hd : decode w = i)
     (he : exec false (translate x.core) i x.core = .ok s') : xstep x = .normal ⟨s', x.V⟩ := by
   rw [xstep_of_core x w hf hfp]
   unfold step stepWith
@@ -529,7 +529,7 @@ theorem xstep_fp (x : XState) (w : BitVec 32) (i : FpPair) (x' : XState) (hf : f
   unfold xstep
   rw [hf]
   show (match decodeFpPair w with
-    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .none => xstepSimd x w
     | .some i =>
       if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
       else match execFpPair (translate x.core) i x with

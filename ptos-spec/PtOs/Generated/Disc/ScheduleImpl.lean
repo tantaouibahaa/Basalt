@@ -26,7 +26,7 @@ def scheduleImplSw : Option Nat → Bool
   | .none => false
 
 /-- The 43 stores of `scheduleImpl` A1 is assumed of: those through a register other than `SP`
-that are not `TPIDR_EL1 + imm` stores into the `PerCpu`. -/
+that are not `TPIDR_EL1 + imm` stores into the `PerCpu` (SIMD&FP stores included). -/
 def scheduleImplA1 : List Nat := [0x40089294, 0x400892a4, 0x400892b4, 0x400892c8, 0x40089328, 0x4008933c, 0x40089348, 0x40089350, 0x40089364, 0x40089648, 0x40089670, 0x40089690, 0x400896d0, 0x400896e8, 0x40089728, 0x40089740, 0x40089780, 0x400897a8, 0x400897bc, 0x400897c4, 0x400897d4, 0x400897ec, 0x40089808, 0x40089838, 0x40089844, 0x40089848, 0x40089868, 0x40089884, 0x40089888, 0x40089898, 0x400898c8, 0x40089928, 0x400899b4, 0x400899c8, 0x400899e8, 0x400899fc, 0x40089a2c, 0x40089b00, 0x40089b30, 0x40089b60, 0x40089b90, 0x40089bc0, 0x40089bf0]
 
 def scheduleImplCert0 : List (Nat × AS) := [

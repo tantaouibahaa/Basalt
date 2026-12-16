@@ -14,9 +14,12 @@ the calls that do not return); `FUNC_BASE` the function's base name in it;
 proves `<NAME>_check : checkList … = true` by evaluation, one theorem per
 chunk of the certificate.
 
-The decoder below mirrors `arm64/model/Arm64/Decode.lean` for what the
-transfer looks at (the class of an instruction and its registers); the
-transfer mirrors `Disc.tfW`. A mismatch cannot make a wrong theorem: the
+The decoder below mirrors `arm64/model/Arm64/Decode.lean` and the two
+SIMD&FP extensions of `FpExt.lean` (`decodeFpPair`, `decodeSimd`) for what
+the transfer looks at (the class of an instruction and its registers); the
+transfer mirrors `Disc.tfW`, including `PerCpu::current` (`cur`), the
+provenance check (`taint_ok`, `Disc.taintOk`) and the list of stores A1 is
+assumed of (`<NAME>A1`). A mismatch cannot make a wrong theorem: the
 Lean check would fail.
 """
 import re
@@ -373,6 +376,36 @@ def is_fp_pair(w):
     return fld(w, 23, 9) in (0xda, 0x15a)
 
 
+def fp_pair(w):
+    """`Arm64.decodeFpPair`: (load, n) or None."""
+    if is_fp_pair(w):
+        return (bit(w, 22), fld(w, 5, 5))
+    return None
+
+
+def decode_simd(w):
+    """`Arm64.decodeSimd`: ('ldstQ', load, n) | ('dupD',) | ('dpairWb', load, n) | None."""
+    if fld(w, 22, 10) in (0xf6, 0xf7):
+        return ("ldstQ", bit(w, 22), fld(w, 5, 5))
+    if fld(w, 21, 11) == 0x2f0 and fld(w, 10, 6) == 1 and fld(w, 16, 4) == 8:
+        return ("dupD",)
+    if fld(w, 23, 9) in (0xd9, 0xdb):
+        return ("dpairWb", bit(w, 22), fld(w, 5, 5))
+    return None
+
+
+def tf_simd(j, a, a1):
+    """`Disc.tfS`."""
+    if j[0] == "ldstQ":
+        return ("next", a) if (j[1] or (a1 and j[2] < 31)) else ("bad",)
+    if j[0] == "dupD":
+        return ("next", a)
+    n = j[2]
+    if n < 31 and (j[1] or a1):
+        return ("next", a.w(regs={k: v for k, v in a.regs.items() if k != n}))
+    return ("bad",)
+
+
 PLAIN_KEYS = {sreg(3, 3, 4, 2, 0), sreg(3, 3, 4, 2, 1), sreg(3, 3, 14, 2, 0), sreg(3, 3, 14, 2, 1), sreg(3, 3, 14, 2, 2),
               sreg(3, 3, 14, 3, 0), sreg(3, 3, 14, 3, 1), sreg(3, 3, 14, 3, 2)}
 
@@ -505,8 +538,12 @@ def cell_load(i, a, regs):
 
 def tf(D, pc, w, a, a1):
     """Disc.tfW: ('next', a') | ('br', t) | ('cbr', t) | ('call', t or None) | ('ret',) | ('stop',) | ('bad',)."""
-    if is_fp_pair(w):
-        return ("bad",)
+    p = fp_pair(w)
+    if p is not None:
+        return ("next", a) if (p[0] or (a1 and p[1] < 31)) else ("bad",)
+    j = decode_simd(w)
+    if j is not None:
+        return tf_simd(j, a, a1)
     i = decode(w, pc)
     d = simple_dst(i)
     if d is not None:
@@ -572,8 +609,12 @@ def tf(D, pc, w, a, a1):
 def wants_a1(w, pc, a):
     """The stores A1 is assumed of: those through a register other than `SP`
     that are not `TPIDR_EL1 + imm` stores inside the `PerCpu`."""
-    if is_fp_pair(w):
-        return False
+    p = fp_pair(w)
+    if p is not None:
+        return not p[0]
+    j = decode_simd(w)
+    if j is not None:
+        return j[0] != "dupD" and not j[1]
     i = decode(w, pc)
     if simple_dst(i) is not None or mem_dst(i) is None or not is_store(i):
         return False
@@ -631,8 +672,12 @@ def taint_next(w, pc, a):
 
 def taint_ok(w, pc, a):
     """No access through, and no store of, a possibly SP-derived register."""
-    if is_fp_pair(w):
-        return True
+    p = fp_pair(w)
+    if p is not None:
+        return not (p[1] < 31 and p[1] in a.sp)
+    j = decode_simd(w)
+    if j is not None:
+        return j[0] == "dupD" or not (j[2] < 31 and j[2] in a.sp)
     i = decode(w, pc)
     if simple_dst(i) is not None:
         return True
@@ -768,7 +813,7 @@ def main():
     sw_txt = " || ".join(f"t == {s:#x}" for s in sorted(switches)) or "false"
     w(f"def {name}Sw : Option Nat → Bool\n  | .some t => {sw_txt}\n  | .none => false\n")
     w(f"/-- The {len(a1)} stores of `{func}` A1 is assumed of: those through a register other than `SP`")
-    w("that are not `TPIDR_EL1 + imm` stores into the `PerCpu`. -/")
+    w("that are not `TPIDR_EL1 + imm` stores into the `PerCpu` (SIMD&FP stores included). -/")
     a1_txt = ", ".join(f"{p:#x}" for p in sorted(a1))
     w(f"def {name}A1 : List Nat := [{a1_txt}]\n")
     for ci, ch in enumerate(chunks):

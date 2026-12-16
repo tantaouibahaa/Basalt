@@ -271,6 +271,10 @@ oracle currently writes reserves:
 | `excl` | LDXR/LDAXR/STXR/STLXR (B/H/W/X), CLREX, LDAR/STLR; misaligned exclusives | flat | qemu |
 | `mmu` | LDR/STR/BR through pt-os's stage-1 configuration: page and block descriptors, AP, UXN/PXN, access flag, invalid entries, out-of-range VA | translated | qemu |
 | `fppair` | STP/LDP of SIMD&FP pairs, `Dt1, Dt2` and `Qt1, Qt2`, signed offset from an X register, aligned and unaligned, over the sandbox (minor 1) | flat | qemu |
+| `simdq` | LDR/STR `Qt, [Xn, #imm]` (128-bit, unsigned offset), aligned and unaligned, over the sandbox | flat | qemu |
+| `simddup` | DUP `Dd, Vn.D[i]` (`MOV Dd, Vn.D[i]`), both elements | flat | qemu |
+| `fppost` | STP/LDP `Dt1, Dt2, [Xn], #imm` (post-index), aligned and unaligned, over the sandbox | flat | qemu |
+| `fppre` | STP/LDP `Dt1, Dt2, [Xn, #imm]!` (pre-index), aligned and unaligned, over the sandbox | flat | qemu |
 | `adr` | ADR/ADRP, offsets across the whole range | flat | qemu |
 | `hint` | every HINT encoding (NOP, YIELD, WFE, SEV, ..., unallocated hints) at EL1 and EL0; WFI at EL0 (it traps) | flat | qemu |
 | `barrier` | DSB/DMB/ISB with every CRm, CLREX, at EL1 and EL0 | flat | qemu |
@@ -293,7 +297,9 @@ unchanged on both runners.
 (no SIMD&FP trap). The harness loads the instruction's two registers from
 the frame immediately before it and stores them back immediately after it,
 so PRE and POST list exactly those two registers as `Q` items (one, for
-`STP Qt, Qt`). `LDP` with `t1 = t2` (CONSTRAINED UNPREDICTABLE) is not
+`STP Qt, Qt`). The `simdq`, `simddup`, `fppost` and `fppre` vectors are
+recorded the same way, with the instruction's vector registers (`Qt` for
+`LDR`/`STR Q`, `Dd` and `Vn` for `DUP`, `Dt1` and `Dt2` for the pairs). `LDP` with `t1 = t2` (CONSTRAINED UNPREDICTABLE) is not
 generated, and every access lies in the sandbox, so no vector faults. A D
 load shows the zero-extension of the upper 64 bits. The base register is
 never SP (reserved, §6.4).
@@ -408,7 +414,9 @@ extension) accepts. W and X forms and the addressing variants of one page
 are one opcode; WFE and WFI are opcodes of their own (WFI traps at EL0) and
 `HINT` is every other hint; every word the decoder maps to `UNDEFINED` is
 the opcode `UNDEFINED`. The inventory is `arm64/src/opcodes.rs`
-(`arm64-validate inventory` prints it): 150 opcodes, each with the decoder
+(`arm64-validate inventory` prints it): 155 opcodes (150 when the full run
+of §10.4 was made; the 5 of the second SIMD&FP extension are validated in
+§10.5), each with the decoder
 constructor it must decode to.
 
 `opcodes::classify` maps a word to its opcode. It is written from the A64
@@ -746,3 +754,47 @@ summed over threads; `classes`: where the vectors came from):
 | UNDEFINED | UNDEFINED | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 510.4 s | cache 7496, exc 12042, undef 80462 |
 | STP (SIMD&FP) | FpPair | 100000 | 100000 | 0 | 0 | 0 | 93 | 93 | 2692.6 s | fppair 100000 |
 | LDP (SIMD&FP) | FpPair | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 1565.9 s | fppair 100000 |
+
+### 10.5 The second SIMD&FP extension
+
+`irq_dispatch`'s vectorized copy (pt-os's `wake_expired`) uses three
+SIMD&FP forms the model decoded as `UNDEFINED`. The second extension of
+`Arm64/FpExt.lean` (`decodeSimd`, `execSimd`) adds them, with three
+neighbours that cost nothing more to validate: `LDR`/`STR Qt, [Xn|SP,
+#imm]` (128-bit, unsigned offset), `DUP Dd, Vn.D[i]`, and `STP`/`LDP Dt1,
+Dt2` with post-index and pre-index. Five opcodes join the inventory:
+`LDR (immediate, SIMD&FP)`, `STR (immediate, SIMD&FP)`, `DUP (element)`,
+and `STP`/`LDP (SIMD&FP, pre/post-index)`, separate from the signed-offset
+pairs because their decoder constructor differs (`SimdOp.dpairWb`, not
+`FpPair`). The extension is conservative: every word `decodeSimd` accepts
+is `UNDEFINED` in the core model (`decodeSimd_undefined`), `xstep` tries
+it only on words `decodeFpPair` rejects, and `xstep_conservative` covers
+both extensions.
+
+Each form is a class of its own (`simdq`, `simddup`, `fppost`, `fppre`,
+`arm64/src/simd.rs`), so a run of one class counts the executions of that
+form exactly. The run, seed 1, `--per-opcode 10000`, QEMU 11.1.3
+(`-cpu cortex-a53`), in two invocations (`--class simdq --class simddup
+--class fppost`, then `--class fppre`, since the pre- and post-index pairs
+are the same opcodes):
+
+* **70,000 vectors, 10,000 for each of the seven forms (`LDR Q`, `STR Q`,
+  `DUP`, post-index `STP D` and `LDP D`, pre-index `STP D` and `LDP D`),
+  all agree with the model.** No mismatches, no evaluation errors, no
+  harness errors.
+* 107 vectors were also reduced by the kernel, with the same verdict, and
+  their 107 negative controls were all rejected.
+* The Lean decoder agreed with the classifier on every word executed
+  (67,241 decodings).
+
+| opcode | decoder | vectors | agree | mismatch | error | harness | kernel checks | controls | eval time | classes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| STP (SIMD&FP, pre/post-index) | SimdOp.dpairWb | 20000 | 20000 | 0 | 0 | 0 | 23 | 23 | 360.9 s | fppost 10000, fppre 10000 |
+| LDP (SIMD&FP, pre/post-index) | SimdOp.dpairWb | 20000 | 20000 | 0 | 0 | 0 | 19 | 19 | 244.8 s | fppost 10000, fppre 10000 |
+| LDR (immediate, SIMD&FP) | SimdOp.ldstQ | 10000 | 10000 | 0 | 0 | 0 | 12 | 12 | 120.4 s | simdq 10000 |
+| STR (immediate, SIMD&FP) | SimdOp.ldstQ | 10000 | 10000 | 0 | 0 | 0 | 10 | 10 | 184.5 s | simdq 10000 |
+| DUP (element) | SimdOp.dupD | 10000 | 10000 | 0 | 0 | 0 | 10 | 10 | 80.1 s | simddup 10000 |
+
+The checked-in samples (`arm64/vectors/{simdq,simddup,fppost,fppre}.vec`,
+1,000 vectors each) are checked by `decide` in
+`tactic/tests/arm64_model.rs` like the other classes.
