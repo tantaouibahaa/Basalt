@@ -33,7 +33,14 @@ so that properties of Rust code can be proved in Basalt. Its units:
   `ptos-spec/PtOs/Generated/Mm.lean`), proved in
   `ptos-spec/PtOs/MmRust.lean` to change page tables only through the
   refined `map`/`unmap`/`new` and to copy only to and from the process's
-  own frames.
+  own frames;
+- pt-os's Rust boot path on the `virt` board, `boot_primary`
+  (`src/kernel.rs`) up to its call of the application's `kernel_main`:
+  `percpu::init_this_cpu`, the PSCI conduit, the PL011's `init`, the
+  GICv2's `init_distributor` and `init_cpu`, and the frame allocator's
+  `init` (a call into `ptos-frame`), from seven files (unit `ptos-init`,
+  `ptos-spec/PtOs/Generated/Init.lean`), proved to return and to
+  establish `Mmu.Rel` from reset in `ptos-spec/PtOs/Init{Rust,Main}.lean`.
 
 ```
 basalt-rust ptos-frame --root PT_OS_CHECKOUT --out ptos-spec/PtOs/Generated/Frame.lean
@@ -61,7 +68,8 @@ work.
   copied alongside).
 - `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs`,
   `rust/tests/ptos_kernel.rs`, `rust/tests/ptos_schedule.rs`,
-  `rust/tests/ptos_irq.rs` and `rust/tests/ptos_mm.rs` check three things:
+  `rust/tests/ptos_irq.rs`, `rust/tests/ptos_mm.rs` and `rust/tests/ptos_init.rs` check
+  three things:
   - the copies have the recorded hashes;
   - translating the copies again gives the checked-in file byte for byte;
   - with `PTOS_SRC=<pt-os checkout>` set, the checkout's files have the
@@ -402,6 +410,38 @@ translation claims nothing (`ub`).
 - a short-circuit operand may call a function that uses the state
   (`if l then r else false` on the value and the state).
 
+**The boot path's constructs** (in a unit of several files):
+- a `static` of a struct of the unit whose fields are plain integers and
+  `bool`s (no interior mutability: `static UART: Pl011 =
+  Pl011::new(0x0900_0000)`) is a constant, `def UART (c : Ctx) : Pl011`;
+  in its initializer a `const fn` of the struct whose body is one struct
+  expression of its parameters is inlined;
+- in a device function, `read_volatile(p)`/`write_volatile(p, v)` may take
+  a value `p` of type `*mut u32` (`self.reg(FR)`, a method returning
+  `(self.base + off) as *mut u32`), as `a as *const u32`; the read is a
+  `u32`;
+- `core::hint::spin_loop()` (a `yield` hint) does nothing;
+- `u32` `*` and `<<` (`Rust.mul32`, `Rust.shl32`: checked as for `usize`;
+  a literal amount below 32 cannot overflow), `u32::MAX`, `u32` to
+  `usize` casts (`UInt32.toUInt64`), a `u32` context typing literal
+  operands and arguments of `u32`/`u8` parameters;
+- `for i in (lo..hi).step_by(k)` over `u32` with a nonzero literal `k`
+  (`Rust.forRangeStep32`: `⌈(hi - lo) / k⌉` iterations, structural);
+- `&o as *const T` for an object `o` of type `T` (its address), and the
+  `asm!` instruction `msr tpidr_el1, {}` (`Rust.Arm.Insn.msrTpidr`, which
+  sets `TPIDR_EL1` in the model, `msrTpidr_exec`); a unit whose selected
+  functions log an instruction has `St.asm` even if it writes
+  `core::arch::asm!` in full;
+- a function `-> !` ending in a call that does not return: its result
+  type is `()` and its outcome is that call's; an `extern "Rust" { fn
+  kernel_main() -> !; }` block inside a function declares a function of
+  the unit's `extern_opaque` (by the module's path, with the same
+  signature), which the rest of the block calls through its parameter;
+- a call into another unit whose function has extern inputs
+  (`frame::init` reads `kernel_region()`, `kernel_text()`,
+  `ram_end()`): the caller takes them as its own parameters and passes
+  them on, each called once in the run.
+
 **Join points.** In a unit of several files, when every branch of an
 `if`/`match` reaches the code after it with the same variables, that code
 is translated once, as a definition `f.j_n` of the variables it uses (and
@@ -457,7 +497,7 @@ every line is one of the instructions of `Rust/Arm.lean` (`dsb ishst`,
 `dsb ish`, `isb`, `tlbi vae1is, {}`, `tlbi aside1is, {}`,
 `tlbi vmalle1is`, `msr ttbr0_el1, {}`, `dc cvau, {}`, `ic ialluis`,
 `msr daifset, #imm`, `msr daifclr, #imm`, `msr daif, {}`,
-`msr cntp_cval_el0, {}`, `msr cntp_ctl_el0, {}`), only
+`msr cntp_cval_el0, {}`, `msr cntp_ctl_el0, {}`, `msr tpidr_el1, {}`), only
 `in(reg)` operands and at most `options(nostack, preserves_flags)`. A
 block appends its instructions, in order, to `St.asm`; the translated
 code is otherwise unaffected, except that a unit whose `asm!` names
@@ -512,7 +552,7 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 8,600 lines of Rust (`src/translate.rs`).
+   CPS plumbing. It is about 8,900 lines of Rust (`src/translate.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -597,7 +637,9 @@ function only if all of the following hold.
     first GiB of MMIO, which `dev_not_protected` shows lies in no
     protected frame and no process's frame); that the device does not
     write RAM behind the kernel's back (no DMA from the GIC) is assumed.
-    `arch::halt()` stops the core (`Rust.halt`).
+    `arch::halt()` stops the core (`Rust.halt`). On the boot path the
+    PL011's registers (`0x0900_0000 + off`) and the GIC distributor's
+    (`0x0800_0000 + off`) are device registers too.
 18. **Byte slices are memory.** A `&[u8]`/`&mut [u8]` is its address and
     length, and its bytes are bytes of `St.mem` at that address (the
     kernel's identity map makes a kernel buffer's address its physical
@@ -612,6 +654,19 @@ function only if all of the following hold.
     on the `ptos-mmu` unit's part of the state (as calls into another unit,
     above), under that unit's lock assumption (item 10). `impl From` is
     the conversion `?` and `into` call (rustc's `From::from` for `?`).
+21. **The boot path's untranslated calls** are parameters with the
+    contract `PtOs.InitRust.Calls` (they return; they log no TTBR0 write,
+    write no memory of the translation but, for the heap's `init`, the
+    heap region, access devices only below RAM, and leave the frame
+    allocator): `print_cpu_breadcrumb` and `print_boot_info` (`println!`
+    to the console), `mem::heap::init` (`linked_list_allocator`'s
+    `Heap::init` on `__heap_start..__heap_end`) and
+    `sched::init_idle_thread` (the idle thread's `Arc<Tcb>` on the heap and
+    `PERCPU[0]`'s `current`/`idle`). `kernel_main` is whatever the
+    application provides. `msr tpidr_el1` is assumed to be assembled as
+    written, as every `asm!` instruction (item 9). A `static`'s value
+    when the Rust code starts is its initializer (the loader places
+    `.data`; the assembly boot path zeroes `.bss`).
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the

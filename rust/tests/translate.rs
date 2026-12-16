@@ -757,3 +757,115 @@ fn lists_slices_and_signed() {
         Err(e) => assert!(e.contains("without a measure"), "{e}"),
     }
 }
+
+/// A unit of two files for the boot path's constructs: a device behind a
+/// `static` of plain fields with a `const fn` constructor, whose methods
+/// pass `*mut u32` values to volatile accesses, a `u32` `step_by` loop,
+/// `msr tpidr_el1` of an object's address, a function `-> !` ending in a
+/// function an `extern "Rust"` block declares.
+const B_FILE: UnitFile = UnitFile { file: "src/d.rs", rust_module: "crate::d" };
+const BOOTT: Unit = Unit {
+    objects: &[Object { name: "Cpu", fields: &["on"] }],
+    files: &[B_FILE],
+    mmio: &["src/d.rs:Dev::init", "src/d.rs:wr", "src/d.rs:rd"],
+    extern_opaque: &[ExternOpaque { path: "crate::t::main_entry", sig: "fn main_entry() -> !", reason: "a test" }],
+    only: &[
+        "src/d.rs:Dev",
+        "src/d.rs:UART",
+        "src/d.rs:T",
+        "CPUS",
+        "LEVEL",
+        "src/d.rs:Dev::reg",
+        "src/d.rs:Dev::init",
+        "src/d.rs:wr",
+        "src/d.rs:rd",
+        "src/d.rs:setup",
+        "f",
+    ],
+    ..T
+};
+const BOOTT_H: &str = "use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};\nuse crate::d;\n\
+    pub struct Cpu { pub on: AtomicBool }\npub static CPUS: [Cpu; 2] = [Cpu::new(), Cpu::new()];\n\
+    static LEVEL: AtomicU8 = AtomicU8::new(0);\n";
+const BOOTT_D: &str = "use core::ptr::{read_volatile, write_volatile};\npub struct Dev { base: usize }\n\
+    impl Dev {\n    pub const fn new(base: usize) -> Self { Self { base } }\n\
+    fn reg(&self, off: usize) -> *mut u32 { (self.base + off) as *mut u32 }\n\
+    pub fn init(&self, d: (u32, u32)) { unsafe { for _ in 0..10 { if read_volatile(self.reg(4)) & (1 << 3) == 0 { break; } \
+    core::hint::spin_loop(); } write_volatile(self.reg(8), d.0); write_volatile(self.reg(8), (0b11 << 5) | 1); } }\n}\n\
+    pub static UART: Dev = Dev::new(0x0900_0000);\npub const T: u32 = 30;\n\
+    pub fn wr(a: usize, v: u32) { unsafe { write_volatile(a as *mut u32, v) } }\n\
+    pub fn rd(a: usize) -> u32 { unsafe { read_volatile(a as *const u32) } }\n\
+    pub fn setup() { UART.init((13, 1)); let lines = ((rd(4) & 0x1f) + 1) * 32; for i in (32..lines).step_by(32) { wr(0x100 + (i as usize / 32) * 4, u32::MAX); } \
+    wr(0x200, (1 << T) | 0xffff); }\n";
+
+fn boott(src: &str, d: &str) -> Result<String, String> {
+    translate_files(&BOOTT, &format!("{BOOTT_H}{src}"), &[(&B_FILE, d.to_string())], &[], &[])
+}
+
+#[test]
+fn boot_path_constructs() {
+    let main = "pub fn f(el: u64) -> ! { LEVEL.store(el as u8, Ordering::Relaxed); \
+        let p = &CPUS[0] as *const Cpu as u64; \
+        unsafe { core::arch::asm!(\"msr tpidr_el1, {}\", in(reg) p, options(nostack, preserves_flags)) }; \
+        d::setup(); CPUS[0].on.store(true, Ordering::Release); \
+        extern \"Rust\" { fn main_entry() -> !; } unsafe { main_entry() } }";
+    let t = boott(main, BOOTT_D).unwrap_or_else(|e| panic!("{e}"));
+    for x in [
+        // A `static` of plain fields is a constant, its `const fn` inlined.
+        "def UART (c : Ctx) : Dev := ({ base := (150994944 : UInt64) } : Dev)",
+        // Volatile accesses through `*mut u32` values.
+        "Rust.mmioRead32 st_1.dev t",
+        "Rust.mmioWrite32 st_3.dev t_2 d.1",
+        // A device read is a `u32`: the literals compared with it too.
+        "(t_1.1 &&& ((1 : UInt32) <<< (3 : UInt32))) = (0 : UInt32)",
+        // `u32` literals, shifts and the `step_by` loop.
+        "(((3 : UInt32) <<< (5 : UInt32)) ||| (1 : UInt32))",
+        "Rust.mul32 c.ov",
+        "@Rust.forRangeStep32 St (Unit × St) (32 : UInt32) lines (32 : UInt32)",
+        "(UInt32.toUInt64 i) / (32 : UInt64)",
+        "(4294967295 : UInt32)",
+        "Rust.shl32 c.ov (1 : UInt32) (T c)",
+        // `msr tpidr_el1` of an object's address; the log is in the state.
+        "Rust.Arm.Insn.msrTpidr p",
+        "asm : List Rust.Arm.Insn",
+        // `-> !`, ending in the declared function's parameter.
+        "(main_entry : St → Rust.Out (Unit × St))",
+        "Rust.bind (main_entry st_",
+    ] {
+        assert!(t.contains(x), "{x}:\n{t}");
+    }
+    // An `extern` block declaring a function that is not configured.
+    let r = boott(&main.replace("main_entry", "other"), BOOTT_D);
+    assert!(r.is_err_and(|e| e.contains("is declared but is not an `extern_opaque`")));
+    // `step_by` takes a nonzero literal.
+    let r = boott(main, &BOOTT_D.replace("step_by(32)", "step_by(lines)"));
+    assert!(r.is_err_and(|e| e.contains("`step_by` takes a nonzero literal")));
+    let r = boott(main, &BOOTT_D.replace("step_by(32)", "step_by(0)"));
+    assert!(r.is_err_and(|e| e.contains("`step_by` takes a nonzero literal")));
+    // A volatile access through a `*mut u32` outside the device functions.
+    let r = boott(main, &BOOTT_D.replace("pub fn setup() {", "pub fn setup() { unsafe { read_volatile(UART.reg(0)) }; "));
+    assert!(r.as_ref().is_err_and(|e| e.contains("device functions")), "{r:?}");
+}
+
+/// A dependency whose function has an extern input.
+const DX: Unit = Unit {
+    name: "dep",
+    file: "src/d.rs",
+    namespace: "D",
+    module: "D",
+    extern_fns: &[basalt_rust::translate::ExternFn { path: "crate::x::k", ret: "usize" }],
+    ..T
+};
+const WITH_DX: Unit = Unit { deps: &[Dep { path: "crate::d", unit: &DX, field: "d" }], ..T };
+
+#[test]
+fn extern_inputs_of_a_dependency() {
+    let dep = "pub fn g() -> usize { crate::x::k() }";
+    let deps = [(&WITH_DX.deps[0], dep.to_string())];
+    // The caller takes the input as its own parameter and passes it on.
+    let t = translate_source(&WITH_DX, "use crate::d;\npub fn f() -> usize { d::g() }", &[], &deps).unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("def f (c : Ctx) (k : UInt64)") && t.contains("D.g c.d k"), "{t}");
+    // Each input once per run.
+    let r = translate_source(&WITH_DX, "use crate::d;\npub fn f() -> usize { d::g() + d::g() }", &[], &deps);
+    assert!(r.is_err_and(|e| e.contains("is called twice")));
+}

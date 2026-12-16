@@ -77,6 +77,7 @@ theorem noTtbr_insOk (σ : Sys) : ∀ (i : Rust.Arm.Insn), NoTtbr i → InsOk σ
   | .msrDaif _, _ => True.intro
   | .msrCntpCval _, _ => True.intro
   | .msrCntpCtl _, _ => True.intro
+  | .msrTpidr _, _ => True.intro
 
 theorem allNoTtbr_allOk (σ : Sys) : ∀ (ins : List Rust.Arm.Insn), AllNoTtbr ins → AllOk σ ins
   | [], _ => True.intro

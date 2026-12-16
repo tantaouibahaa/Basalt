@@ -24,7 +24,11 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
     calls: `sbrk`, `map_region`, the copies to and from user memory,
     `Mm::new` and the exit sequence (page tables changed only through the
     proved operations of the caller's own address space, user copies only
-    of its own frames, exactly its frames and ASID freed at exit).
+    of its own frames, exactly its frames and ASID freed at exit);
+  - the Rust boot code from `boot_primary` to `kernel_main`, composed
+    with the assembly boot path: from reset to `Mmu.Rel` for the initial
+    system state (the console breadcrumbs, the heap's `init` and the idle
+    thread under a stated contract).
 - **Self-verification.** Basalt's type theory, every declaration form
   included, is formalized in Basalt. A reference checker is proved sound
   against it and agrees with `checker2` on the test corpus. Weakening,
@@ -50,7 +54,10 @@ explicit, justified assumption.
      never-loaded `Mm` on `spawn`'s error paths, which happen under
      another process's `TTBR0`;
    - the fatal-exception handler;
-   - the Rust boot code up to the first address-space operation;
+   - the Rust boot code up to the first address-space operation: proved
+     from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
+     heap's `init` and the idle thread (assumed by a contract) and the
+     `os` crate's start-up after `kernel_main` remain;
    - the scheduler's compiled code;
    - freedom from panics where isolation depends on it;
    - the remaining glue words of the EL0 interrupt entry.
