@@ -39,7 +39,7 @@ def AllL {β : Type} (Q : β → Prop) : List β → Prop
   | [] => True
   | x :: l => Q x ∧ AllL Q l
 
-theorem mapRemove_fst (k : UInt32) : ∀ (l : List (UInt32 × UInt64)), (Rust.mapRemove k l).1 = Rust.mapGet k l
+theorem mapRemove_fst_w (k : UInt32) : ∀ (l : List (UInt32 × UInt64)), (Rust.mapRemove k l).1 = Rust.mapGet k l
   | [] => rfl
   | ⟨k', v⟩ :: l => by
     by_cases h : decide (k' = k) = true
@@ -49,7 +49,7 @@ theorem mapRemove_fst (k : UInt32) : ∀ (l : List (UInt32 × UInt64)), (Rust.ma
     · have e1 : Rust.mapRemove k ((k', v) :: l) = ((Rust.mapRemove k l).1, (k', v) :: (Rust.mapRemove k l).2) := if_neg h
       have e2 : Rust.mapGet k ((k', v) :: l) = Rust.mapGet k l := if_neg h
       rw [e1, e2]
-      exact mapRemove_fst k l
+      exact mapRemove_fst_w k l
 
 theorem mapGet_remove_none (j k : UInt32) : ∀ (l : List (UInt32 × UInt64)), Rust.mapGet j l = .none →
     Rust.mapGet j (Rust.mapRemove k l).2 = .none
@@ -380,7 +380,7 @@ theorem wait_closure_inv {c : Mm.Ctx} {σ : Sys} {q : Nat} {st : Mm.St}
       rw [hL.2.1]
       exact keysNodup_remove pid _ hI.2.1
     · have hb' : (Rust.mapRemove pid s3.2.2.TABLE).1 = .some b := hb
-      rw [mapRemove_fst, hL.2.1] at hb'
+      rw [mapRemove_fst_w, hL.2.1] at hb'
       exact hL.2.2 (pid, s4) hf3 b hb'
   | none =>
     rw [hf3] at hk
