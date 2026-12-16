@@ -1,10 +1,11 @@
 //! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
 //! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
 //! `Metatheory.lean`, `Closed.lean`, `ParRed.lean`, `Confluence.lean`,
-//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, and the
+//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, the
 //! consequences of injectivity: `InstSeq.lean`, `Congr.lean`, `Walk.lean`,
 //! `Obstruction.lean`, `Unique.lean`, `ProjIota.lean`, `CtorShape.lean`,
-//! `InjReplay.lean`; and the collapse of the judgment, `Collapse.lean`) elaborates and round trips through both kernels with
+//! `InjReplay.lean`, and the record of the collapse typed beta stops,
+//! `Collapse.lean`) elaborates and round trips through both kernels with
 //! standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
@@ -117,15 +118,12 @@ fn metatheory_round_trip() {
                 "Selfcheck.Replays.unique",
                 "Selfcheck.Replays.beta_sr",
                 "Selfcheck.Replays.projIota_sr",
-                "Selfcheck.IsDefEq.inst_any",
+                "Selfcheck.IsDefEq.inst_typed",
                 "Selfcheck.ctxXYZ_wf",
                 "Selfcheck.kFst_kSnd",
-                "Selfcheck.IsDefEq.total",
-                "Selfcheck.HasType.any_type",
-                "Selfcheck.not_injWF",
-                "Selfcheck.not_injWF_sortPi",
-                "Selfcheck.hasType_false",
-                "Selfcheck.replays_bad",
+                "Selfcheck.kFst_beta",
+                "Selfcheck.kSnd_beta",
+                "Selfcheck.attack_typed",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }

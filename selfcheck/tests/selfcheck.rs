@@ -49,6 +49,19 @@ const BLOCKED: &[(&str, &str)] = &[
          3 minutes",
     ),
     (
+        "nat_accel_bool_swapped",
+        "the gate is off, so `Nat.mod 7 3` unfolds, and beta is typed: the \
+         reference checker infers every argument it contracts, with no caches; \
+         the kernel's re-check of the `decide` proof exceeds its memory budget \
+         (at four times the budget it did not finish in 15 minutes)",
+    ),
+    (
+        "nat_accel_symbolic",
+        "a chain of 60 symbolic additions, re-reduced without a `whnf` cache, \
+         now with every contracted argument inferred (beta is typed): did not \
+         finish in 30 minutes",
+    ),
+    (
         "hint_abbrev_first",
         "needs lazy delta: unfolding `Nat.land x c` (`x` a variable) before \
          the abbreviation follows a 2^64-step loop",
@@ -75,8 +88,6 @@ const BLOCKED: &[(&str, &str)] = &[
 /// wrong computation, a negative occurrence, dropped parameters, a taken
 /// auxiliary recursor name); `corpus/Nested.lean` takes about 15 s.
 const HEAVY_CASES: &[&str] = &[
-    "nat_accel_bool_swapped",
-    "nat_accel_symbolic",
     "whnf_cache_",
     "nat_wrong_beq",
     "nat_wrong_ble",
@@ -507,10 +518,9 @@ fn string_literals() {
     });
 }
 
-/// The judgment is inconsistent (`Collapse.lean`: replay accepts
-/// `theorem bad : ∀ p : Prop, p := Prop`), but the reference checker
-/// rejects `bad`: its `whnf` only contracts the redexes it meets, and it
-/// never meets the ill-typed ones the collapse needs.
+/// With untyped beta the judgment was inconsistent (`Collapse.lean`:
+/// replay accepted `theorem bad : ∀ p : Prop, p := Prop`); the reference
+/// checker always rejected `bad`, and still does.
 #[test]
 fn reference_checker_rejects_bad() {
     big_stack(|| {

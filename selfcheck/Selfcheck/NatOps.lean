@@ -10,11 +10,14 @@ body. This file has what the reference checker needs for that:
 * the gate (`accelOn`): exactly §9a's (a `DEF` with no universe
   parameters whose value is the reference body, the operations the body
   uses enabled too, `Nat` of the standard shape, and `Bool` of the
-  standard shape when the body mentions it), plus two conditions that hold
-  in every environment a valid replay builds, so they never change a
-  verdict: `Nat.rec` and `Bool.rec` are the recursors the standard blocks
-  generate (`natRecStd`, `boolRecStd`). The soundness proof uses their iota
-  rules;
+  standard shape when the body mentions it), plus conditions that hold
+  in every environment a valid replay builds: `Nat.rec` and `Bool.rec` are
+  the recursors the standard blocks generate, with their types and iota
+  rules exactly as `BlockD.recType` and `BlockD.ruleOf` build them
+  (`natRecStd`, `boolRecStd`), and the operation's constant has the
+  reference type (`NatOp.type`). The soundness proof uses the iota rules,
+  and, since beta is typed, the types to type every argument it
+  contracts;
 * the evaluation (`NatOp.eval`), which uses Basalt's own `Nat` functions:
   the Prelude defines `Nat.add` … `Nat.shiftRight` with the same reference
   bodies, so Basalt's kernel evaluates them with GMP when it runs the
@@ -125,6 +128,32 @@ def natSuccRuleBody : Expr :=
   .app (.app (.bvar 1) (.bvar 0))
     (Expr.apps (.const WK.natRec (.cons (.param 0) .nil)) (.cons (.bvar 3) (.cons (.bvar 2) (.cons (.bvar 1) (.cons (.bvar 0) .nil)))))
 
+/-! ### The recursors the standard blocks generate (`BlockD.recType`,
+`BlockD.ruleOf`, EXPORT.md §7.1) -/
+
+/-- `Nat.rec`'s motive, `Nat → Sort u`. -/
+def natMotive : Expr := .pi nat (.sort (.param 0))
+/-- `Nat.rec`'s minor for `Nat.zero`, under the motive. -/
+def natZeroMinor : Expr := .app (.bvar 0) zero
+/-- `Nat.rec`'s minor for `Nat.succ`, under the motive and the first minor:
+`(n : Nat) → motive n → motive (Nat.succ n)`. -/
+def natSuccMinor : Expr := .pi nat (.pi (.app (.bvar 2) (.bvar 0)) (.app (.bvar 3) (succ (.bvar 1))))
+/-- `Nat.rec : (motive : Nat → Sort u) → motive Nat.zero →
+((n : Nat) → motive n → motive (Nat.succ n)) → (t : Nat) → motive t`. -/
+def natRecType : Expr := .pi natMotive (.pi natZeroMinor (.pi natSuccMinor (.pi nat (.app (.bvar 3) (.bvar 0)))))
+/-- The right-hand side of `Nat.rec`'s rule for `Nat.zero`. -/
+def natZeroRhs : Expr := .lam natMotive (.lam natZeroMinor (.lam natSuccMinor (.bvar 1)))
+/-- The right-hand side of `Nat.rec`'s rule for `Nat.succ`. -/
+def natSuccRhs : Expr := .lam natMotive (.lam natZeroMinor (.lam natSuccMinor (.lam nat natSuccRuleBody)))
+/-- `Bool.rec`'s motive, `Bool → Sort u`. -/
+def boolMotive : Expr := .pi bool (.sort (.param 0))
+def boolFalseMinor : Expr := .app (.bvar 0) ff
+def boolTrueMinor : Expr := .app (.bvar 1) tt
+/-- `Bool.rec : (motive : Bool → Sort u) → motive Bool.false → motive Bool.true → (t : Bool) → motive t`. -/
+def boolRecType : Expr := .pi boolMotive (.pi boolFalseMinor (.pi boolTrueMinor (.pi bool (.app (.bvar 3) (.bvar 0)))))
+def boolFalseRhs : Expr := .lam boolMotive (.lam boolFalseMinor (.lam boolTrueMinor (.bvar 1)))
+def boolTrueRhs : Expr := .lam boolMotive (.lam boolFalseMinor (.lam boolTrueMinor (.bvar 0)))
+
 end NatRef
 
 /-! ## The operations -/
@@ -201,6 +230,16 @@ def ref : NatOp → Expr
   | shiftLeft => NatRef.shiftLeftRef
   | shiftRight => NatRef.shiftRightRef
 
+/-- The type of the operation's constant: `Nat → Nat → Bool` for `beq`
+and `ble`, `Nat → Nat` for `pred` and `log2`, `Nat → Nat → Nat` for the
+others. -/
+def type : NatOp → Expr
+  | pred => NatRef.nn
+  | log2 => NatRef.nn
+  | beq => .pi NatRef.nat NatRef.nb
+  | ble => .pi NatRef.nat NatRef.nb
+  | _ => NatRef.nnn
+
 /-- The body mentions `Bool` (DESIGN.md §9a: "Bool shape: beq, ble, mod,
 div, gcd, log2"). -/
 def usesBool : NatOp → Bool
@@ -268,27 +307,18 @@ end NatOp
 
 /-! ## The gate -/
 
-/-- The binders of `n` nested abstractions removed. -/
-def lamsBody : Nat → Expr → Option Expr
-  | 0, e => .some e
-  | n + 1, .lam _ b => lamsBody n b
-  | _, _ => .none
+/-- An iota rule for constructor `c` with no parameters, `nf` fields and
+right-hand side `rhs`. -/
+def ruleIs (r : RecRule) (c nf : Nat) (rhs : Expr) : Bool :=
+  Nat.beq r.ctor c && Nat.beq r.nparams 0 && Nat.beq r.nfields nf && Expr.beq r.rhs rhs
 
-/-- An iota rule for constructor `c` with no parameters and `nf` fields
-whose right-hand side is `nl` abstractions (any binder types) around
-`body`. -/
-def ruleIs (r : RecRule) (c nf nl : Nat) (body : Expr) : Bool :=
-  Nat.beq r.ctor c && Nat.beq r.nparams 0 && Nat.beq r.nfields nf &&
-    (match lamsBody nl r.rhs with
-     | .some b => Expr.beq b body
-     | .none => false)
-
-/-- A recursor with one universe parameter, no parameters or indices, one
-motive and two minors, that is not a proposition's, with rules `p`. -/
-def recIs (env : Env) (rc : Nat) (p : List RecRule → Bool) : Bool :=
+/-- A recursor of type `ty` with one universe parameter, no parameters or
+indices, one motive and two minors, that is not a proposition's, with
+rules `p`. -/
+def recIs (env : Env) (rc : Nat) (ty : Expr) (p : List RecRule → Bool) : Bool :=
   match Env.find env rc with
   | .some ci =>
-    Nat.beq ci.lparams 1 &&
+    Nat.beq ci.lparams 1 && Expr.beq ci.type ty &&
       (match ci.kind with
        | .recursor ri =>
          Nat.beq ri.nparams 0 && Nat.beq ri.nmotives 1 && Nat.beq ri.nminors 2 && Nat.beq ri.nindices 0 &&
@@ -300,18 +330,18 @@ def recIs (env : Env) (rc : Nat) (p : List RecRule → Bool) : Bool :=
 rules are `Nat.rec m z s Nat.zero ↦ z` and
 `Nat.rec m z s (Nat.succ n) ↦ s n (Nat.rec m z s n)` (EXPORT.md §7.1). -/
 def natRecStd (env : Env) : Bool :=
-  recIs env WK.natRec (fun rules =>
+  recIs env WK.natRec NatRef.natRecType (fun rules =>
     match rules with
     | .cons r0 (.cons r1 .nil) =>
-      ruleIs r0 WK.natZero 0 3 (.bvar 1) && ruleIs r1 WK.natSucc 1 4 NatRef.natSuccRuleBody
+      ruleIs r0 WK.natZero 0 NatRef.natZeroRhs && ruleIs r1 WK.natSucc 1 NatRef.natSuccRhs
     | _ => false)
 
 /-- `Bool.rec` is the recursor the standard `Bool` block generates:
 `Bool.rec m f t Bool.false ↦ f`, `Bool.rec m f t Bool.true ↦ t`. -/
 def boolRecStd (env : Env) : Bool :=
-  recIs env WK.boolRec (fun rules =>
+  recIs env WK.boolRec NatRef.boolRecType (fun rules =>
     match rules with
-    | .cons r0 (.cons r1 .nil) => ruleIs r0 WK.boolFalse 0 3 (.bvar 1) && ruleIs r1 WK.boolTrue 0 3 (.bvar 0)
+    | .cons r0 (.cons r1 .nil) => ruleIs r0 WK.boolFalse 0 NatRef.boolFalseRhs && ruleIs r1 WK.boolTrue 0 NatRef.boolTrueRhs
     | _ => false)
 
 /-- `Bool` has the standard shape (DESIGN.md §9a): `Bool : Type`, no
@@ -342,7 +372,7 @@ def refOK (env : Env) (op : NatOp) : Bool :=
   natStd env && natRecStd env && (!NatOp.usesBool op || (boolStd env && boolRecStd env)) &&
     (match Env.find env (NatOp.const op) with
      | .some ci =>
-       Nat.beq ci.lparams 0 &&
+       Nat.beq ci.lparams 0 && Expr.beq ci.type (NatOp.type op) &&
          (match ci.kind with
           | .defn => true
           | _ => false) &&

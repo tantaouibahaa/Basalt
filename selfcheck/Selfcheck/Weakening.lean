@@ -315,12 +315,13 @@ theorem wk_dpi {Γ : Ctx} {A A' B B' : Expr} (_ : IsDefEq env U Γ A A')
       (Expr.liftN n (k + 1) B') := ih2 n (k + 1) _ (CtxLift.cons _ hl)
   exact IsDefEq.pi (ih1 n k Γ' hl) h2
 
-theorem wk_beta {Γ : Ctx} {A b a : Expr} : WkD env U Γ (.app (.lam A b) a) (Expr.inst b a) := by
-  intro n k Γ' _
+theorem wk_beta {Γ : Ctx} {A b a : Expr} (_ : HasType env U Γ a A) (ih : WkT env U Γ a A) :
+    WkD env U Γ (.app (.lam A b) a) (Expr.inst b a) := by
+  intro n k Γ' hl
   have e : Expr.liftN n k (Expr.inst b a) = Expr.inst (Expr.liftN n (k + 1) b) (Expr.liftN n k a) :=
     Expr.liftN_instN n a b 0 k
   rw [e]
-  exact IsDefEq.beta
+  exact IsDefEq.beta (ih n k Γ' hl)
 
 theorem wk_zeta {Γ : Ctx} {T v b : Expr} : WkD env U Γ (.letE T v b) (Expr.inst b v) := by
   intro n k Γ' _
@@ -689,7 +690,8 @@ theorem ext_dpi {Γ : Ctx} {A A' B B' : Expr} (_ : IsDefEq env U Γ A A')
     (_ : IsDefEq env U (LocalDecl.mk A .none :: Γ) B B')
     (ih1 : ExtD env' U Γ A A') (ih2 : ExtD env' U (LocalDecl.mk A .none :: Γ) B B') :
     ExtD env' U Γ (.pi A B) (.pi A' B') := IsDefEq.pi ih1 ih2
-theorem ext_beta {Γ : Ctx} {A b a : Expr} : ExtD env' U Γ (.app (.lam A b) a) (Expr.inst b a) := IsDefEq.beta
+theorem ext_beta {Γ : Ctx} {A b a : Expr} (_ : HasType env U Γ a A) (ih : ExtT env' U Γ a A) :
+    ExtD env' U Γ (.app (.lam A b) a) (Expr.inst b a) := IsDefEq.beta ih
 theorem ext_zeta {Γ : Ctx} {T v b : Expr} : ExtD env' U Γ (.letE T v b) (Expr.inst b v) := IsDefEq.zeta
 theorem ext_zetaDelta {Γ : Ctx} {i : Nat} {T v : Expr} (h : List.get? Γ i = .some (LocalDecl.mk T (.some v))) :
     ExtD env' U Γ (.bvar i) (Expr.liftN (i + 1) 0 v) := IsDefEq.zetaDelta h
@@ -763,7 +765,7 @@ theorem HasType.extend {env env' : Env} {U : Nat} (hx : Env.Extends env env') {�
     (@ext_proj env env' U hx) (@ext_str env env' U) (@ext_conv env env' U)
     (@ext_refl env' U) (@ext_symm env env' U) (@ext_trans env env' U) (@ext_dsort env' U)
     (@ext_dconst env' U) (@ext_dapp env env' U) (@ext_dlam env env' U) (@ext_dpi env env' U)
-    (@ext_beta env' U) (@ext_zeta env' U) (@ext_zetaDelta env' U) (@ext_delta env env' U hx)
+    (@ext_beta env env' U) (@ext_zeta env' U) (@ext_zetaDelta env' U) (@ext_delta env env' U hx)
     (@ext_eta env env' U) (@ext_proofIrrel env env' U) (@ext_dproj env env' U) (@ext_iota env env' U hx)
     (@ext_projIota env env' U hx) (@ext_structEta env env' U hx) (@ext_litZero env env' U hx)
     (@ext_litSucc env env' U hx) (@ext_strLit env' U) (@ext_quotLift env env' U hx)
@@ -778,7 +780,7 @@ theorem IsDefEq.extend {env env' : Env} {U : Nat} (hx : Env.Extends env env') {�
     (@ext_proj env env' U hx) (@ext_str env env' U) (@ext_conv env env' U)
     (@ext_refl env' U) (@ext_symm env env' U) (@ext_trans env env' U) (@ext_dsort env' U)
     (@ext_dconst env' U) (@ext_dapp env env' U) (@ext_dlam env env' U) (@ext_dpi env env' U)
-    (@ext_beta env' U) (@ext_zeta env' U) (@ext_zetaDelta env' U) (@ext_delta env env' U hx)
+    (@ext_beta env env' U) (@ext_zeta env' U) (@ext_zetaDelta env' U) (@ext_delta env env' U hx)
     (@ext_eta env env' U) (@ext_proofIrrel env env' U) (@ext_dproj env env' U) (@ext_iota env env' U hx)
     (@ext_projIota env env' U hx) (@ext_structEta env env' U hx) (@ext_litZero env env' U hx)
     (@ext_litSucc env env' U hx) (@ext_strLit env' U) (@ext_quotLift env env' U hx)

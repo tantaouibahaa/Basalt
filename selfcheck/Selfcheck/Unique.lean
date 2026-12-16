@@ -203,7 +203,7 @@ theorem HasType.unique {env : Env} {U : Nat} (hc : Env.Closed env) (hI : InjWF e
     (@uq_pi env U hI) (@uq_letE env U hc) (@uq_lit env U) (@uq_proj env U hc hI hsh) (@uq_str env U)
     (@uq_conv env U)
     (fun _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial)
-    (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) trivial trivial
+    (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ => trivial) trivial
     (fun _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
     (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
     (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ => trivial)
