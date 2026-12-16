@@ -1538,9 +1538,70 @@ impl<'s> Parser<'s> {
         (term, MAX_PREC)
     }
 
+    /// After `[`: a `:` at the top level of the brackets, and the closing
+    /// `]` not followed by an arrow, makes a range `[a:b]` (else it is a
+    /// binder `[x : C] → …` or a list).
+    fn at_range_bracket(&mut self) -> bool {
+        let mut depth = 0usize;
+        let mut colon = false;
+        let mut k = 1;
+        loop {
+            let t = self.nth(k);
+            if t.eof {
+                return false;
+            }
+            if ["(", "[", "{", "⟨", "⦃"].iter().any(|o| self.tok_is(t, o)) {
+                depth += 1;
+            } else if [")", "]", "}", "⟩", "⦄"].iter().any(|c| self.tok_is(t, c)) {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            } else if depth == 0 && self.tok_is(t, ":") {
+                colon = true;
+            } else if depth == 0 && self.tok_is(t, ",") {
+                return false;
+            }
+            k += 1;
+        }
+        colon && !(self.nth_is(k + 1, "→") || self.nth_is(k + 1, "->"))
+    }
+
+    /// `[a:b]`, `[:b]`, `[a:b:s]`: Lean's `Std.Legacy.Range`, as the
+    /// structure instance `({ start := a, stop := b, step := s } :
+    /// Std.Legacy.Range)`.
+    fn parse_range(&mut self) -> (Term, u32) {
+        let start = self.peek().span.start;
+        let open = self.bump();
+        let mut fields = Vec::new();
+        self.with_pos_col(-1, |p| {
+            let mut field = |p: &mut Self, name: &str| {
+                let val = p.parse_term();
+                let span = val.span;
+                fields.push(FieldVal { name: Name::new(name, span), binders: Vec::new(), val, span });
+            };
+            if !p.at(":") {
+                field(p, "start");
+            }
+            p.expect(":");
+            field(p, "stop");
+            if p.eat(":") {
+                field(p, "step");
+            }
+        });
+        self.expect_closer("]", open.span);
+        let span = self.span_from(start);
+        let inst = Term::new(TermKind::StructInst { base: None, fields }, span);
+        let ty = Term::new(TermKind::Ident { name: Name::new("Std.Legacy.Range", span), univs: None }, span);
+        (Term::new(TermKind::Ascription { term: Box::new(inst), ty: Box::new(ty) }, span), MAX_PREC)
+    }
+
     fn parse_bracket(&mut self, min: u32) -> (Term, u32) {
         let t = self.peek();
         let start = t.span.start;
+        if self.at_range_bracket() {
+            return self.parse_range();
+        }
         if self.at_inst_binder() {
             let b = self.parse_binder_group();
             return self.finish_dep_arrow(b);

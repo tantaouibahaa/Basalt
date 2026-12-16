@@ -8,6 +8,7 @@ pub const PRELUDE: &str = include_str!("../../stdlib/Prelude.lean");
 /// The other modules of `stdlib/`, by the name they are imported with.
 pub const MODULES: &[(&str, &str)] = &[
     ("BitVec", include_str!("../../stdlib/BitVec.lean")),
+    ("Classical", include_str!("../../stdlib/Classical.lean")),
     ("Fin", include_str!("../../stdlib/Fin.lean")),
     ("Int", include_str!("../../stdlib/Int.lean")),
     ("NatLemmas", include_str!("../../stdlib/NatLemmas.lean")),

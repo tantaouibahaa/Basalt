@@ -18,6 +18,8 @@ Design notes:
   structural recursion on the proof's own function.
 * Axioms: only Lean's `propext` and `Quot.sound` (declaring `Quot.sound`
   initializes the kernel's built-in quotients). `funext` is a theorem.
+  The third axiom of Lean, `Classical.choice`, is in the `Classical`
+  module (`import Classical`).
 -/
 
 universe u v w
@@ -94,6 +96,15 @@ structure Iff (a b : Prop) : Prop where
 
 inductive Exists {α : Sort u} (p : α → Prop) : Prop where
   | intro (w : α) (h : p w) : Exists p
+
+/-- `Nonempty α`: `α` has an element. A proposition: an element can be
+picked only with the axiom `Classical.choice` (`import Classical`). -/
+class inductive Nonempty (α : Sort u) : Prop where
+  | intro (val : α) : Nonempty α
+
+theorem Nonempty.elim {α : Sort u} {p : Prop} (h₁ : Nonempty α) (h₂ : α → p) : p :=
+  match h₁ with
+  | .intro a => h₂ a
 
 theorem And.symm {a b : Prop} (h : a ∧ b) : b ∧ a := ⟨h.2, h.1⟩
 
@@ -409,6 +420,11 @@ structure PSigma {α : Sort u} (β : α → Sort v) : Sort (max (max 1 u) v) whe
   fst : α
   snd : β fst
 
+/-- `{x // p x}`: the elements of `α` satisfying `p`, with the proof. -/
+structure Subtype {α : Sort u} (p : α → Prop) : Sort (max 1 u) where
+  val : α
+  property : p val
+
 def Prod.swap {α : Type u} {β : Type v} (p : α × β) : β × α := (p.2, p.1)
 
 theorem Prod.swap_swap {α : Type u} {β : Type v} (p : α × β) : p.swap.swap = p :=
@@ -650,6 +666,8 @@ class Inhabited (α : Sort u) where
   default : α
 
 export Inhabited (default)
+
+instance instNonemptyOfInhabited {α : Sort u} [Inhabited α] : Nonempty α := ⟨default⟩
 
 @[default_instance]
 instance instHAdd {α : Type u} [Add α] : HAdd α α α := ⟨fun a b => Add.add a b⟩
@@ -1853,3 +1871,72 @@ instance decEq (s t : String) : Decidable (s = t) :=
   | Decidable.isFalse h => Decidable.isFalse (fun e => h (congrArg String.data e))
 
 end String
+
+/-! ## `for` loops
+
+`for x in xs do …` in a `do` block is `ForIn.forIn xs init (fun x s => …)`
+(Lean's `ForIn`): the body returns `ForInStep.yield s` to go on with the
+state `s` and `ForInStep.done s` to stop (`break`, or an early `return`).
+Instances: lists and the ranges `[a:b]`, `[:b]`, `[a:b:s]`. -/
+
+/-- The result of one iteration of a `for` loop's body. -/
+inductive ForInStep (α : Type u) where
+  /-- Stop the loop with this state. -/
+  | done : α → ForInStep α
+  /-- Go on with this state. -/
+  | yield : α → ForInStep α
+
+universe u₁ u₂
+
+universe u₁ u₂
+
+/-- `ρ` is a collection of elements of `α` that `for` can iterate over in
+the monad `m`. -/
+class ForIn (m : Type u₁ → Type u₂) (ρ : Type u) (α : outParam (Type v)) where
+  forIn {β : Type u₁} (x : ρ) (b : β) (f : α → β → m (ForInStep β)) : m β
+
+export ForIn (forIn)
+
+/-- The loop of `List.forIn`. -/
+def List.forIn.loop {α : Type u} {β : Type v} {m : Type v → Type w} [Monad m] (f : α → β → m (ForInStep β)) :
+    List α → β → m β
+  | [], b => pure (f := m) b
+  | a :: as, b => bind (m := m) (f a b) (fun (r : ForInStep β) => match r with
+    | ForInStep.done b => pure (f := m) b
+    | ForInStep.yield b => List.forIn.loop f as b)
+
+/-- Iterate over the elements of a list, in order. -/
+def List.forIn {α : Type u} {β : Type v} {m : Type v → Type w} [Monad m] (as : List α) (init : β)
+    (f : α → β → m (ForInStep β)) : m β :=
+  List.forIn.loop f as init
+
+instance List.instForIn {α : Type u} {m : Type v → Type w} [Monad m] : ForIn m (List α) α where
+  forIn := List.forIn
+
+/-- The ranges of `for` loops: `[a:b]` is the numbers `a, a + 1, …` below
+`b`, `[a:b:s]` steps by `s`, `[:b]` starts at `0`. (Lean's
+`Std.Legacy.Range`, without its proof that the step is positive: a step of
+`0` repeats `start` at most `stop` times.) -/
+structure Std.Legacy.Range where
+  start : Nat := 0
+  stop : Nat
+  step : Nat := 1
+
+/-- The loop of `Std.Legacy.Range.forIn`, with fuel `fuel`. -/
+def Std.Legacy.Range.forIn.loop {β : Type u} {m : Type u → Type v} [Monad m] (f : Nat → β → m (ForInStep β))
+    (stop step : Nat) : Nat → Nat → β → m β
+  | 0, _, b => pure (f := m) b
+  | fuel + 1, i, b =>
+    if i < stop then
+      bind (m := m) (f i b) (fun (r : ForInStep β) => match r with
+        | ForInStep.done b => pure (f := m) b
+        | ForInStep.yield b => Std.Legacy.Range.forIn.loop f stop step fuel (i + step) b)
+    else pure (f := m) b
+
+/-- Iterate over `start, start + step, …` below `stop`. -/
+def Std.Legacy.Range.forIn {β : Type u} {m : Type u → Type v} [Monad m] (r : Std.Legacy.Range) (init : β)
+    (f : Nat → β → m (ForInStep β)) : m β :=
+  Std.Legacy.Range.forIn.loop f r.stop r.step r.stop r.start init
+
+instance Std.Legacy.Range.instForIn {m : Type u → Type v} [Monad m] : ForIn m Std.Legacy.Range Nat where
+  forIn := Std.Legacy.Range.forIn

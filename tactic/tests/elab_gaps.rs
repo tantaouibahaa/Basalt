@@ -606,3 +606,81 @@ fn omega_on_non_arithmetic_goals() {
         "the goal is not a decidable proposition, so only the hypotheses were used:\n  Q",
     );
 }
+
+// ---------------------------------------------------------------- structure updates
+
+/// `n` nested updates `{ { s with d := 0 } with d := 1 } …` of a 7-field
+/// structure, each through a lemma: the source of each update is
+/// elaborated once and bound (Lean's `have __src := s`), so elaboration
+/// and the kernel's check are linear in `n` (it was exponential: 19 s at
+/// `n = 8`). The export round trip is checked on a short chain: `checker2`
+/// does not cache under binders, so it is exponential on these terms in
+/// any form.
+fn nested_updates(n: usize) -> String {
+    let mut t = String::from("s");
+    let mut p = String::from("h");
+    for i in 0..n {
+        t = format!("{{ {t} with d := {i} }}");
+        p = format!("step _ {i} ({p})");
+    }
+    format!(
+        "structure P where\n  a : Nat\n  b : Nat\n  c : Nat\n  d : Nat\n  e : Nat\n  f : Nat\n  g : Nat\n\n\
+         def Q (x : P) : Prop := x.a = x.a\n\n\
+         theorem step (x : P) (n : Nat) (h : Q x) : Q {{ x with d := n }} := rfl\n\n\
+         theorem chain (s : P) (h : Q s) : Q ({t}) := {p}\n\n\
+         theorem field (s : P) : ({t}).d = {} ∧ ({t}).a = s.a := ⟨rfl, rfl⟩\n",
+        n - 1
+    )
+}
+
+#[test]
+fn nested_structure_updates_are_linear() {
+    let src = nested_updates(60);
+    let start = std::time::Instant::now();
+    big_stack(move || {
+        let mut fe = with_prelude();
+        let msgs = fe.process_source(&src);
+        let errs = common::render_errors(&src, &msgs);
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        let v = export::replay(&export::write(&fe.decls, Some(&fe.env)));
+        assert!(v.is_accept(), "{v:?}");
+    });
+    let t = start.elapsed();
+    assert!(t < std::time::Duration::from_secs(20), "60 nested updates took {t:?}");
+    let src = nested_updates(5);
+    big_stack(move || {
+        let mut fe = with_prelude();
+        let msgs = fe.process_source(&src);
+        assert!(common::render_errors(&src, &msgs).is_empty());
+        common::round_trip(&fe, "nested updates");
+    });
+}
+
+/// An update of a small non-atomic source is still the plain constructor
+/// application, so lemmas about `{ f s with … }` rewrite as before.
+#[test]
+fn structure_update_of_application_rewrites() {
+    accepts(
+        "structure S where\n  x : Nat\n  y : Nat\n\ndef bump (s : S) : S := { s with x := s.x + 1 }\n\
+         theorem bump_y (s : S) (v : Nat) : { bump s with y := v } = bump { s with y := v } := rfl\n\
+         example (s : S) (v : Nat) : ({ bump s with y := v }).x = (bump { s with y := v }).x := by rw [bump_y]\n",
+    );
+}
+
+// ---------------------------------------------------------------- #print axioms
+
+#[test]
+fn print_axioms_as_lean() {
+    let msgs = infos(
+        "theorem a1 : 1 + 1 = 2 := rfl\n#print axioms a1\n\
+         theorem a2 (p q : Prop) (h : p = q) : q = p := h ▸ rfl\n#print axioms a2\n\
+         theorem a3 (f g : Nat → Nat) (h : ∀ x, f x = g x) : f = g := funext h\n#print axioms a3\n\
+         theorem a4 (p : Prop) : (p ∧ True) = p := and_true p\n#print axioms a4\n",
+    );
+    let has = |s: &str| msgs.iter().any(|m| m.contains(s));
+    assert!(has("'a1' does not depend on any axioms"), "{msgs:?}");
+    assert!(has("'a2' does not depend on any axioms"), "{msgs:?}");
+    assert!(has("'a3' depends on axioms: [Quot.sound]"), "{msgs:?}");
+    assert!(has("'a4' depends on axioms: [propext]"), "{msgs:?}");
+    rejects("#print axioms nope", "unknown constant `nope`");
+}

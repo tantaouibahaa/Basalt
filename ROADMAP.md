@@ -66,8 +66,10 @@ explicit, justified assumption.
      kernel and `checker2`.
 3. **Usable by others.**
    - The common Lean forms still missing are added or documented:
-     well-founded recursion in `mutual` blocks; `for`, `break` and
-     `continue` in `do`; a `Classical` module; `#print axioms`.
+     well-founded recursion in `mutual` blocks remains (`for`, `break` and
+     `continue` in `do`, the `Classical` module, `#print axioms`, the
+     selective, hiding and renaming forms of `open`, scoped and local
+     instances, and `rotate_left`/`rotate_right` are done).
    - A tutorial, checked by CI.
    - CI kept fast, with heavy runs in a nightly job.
 4. **Released.** A `v1.0.0` tag, a changelog, and an updated website.

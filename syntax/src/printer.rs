@@ -1290,6 +1290,10 @@ impl Printer {
                 self.w("#print ");
                 self.name(n);
             }
+            CommandKind::PrintAxioms(n) => {
+                self.w("#print axioms ");
+                self.name(n);
+            }
             CommandKind::Mutual(cs) => {
                 self.w("mutual");
                 for c in cs {

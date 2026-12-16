@@ -772,6 +772,8 @@ pub enum CommandKind {
     Eval(Term),
     Reduce(Term),
     Print(Name),
+    /// `#print axioms X`
+    PrintAxioms(Name),
     Mutual(Vec<Command>),
     Notation(Box<NotationDecl>),
     /// `attribute [simp] foo bar`

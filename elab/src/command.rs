@@ -61,6 +61,9 @@ pub(crate) struct DeclOut {
     pub errors: Vec<ElabError>,
     pub infos: Vec<(Span, String)>,
     pub instance: Option<(Name, u32)>,
+    /// `scoped instance` / `local instance`.
+    pub instance_scoped: bool,
+    pub instance_local: bool,
     pub reducible: Vec<Name>,
     /// Declarations tagged `@[simp]`.
     pub simp: Vec<Name>,
@@ -320,9 +323,7 @@ impl Frontend {
                     }
                 }
             }
-            CommandKind::OpenDecl(_) => {
-                self.error(span, "this form of `open` (selective, hiding, renaming, scoped) is not supported yet")
-            }
+            CommandKind::OpenDecl(od) => self.open_decl(od),
             CommandKind::Export { ns, names } => {
                 let target_ns = kname(ns);
                 for n in names {
@@ -365,6 +366,19 @@ impl Frontend {
                     None => self.error(n.span, format!("unknown constant `{}`", n.dotted())),
                 }
             }
+            CommandKind::PrintAxioms(n) => match self.resolve_decl_name(n) {
+                Some(k) => {
+                    let axioms = self.axioms_of(&k);
+                    let text = if axioms.is_empty() {
+                        format!("'{k}' does not depend on any axioms")
+                    } else {
+                        let names: Vec<String> = axioms.iter().map(|a| a.to_string()).collect();
+                        format!("'{k}' depends on axioms: [{}]", names.join(", "))
+                    };
+                    self.messages.push(Message::info(span, text));
+                }
+                None => self.error(n.span, format!("unknown constant `{}`", n.dotted())),
+            },
             CommandKind::Mutual(cmds) => {
                 self.mutual(cmds, span);
                 for c in cmds {
@@ -377,16 +391,140 @@ impl Frontend {
             CommandKind::Attribute { attrs, names } => {
                 for a in attrs {
                     let an = a.name.dotted();
+                    // `attribute [local instance] f`, `attribute [scoped instance] f`.
+                    let kind = match (an.as_str(), a.args.first()) {
+                        ("local" | "scoped", Some(syntax::TokenTree::Leaf { text, .. })) if text == "instance" => {
+                            Some(an.as_str() == "local")
+                        }
+                        _ => None,
+                    };
                     for n in names {
                         let Some(full) = self.resolve_decl_name(n) else {
                             self.error(n.span, format!("unknown constant `{}`", n.dotted()));
                             continue;
                         };
-                        self.apply_attr(&an, &full, a.span);
+                        match kind {
+                            Some(local) => match self.instance_class(&full) {
+                                Some(cls) => {
+                                    let prio = attr_prio(&a.args[1..]).unwrap_or(1000);
+                                    if local {
+                                        let info = InstanceInfo { name: full, class: cls, priority: prio, scoped: None };
+                                        self.st.scope_mut().local_instances.push(info);
+                                    } else {
+                                        let scoped = Some(self.st.namespace().clone());
+                                        self.st.instances.push(InstanceInfo { name: full, class: cls, priority: prio, scoped });
+                                    }
+                                }
+                                None => self.error(a.span, format!("`{full}` is not an instance of a class")),
+                            },
+                            None => self.apply_attr(&an, &full, a.span),
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// The namespaces `open X` may mean: `X` under each enclosing
+    /// namespace, outermost last.
+    fn open_candidates(&self, n: &syntax::Name) -> Vec<Name> {
+        let k = kname(n);
+        let mut cands: Vec<Name> =
+            self.st.namespaces().into_iter().filter(|p| !p.is_anon()).map(|p| p.append(&k)).collect();
+        cands.push(k);
+        cands
+    }
+
+    /// The declaration `ns.a` that `open ns (a)` / `renaming a → b` names.
+    fn open_target(&mut self, ns: &syntax::Name, a: &syntax::Name) -> Option<Name> {
+        let ka = kname(a);
+        let found = self.open_candidates(ns).into_iter().map(|c| c.append(&ka)).find(|c| self.env.contains(c));
+        if found.is_none() {
+            self.error(a.span, format!("unknown constant `{}.{}`", ns.dotted(), a.dotted()));
+        }
+        found
+    }
+
+    /// `open X (a b)`, `open X hiding a`, `open X renaming a → b` and
+    /// `open scoped X`, as in Lean: the selective and renaming forms only
+    /// add the given names; `hiding` opens `X` except for the given names;
+    /// `scoped` only activates the `scoped` instances of `X`.
+    fn open_decl(&mut self, od: &syntax::ast::OpenDecl) {
+        use syntax::ast::OpenDecl;
+        match od {
+            OpenDecl::Only { ns, names } => {
+                for a in names {
+                    if let Some(t) = self.open_target(ns, a) {
+                        self.st.scope_mut().open_aliases.push((kname(a), t));
+                    }
+                }
+            }
+            OpenDecl::Renaming { ns, renames } => {
+                for (a, b) in renames {
+                    if let Some(t) = self.open_target(ns, a) {
+                        self.st.scope_mut().open_aliases.push((kname(b), t));
+                    }
+                }
+            }
+            OpenDecl::Hiding { ns, names } => {
+                let mut hidden = Vec::new();
+                for a in names {
+                    hidden.extend(self.open_target(ns, a));
+                }
+                let sc = self.st.scope_mut();
+                sc.hidden.extend(hidden);
+                for c in self.open_candidates(ns).into_iter().rev() {
+                    if !self.st.scope().opens.contains(&c) {
+                        self.st.scope_mut().opens.push(c);
+                    }
+                }
+            }
+            OpenDecl::Scoped(nss) => {
+                for n in nss {
+                    for c in self.open_candidates(n) {
+                        if !self.st.scope().scoped_opens.contains(&c) {
+                            self.st.scope_mut().scoped_opens.push(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The axioms `n` depends on, transitively through the types and
+    /// values of the constants it uses (Lean's `collectAxioms`), sorted as
+    /// Lean's `#print axioms` sorts them (`Name.lt`: prefixes first).
+    pub fn axioms_of(&self, n: &Name) -> Vec<Name> {
+        let mut seen: FxHashSet<Name> = FxHashSet::default();
+        let mut todo = vec![n.clone()];
+        let mut axioms = Vec::new();
+        while let Some(c) = todo.pop() {
+            if !seen.insert(c.clone()) {
+                continue;
+            }
+            let Some(info) = self.env.get(&c) else { continue };
+            let mut exprs: Vec<&Expr> = vec![info.ty()];
+            match info {
+                ConstantInfo::Axiom(_) => axioms.push(c.clone()),
+                ConstantInfo::Definition { value, .. }
+                | ConstantInfo::Theorem { value, .. }
+                | ConstantInfo::Opaque { value, .. } => exprs.push(value),
+                ConstantInfo::Inductive(iv) => todo.extend(iv.ctors.iter().cloned()),
+                _ => {}
+            }
+            for e in exprs {
+                e.for_each(&mut |s, _| {
+                    if let Some((k, _)) = s.as_const()
+                        && !seen.contains(k)
+                    {
+                        todo.push(k.clone());
+                    }
+                    true
+                });
+            }
+        }
+        axioms.sort_by(lean_name_cmp);
+        axioms
     }
 
     fn resolve_decl_name(&self, n: &syntax::Name) -> Option<Name> {
@@ -403,7 +541,7 @@ impl Frontend {
     fn apply_attr(&mut self, attr: &str, n: &Name, span: Span) {
         match attr {
             "instance" => match self.instance_class(n) {
-                Some(cls) => self.st.instances.push(InstanceInfo { name: n.clone(), class: cls, priority: 1000 }),
+                Some(cls) => self.st.instances.push(InstanceInfo { name: n.clone(), class: cls, priority: 1000, scoped: None }),
                 None => self.error(span, format!("`{n}` is not an instance of a class")),
             },
             "reducible" | "inline" => self.st.reducibility.set_status(n.clone(), crate::ReducibilityStatus::Reducible),
@@ -515,7 +653,15 @@ impl Frontend {
         }
         if let Some((n, prio)) = out.instance {
             match self.instance_class(&n) {
-                Some(cls) => self.st.instances.push(InstanceInfo { name: n, class: cls, priority: prio }),
+                Some(cls) => {
+                    let scoped = out.instance_scoped.then(|| self.st.namespace().clone());
+                    let info = InstanceInfo { name: n, class: cls, priority: prio, scoped };
+                    if out.instance_local {
+                        self.st.scope_mut().local_instances.push(info);
+                    } else {
+                        self.st.instances.push(info);
+                    }
+                }
                 None => self.error(span, format!("instance `{n}` does not conclude with a class")),
             }
         }
@@ -614,6 +760,8 @@ impl Frontend {
             _ => {
                 // (An anonymous instance is named after its type.)
                 let mut out = elab_def(&self.env, &self.st, self.tactics.as_deref(), d, name);
+                out.instance_scoped = d.mods.scoped;
+                out.instance_local = d.mods.local;
                 for a in &d.attrs {
                     let an = a.name.dotted();
                     let Some(n) = out.decls.first().map(|x| x.name()) else {
@@ -949,6 +1097,7 @@ impl Frontend {
                         name: sname.append(f),
                         class: parent.clone(),
                         priority: 100,
+                        scoped: None,
                     });
                 }
             }
@@ -1611,6 +1760,14 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
                 .as_ref()
                 .and_then(|p| match &p.kind {
                     TermKind::Num(s) => syntax::lexer::numeral_value(s).and_then(|v| u32::try_from(v).ok()),
+                    // Lean's named priorities.
+                    TermKind::Ident { name, .. } => match name.dotted().as_str() {
+                        "low" => Some(100),
+                        "mid" => Some(500),
+                        "default" => Some(1000),
+                        "high" => Some(10000),
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .unwrap_or(1000);
@@ -1627,6 +1784,21 @@ fn elab_def_core(el: &mut Elab, d: &Decl, name: Option<Name>, out: &mut DeclOut)
         out.eqns.push((name, eqn));
     }
     Ok(())
+}
+
+/// Lean's `Name.cmp`: the prefixes are compared first, so `propext` comes
+/// before `Classical.choice`, which comes before `Quot.sound`.
+fn lean_name_cmp(a: &Name, b: &Name) -> std::cmp::Ordering {
+    let (pa, pb) = (name_parts(a), name_parts(b));
+    fn go(a: &[String], b: &[String]) -> std::cmp::Ordering {
+        match (a.split_last(), b.split_last()) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (Some((x, ra)), Some((y, rb))) => go(ra, rb).then_with(|| x.cmp(y)),
+        }
+    }
+    go(&pa, &pb)
 }
 
 /// A numeric attribute argument (`@[default_instance 100]`).

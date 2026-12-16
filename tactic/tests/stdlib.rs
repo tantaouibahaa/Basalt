@@ -24,7 +24,7 @@ fn lean_files(dir: &str) -> Vec<PathBuf> {
 #[test]
 fn library_modules_round_trip() {
     big_stack(|| {
-        for m in ["NatLemmas", "Int", "Fin", "BitVec", "UInt"] {
+        for m in ["NatLemmas", "Int", "Fin", "BitVec", "UInt", "Classical"] {
             let src = format!("import {m}\n");
             let mut fe = with_stdlib();
             let msgs = fe.process_source(&src);
@@ -89,6 +89,39 @@ fn reject_corpus() {
             assert_eq!(fe.decls.len(), n0, "{}: a rejected declaration was added", f.display());
         }
         assert!(failures.is_empty(), "reject corpus failures:\n{}", failures.join("\n"));
+    });
+}
+
+/// The axioms of an export depend on its imports: `Classical.choice`
+/// appears (as a standard axiom) exactly when `Classical` is imported, and
+/// `#print axioms` lists it for the theorems that use it.
+#[test]
+fn classical_axiom_only_when_imported() {
+    big_stack(|| {
+        let axioms = |src: &str| {
+            let mut fe = with_stdlib();
+            let msgs = fe.process_source(src);
+            let errs = render_errors(src, &msgs);
+            assert!(errs.is_empty(), "{errs:?}");
+            let text = export::write(&fe.decls, Some(&fe.env));
+            let v = export::replay(&text);
+            assert!(v.is_accept(), "{v:?}");
+            assert!(v.axioms.iter().all(|a| a.standard));
+            let idx = syntax::LineIndex::new(src);
+            let infos: Vec<String> = msgs.iter().filter(|m| !m.is_error()).map(|m| m.render(&idx)).collect();
+            let mut names: Vec<String> = v.axioms.iter().map(|a| a.name.to_string()).collect();
+            names.sort();
+            (names, infos)
+        };
+        let (names, _) = axioms("import BitVec\ntheorem t (a b : Nat) : a + b = b + a := by omega\n");
+        assert_eq!(names, ["Quot.sound", "propext"]);
+        let (names, infos) = axioms(
+            "import Classical\ntheorem t (p : Prop) : p ∨ ¬p := Classical.em p\n#print axioms t\n\
+             theorem u : 2 = 2 := rfl\n#print axioms u\n",
+        );
+        assert_eq!(names, ["Classical.choice", "Quot.sound", "propext"]);
+        assert!(infos.iter().any(|m| m.contains("'t' depends on axioms: [propext, Classical.choice, Quot.sound]")), "{infos:?}");
+        assert!(infos.iter().any(|m| m.contains("'u' does not depend on any axioms")), "{infos:?}");
     });
 }
 

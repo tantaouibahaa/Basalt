@@ -24,6 +24,17 @@ pub struct Scope {
     /// Instance-implicit section variables named by `omit`: not included
     /// just because the variables their types mention are.
     pub omitted: Vec<Name>,
+    /// Names made visible by `open X (a)` / `open X renaming a → b`:
+    /// short name ↦ full name.
+    pub open_aliases: Vec<(Name, Name)>,
+    /// Full names excluded by `open X hiding a`.
+    pub hidden: Vec<Name>,
+    /// Namespaces whose `scoped` instances are active through `open
+    /// scoped X` (a plain `open X` also activates them).
+    pub scoped_opens: Vec<Name>,
+    /// `local instance`s and `attribute [local instance]`s of this scope
+    /// (inherited by nested scopes, dropped at `end`).
+    pub local_instances: Vec<InstanceInfo>,
 }
 
 impl Scope {
@@ -37,6 +48,10 @@ impl Scope {
             variables: Vec::new(),
             included: Vec::new(),
             omitted: Vec::new(),
+            open_aliases: Vec::new(),
+            hidden: Vec::new(),
+            scoped_opens: Vec::new(),
+            local_instances: Vec::new(),
         }
     }
 }
@@ -153,6 +168,9 @@ pub struct InstanceInfo {
     pub name: Name,
     pub class: Name,
     pub priority: u32,
+    /// A `scoped instance` declared in this namespace: active only inside
+    /// it or where it is opened.
+    pub scoped: Option<Name>,
 }
 
 /// Metadata of a structure (a one-constructor, index-free inductive
@@ -254,12 +272,25 @@ impl State {
         out
     }
 
+    /// A scoped instance is active inside its namespace and where that
+    /// namespace is opened (`open X`, `open scoped X`).
+    pub fn instance_active(&self, i: &InstanceInfo) -> bool {
+        let Some(ns) = &i.scoped else { return true };
+        let sc = self.scope();
+        name_parts(&sc.namespace).starts_with(&name_parts(ns)) || sc.opens.contains(ns) || sc.scoped_opens.contains(ns)
+    }
+
     pub fn is_class(&self, n: &Name) -> bool {
         self.classes.contains(n)
     }
 
     pub fn instances_of(&self, class: &Name) -> Vec<&InstanceInfo> {
-        let mut v: Vec<&InstanceInfo> = self.instances.iter().filter(|i| &i.class == class).collect();
+        let mut v: Vec<&InstanceInfo> = self
+            .instances
+            .iter()
+            .chain(self.scope().local_instances.iter())
+            .filter(|i| &i.class == class && self.instance_active(i))
+            .collect();
         // Later instances and higher priorities first.
         v.reverse();
         v.sort_by_key(|i| std::cmp::Reverse(i.priority));

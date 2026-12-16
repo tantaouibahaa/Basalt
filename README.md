@@ -70,10 +70,10 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 | `export/` | The proof export format (`EXPORT.md`), a writer, a reader, and `basalt-replay`. |
 | `difftest/` | Differential tests: both kernels must agree on every corpus file and on thousands of mutated proofs. |
 | `syntax/` | Lean-like parser with user notation, layout, error recovery and a round-tripping printer. |
-| `elab/` | Elaborator: unification, implicit arguments, type classes, `match`, structural, course-of-values, mutual and well-founded recursion, `do` notation, string literals. |
+| `elab/` | Elaborator: unification, implicit arguments, type classes (scoped and local instances), `match`, structural, course-of-values, mutual and well-founded recursion, `do` notation with `for`/`break`/`continue`, string literals. |
 | `tactic/` | Tactics: `intro`, `apply`, `cases`, `induction`, `rw`, `simp`, `omega` (complete for linear Nat/Int arithmetic), `decide`, `ring`, `calc`, and more. Also the `basalt` command-line tool. |
 | `lsp/` | Language server: diagnostics, hover, goal view, go-to-definition. |
-| `stdlib/` | Prelude (with `Option`, `List`, `Char`, `String`, `Sigma`, `Monad`, `Id`), `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`. |
+| `stdlib/` | Prelude (with `Option`, `List`, `Char`, `String`, `Sigma`, `Subtype`, `Monad`, `Id`, `ForIn`), `Nat`, `Int`, `Fin`, `BitVec`, `UInt8`–`UInt64`, `Classical`. |
 | `arm64/` | ARM64 test oracle (native and QEMU runners, test vectors, a reference simulator) and the semantic model in `arm64/model/`. |
 | `ptos-spec/` | The pt-os specification and proofs. |
 | `rust/` | `basalt-rust`: translates a small subset of safe Rust into Basalt definitions (trusted; `rust/README.md`). Used for pt-os's frame allocator and page tables. |
@@ -81,8 +81,12 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 
 Soundness design:
 - Tactics are untrusted. Every proof becomes a term that the kernel checks.
-- The only axioms are Lean's `propext` and `Quot.sound`. `Classical.choice`
-  is authorized but not used yet.
+- The axioms are Lean's three, and which ones a file depends on follows its
+  imports: the Prelude declares `propext` and `Quot.sound`; `import
+  Classical` adds `Classical.choice` (with `Classical.em`,
+  `Classical.propDecidable`, `byContradiction`, …). A file that does not
+  import `Classical` depends on the first two only. `basalt-replay` lists
+  the axioms of an export, and `#print axioms t` those `t` depends on.
 - Each kernel design decision is written down in `DESIGN.md`. Decisions
   that matter for soundness are flagged.
 
@@ -207,6 +211,12 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
   the other motives (`induction h using T.rec (motive_2 := M)`).
   `termination_by` (well-founded recursion) is not supported in `mutual`
   blocks yet.
+- **Nested structure updates in `checker2`.** `{ { s with a := 1 } with
+  b := 2 }` with a non-atomic source binds the source once (`let`, as Lean's
+  `have __src := …`), so elaboration and the kernel are linear in the
+  nesting. `checker2` does not cache terms under binders, so it is
+  exponential in the nesting depth of such updates inside a theorem (about
+  2 s at depth 8); `basalt-replay` is not.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.
