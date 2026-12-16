@@ -273,7 +273,7 @@ structure Inv (c : Mm.Ctx) (w : W) : Prop where
   /-- A process whose thread lives has its memory map and is in the table. -/
   live : ∀ a, w.ph a ≠ .none → (∃ m, w.st.Process_mm a = .some m) ∧ 1 ≤ occ a (Rust.mapValues w.st.TABLE)
   /-- `TTBR0_EL1`: the kernel's tables, or those of the process on the core. -/
-  ttbr : w.s.sys.TTBR0_EL1 = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.st.Process_mm p = .some m ∧
+  ttbr : w.s.sys.TTBR0_EL1 = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.ph p ≠ .none ∧ w.st.Process_mm p = .some m ∧
     Mmu.Handle w.σ r P m.space ∧ w.s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid
 
 theorem Inv.relF {c : Mm.Ctx} {w : W} (hI : Inv c w) : Mmu.RelF c.mmu w.σ (mmuSt w.st) w.s := ⟨hI.rel, hI.fl.1, hI.fl.2⟩
@@ -312,7 +312,7 @@ theorem pre_of_inv {c : Mm.Ctx} {w : W} {p : UInt64} (hI : Inv c w) (hcur : w.cu
     refine ⟨r, R, fun e => ?_, hr⟩
     subst e
     exact hI.obj.inj a p ma m r R P ha hma hm hr hh
-  · rcases hI.ttbr with hk | ⟨p', m', r, P', hc', hm', hh', ht⟩
+  · rcases hI.ttbr with hk | ⟨p', m', r, P', hc', _, hm', hh', ht⟩
     · exact Or.inl hk
     · rw [hcur] at hc'
       injection hc' with e
@@ -462,7 +462,11 @@ theorem inv_life {c : Mm.Ctx} {w : W} {p : UInt64} {q : Nat} {σ' : Sys} {s' : S
         injection this with e
         exact e.symm
       subst e
-      exact Or.inr ⟨p, mp, q, P, hcur, hmp, hh, ht⟩
+      exact Or.inr ⟨p, mp, q, P, hcur, by
+        have e : phAfter w.ph p v new p = v := if_pos rfl
+        show phAfter w.ph p v new p ≠ .none
+        rw [e]
+        exact hv, hmp, hh, ht⟩
 
 /-! ## `process_main`: one iteration of the run loop -/
 
@@ -681,19 +685,24 @@ theorem inv_ok {c : Mm.Ctx} {w : W} {st' : Mm.St} {ph : UInt64 → Ph} (hI : Inv
       show (∃ m, st'.Process_mm a = .some m) ∧ 1 ≤ occ a (Rust.mapValues st'.TABLE)
       rw [o.mm, o.table]
       exact hI.live a (hph a ha), ?_⟩⟩
-  rcases hI.ttbr with hk | ⟨p, m, r, P, hc, hm, hh, ht⟩
+  rcases hI.ttbr with hk | ⟨p, m, r, P, hc, hp, hm, hh, ht⟩
   · exact Or.inl hk
-  · exact Or.inr ⟨p, m, r, P, hc, by show st'.Process_mm p = _; rw [o.mm]; exact hm, hh, ht⟩
+  · refine Or.inr ⟨p, m, r, P, hc, fun e => ?_, by show st'.Process_mm p = _; rw [o.mm]; exact hm, hh, ht⟩
+    have e' : ph p = .none := e
+    have h1 := hthr p
+    have h2 : thr (ph p) = 0 := by rw [e']; rfl
+    rw [h2, thr_ne hp] at h1
+    cases h1
 
 /-- `set_address_space(v)` for the kernel's tables or the current
 process's keeps the invariant. -/
 theorem inv_setas {c : Mm.Ctx} {w : W} {x : UInt64} (hI : Inv c w)
-    (hx : Rust.Arm.bv x = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.st.Process_mm p = .some m ∧
+    (hx : Rust.Arm.bv x = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.ph p ≠ .none ∧ w.st.Process_mm p = .some m ∧
       Mmu.Handle w.σ r P m.space ∧ Rust.Arm.bv x = ttbrOf P.l1 P.asid) :
     ∃ s', Steps w.σ w.s w.σ s' ∧ s'.sys.TTBR0_EL1 = Rust.Arm.bv x ∧
       Inv c ⟨w.σ, s', { w.st with asm := w.st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] }, w.ph, w.cur⟩ := by
   have hok : TtbrOk w.σ (Rust.Arm.bv x) := by
-    rcases hx with hk | ⟨p, m, r, P, _, _, hh, ht⟩
+    rcases hx with hk | ⟨p, m, r, P, _, _, _, hh, ht⟩
     · exact Or.inl hk
     · exact Or.inr ⟨r, P, hh.live, ht⟩
   obtain ⟨hs, hr, ht⟩ := setas_steps (st := w.st) hI.rel hok
@@ -739,13 +748,13 @@ theorem pre_life {c : Mm.Ctx} {w : W} {p : UInt64} {o : Ops} (hI : Inv c w) (hcu
   subst ev'
   have hbv := ttbr0_eq hh hl1 hv''
   let w1 : W := ⟨w.σ, s1, { t.2 with Process_thread := Rust.Field.set t.2.Process_thread p (Option.some t.1) }, w.ph, w.cur⟩
-  have hx : Rust.Arm.bv (if v'' = 0 then c.mmu.BOOT_L1 else v'') = kernelTtbr w1.σ.K ∨ ∃ p m r P, w1.cur = .some p ∧
+  have hx : Rust.Arm.bv (if v'' = 0 then c.mmu.BOOT_L1 else v'') = kernelTtbr w1.σ.K ∨ ∃ p m r P, w1.cur = .some p ∧ w1.ph p ≠ .none ∧
       w1.st.Process_mm p = .some m ∧ Mmu.Handle w1.σ r P m.space ∧ Rust.Arm.bv (if v'' = 0 then c.mmu.BOOT_L1 else v'') = ttbrOf P.l1 P.asid := by
     by_cases e : v'' = 0
     · rw [if_pos e]
       exact Or.inl (bv_boot hI.rel.boot)
     · rw [if_neg e]
-      exact Or.inr ⟨p, m, q', P, hcur, hm2, hh, hbv⟩
+      exact Or.inr ⟨p, m, q', P, hcur, hph, hm2, hh, hbv⟩
   obtain ⟨s2, hs2, _, hI2⟩ := inv_setas (w := w1) hI1 hx
   refine ⟨s2, Mmu.steps_trans hs1 hs2, ?_⟩
   show Inv c ⟨w.σ, s2, t4.2, w.ph, w.cur⟩
