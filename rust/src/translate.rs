@@ -528,6 +528,35 @@ fn translate_multi(
         cx.enter(*fi);
         let file = &parsed[*fi];
         if let Some((tname, mname)) = name.split_once("::") {
+            // An associated constant of an inherent impl.
+            let konst = file.items.iter().find_map(|i| match i {
+                Item::Impl(im) if im.trait_.is_none() && matches!(&*im.self_ty, Type::Path(p) if p.path.is_ident(tname)) => {
+                    im.items.iter().find_map(|it| match it {
+                        ImplItem::Const(c) if c.ident == mname => Some((im, c)),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            });
+            if let Some((im, c)) = konst {
+                cx.assoc_const(im, tname, c, &mut out)?;
+                continue;
+            }
+            // `From::from` of an `impl From<A> for T`.
+            if mname == "from"
+                && let Some(im) = file.items.iter().find_map(|i| match i {
+                    Item::Impl(im)
+                        if matches!(&*im.self_ty, Type::Path(p) if p.path.is_ident(tname))
+                            && im.trait_.as_ref().is_some_and(|(p, _)| p.segments.len() == 1 && p.segments[0].ident == "From") =>
+                    {
+                        Some(im)
+                    }
+                    _ => None,
+                })
+            {
+                cx.translate_from_impl(im, tname, &mut out)?;
+                continue;
+            }
             // A method: only it, of its impl.
             let found = file.items.iter().find_map(|i| match i {
                 Item::Impl(im) if im.trait_.is_none() && matches!(&*im.self_ty, Type::Path(p) if p.path.is_ident(tname)) => {
@@ -597,6 +626,14 @@ struct DepInfo {
     dev: bool,
     /// Its objects and theirs: name → modelled fields.
     objects: HashMap<String, Vec<(String, Ty)>>,
+    /// Its structs, enums, constants and associated constants, by name
+    /// (`AddressSpace`, `PAGE_SIZE`, `PagePerms::RW`), types qualified.
+    items: Vec<(String, DepItem)>,
+    /// Its methods and associated functions (`AddressSpace::map`), Lean
+    /// names and types qualified.
+    methods: Vec<(String, FnSig)>,
+    /// Its types with drop glue (qualified).
+    drops: Vec<String>,
 }
 
 /// Translate a dependency to learn its signatures (the output is not used);
@@ -640,6 +677,33 @@ fn dep_info(d: &Dep, text: &str, all: &[(&Dep, String)]) -> R<DepInfo> {
     }
     let statics = cx.state_fields().into_iter().map(|(n, t)| (n, qualify_lean(&t, ns, &adts))).collect::<Vec<_>>();
     let alias = d.path.rsplit("::").next().unwrap_or(d.path).to_string();
+    let mut items = Vec::new();
+    for (n, fs) in &cx.structs {
+        let fs = fs.iter().map(|(f, t)| (f.clone(), qualify(t, ns, &adts))).collect();
+        items.push((n.clone(), DepItem::Struct(format!("{ns}.{n}"), fs)));
+    }
+    for (n, vs) in &cx.enums {
+        items.push((n.clone(), DepItem::Enum(format!("{ns}.{n}"), vs.clone())));
+    }
+    for (n, t) in &cx.consts {
+        items.push((n.clone(), DepItem::Const(format!("({ns}.{} c.{})", lean_ident(n), d.field), qualify(t, ns, &adts))));
+    }
+    for (n, t) in &cx.assoc_consts {
+        let (tn, cn) = n.split_once("::").expect("associated constant");
+        items.push((n.clone(), DepItem::Const(format!("({ns}.{tn}.{} c.{})", lean_ident(cn), d.field), qualify(t, ns, &adts))));
+    }
+    let mut methods = Vec::new();
+    for (k, sig) in cx.fns.iter() {
+        if let Some((tn, _)) = k.split_once("::") {
+            let mut sig = sig.clone();
+            sig.lean = format!("{ns}.{}", sig.lean);
+            sig.ret = qualify(&sig.ret, ns, &adts);
+            sig.params = sig.params.iter().map(|t| qualify(t, ns, &adts)).collect();
+            sig.opaques = sig.opaques.iter().map(|(n, t)| (n.clone(), qualify_lean(t, ns, &adts_st))).collect();
+            methods.push((format!("{ns}.{tn}::{}", &k[tn.len() + 2..]), sig));
+        }
+    }
+    let drops = cx.drops.iter().map(|n| format!("{ns}.{n}")).collect();
     Ok(DepInfo {
         alias,
         path: d.path.to_string(),
@@ -652,6 +716,9 @@ fn dep_info(d: &Dep, text: &str, all: &[(&Dep, String)]) -> R<DepInfo> {
         daif: cx.state_has_daif(),
         dev: cx.state_has_dev(),
         objects: cx.all_objects.clone(),
+        items,
+        methods,
+        drops,
     })
 }
 
@@ -721,6 +788,15 @@ enum Ty {
     U64,
     U8,
     U32,
+    /// `i64`, as its two's-complement bits (a `UInt64`): only literals,
+    /// casts, comparisons and `unsigned_abs`.
+    I64,
+    /// `i32`, as its two's-complement bits (a `UInt32`): only literals and
+    /// casts.
+    I32,
+    /// A byte slice `&[u8]` (`false`) or `&mut [u8]` (`true`): its address
+    /// and length (`Rust.Slice`); its bytes are bytes of `St.mem`.
+    Slice(bool),
     /// `Vec<T>`: a list.
     Vec(Box<Ty>),
     /// `VecDeque<T>`: a list, front first.
@@ -847,6 +923,10 @@ struct Cx<'s> {
     drops: Vec<String>,
     /// Loop measures by function.
     hints: HashMap<String, Expr>,
+    /// Measures of single loops, by function and the loop's position
+    /// (`LoopHint` `func#n`: the `n`-th `loop`/`while` of `func` in source
+    /// order, from 1).
+    indexed_hints: HashMap<String, Vec<(usize, Expr)>>,
     state_emitted: bool,
     /// Functions using the state that come before `St`: emitted after it.
     pending: String,
@@ -879,6 +959,28 @@ struct Cx<'s> {
     /// Functions whose `while let` runs while a device answers
     /// (`LoopHint` with the measure `DEVICE_MEASURE`).
     dev_hints: Vec<String>,
+    /// Structs of the unit that derive `Copy` (a shared reference to one is
+    /// its value).
+    copy_structs: Vec<String>,
+    /// The structs, enums, constants, associated constants and methods of
+    /// the dependencies, by their full Rust path (`preemptive_threads::arch::mmu::AddressSpace`).
+    dep_items: HashMap<String, DepItem>,
+    /// `impl From<A> for B`: the Lean name of `B::from`, by `(A, B)`.
+    froms: Vec<(Ty, Ty, String)>,
+    /// The methods and associated functions of the dependencies' types, by
+    /// `Qualified::name`, with the dependency's path.
+    dep_fns: HashMap<String, (FnSig, String)>,
+}
+
+/// An item of a dependency that the unit may name (`DepInfo`).
+#[derive(Clone, Debug)]
+enum DepItem {
+    /// A struct (its qualified name and fields) or an enum (its qualified
+    /// name and variants).
+    Struct(String, Vec<(String, Ty)>),
+    Enum(String, Vec<String>),
+    /// A constant: its Lean term (with the dependency's context) and type.
+    Const(String, Ty),
 }
 
 /// One file of a unit of several files.
@@ -941,6 +1043,7 @@ impl<'s> Cx<'s> {
             assoc_consts: HashMap::new(),
             drops: Vec::new(),
             hints: HashMap::new(),
+            indexed_hints: HashMap::new(),
             state_emitted: false,
             pending: String::new(),
             imports: HashMap::new(),
@@ -957,6 +1060,10 @@ impl<'s> Cx<'s> {
             discr: HashMap::new(),
             variant_fields: HashMap::new(),
             dev_hints: Vec::new(),
+            copy_structs: Vec::new(),
+            dep_items: HashMap::new(),
+            froms: Vec::new(),
+            dep_fns: HashMap::new(),
         }
     }
 
@@ -965,8 +1072,68 @@ impl<'s> Cx<'s> {
             for (k, v) in &d.objects {
                 self.all_objects.insert(k.clone(), v.clone());
             }
+            for (n, it) in &d.items {
+                self.dep_items.insert(format!("{}::{n}", d.path), it.clone());
+            }
+            for (k, sig) in &d.methods {
+                self.dep_fns.insert(k.clone(), (sig.clone(), d.path.clone()));
+            }
+            for n in &d.drops {
+                self.drops.push(n.clone());
+            }
         }
         self.deps = infos;
+    }
+
+    /// The item of a dependency that the path `name` names, through the
+    /// `use` declarations (`AddressSpace`, `PagePerms::RW`).
+    fn dep_item(&self, name: &str) -> Option<&DepItem> {
+        if self.dep_items.is_empty() {
+            return None;
+        }
+        self.dep_items.get(&self.resolve(name))
+    }
+
+    /// The qualified name of the struct or enum of a dependency the type
+    /// name `name` names.
+    fn dep_adt(&self, name: &str) -> Option<String> {
+        match self.dep_item(name)? {
+            DepItem::Struct(q, _) | DepItem::Enum(q, _) => Some(q.clone()),
+            DepItem::Const(..) => None,
+        }
+    }
+
+    /// The fields of a struct of the unit or of a dependency (by its
+    /// qualified name).
+    fn struct_fields(&self, name: &str) -> Option<&Vec<(String, Ty)>> {
+        self.structs.get(name).or_else(|| {
+            self.dep_items.values().find_map(|it| match it {
+                DepItem::Struct(q, fs) if q == name => Some(fs),
+                _ => None,
+            })
+        })
+    }
+
+    /// The variants of an enum of the unit or of a dependency.
+    fn enum_variants(&self, name: &str) -> Option<&Vec<String>> {
+        self.enums.get(name).or_else(|| {
+            self.dep_items.values().find_map(|it| match it {
+                DepItem::Enum(q, vs) if q == name => Some(vs),
+                _ => None,
+            })
+        })
+    }
+
+    /// The enum (of the unit or of a dependency) the path segment `en`
+    /// names, as `Ty::Adt` names it.
+    fn enum_named(&self, en: &str) -> Option<String> {
+        if self.enums.contains_key(en) {
+            return Some(en.to_string());
+        }
+        match self.dep_item(en)? {
+            DepItem::Enum(q, _) => Some(q.clone()),
+            _ => None,
+        }
     }
 
     /// Whether the item named `name` is translated (`Unit::only`).
@@ -1091,6 +1258,68 @@ impl<'s> Cx<'s> {
         }
         check_attrs_with(&m.attrs, &f, &["inline"])?;
         self.function(Some(tname), &m.sig, &m.block, out)
+    }
+
+    /// One associated constant of an inherent impl.
+    fn assoc_const(&mut self, i: &syn::ItemImpl, tname: &str, c: &syn::ImplItemConst, out: &mut String) -> R<()> {
+        let f = self.file().to_string();
+        check_attrs(&i.attrs, &f)?;
+        check_attrs(&c.attrs, &f)?;
+        if !i.generics.params.is_empty() {
+            return err(i.span(), &f, "generic impl");
+        }
+        if !self.structs.contains_key(tname) {
+            return err(i.span(), &f, format!("impl of `{tname}`, not a struct of the unit"));
+        }
+        let ty = self.ty(&c.ty, Some(tname))?;
+        let name = c.ident.to_string();
+        let v = self.const_val_self(&c.expr, Some(&ty), Some(tname))?.0;
+        let (a, b) = (line_of(c.const_token.span), line_of(c.semi_token.span));
+        let _ = writeln!(out, "/-- {}: `const {tname}::{name}`. -/", self.lines(a, b));
+        let _ = writeln!(out, "def {tname}.{} (c : Ctx) : {} := {v}\n", lean_ident(&name), self.lean_ty(&ty));
+        self.assoc_consts.insert(format!("{tname}::{name}"), ty);
+        Ok(())
+    }
+
+    /// `impl From<A> for T { fn from(x: A) -> Self { .. } }`: the function
+    /// `T.from`, which `.into()` and `?` use to turn an `A` into a `T`.
+    fn translate_from_impl(&mut self, i: &syn::ItemImpl, tname: &str, out: &mut String) -> R<()> {
+        let f = self.file().to_string();
+        check_attrs(&i.attrs, &f)?;
+        if !i.generics.params.is_empty() || i.unsafety.is_some() {
+            return err(i.span(), &f, "generic or unsafe impl");
+        }
+        let Some((p, _)) = &i.trait_ else { return err(i.span(), &f, "expected `impl From<A> for T`") };
+        let syn::PathArguments::AngleBracketed(a) = &p.segments[0].arguments else {
+            return err(i.span(), &f, "expected `impl From<A> for T`");
+        };
+        let [syn::GenericArgument::Type(src)] = a.args.iter().collect::<Vec<_>>()[..] else {
+            return err(i.span(), &f, "expected `impl From<A> for T`");
+        };
+        let src = self.ty(src, None)?;
+        if !self.structs.contains_key(tname) {
+            return err(i.span(), &f, format!("impl of `{tname}`, not a struct of the unit"));
+        }
+        let [ImplItem::Fn(m)] = i.items.iter().collect::<Vec<_>>()[..] else {
+            return err(i.span(), &f, "`impl From` must consist of `fn from`");
+        };
+        if m.sig.ident != "from" {
+            return err(m.span(), &f, "`impl From` must consist of `fn from`");
+        }
+        check_attrs_with(&m.attrs, &f, &["inline"])?;
+        self.function(Some(tname), &m.sig, &m.block, out)?;
+        let sig = self.fns.get(&format!("{tname}::from")).expect("translated");
+        if sig.stateful || !sig.opaques.is_empty() || sig.has_externs || sig.params != vec![src.clone()] {
+            return err(m.span(), &f, "`from` must be a pure function of its argument");
+        }
+        self.froms.push((src, Ty::Adt(tname.to_string()), sig.lean.clone()));
+        Ok(())
+    }
+
+    /// The Lean function turning a value of type `a` into one of type `b`
+    /// (`impl From<a> for b`).
+    fn conversion(&self, a: &Ty, b: &Ty) -> Option<String> {
+        self.froms.iter().find(|(x, y, _)| x == a && y == b).map(|(_, _, l)| l.clone())
     }
 
     /// The structs of `Unit::objects`: their modelled fields.
@@ -1270,6 +1499,11 @@ impl<'s> Cx<'s> {
                 continue;
             }
             let e: Expr = syn::parse_str(h.measure).map_err(|e| format!("loop hint `{}`: {e}", h.measure))?;
+            if let Some((func, n)) = h.func.split_once('#') {
+                let n: usize = n.parse().map_err(|_| format!("loop hint `{}`: bad loop number", h.func))?;
+                self.indexed_hints.entry(func.to_string()).or_default().push((n, e));
+                continue;
+            }
             self.hints.insert(h.func.to_string(), e);
         }
         Ok(())
@@ -1457,6 +1691,8 @@ impl<'s> Cx<'s> {
                     ("usize" | "u64", []) => Ok(Ty::U64),
                     ("u8", []) => Ok(Ty::U8),
                     ("u32", []) => Ok(Ty::U32),
+                    ("i64", []) if self.multi => Ok(Ty::I64),
+                    ("i32", []) if self.multi => Ok(Ty::I32),
                     ("Vec", [a]) if self.is_std("Vec", "alloc::vec::Vec") => Ok(Ty::Vec(Box::new(self.ty(a, self_ty)?))),
                     ("VecDeque", [a]) if self.is_std("VecDeque", "alloc::collections::VecDeque") => {
                         Ok(Ty::Deque(Box::new(self.ty(a, self_ty)?)))
@@ -1476,6 +1712,8 @@ impl<'s> Cx<'s> {
                     (n, []) if self.structs.contains_key(n) || self.enums.contains_key(n) => Ok(Ty::Adt(n.to_string())),
                     (n, []) if self.aliases.contains_key(n) => Ok(self.aliases[n].clone()),
                     (n, []) if self.generics.iter().any(|g| g == n) => Ok(Ty::Param(n.to_string())),
+                    // A struct or enum of a dependency (`AddressSpace`).
+                    (n, []) if let Some(q) = self.dep_adt(n) => Ok(Ty::Adt(q)),
                     _ => err(t.span(), self.file(), format!("unsupported type `{name}`")),
                 }
             }
@@ -1485,6 +1723,28 @@ impl<'s> Cx<'s> {
                 }
                 let elem = self.ty(&p.elem, self_ty)?;
                 Ok(Ty::Ptr(Box::new(elem)))
+            }
+            // `&[u8]` and `&mut [u8]` (in a unit of several files): a byte
+            // slice, its address and length.
+            Type::Reference(r)
+                if self.multi
+                    && let Type::Slice(sl) = &*r.elem
+                    && self.ty(&sl.elem, self_ty).is_ok_and(|t| t == Ty::U8) =>
+            {
+                Ok(Ty::Slice(r.mutability.is_some()))
+            }
+            // `&T` for a `Copy` struct `T` of the unit (in a unit of several
+            // files): the value (nothing can change it while it is borrowed).
+            Type::Reference(r)
+                if self.multi
+                    && r.mutability.is_none()
+                    && let Type::Path(p) = &*r.elem
+                    && p.qself.is_none()
+                    && p.path.segments.len() == 1
+                    && p.path.segments[0].arguments.is_none()
+                    && self.copy_structs.contains(&p.path.segments[0].ident.to_string()) =>
+            {
+                Ok(Ty::Adt(p.path.segments[0].ident.to_string()))
             }
             // `&T`, `&'static T` and `&Arc<T>` for an object `T`.
             Type::Reference(r) if r.mutability.is_none() => {
@@ -1543,6 +1803,9 @@ impl<'s> Cx<'s> {
             Ty::U64 => "UInt64".into(),
             Ty::U8 => "UInt8".into(),
             Ty::U32 => "UInt32".into(),
+            Ty::I64 => "UInt64".into(),
+            Ty::I32 => "UInt32".into(),
+            Ty::Slice(_) => "Rust.Slice".into(),
             Ty::Vec(t) | Ty::Deque(t) => format!("(List {})", self.lean_ty(t)),
             Ty::Lock(t) | Ty::FGuard(_, _, t) => self.lean_ty(t),
             Ty::FieldPtr(..) => "UInt64".into(),
@@ -1659,6 +1922,8 @@ impl<'s> Cx<'s> {
                     Ok((format!("({} c)", lean_ident(&n)), t.clone()))
                 } else if let Some(t) = self.extern_consts.get(&n) {
                     Ok((format!("c.{}", lean_ident(&n)), t.clone()))
+                } else if let Some(DepItem::Const(t, ty)) = self.dep_item(&n) {
+                    Ok((t.clone(), ty.clone()))
                 } else {
                     err(e.span(), f, format!("`{n}` is not a constant"))
                 }
@@ -1689,6 +1954,33 @@ impl<'s> Cx<'s> {
                     && matches!(exp, Some(Ty::Vec(_))) =>
             {
                 Ok(("[]".into(), exp.cloned().expect("type")))
+            }
+            // `S(a, ..)` for a tuple struct `S` of the unit (in a unit of
+            // several files): its fields `f0`, ...
+            Expr::Call(call)
+                if self.multi
+                    && let Some(mut name) = path_string(&call.func)
+                    && (name == "Self" || !name.contains("::"))
+                    && {
+                        if name == "Self"
+                            && let Some(t) = self_ty
+                        {
+                            name = t.to_string();
+                        }
+                        self.structs.get(&name).is_some_and(|fs| fs.len() == call.args.len() && fs.iter().enumerate().all(|(i, (n, _))| *n == format!("f{i}")))
+                    } =>
+            {
+                let name = if name == "Self" { self_ty.unwrap_or_default().to_string() } else { name };
+                let fields = self.structs[&name].clone();
+                let mut parts = Vec::new();
+                for (a, (n, t)) in call.args.iter().zip(&fields) {
+                    let (v, vt) = self.const_val_self(a, Some(t), self_ty)?;
+                    if vt != *t {
+                        return err(a.span(), f, "a field of another type");
+                    }
+                    parts.push(format!("{n} := {v}"));
+                }
+                Ok((format!("({{ {} }} : {name})", parts.join(", ")), Ty::Adt(name)))
             }
             Expr::MethodCall(m) if m.method == "div_ceil" && m.args.len() == 1 => {
                 let (a, t) = self.const_val(&m.receiver, exp)?;
@@ -1825,6 +2117,9 @@ impl<'s> Cx<'s> {
                     return Ok(());
                 }
                 let Fields::Named(fs) = &s.fields else { return err(s.span(), &f, "only structs with named fields") };
+                if self.multi && derives(&s.attrs, "Copy") {
+                    self.copy_structs.push(name.clone());
+                }
                 // Register the name first: a field may not mention it, but
                 // `ty` needs to know it is a struct.
                 self.structs.insert(name.clone(), vec![]);
@@ -1832,6 +2127,10 @@ impl<'s> Cx<'s> {
                 for fld in &fs.named {
                     let id = fld.ident.as_ref().expect("named").to_string();
                     fields.push((id, self.ty(&fld.ty, None)?));
+                }
+                // A struct holding a value with drop glue has drop glue too.
+                if fields.iter().any(|(_, t)| matches!(t, Ty::Adt(n) if self.drops.contains(n))) {
+                    self.drops.push(name.clone());
                 }
                 let (a, b) = (line_of(s.struct_token.span), line_of(fs.brace_token.span.close()));
                 let _ = writeln!(out, "/-- {}: `struct {name}`. -/", self.lines(a, b));
@@ -2142,7 +2441,7 @@ impl<'s> Cx<'s> {
         out.push('\n');
         // The initial state is defined when it is determined by the
         // `static`s' initializers.
-        if self.all_objects.is_empty() && !daif && !dev {
+        if self.all_objects.is_empty() && !daif && !dev && !self.unit.heap {
             let _ = writeln!(out, "/-- The state before any translated function runs. -/");
             let mut inits: Vec<String> = self.statics.iter().map(|(n, _)| format!("{n} := {n}.init c")).collect();
             for d in &self.deps {
@@ -2375,6 +2674,8 @@ impl<'s> Cx<'s> {
             fx.used = used.clone();
             fx.out_ty = out_ty;
             fx.hint = self.hints.get(&rust_key);
+            fx.indexed_hints = self.indexed_hints.get(&rust_key);
+            fx.loop_spans = loop_spans(block);
             fx.dev_loop = self.dev_hints.contains(&rust_key);
             fx.mmio = self.unit.mmio.iter().any(|e| only_entry(self.unit, e).is_ok_and(|(i, n)| i == self.cur && n == rust_key));
             fx.lean = lean.clone();
@@ -2564,6 +2865,13 @@ fn flatten_use(t: &syn::UseTree, prefix: String, out: &mut Vec<(String, Span)>) 
     }
 }
 
+/// Whether `#[derive(..)]` among `attrs` names `name`.
+fn derives(attrs: &[syn::Attribute], name: &str) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("derive") && a.meta.require_list().is_ok_and(|l| l.tokens.to_string().split(',').any(|t| t.trim() == name))
+    })
+}
+
 /// `Lock<T>` → `T`.
 fn lock_inner<'t>(t: &'t Type, lock_type: &str) -> Option<&'t Type> {
     let Type::Path(p) = t else { return None };
@@ -2693,6 +3001,8 @@ fn lit(l: &Lit, exp: Option<&Ty>, file: &str) -> R<(String, Ty)> {
                 "" => match exp {
                     Some(Ty::U8) => Ty::U8,
                     Some(Ty::U32) => Ty::U32,
+                    Some(Ty::I64) => Ty::I64,
+                    Some(Ty::I32) => Ty::I32,
                     _ => Ty::U64,
                 },
                 s => return err(i.span(), file, format!("unsupported literal suffix `{s}`")),
@@ -2701,6 +3011,8 @@ fn lit(l: &Lit, exp: Option<&Ty>, file: &str) -> R<(String, Ty)> {
             let max: u128 = match ty {
                 Ty::U8 => 0xff,
                 Ty::U32 => u32::MAX as u128,
+                Ty::I64 => i64::MAX as u128,
+                Ty::I32 => i32::MAX as u128,
                 _ => u64::MAX as u128,
             };
             if v > max {
@@ -2708,7 +3020,7 @@ fn lit(l: &Lit, exp: Option<&Ty>, file: &str) -> R<(String, Ty)> {
             }
             let lean_t = match ty {
                 Ty::U8 => "UInt8",
-                Ty::U32 => "UInt32",
+                Ty::U32 | Ty::I32 => "UInt32",
                 _ => "UInt64",
             };
             Ok((format!("({v} : {lean_t})"), ty))
@@ -2866,6 +3178,13 @@ struct Fcx<'a> {
     out_ty: String,
     /// The measure of the function's `loop`s, if the unit supplies one.
     hint: Option<&'a Expr>,
+    /// The measures of single loops (`LoopHint` `func#n`), and the
+    /// positions of the function's `loop`s and `while` loops, in source order.
+    indexed_hints: Option<&'a Vec<(usize, Expr)>>,
+    loop_spans: Vec<(usize, usize)>,
+    /// The statements after the `let` being translated (to infer the type
+    /// of an unsuffixed literal).
+    rest: &'a [Stmt],
     /// The next path expression is borrowed (a field's base, a method's
     /// receiver, the operand of `&`), not moved.
     borrow_next: bool,
@@ -2923,6 +3242,9 @@ impl<'a> Fcx<'a> {
             opaques: Vec::new(),
             out_ty: String::new(),
             hint: None,
+            indexed_hints: None,
+            loop_spans: Vec::new(),
+            rest: &[],
             borrow_next: false,
             lean: String::new(),
             generics: Vec::new(),
@@ -3349,6 +3671,41 @@ impl<'a> Fcx<'a> {
                                     k(fx, env, Val { t, ty: rty.clone() })
                                 }),
                             )
+                        }),
+                    )
+                })())
+            }
+            // `v.iter().find(p)`, `v.iter().any(p)` on a `Vec` (in a unit of
+            // several files) with a pure predicate: `List.find?`, `List.any`
+            // (the element found is a copy: `&T` of a `Copy` struct is its value).
+            ("find" | "any", 1)
+                if self.cx.multi
+                    && let Expr::MethodCall(it) = &*m.receiver
+                    && it.method == "iter"
+                    && it.args.is_empty()
+                    && let Some(elem) = vec_elem(self, &it.receiver, &env)
+                    && let Expr::Closure(cl) = &m.args[0] =>
+            {
+                Some((|| {
+                    let (p, rty) = self.pure_closure(cl, &elem, &env)?;
+                    if rty != Ty::Bool {
+                        return err(m.span(), f, "a predicate");
+                    }
+                    if has_ref(&elem) || owns(&elem) {
+                        return err(m.span(), f, "`find`/`any` on a list of references or `Arc`s");
+                    }
+                    let recv: &'a Expr = &it.receiver;
+                    self.borrow(
+                        recv,
+                        env,
+                        None,
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, l: Val| {
+                            let (t, ty) = if method == "find" {
+                                (format!("List.find? {} {}", paren(&p), l.p()), Ty::Option(Box::new(elem.clone())))
+                            } else {
+                                (format!("List.any {} {}", l.p(), paren(&p)), Ty::Bool)
+                            };
+                            k(fx, env, Val { t, ty })
                         }),
                     )
                 })())
@@ -3844,7 +4201,10 @@ impl<'a> Fcx<'a> {
             Rc::new(move |fx: &mut Fcx<'a>, env: Env, _v: Val| fx.stmts(rest, env, exp.clone(), k.clone()))
         };
         match s {
-            Stmt::Local(l) => self.local(l, env, next),
+            Stmt::Local(l) => {
+                self.rest = rest;
+                self.local(l, env, next)
+            }
             Stmt::Expr(e, None) if rest.is_empty() => self.expr(e, env, exp, k),
             Stmt::Expr(e, _) => {
                 // A discarded value holding an `Arc` is dropped.
@@ -3886,8 +4246,18 @@ impl<'a> Fcx<'a> {
         // rustc infers the type of an unsuffixed integer literal from later
         // uses (`let mut shift = 30;` may be an `i32`); the translator does
         // not, so it refuses such a `let`.
+        let mut ascribed = ascribed;
         if ascribed.is_none() && literal_only(&init.expr) {
-            return err(l.span(), f, "the type of this `let` is inferred from an unsuffixed literal: add a suffix or a type");
+            // In a unit of several files: a later use that fixes the type
+            // (`x < n`, `x += n` with `n` a `usize`), as rustc's inference.
+            let inferred = match pat {
+                Pat::Ident(pi) if self.cx.multi => self.literal_use_ty(&pi.ident.to_string(), self.rest, &env),
+                _ => None,
+            };
+            match inferred {
+                Some(t) => ascribed = Some(t),
+                None => return err(l.span(), f, "the type of this `let` is inferred from an unsuffixed literal: add a suffix or a type"),
+            }
         }
         if let Some((_, els)) = &init.diverge {
             return self.let_else(pat, &init.expr, els, ascribed, env, k);
@@ -3978,6 +4348,72 @@ impl<'a> Fcx<'a> {
             ascribed,
             Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| fx.bind_pat(&pat, v, env, k.clone())),
         )
+    }
+
+    /// The type a later use in `rest` gives the integer variable `x`: the
+    /// first binary operation (not a shift) or compound assignment between
+    /// `x` and an operand whose type is known to be `usize`/`u64`. rustc
+    /// gives both operands of these operators the same type, so that is
+    /// `x`'s type.
+    fn literal_use_ty(&self, x: &str, rest: &[Stmt], env: &Env) -> Option<Ty> {
+        struct V<'v, 'a> {
+            fx: &'v Fcx<'a>,
+            env: &'v Env,
+            x: &'v str,
+            found: Option<Ty>,
+        }
+        fn is_x(e: &Expr, x: &str) -> bool {
+            match e {
+                Expr::Paren(p) => is_x(&p.expr, x),
+                _ => path_string(e).as_deref() == Some(x),
+            }
+        }
+        impl<'ast> syn::visit::Visit<'ast> for V<'_, '_> {
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                if self.found.is_some() {
+                    return;
+                }
+                if let Expr::Binary(b) = e
+                    && !matches!(b.op, BinOp::Shl(_) | BinOp::Shr(_) | BinOp::ShlAssign(_) | BinOp::ShrAssign(_) | BinOp::And(_) | BinOp::Or(_))
+                {
+                    let other = if is_x(&b.left, self.x) {
+                        Some(&*b.right)
+                    } else if is_x(&b.right, self.x) {
+                        Some(&*b.left)
+                    } else {
+                        None
+                    };
+                    if let Some(o) = other
+                        && !is_x(o, self.x)
+                        && let Some(t @ Ty::U64) = self.fx.ty_of(o, self.env)
+                    {
+                        self.found = Some(t);
+                        return;
+                    }
+                }
+                syn::visit::visit_expr(self, e);
+            }
+        }
+        let mut v = V { fx: self, env, x, found: None };
+        for st in rest {
+            // A later `let x` hides this `x`: what follows is about another one.
+            if let Stmt::Local(l) = st {
+                if let Some(init) = &l.init {
+                    syn::visit::Visit::visit_expr(&mut v, &init.expr);
+                }
+                let binds = match &l.pat {
+                    Pat::Ident(pi) => pi.ident == x,
+                    Pat::Type(pt) => matches!(&*pt.pat, Pat::Ident(pi) if pi.ident == x),
+                    _ => true,
+                };
+                if binds || v.found.is_some() {
+                    break;
+                }
+                continue;
+            }
+            syn::visit::Visit::visit_stmt(&mut v, st);
+        }
+        v.found
     }
 
     /// `let PAT = e else { els };`: `els` must diverge (`return`, a panic,
@@ -4119,6 +4555,9 @@ impl<'a> Fcx<'a> {
                 if let Some((_, t)) = self.cx.object_statics.iter().find(|(s, _)| *s == n) {
                     return Some(t.clone());
                 }
+                if let Some(DepItem::Const(_, t)) = self.cx.dep_item(&n) {
+                    return Some(t.clone());
+                }
                 self.cx.consts.get(&n).or_else(|| self.cx.extern_consts.get(&n)).cloned()
             }
             Expr::Field(fe) => {
@@ -4154,6 +4593,10 @@ impl<'a> Fcx<'a> {
                 let r = self.deref(&self.ty_of(&m.receiver, env)?);
                 match (r, m.method.to_string().as_str()) {
                     (Ty::U64, "is_multiple_of") => Some(Ty::Bool),
+                    (Ty::U64, "checked_add" | "checked_sub") => Some(Ty::Option(Box::new(Ty::U64))),
+                    (Ty::I64, "unsigned_abs") => Some(Ty::U64),
+                    (Ty::Slice(_), "len") => Some(Ty::U64),
+                    (Ty::Slice(_), "as_ptr" | "as_mut_ptr") => Some(Ty::Ptr(Box::new(Ty::U8))),
                     (Ty::U64, _) => Some(Ty::U64),
                     (Ty::Adt(s), _) => self.cx.fns.get(&format!("{s}::{}", m.method)).map(|f| f.ret.clone()),
                     (Ty::Ptr(e), "add") => Some(Ty::Ptr(e)),
@@ -4233,7 +4676,7 @@ impl<'a> Fcx<'a> {
     fn field_ty(&self, base: &Ty, m: &Member) -> Option<Ty> {
         match (self.deref(base), m) {
             (Ty::Adt(s), Member::Named(id)) => {
-                self.cx.structs.get(&s)?.iter().find(|(n, _)| id == n).map(|(_, t)| t.clone())
+                self.cx.struct_fields(&s)?.iter().find(|(n, _)| id == n).map(|(_, t)| t.clone())
             }
             (Ty::Tuple(ts), Member::Unnamed(i)) => ts.get(i.index as usize).cloned(),
             // A field of a tuple struct (`f0`, ...).
@@ -4385,6 +4828,30 @@ impl<'a> Fcx<'a> {
                         }),
                     ),
                     (Some(Ty::U8), Ty::U8) => self.expr(&c.expr, env, Some(Ty::U8), k),
+                    // Between `i64` and `u64`/`usize`: the same 64 bits.
+                    (Some(Ty::I64), Ty::U64) | (Some(Ty::U64), Ty::I64) | (Some(Ty::I64), Ty::I64) => {
+                        let from = from.clone();
+                        self.expr(
+                            &c.expr,
+                            env,
+                            from,
+                            Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                                if !matches!(v.ty, Ty::I64 | Ty::U64) {
+                                    return err(c.span(), fx.file(), "unsupported cast");
+                                }
+                                k(fx, env, Val { t: v.t, ty: to.clone() })
+                            }),
+                        )
+                    }
+                    // `i32` to `i64`: sign extension.
+                    (Some(Ty::I32), Ty::I64) => self.expr(
+                        &c.expr,
+                        env,
+                        Some(Ty::I32),
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                            k(fx, env, Val { t: format!("Rust.sext32 {}", v.p()), ty: Ty::I64 })
+                        }),
+                    ),
                     _ => err(c.span(), f, "unsupported cast"),
                 }
             }
@@ -4608,12 +5075,17 @@ impl<'a> Fcx<'a> {
             None,
             Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
                 let f = fx.file();
+                // `?` converting the error with `From` (`impl From<E> for E2` of the unit).
+                let mut conv: Option<String> = None;
                 let (ok_pat, ty, err_val) = match (&v.ty, &fret) {
                     (Ty::Result(a, e), Ty::Result(_, e2)) => {
                         if **e != Ty::Infer && **e2 != Ty::Infer && e != e2 {
-                            return err(t.span(), f, "`?` would need a `From` conversion");
+                            match fx.cx.conversion(e, e2) {
+                                Some(l) => conv = Some(l),
+                                None => return err(t.span(), f, "`?` would need a `From` conversion"),
+                            }
                         }
-                        ("ok", (**a).clone(), Some((**e).clone()))
+                        ("ok", (**a).clone(), Some(if conv.is_some() { (**e2).clone() } else { (**e).clone() }))
                     }
                     (Ty::Option(a), Ty::Option(_)) => ("some", (**a).clone(), None),
                     _ => return err(t.span(), f, "`?` on an unsupported type"),
@@ -4621,6 +5093,13 @@ impl<'a> Fcx<'a> {
                 let x = fx.fresh("x");
                 let okb = k(fx, env.clone(), Val { t: x.clone(), ty })?;
                 let (err_pat, errb) = match err_val {
+                    Some(ety) if conv.is_some() => {
+                        let e = fx.fresh("e");
+                        let e2 = fx.fresh("e");
+                        let r = fx.finish(&env, &Val { t: format!("Rust.Result.err {e2}"), ty: Ty::Result(Box::new(Ty::Infer), Box::new(ety)) })?;
+                        let l = conv.clone().expect("conversion");
+                        (format!(".err {e}"), format!("Rust.bind ({l} c {e}) (fun {e2} =>\n{r})"))
+                    }
                     Some(ety) => {
                         let e = fx.fresh("e");
                         let r = fx.finish(&env, &Val { t: format!("Rust.Result.err {e}"), ty: Ty::Result(Box::new(Ty::Infer), Box::new(ety)) })?;
@@ -4672,7 +5151,8 @@ impl<'a> Fcx<'a> {
                     }
                     Expr::MethodCall(m)
                         if m.method == "fill"
-                            || self.cx.fns.iter().any(|(k, f)| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method))) =>
+                            || self.cx.fns.iter().any(|(k, f)| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method)))
+                            || self.cx.dep_fns.iter().any(|(k, (f, _))| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method))) =>
                     {
                         self.out.extend(root(&m.receiver))
                     }
@@ -4999,7 +5479,11 @@ impl<'a> Fcx<'a> {
                 k,
             );
         }
-        let Some(hint) = self.hint else { return err(span, f, "a loop without a measure (a `LoopHint` of the unit)") };
+        let indexed = self.indexed_hints.and_then(|hs| {
+            let n = self.loop_spans.iter().position(|s| *s == span_key(span))? + 1;
+            hs.iter().find(|(m, _)| *m == n).map(|(_, e)| e)
+        });
+        let Some(hint) = self.hint.or(indexed) else { return err(span, f, "a loop without a measure (a `LoopHint` of the unit)") };
         let carried = self.carried(body, &env);
         // The measure, over the loop state.
         let ms = self.fresh("s");
@@ -5060,6 +5544,10 @@ impl<'a> Fcx<'a> {
                 if let Some(t) = self.cx.extern_consts.get(n) {
                     return Ok(Val { t: format!("c.{}", lean_ident(n)), ty: t.clone() });
                 }
+                // A constant of a dependency.
+                if let Some(DepItem::Const(t, ty)) = self.cx.dep_item(n) {
+                    return Ok(Val { t: t.clone(), ty: ty.clone() });
+                }
                 // A `static` object: its address.
                 if let Some((_, t @ Ty::Obj(_))) = self.cx.object_statics.iter().find(|(s, _)| s == n) {
                     return Ok(Val { t: format!("c.{}", lean_ident(n)), ty: t.clone() });
@@ -5086,7 +5574,18 @@ impl<'a> Fcx<'a> {
                 }
                 match self.cx.enums.get(&en) {
                     Some(vs) if vs.contains(v) => Ok(Val { t: format!("{en}.{}", lean_ident(v)), ty: Ty::Adt(en) }),
-                    _ => err(e.span(), f, format!("unknown path `{en}::{v}`")),
+                    _ => {
+                        // An associated constant or a variant of a dependency's type.
+                        if let Some(DepItem::Const(t, ty)) = self.cx.dep_item(&format!("{en}::{v}")) {
+                            return Ok(Val { t: t.clone(), ty: ty.clone() });
+                        }
+                        if let Some(DepItem::Enum(q, vs)) = self.cx.dep_item(&en)
+                            && vs.contains(v)
+                        {
+                            return Ok(Val { t: format!("{q}.{}", lean_ident(v)), ty: Ty::Adt(q.clone()) });
+                        }
+                        err(e.span(), f, format!("unknown path `{en}::{v}`"))
+                    }
                 }
             }
             _ => err(e.span(), f, "unsupported path"),
@@ -5224,6 +5723,40 @@ impl<'a> Fcx<'a> {
         let (a, b) = (l.p(), r.p());
         let pure = |t: String, ty: Ty| Ok((t, ty, false));
         let ty = l.ty.clone();
+        // `x == E::V` (`!=`) on an enum of unit variants: a `match` (the
+        // generated inductives derive no equality).
+        if matches!(op, BinOp::Eq(_) | BinOp::Ne(_))
+            && let Ty::Adt(n) = &ty
+            && let Some(vs) = self.cx.enum_variants(n)
+        {
+            let variant = |t: &str| vs.iter().find(|v| t == format!("{n}.{}", lean_ident(v))).cloned();
+            let (x, v) = match (variant(&r.t), variant(&l.t)) {
+                (Some(v), _) => (a.clone(), v),
+                (None, Some(v)) => (b.clone(), v),
+                _ => return err(Span::call_site(), f, "`==` on an enum only against a variant"),
+            };
+            let (yes, no) = if matches!(op, BinOp::Eq(_)) { ("true", "false") } else { ("false", "true") };
+            let t = format!("(match {x} with | .{} => {yes} | _ => {no})", lean_ident(&v));
+            return k(self, env, Val { t, ty: Ty::Bool });
+        }
+        // `i64` comparisons are signed (`Rust.slt64`, `Rust.sle64` on the
+        // bits); `==` and `!=` compare the bits.
+        if (ty == Ty::I64 || r.ty == Ty::I64) && !matches!(op, BinOp::Eq(_) | BinOp::Ne(_)) {
+            if ty != r.ty {
+                return err(Span::call_site(), f, "an `i64` operand with another type");
+            }
+            let t = match op {
+                BinOp::Lt(_) => format!("Rust.slt64 {a} {b}"),
+                BinOp::Le(_) => format!("Rust.sle64 {a} {b}"),
+                BinOp::Gt(_) => format!("Rust.slt64 {b} {a}"),
+                BinOp::Ge(_) => format!("Rust.sle64 {b} {a}"),
+                _ => return err(Span::call_site(), f, "only comparisons on `i64`"),
+            };
+            return k(self, env, Val { t, ty: Ty::Bool });
+        }
+        if matches!(ty, Ty::I32) && !matches!(op, BinOp::Eq(_) | BinOp::Ne(_)) {
+            return err(Span::call_site(), f, "only `==` and `!=` on `i32`");
+        }
         let res: R<(String, Ty, bool)> = match op {
             BinOp::Eq(_) => pure(format!("decide ({a} = {b})"), Ty::Bool),
             BinOp::Ne(_) => pure(format!("decide ({a} ≠ {b})"), Ty::Bool),
@@ -5293,6 +5826,20 @@ impl<'a> Fcx<'a> {
     }
 
     fn if_(&mut self, i: &'a syn::ExprIf, env: Env, exp: Option<Ty>, k: K<'a>) -> R<String> {
+        // `if let Some(h) = v.iter_mut().find(p) { h.f = e; .. }` (in a unit
+        // of several files): the first element of the `Vec` `v` satisfying
+        // the pure predicate `p` has its fields assigned (`Rust.updateFirst`).
+        if self.cx.multi
+            && let Expr::Let(l) = &*i.cond
+            && let Expr::MethodCall(fm) = &*l.expr
+            && fm.method == "find"
+            && fm.args.len() == 1
+            && let Expr::MethodCall(im) = &*fm.receiver
+            && im.method == "iter_mut"
+            && im.args.is_empty()
+        {
+            return self.update_first(i, l, fm, im, env, k);
+        }
         // `if let PAT = e { a } else { b }`: a `match` of two arms.
         if let Expr::Let(l) = &*i.cond {
             let scrut_ty = self.ty_of(&l.expr, &env);
@@ -5364,6 +5911,68 @@ impl<'a> Fcx<'a> {
         )
     }
 
+    /// `if let Some(h) = v.iter_mut().find(p) { h.f = e; .. }`.
+    fn update_first(
+        &mut self,
+        i: &'a syn::ExprIf,
+        l: &'a syn::ExprLet,
+        fm: &'a syn::ExprMethodCall,
+        im: &'a syn::ExprMethodCall,
+        env: Env,
+        k: K<'a>,
+    ) -> R<String> {
+        let f = self.file();
+        let place = self.place(&im.receiver, &env)?;
+        let Ty::Vec(elem) = place.ty.clone() else { return err(im.span(), f, "`iter_mut().find(..)` of a `Vec` only") };
+        let elem = *elem;
+        if has_ref(&elem) || owns(&elem) || !matches!(&elem, Ty::Adt(n) if self.cx.structs.contains_key(n)) {
+            return err(im.span(), f, "`iter_mut().find(..)` of a `Vec` of structs of the unit only");
+        }
+        if i.else_branch.is_some() {
+            return err(i.span(), f, "`if let Some(h) = v.iter_mut().find(..)` without `else` only");
+        }
+        let Pat::TupleStruct(ts) = &*l.pat else { return err(l.span(), f, "`Some(h)` only") };
+        let [Pat::Ident(pi)] = ts.elems.iter().collect::<Vec<_>>()[..] else { return err(l.span(), f, "`Some(h)` only") };
+        if !ts.path.is_ident("Some") || pi.by_ref.is_some() || pi.subpat.is_some() || pi.mutability.is_some() {
+            return err(l.span(), f, "`Some(h)` only");
+        }
+        let Expr::Closure(cl) = &fm.args[0] else { return err(fm.span(), f, "`find` of a closure") };
+        let (p, rty) = self.pure_closure(cl, &elem, &env)?;
+        if rty != Ty::Bool {
+            return err(fm.span(), f, "a predicate");
+        }
+        // The body: assignments `h.f = e;` with pure `e`, in order.
+        let h = self.fresh(&pi.ident.to_string());
+        let mut cur = h.clone();
+        for st in &i.then_branch.stmts {
+            let Stmt::Expr(Expr::Assign(a), Some(_)) = st else {
+                return err(st.span(), f, "only assignments `h.f = e;` to the element's fields");
+            };
+            let Expr::Field(fe) = &*a.left else { return err(a.span(), f, "only assignments `h.f = e;` to the element's fields") };
+            if path_string(&fe.base).as_deref() != Some(&pi.ident.to_string()) {
+                return err(a.span(), f, "only assignments `h.f = e;` to the element's fields");
+            }
+            let Member::Named(id) = &fe.member else { return err(a.span(), f, "a named field") };
+            let fty = self.field_ty(&elem, &fe.member).ok_or_else(|| format!("{f}:{}: unknown field", line_of(fe.span())))?;
+            let mut env2 = env.clone();
+            let mut v = Var::new(pi.ident.to_string(), paren(&cur), elem.clone());
+            v.owned = false;
+            env2.vars.push(v);
+            let Some(val) = self.pure(&a.right, &env2, Some(fty.clone())) else {
+                return err(a.right.span(), f, "the assigned value must be pure");
+            };
+            if val.ty != fty {
+                return err(a.right.span(), f, "a value of another type");
+            }
+            cur = format!("{{ {} with {} := {} }}", paren(&cur), lean_ident(&id.to_string()), val.t);
+        }
+        let et = self.cx.lean_ty(&elem);
+        let upd = format!("(fun ({h} : {et}) => {cur})");
+        let list = self.read_place_pure(&place, &env)?;
+        let new = format!("Rust.updateFirst {} {upd} {}", paren(&p), paren(&list));
+        self.write_place(&place, new, env, k)
+    }
+
     fn match_(&mut self, m: &'a syn::ExprMatch, env: Env, exp: Option<Ty>, k: K<'a>) -> R<String> {
         let scrut_ty = self.ty_of(&m.expr, &env);
         self.expr(
@@ -5381,6 +5990,32 @@ impl<'a> Fcx<'a> {
                     let mark = env.vars.len();
                     let mut env2 = env.clone();
                     fx.check_discard(&arm.pat, &s.ty)?;
+                    // `A | B => e` (patterns that bind nothing): one arm per
+                    // alternative, each with the body.
+                    if let Pat::Or(o) = &arm.pat {
+                        let mut pats = Vec::new();
+                        for case in &o.cases {
+                            let mut env3 = env.clone();
+                            pats.push(fx.pattern(case, &s.ty, &mut env3)?);
+                            if env3.vars.len() != env.vars.len() {
+                                return err(case.span(), fx.file(), "an alternative that binds a name");
+                            }
+                        }
+                        let k2 = k.clone();
+                        let body = fx.expr(
+                            &arm.body,
+                            env2,
+                            exp.clone(),
+                            Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                                let k2 = k2.clone();
+                                fx.drop_scope(env, mark, Box::new(move |fx, env| k2(fx, env, v)))
+                            }),
+                        )?;
+                        for pat in pats {
+                            let _ = write!(arms, "\n| {pat} =>\n{}", indent(&body));
+                        }
+                        continue;
+                    }
                     let pat = fx.pattern(&arm.pat, &s.ty, &mut env2)?;
                     let k2 = k.clone();
                     let body = fx.expr(
@@ -5557,8 +6192,8 @@ impl<'a> Fcx<'a> {
                 let segs: Vec<String> = pp.path.segments.iter().map(|s| s.ident.to_string()).collect();
                 match (segs.as_slice(), ty) {
                     ([n], Ty::Option(_)) if n == "None" => Ok(".none".into()),
-                    ([en, v], Ty::Adt(t)) if en == t || en == "Self" => {
-                        if !self.cx.enums.get(t).is_some_and(|vs| vs.contains(v)) {
+                    ([en, v], Ty::Adt(t)) if en == t || en == "Self" || self.cx.enum_named(en).as_ref() == Some(t) => {
+                        if !self.cx.enum_variants(t).is_some_and(|vs| vs.contains(v)) {
                             return err(pp.span(), f, format!("no variant `{v}`"));
                         }
                         Ok(format!(".{}", lean_ident(v)))
@@ -5948,6 +6583,22 @@ impl<'a> Fcx<'a> {
         if let Some(r) = self.list_call(m, env.clone(), exp.clone(), k.clone()) {
             return r;
         }
+        // `x.into()` with an `impl From<A> for B` of the unit, `B` the type
+        // the context expects.
+        if method == "into"
+            && m.args.is_empty()
+            && let Some(a) = self.ty_of(&m.receiver, &env)
+            && let Some(b) = &exp
+            && let Some(l) = self.cx.conversion(&a, b)
+        {
+            let b = b.clone();
+            return self.expr(
+                &m.receiver,
+                env,
+                None,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| fx.bind(format!("{l} c {}", v.p()), b.clone(), env, k.clone())),
+            );
+        }
         // Raw-pointer primitives: `(e as *const usize).read()`,
         // `(e as *mut usize).write(v)`.
         if let Some((addr, mutable)) = raw_ptr(&m.receiver, "usize") {
@@ -6235,6 +6886,21 @@ impl<'a> Fcx<'a> {
         if let Some(Ty::Vec(elem) | Ty::Deque(elem)) = self.ty_of(&m.receiver, &env).map(|t| self.deref(&t)) {
             return self.vec_method(m, &method, *elem, env, k);
         }
+        // A byte slice: `len()`, `as_ptr()`, `as_mut_ptr()`.
+        if let Some(Ty::Slice(mutable)) = self.ty_of(&m.receiver, &env) {
+            let (proj, ty) = match (method.as_str(), m.args.len()) {
+                ("len", 0) => ("len", Ty::U64),
+                ("as_ptr", 0) => ("ptr", Ty::Ptr(Box::new(Ty::U8))),
+                ("as_mut_ptr", 0) if mutable => ("ptr", Ty::Ptr(Box::new(Ty::U8))),
+                _ => return err(m.span(), f, format!("unsupported method `{method}` of a slice")),
+            };
+            return self.borrow(
+                &m.receiver,
+                env,
+                None,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| k(fx, env, Val { t: format!("{}.{proj}", v.p()), ty: ty.clone() })),
+            );
+        }
         let recv_ty = self.ty_of(&m.receiver, &env).map(|t| self.deref(&t));
         match recv_ty {
             Some(Ty::U64) => {
@@ -6252,6 +6918,8 @@ impl<'a> Fcx<'a> {
                             ("max", [x, y]) => (format!("Rust.max {x} {y}"), Ty::U64, false),
                             ("min", [x, y]) => (format!("Rust.min {x} {y}"), Ty::U64, false),
                             ("saturating_sub", [x, y]) => (format!("Rust.satSub {x} {y}"), Ty::U64, false),
+                            ("checked_add", [x, y]) if fx.cx.multi => (format!("Rust.checkedAdd {x} {y}"), Ty::Option(Box::new(Ty::U64)), false),
+                            ("checked_sub", [x, y]) if fx.cx.multi => (format!("Rust.checkedSub {x} {y}"), Ty::Option(Box::new(Ty::U64)), false),
                             ("div_ceil", [x, y]) => (format!("Rust.divCeil {x} {y}"), Ty::U64, true),
                             ("next_multiple_of", [x, y]) => (format!("Rust.nextMultipleOf c.ov {x} {y}"), Ty::U64, true),
                             _ => return err(m.span(), fx.file(), format!("unsupported integer method `{method}`")),
@@ -6274,6 +6942,12 @@ impl<'a> Fcx<'a> {
             }
             Some(Ty::Adt(s) | Ty::Obj(s) | Ty::Arc(s)) if self.cx.multi => {
                 let key = format!("{s}::{method}");
+                // A method of a dependency's type (`self.space.map(va, perms)`).
+                if !self.cx.fns.contains_key(&key)
+                    && let Some((sig, dpath)) = self.cx.dep_fns.get(&key).cloned()
+                {
+                    return self.dep_method(m, sig, dpath, env, k);
+                }
                 let Some(sig) = self.cx.fns.get(&key).cloned() else {
                     return err(m.span(), f, format!("unknown method `{key}`"));
                 };
@@ -6471,6 +7145,122 @@ impl<'a> Fcx<'a> {
                     Rc::new(move |fx: &mut Fcx<'a>, env: Env, r: Val| fx.value_method(m, r, env, k.clone())),
                 )
             }
+        }
+    }
+
+    /// A method of a type of a dependency, on a receiver of the unit: on
+    /// the dependency's context and its part of the state; `&mut self` is
+    /// state passing on the receiver's place.
+    fn dep_method(&mut self, m: &'a syn::ExprMethodCall, sig: FnSig, dpath: String, env: Env, k: K<'a>) -> R<String> {
+        let f = self.file();
+        if sig.unsafe_ && !env.in_unsafe {
+            return err(m.span(), f, format!("`{}` called outside `unsafe`", m.method));
+        }
+        if sig.has_externs || !sig.opaques.is_empty() || !sig.generics.is_empty() {
+            return err(m.span(), f, "a method of another unit with extern inputs, opaque functions or type parameters");
+        }
+        if m.args.len() != sig.params.len() || sig.params.iter().any(|t| matches!(t, Ty::Fn(..))) {
+            return err(m.span(), f, "wrong arguments");
+        }
+        let field = self.cx.deps.iter().find(|d| d.path == dpath).expect("dependency").field.clone();
+        let dpath2 = dpath.clone();
+        let es: Vec<(&'a Expr, Option<Ty>)> = m.args.iter().zip(&sig.params).map(|(a, t)| (a, Some(t.clone()))).collect();
+        let lean = sig.lean.clone();
+        let ret = sig.ret.clone();
+        let stateful = sig.stateful;
+        // The call `lean c.field self args (st)`, then `then` with its result.
+        let call = move |fx: &mut Fcx<'a>, env: Env, recv: String, vs: Vec<Val>| -> R<(String, Env)> {
+            let mut a = vec![paren(&recv)];
+            a.extend(vs.iter().map(|v| v.p()));
+            if stateful {
+                if env.vars.iter().any(|v| matches!(v.ty, Ty::Guard(_))) {
+                    return err(m.span(), fx.file(), "a function using the state called while a lock is held");
+                }
+                let st = fx.st(&env)?;
+                let d = fx.cx.deps.iter().find(|d| d.path == dpath).expect("dependency");
+                a.push(fx.cx.dep_state(d, &st));
+            }
+            Ok((format!("{lean} c.{field} {}", a.join(" ")), env))
+        };
+        let call = Rc::new(call);
+        match sig.recv {
+            Recv::Ref => {
+                let recv: &'a Expr = &m.receiver;
+                self.borrow(
+                    recv,
+                    env,
+                    None,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, r: Val| {
+                        let call = call.clone();
+                        let (k, ret, dpath2) = (k.clone(), ret.clone(), dpath2.clone());
+                        fx.exprs(
+                            es.clone(),
+                            env,
+                            Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                                let (op, env) = call(fx, env, r.t.clone(), vs)?;
+                                if !stateful {
+                                    return fx.bind(op, ret.clone(), env, k.clone());
+                                }
+                                let (k, ret, dpath2) = (k.clone(), ret.clone(), dpath2.clone());
+                                fx.bind(
+                                    op,
+                                    Ty::Tuple(vec![ret.clone(), Ty::Infer]),
+                                    env,
+                                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, t: Val| {
+                                        let res = Val { t: format!("{}.1", t.t), ty: ret.clone() };
+                                        let st = fx.st(&env)?;
+                                        let d = fx.cx.deps.iter().find(|d| d.path == dpath2).expect("dependency");
+                                        let wb = fx.cx.dep_writeback(d, &st, &format!("{}.2", t.t));
+                                        let k = k.clone();
+                                        fx.let_("st", &wb, move |fx, st2| {
+                                            let mut env = env;
+                                            env.st = Some(st2);
+                                            k(fx, env, res)
+                                        })
+                                    }),
+                                )
+                            }),
+                        )
+                    }),
+                )
+            }
+            Recv::Mut => {
+                let place = self.place(&m.receiver, &env)?;
+                self.exprs(
+                    es,
+                    env,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                        let cur = fx.read_place_pure(&place, &env)?;
+                        let (op, env) = call(fx, env, cur, vs)?;
+                        let (k, ret, dpath2, place) = (k.clone(), ret.clone(), dpath2.clone(), place.clone());
+                        let tys = if stateful { vec![ret.clone(), place.ty.clone(), Ty::Infer] } else { vec![ret.clone(), place.ty.clone()] };
+                        fx.bind(
+                            op,
+                            Ty::Tuple(tys),
+                            env,
+                            Rc::new(move |fx: &mut Fcx<'a>, env: Env, t: Val| {
+                                let res = Val { t: format!("{}.1", t.t), ty: ret.clone() };
+                                let k = k.clone();
+                                let then: K<'a> = Rc::new(move |fx: &mut Fcx<'a>, env: Env, _| k(fx, env, res.clone()));
+                                if !stateful {
+                                    return fx.write_place(&place, format!("{}.2", t.t), env, then);
+                                }
+                                let st = fx.st(&env)?;
+                                let d = fx.cx.deps.iter().find(|d| d.path == dpath2).expect("dependency");
+                                let wb = fx.cx.dep_writeback(d, &st, &format!("{}.2.2", t.t));
+                                let place = place.clone();
+                                let new_self = format!("{}.2.1", t.t);
+                                fx.let_("st", &wb, move |fx, st2| {
+                                    let mut env = env;
+                                    env.st = Some(st2);
+                                    fx.write_place(&place, new_self, env, then)
+                                })
+                            }),
+                        )
+                    }),
+                )
+            }
+            Recv::None => err(m.span(), f, format!("`{}` is not a method", m.method)),
         }
     }
 
@@ -6869,6 +7659,18 @@ impl<'a> Fcx<'a> {
                 self.stateful_call(op, Ty::Bool, m.span(), env, k)
             }
             (Ty::Result(..), "is_ok", []) => k(self, env, Val { t: format!("Rust.isOk {}", r.p()), ty: Ty::Bool }),
+            (Ty::I64, "unsigned_abs", []) => k(self, env, Val { t: format!("Rust.unsignedAbs64 {}", r.p()), ty: Ty::U64 }),
+            // `o.map(|(x, _)| e)` with a pure closure that takes a tuple apart
+            // (in a unit of several files): `Option.map`.
+            (Ty::Option(a), "map", [Expr::Closure(cl)])
+                if self.cx.multi && matches!(cl.inputs.iter().collect::<Vec<_>>()[..], [Pat::Tuple(_)]) =>
+            {
+                let (term, rty) = self.pure_closure(cl, a, &env)?;
+                if rty == Ty::Infer || has_ref(&rty) {
+                    return err(m.span(), f, "`map` to an unsupported type");
+                }
+                k(self, env, Val { t: format!("Option.map {} {}", paren(&term), r.p()), ty: Ty::Option(Box::new(rty)) })
+            }
             // `o.map(f)`: `f` of the value, if any.
             (Ty::Option(a), "map", [cl]) => {
                 let (term, rty) = self.fn_arg(cl, &[(**a).clone()], &env)?;
@@ -6999,6 +7801,35 @@ impl<'a> Fcx<'a> {
                     }),
                 );
             }
+            // `Vec::new()` (in a unit of several files): the empty list; it
+            // allocates nothing.
+            "Vec::new" if args.is_empty() && self.cx.multi && self.cx.is_std("Vec", "alloc::vec::Vec") => {
+                let ty = match &exp {
+                    Some(t @ Ty::Vec(_)) => t.clone(),
+                    _ => return err(c.span(), f, "`Vec::new()` where its element type is not known"),
+                };
+                return k(self, env, Val { t: "[]".into(), ty });
+            }
+            // `copy_nonoverlapping(src, dst, n)` of bytes (in a unit of
+            // several files): `n` bytes of memory from `src` to `dst`.
+            "core::ptr::copy_nonoverlapping" if args.len() == 3 && self.cx.multi => {
+                if !env.in_unsafe {
+                    return err(c.span(), f, "`copy_nonoverlapping` outside `unsafe`");
+                }
+                return self.exprs(
+                    vec![(args[0], None), (args[1], None), (args[2], Some(Ty::U64))],
+                    env,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                        let byte_ptr = |t: &Ty| matches!(t, Ty::Ptr(e) if **e == Ty::U8);
+                        if !byte_ptr(&vs[0].ty) || !byte_ptr(&vs[1].ty) || vs[2].ty != Ty::U64 {
+                            return err(c.span(), fx.file(), "`copy_nonoverlapping` of bytes (`*const u8`, `*mut u8`, a `usize` count)");
+                        }
+                        let st = fx.st(&env)?;
+                        let op = format!("Rust.copyNonoverlapping {st}.mem {} {} {}", vs[0].p(), vs[1].p(), vs[2].p());
+                        fx.write_mem(op, env, k.clone())
+                    }),
+                );
+            }
             "core::ptr::write_bytes" | "ptr::write_bytes" if args.len() == 3 => {
                 if !env.in_unsafe {
                     return err(c.span(), f, "`write_bytes` outside `unsafe`");
@@ -7055,70 +7886,97 @@ impl<'a> Fcx<'a> {
         // A function of a dependency (`alias::f(..)`, or a path that
         // resolves into the dependency's module), on the dependency's
         // context and on its part of the state.
+        // An associated function of a dependency's type (`AddressSpace::new()`).
+        if let Some((tn, fname)) = path.rsplit_once("::")
+            && let Some(q) = self.cx.dep_adt(tn)
+            && let Some((sig, dpath)) = self.cx.dep_fns.get(&format!("{q}::{fname}")).cloned()
+        {
+            if sig.recv != Recv::None {
+                return err(c.span(), f, "method called as a function");
+            }
+            return self.call_dep(c, &path, sig, dpath, args, env, k);
+        }
         if let Some((d, fname)) = self.cx.dep_of(&path) {
             let alias = d.path.clone();
             let Some(sig) = d.fns.get(&fname).cloned() else { return err(c.span(), f, format!("unknown function `{path}`")) };
-            if sig.has_externs {
-                return err(c.span(), f, "calls of functions with extern inputs are not supported");
-            }
-            if !sig.generics.is_empty() {
-                return err(c.span(), f, "calls of generic functions of another unit are not supported");
-            }
-            if sig.unsafe_ && !env.in_unsafe {
-                return err(c.span(), f, format!("`{path}` called outside `unsafe`"));
-            }
-            for (n, t) in &sig.opaques {
-                match self.opaques.iter().find(|(m, _)| m == n) {
-                    Some((_, u)) if u != t => return err(c.span(), f, format!("two opaque functions named `{n}`")),
-                    Some(_) => {}
-                    None => {
-                        self.opaques.push((n.clone(), t.clone()));
-                        self.reserve(n);
-                    }
+            return self.call_dep(c, &path, sig, alias, args, env, k);
+        }
+        let _ = exp;
+        self.call_local(c, path, args, env, k)
+    }
+
+    /// A call of a function of a dependency (`alias::f(..)`, or an
+    /// associated function of one of its types), on the dependency's
+    /// context and on its part of the state.
+    #[allow(clippy::too_many_arguments)]
+    fn call_dep(&mut self, c: &'a syn::ExprCall, path: &str, sig: FnSig, alias: String, args: Vec<&'a Expr>, env: Env, k: K<'a>) -> R<String> {
+        let f = self.file();
+        let span = c.span();
+        if sig.has_externs {
+            return err(span, f, "calls of functions with extern inputs are not supported");
+        }
+        if !sig.generics.is_empty() {
+            return err(span, f, "calls of generic functions of another unit are not supported");
+        }
+        if sig.unsafe_ && !env.in_unsafe {
+            return err(span, f, format!("`{path}` called outside `unsafe`"));
+        }
+        for (n, t) in &sig.opaques {
+            match self.opaques.iter().find(|(m, _)| m == n) {
+                Some((_, u)) if u != t => return err(span, f, format!("two opaque functions named `{n}`")),
+                Some(_) => {}
+                None => {
+                    self.opaques.push((n.clone(), t.clone()));
+                    self.reserve(n);
                 }
             }
-            let field = d.field.clone();
-            let es: Vec<(&'a Expr, Option<Ty>)> = args.iter().map(|a| (*a, self.ty_of(a, &env))).collect();
-            return self.exprs(
-                es,
-                env,
-                Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
-                    let mut a: Vec<String> = sig.opaques.iter().map(|(n, _)| n.clone()).collect();
-                    a.extend(vs.iter().map(|v| v.p()));
-                    if !sig.stateful {
-                        let op = format!("{} c.{field} {}", sig.lean, a.join(" "));
-                        return fx.bind(op.trim_end().to_string(), sig.ret.clone(), env, k.clone());
-                    }
-                    if env.vars.iter().any(|v| matches!(v.ty, Ty::Guard(_))) {
-                        return err(c.span(), fx.file(), "a function using the state called while a lock is held");
-                    }
-                    let st = fx.st(&env)?;
-                    let d = fx.cx.deps.iter().find(|d| d.path == alias).expect("dependency");
-                    a.push(fx.cx.dep_state(d, &st));
-                    let op = format!("{} c.{field} {}", sig.lean, a.join(" "));
-                    let ret = sig.ret.clone();
-                    let k = k.clone();
-                    let alias = alias.clone();
-                    fx.bind(
-                        op,
-                        Ty::Tuple(vec![ret.clone(), Ty::Infer]),
-                        env,
-                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, r: Val| {
-                            let res = Val { t: format!("{}.1", r.t), ty: ret.clone() };
-                            let st = fx.st(&env)?;
-                            let d = fx.cx.deps.iter().find(|d| d.path == alias).expect("dependency");
-                            let wb = fx.cx.dep_writeback(d, &st, &format!("{}.2", r.t));
-                            let k = k.clone();
-                            fx.let_("st", &wb, move |fx, st2| {
-                                let mut env = env;
-                                env.st = Some(st2);
-                                k(fx, env, res)
-                            })
-                        }),
-                    )
-                }),
-            );
         }
+        let field = self.cx.deps.iter().find(|d| d.path == alias).expect("dependency").field.clone();
+        let es: Vec<(&'a Expr, Option<Ty>)> = args.iter().map(|a| (*a, self.ty_of(a, &env))).collect();
+        self.exprs(
+            es,
+            env,
+            Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                let mut a: Vec<String> = sig.opaques.iter().map(|(n, _)| n.clone()).collect();
+                a.extend(vs.iter().map(|v| v.p()));
+                if !sig.stateful {
+                    let op = format!("{} c.{field} {}", sig.lean, a.join(" "));
+                    return fx.bind(op.trim_end().to_string(), sig.ret.clone(), env, k.clone());
+                }
+                if env.vars.iter().any(|v| matches!(v.ty, Ty::Guard(_))) {
+                    return err(span, fx.file(), "a function using the state called while a lock is held");
+                }
+                let st = fx.st(&env)?;
+                let d = fx.cx.deps.iter().find(|d| d.path == alias).expect("dependency");
+                a.push(fx.cx.dep_state(d, &st));
+                let op = format!("{} c.{field} {}", sig.lean, a.join(" "));
+                let ret = sig.ret.clone();
+                let k = k.clone();
+                let alias = alias.clone();
+                fx.bind(
+                    op,
+                    Ty::Tuple(vec![ret.clone(), Ty::Infer]),
+                    env,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, r: Val| {
+                        let res = Val { t: format!("{}.1", r.t), ty: ret.clone() };
+                        let st = fx.st(&env)?;
+                        let d = fx.cx.deps.iter().find(|d| d.path == alias).expect("dependency");
+                        let wb = fx.cx.dep_writeback(d, &st, &format!("{}.2", r.t));
+                        let k = k.clone();
+                        fx.let_("st", &wb, move |fx, st2| {
+                            let mut env = env;
+                            env.st = Some(st2);
+                            k(fx, env, res)
+                        })
+                    }),
+                )
+            }),
+        )
+    }
+
+    /// A call of a function of the unit (or of an opaque function).
+    fn call_local(&mut self, c: &'a syn::ExprCall, path: String, args: Vec<&'a Expr>, env: Env, k: K<'a>) -> R<String> {
+        let f = self.file();
         let mut key = match path.strip_prefix("Self::") {
             Some(r) => format!("{}::{r}", self.self_ty.unwrap_or("")),
             None => path.clone(),
@@ -7653,6 +8511,24 @@ struct MacroArgs {
 
 /// Parsed macro arguments by macro position.
 type Macros = HashMap<(usize, usize), R<MacroArgs>>;
+
+/// The positions of the `loop`s and `while` loops of a function body, in
+/// source order.
+fn loop_spans(b: &Block) -> Vec<(usize, usize)> {
+    struct V(Vec<(usize, usize)>);
+    impl<'ast> syn::visit::Visit<'ast> for V {
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if matches!(e, Expr::While(_) | Expr::Loop(_)) {
+                self.0.push(span_key(e.span()));
+            }
+            syn::visit::visit_expr(self, e);
+        }
+    }
+    let mut v = V(Vec::new());
+    syn::visit::Visit::visit_block(&mut v, b);
+    v.0.sort_unstable();
+    v.0
+}
 
 fn span_key(s: Span) -> (usize, usize) {
     let p = s.start();

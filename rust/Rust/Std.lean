@@ -333,4 +333,56 @@ def filterMinByKeyM {α κ σ : Type} (f : α → σ → Out (Bool × σ)) (k : 
           | .some b => if lt q.1 b.2 = true then .some (a, q.1) else .some b) l q.2)
       else filterMinByKeyM f k lt best l r.2)
 
+/-! ## The memory map of a process (`os/src/mm.rs`)
+
+Byte slices, `copy_nonoverlapping`, checked integer arithmetic and the
+`i64`/`i32` operations the `os` crate's memory code uses. A signed integer
+is its two's-complement bits in the unsigned type of its width. -/
+
+/-- A byte slice `&[u8]`/`&mut [u8]`: its address and length. Its bytes
+are bytes of the memory (`Mem`), at `ptr .. ptr + len`. -/
+structure Slice where
+  ptr : UInt64
+  len : UInt64
+
+/-- `core::ptr::copy_nonoverlapping(src, dst, n)` of bytes: byte `dst + i`
+becomes byte `src + i` for every `i < n`; undefined if a pointer is null,
+if a range wraps around the address space, or if the ranges overlap. -/
+def copyNonoverlapping (m : Mem) (src dst n : UInt64) : Out Mem :=
+  if src.toNat = 0 ∨ dst.toNat = 0 then .ub
+  else if UInt64.size < src.toNat + n.toNat ∨ UInt64.size < dst.toNat + n.toNat then .ub
+  else if src.toNat < dst.toNat + n.toNat ∧ dst.toNat < src.toNat + n.toNat then .ub
+  else .ok (fun x => if dst.toNat ≤ x ∧ x < dst.toNat + n.toNat then m (src.toNat + (x - dst.toNat)) else m x)
+
+/-- `a.checked_add(b)`. -/
+def checkedAdd (a b : UInt64) : Option UInt64 := if a.toNat + b.toNat < UInt64.size then .some (a + b) else .none
+
+/-- `a.checked_sub(b)`. -/
+def checkedSub (a b : UInt64) : Option UInt64 := if b.toNat ≤ a.toNat then .some (a - b) else .none
+
+/-- Whether the `i64` with bits `a` is negative. -/
+def neg64 (a : UInt64) : Bool := decide (2 ^ 63 ≤ a.toNat)
+
+/-- `a < b` for the `i64`s with bits `a` and `b`: a negative one is below
+every non-negative one; two of the same sign compare as their bits. -/
+def slt64 (a b : UInt64) : Bool :=
+  if neg64 a = neg64 b then decide (a.toNat < b.toNat) else neg64 a
+
+/-- `a <= b` for the `i64`s with bits `a` and `b`. -/
+def sle64 (a b : UInt64) : Bool :=
+  if neg64 a = neg64 b then decide (a.toNat ≤ b.toNat) else neg64 a
+
+/-- `a.unsigned_abs()` for the `i64` with bits `a`. -/
+def unsignedAbs64 (a : UInt64) : UInt64 := if neg64 a = true then 0 - a else a
+
+/-- `a as i64` for the `i32` with bits `a`: sign extension. -/
+def sext32 (a : UInt32) : UInt64 :=
+  if a.toNat < 2 ^ 31 then UInt64.ofNat a.toNat else UInt64.ofNat (a.toNat + (2 ^ 64 - 2 ^ 32))
+
+/-- `if let Some(h) = v.iter_mut().find(p) { h = f(h) }`: the first
+element satisfying `p`, if any, replaced by `f` of it. -/
+def updateFirst {α : Type} (p : α → Bool) (f : α → α) : List α → List α
+  | [] => []
+  | a :: l => if p a = true then f a :: l else a :: updateFirst p f l
+
 end Rust

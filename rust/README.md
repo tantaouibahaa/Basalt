@@ -25,7 +25,15 @@ so that properties of Rust code can be proved in Basalt. Its units:
   `on_tick`, the sleep queue's `wake_expired`, `wake`, `make_ready`,
   `select_cpu` and the run queue, from ten files (unit `ptos-irq`,
   `ptos-spec/PtOs/Generated/Irq.lean`), proved accepted and, under
-  stated conditions, to return in `ptos-spec/PtOs/IrqRust.lean`.
+  stated conditions, to return in `ptos-spec/PtOs/IrqRust.lean`;
+- the memory map of a process in pt-os's `os` crate, `os/src/mm.rs` with
+  the error numbers of `os/src/errno.rs`: `Mm` over an `AddressSpace` of
+  the `ptos-mmu` unit, `map_region`, `sbrk`, `translate`, `check` and the
+  copies between user and kernel memory (unit `ptos-mm`,
+  `ptos-spec/PtOs/Generated/Mm.lean`), proved in
+  `ptos-spec/PtOs/MmRust.lean` to change page tables only through the
+  refined `map`/`unmap`/`new` and to copy only to and from the process's
+  own frames.
 
 ```
 basalt-rust ptos-frame --root PT_OS_CHECKOUT --out ptos-spec/PtOs/Generated/Frame.lean
@@ -52,8 +60,8 @@ work.
   revision named in the header (pt-os is MIT-licensed; its licence is
   copied alongside).
 - `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs`,
-  `rust/tests/ptos_kernel.rs`, `rust/tests/ptos_schedule.rs` and
-  `rust/tests/ptos_irq.rs` check three things:
+  `rust/tests/ptos_kernel.rs`, `rust/tests/ptos_schedule.rs`,
+  `rust/tests/ptos_irq.rs` and `rust/tests/ptos_mm.rs` check three things:
   - the copies have the recorded hashes;
   - translating the copies again gives the checked-in file byte for byte;
   - with `PTOS_SRC=<pt-os checkout>` set, the checkout's files have the
@@ -74,7 +82,9 @@ A unit lists, besides its file (`src/units.rs`):
   = 30;` is an `i32`: no later use fixes its type, so rustc's default
   applies, and the subset has no signed integers. The translator refuses
   unsuffixed literals without a type rather than infer one;
-- `loop_hints`: the measure of each `loop` and `while`;
+- `loop_hints`: the measure of each `loop` and `while` (`func` for all
+  of a function's loops, `func#n` for its `n`-th `loop` or `while` in
+  source order, from 1);
 - `sys_regs`: the system registers `asm!` may read with `mrs` (for
   `mmu.rs`, `ctr_el0`; for `percpu.rs`, `tpidr_el1`, which holds the
   core's `PerCpu` address from boot on), each a field of `Ctx`;
@@ -118,12 +128,16 @@ on its own, in continuation-passing style. Anything outside the subset is
 an error, never a silent approximation: labelled loops, `while let` (but for a device loop, below),
 `for` over anything but a `usize` range or a local `Vec`, a `loop` or `while` without a
 measure, closures other than the argument of a closure parameter,
-generics other than the result type of a closure parameter, traits,
-references other than `self` and those to objects, heap allocation, a
+generics other than the result type of a closure parameter, traits
+(but `impl Drop` and `impl From`),
+references other than `self`, those to objects, byte slices and `&T` of a
+`Copy` struct, heap allocation, a
 `static mut` used other than through `addr_of!`, locals of types with
-`Drop`, `let` of an unsuffixed literal without a type, `let` without an
+`Drop` or drop glue, `let` of an unsuffixed literal without a type (unless
+a later use fixes it), `let` without an
 initializer (except a `u64` an `asm!` output sets), unknown methods or
-macros, `?` that would need `From`, ABIs other than `extern "C"` (which
+macros, `?` that would need `From` without an `impl From` of the unit,
+ABIs other than `extern "C"` (which
 changes the calling convention only), and attributes other than `doc`,
 `derive`, `allow` and (on functions) `inline`.
 
@@ -281,6 +295,54 @@ write to the interrupt controller, outside the modelled memory) is
 `Rust.sendReschedIpi`, which changes nothing (item 15), and
 `arch::halt()` (`-> !`: `msr daifset, #0xf`, then `wfe` for ever) is
 `Rust.halt`, `.panic`: the run ends there, as after an abort.
+
+**Another crate, and a dependency's types** (in a unit of several files;
+for pt-os's `os` crate, whose files are under `os/src/` of the checkout
+and whose `crate::` is that crate). A dependency's module path may be of
+another crate (`preemptive_threads::arch::mmu`, the `ptos-mmu` unit). Its
+structs and enums are types the unit may use (`PtOs.Mmu.AddressSpace`),
+its constants and associated constants values (`(PtOs.Mmu.PAGE_SIZE c.mmu)`,
+`PagePerms::RW`), its enums' variants values and patterns, and its methods
+and associated functions calls on the dependency's context and its part of
+the state (`self.space.map(va, perms)` is `PtOs.Mmu.AddressSpace.map c.mmu
+self.space va perms (st's part)`, `&mut self` state passing on the place
+`self.space`, the state written back). A struct holding a value of a type
+with `Drop` (here the dependency's `AddressSpace`) has drop glue: as for a
+type with `Drop`, a local of it is refused (dropping it would run code the
+translation does not).
+
+**The memory map's constructs** (in a unit of several files):
+- `impl From<A> for B { fn from(x: A) -> Self {..} }` (a pure function,
+  `B.from`), used by `x.into()` where a `B` is expected and by `?` from a
+  `Result<_, A>` in a function returning `Result<_, B>`;
+- a tuple struct's constructor in a constant (`Errno(14)`), associated
+  constants listed in `only` as `Type::NAME`;
+- `i64` and `i32` as their two's-complement bits (`UInt64`, `UInt32`):
+  literals, casts between `i64` and `u64` (the same bits) and from `i32` to
+  `i64` (`Rust.sext32`), the signed comparisons (`Rust.slt64`,
+  `Rust.sle64`), `==`, `!=` and `unsigned_abs` (`Rust.unsignedAbs64`); no
+  other arithmetic;
+- byte slices `&[u8]`/`&mut [u8]` (`Rust.Slice`: address and length; their
+  bytes are bytes of `St.mem`), `len()`, `as_ptr()`, `as_mut_ptr()`,
+  `*mut u8` pointers with `add` (`Rust.ptrAdd 1`), and
+  `core::ptr::copy_nonoverlapping(src, dst, n)` of bytes
+  (`Rust.copyNonoverlapping`: `.ub` on a null pointer, a range that wraps
+  or overlapping ranges);
+- `x.checked_add(y)`, `x.checked_sub(y)` (`Rust.checkedAdd`, `checkedSub`);
+- on a `Vec` of `Copy` structs, `v.iter().find(p)` and `v.iter().any(p)`
+  with pure closures (`List.find?`, `List.any`; a shared reference `&T` to
+  a `Copy` struct of the unit is its value), and `if let Some(h) =
+  v.iter_mut().find(p) { h.f = e; .. }` without `else`, whose body only
+  assigns the element's fields pure values (`Rust.updateFirst`); `Vec::new()`
+  where the element type is known;
+- `o.map(|(x, _)| e)` with a pure closure that takes a tuple apart
+  (`Option.map`);
+- `x == E::V` and `x != E::V` on an enum of unit variants (a `match`: the
+  generated inductives derive no equality), and `A | B` arms on an enum
+  (one arm per alternative);
+- `let x = 0;` (an unsuffixed literal) when a later binary operation or
+  compound assignment of `x` with a `usize` operand fixes `x`'s type, as
+  rustc's inference does (up to a later `let` hiding `x`).
 
 **Devices** (`Unit::mmio`, `Unit::dev_regs`). In the functions `mmio`
 lists, `read_volatile(a as *const u32)` is `Rust.mmioRead32 st.dev a` and
@@ -450,7 +512,7 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 7,800 lines of Rust (`src/translate.rs`).
+   CPS plumbing. It is about 8,600 lines of Rust (`src/translate.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -536,6 +598,20 @@ function only if all of the following hold.
     protected frame and no process's frame); that the device does not
     write RAM behind the kernel's back (no DMA from the GIC) is assumed.
     `arch::halt()` stops the core (`Rust.halt`).
+18. **Byte slices are memory.** A `&[u8]`/`&mut [u8]` is its address and
+    length, and its bytes are bytes of `St.mem` at that address (the
+    kernel's identity map makes a kernel buffer's address its physical
+    address, item 4). Which frames a buffer occupies is not modelled:
+    `ptos-spec/PtOs/MmRust.lean` takes it as a hypothesis (`KernelBuf`: a
+    kernel buffer is in no page table and no user frame). `pa as *mut u8`
+    for a physical address `pa` is a valid pointer (item 4).
+19. **Signed integers** are their two's-complement bits; the operations
+    listed above have their Rust meaning on them (`Rust/Std.lean`).
+20. **Dependencies' methods** are their translations: a call of
+    `AddressSpace::map` from the `os` crate is `PtOs.Mmu.AddressSpace.map`
+    on the `ptos-mmu` unit's part of the state (as calls into another unit,
+    above), under that unit's lock assumption (item 10). `impl From` is
+    the conversion `?` and `into` call (rustc's `From::from` for `?`).
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the
