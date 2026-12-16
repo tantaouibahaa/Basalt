@@ -1126,4 +1126,142 @@ theorem sbrk_sf {c : Mm.Ctx} {σ : Sys} {mpp : Mm.St → Rust.Out (UInt64 × Mm.
   · cases h
     exact s0
 
+/-- `MmRust.Reach`, with the free list kept if it was intact at the start. -/
+def ReachC (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (p : Nat) (a : Mmu.AddressSpace) (st : Mm.St) : Prop :=
+  Reach c σ0 s0 st0 p a st ∧ (FL c st0 → FL c st)
+
+theorem reachC_map {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {p : Nat}
+    {a a' : Mmu.AddressSpace} {va : UInt64} {perms : Mmu.PagePerms} {r : Rust.Result UInt64 Mmu.VmError} {m : Mmu.St}
+    (h : ReachC c σ0 s0 st0 p a st) (hm : Mmu.AddressSpace.map c.mmu a va perms (mmuSt st) = .ok (r, a', m)) :
+    ReachC c σ0 s0 st0 p a' (wb st m) := by
+  refine ⟨reach_map hc h.1 hm, fun f0 => ?_⟩
+  obtain ⟨σ, P, l, _, _, _, hr, hh, _⟩ := h.1
+  have f := h.2 f0
+  obtain ⟨hf, ha⟩ := Mmu.map_keeps hc hr hh f.1 hm
+  exact ⟨hf, by show Mmu.AsidCtr c.mmu m.ASIDS; rw [ha]; exact f.2⟩
+
+theorem reachC_unmap {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {p : Nat}
+    {a a' : Mmu.AddressSpace} {va : UInt64} {b : Bool} {m : Mmu.St}
+    (h : ReachC c σ0 s0 st0 p a st) (hm : Mmu.AddressSpace.unmap c.mmu a va (mmuSt st) = .ok (b, a', m)) :
+    ReachC c σ0 s0 st0 p a' (wb st m) := by
+  refine ⟨reach_unmap hc h.1 hm, fun f0 => ?_⟩
+  obtain ⟨σ, P, l, _, _, _, hr, hh, _⟩ := h.1
+  have f := h.2 f0
+  obtain ⟨hf, ha⟩ := Mmu.unmap_keeps hc hr hh f.1 hm
+  exact ⟨hf, by show Mmu.AsidCtr c.mmu m.ASIDS; rw [ha]; exact f.2⟩
+
+theorem reachC_congr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
+    (h : ReachC c σ0 s0 st0 p a st) (e : mmuSt st' = mmuSt st) : ReachC c σ0 s0 st0 p a st' := by
+  refine ⟨reach_congr h.1 e, fun f0 => ?_⟩
+  have f := h.2 f0
+  have e1 : st'.POOL = st.POOL := congrArg Mmu.St.POOL e
+  have e2 : st'.mem = st.mem := congrArg Mmu.St.mem e
+  have e3 : st'.ASIDS = st.ASIDS := congrArg Mmu.St.ASIDS e
+  exact ⟨by rw [e1, e2]; exact f.1, by rw [e3]; exact f.2⟩
+
+theorem sbrk_j_reachC {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : State} {st0 st st' : Mm.St}
+    {p : Nat} {m m' : Mm.Mm} {old new old_top new_top : UInt64} {r : Rust.Result UInt64 Mm.Errno}
+    (h0 : ReachC c σ s st0 p m.space st) (h : Mm.Mm.sbrk.j c m old new old_top new_top st = .ok (r, m', st')) :
+    ReachC c σ s st0 p m'.space st' := by
+  unfold Mm.Mm.sbrk.j at h
+  obtain ⟨t14, h14, h⟩ := Rust.bind_eq_ok h
+  have c14 : CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => ReachC c σ s st0 p x.1.space x.2.2)
+      (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => ReachC c σ s st0 p x.2.1.space x.2.2) t14 := by
+    refine loopDec_ok h14 h0 ?_
+    intro x r hx hb
+    rcases ite_ok hb with ⟨_, hb⟩ | ⟨_, hb⟩
+    · obtain ⟨t4, h4, hb⟩ := Rust.bind_eq_ok hb
+      have k4 := reachC_map hc hx h4
+      rcases res_ok hb with ⟨y, _, hb⟩ | ⟨e, _, hb⟩
+      · obtain ⟨t9, _, hb⟩ := Rust.bind_eq_ok hb
+        cases hb
+        exact k4
+      · obtain ⟨t8, h8, hb⟩ := Rust.bind_eq_ok hb
+        have c8 : CtlOk (fun z : Mm.Mm × UInt64 × Mm.St => ReachC c σ s st0 p z.1.space z.2.2)
+            (fun z : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => ReachC c σ s st0 p z.2.1.space z.2.2) t8 := by
+          refine loopDec_ok h8 k4 ?_
+          intro z q hz hq
+          rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
+          · obtain ⟨t5, _, hq⟩ := Rust.bind_eq_ok hq
+            obtain ⟨t6, h6, hq⟩ := Rust.bind_eq_ok hq
+            have k6 := reachC_unmap hc hz h6
+            cases hq
+            exact k6
+          · cases hq
+            exact hz
+        refine loopThen_ok (P := fun w : Rust.Ctl (Mm.Mm × UInt64 × Mm.St) (Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St) =>
+          CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => ReachC c σ s st0 p x.1.space x.2.2)
+            (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => ReachC c σ s st0 p x.2.1.space x.2.2) w) hb c8 ?_ ?_
+        · intro z w hz hw
+          obtain ⟨t7, _, hw⟩ := Rust.bind_eq_ok hw
+          cases hw
+          exact hz
+        · intro z w hz hw
+          cases hw
+          exact hz
+    · cases hb
+      exact hx
+  refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => ReachC c σ s st0 p x.2.1.space x.2.2) h c14 ?_ ?_
+  · intro z w hz hw
+    obtain ⟨t13, h13, hw⟩ := Rust.bind_eq_ok hw
+    have c13 : CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => ReachC c σ s st0 p x.1.space x.2.2)
+        (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => ReachC c σ s st0 p x.2.1.space x.2.2) t13 := by
+      refine loopDec_ok h13 hz ?_
+      intro x q hx hq
+      rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
+      · obtain ⟨t11, h11, hq⟩ := Rust.bind_eq_ok hq
+        have k11 := reachC_unmap hc hx h11
+        obtain ⟨t12, _, hq⟩ := Rust.bind_eq_ok hq
+        cases hq
+        exact k11
+      · cases hq
+        exact hx
+    refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => ReachC c σ s st0 p x.2.1.space x.2.2) hw c13 ?_ ?_
+    · intro y v hy hv
+      cases hv
+      exact hy
+    · intro y v hy hv
+      cases hv
+      exact hy
+  · intro z w hz hw
+    cases hw
+    exact hz
+
+theorem sbrk_reachC' {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : State} {st0 st st' : Mm.St}
+    {p : Nat} {m m' : Mm.Mm} {incr : UInt64} {r : Rust.Result UInt64 Mm.Errno}
+    {mpp : Mm.St → Rust.Out (UInt64 × Mm.St)} {ufa : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
+    (hmpp : ∀ x q, mpp x = .ok q → mmuSt q.2 = mmuSt x) (hufa : ∀ n x q, ufa n x = .ok q → mmuSt q.2 = mmuSt x)
+    (h0 : ReachC c σ s st0 p m.space st) (h : Mm.Mm.sbrk c mpp ufa m incr st = .ok (r, m', st')) :
+    ReachC c σ s st0 p m'.space st' := by
+  unfold Mm.Mm.sbrk at h
+  rcases res_ok h with ⟨nw, _, h⟩ | ⟨e, _, h⟩
+  · rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+    · cases h
+      exact h0
+    obtain ⟨t, _, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨t1, _, h⟩ := Rust.bind_eq_ok h
+    rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+    · obtain ⟨t15, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t16, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t17, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t18, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t19, h19, h⟩ := Rust.bind_eq_ok h
+      have k19 := reachC_congr h0 (hmpp _ _ h19)
+      obtain ⟨t21, h21, h⟩ := Rust.bind_eq_ok h
+      have k21 : ReachC c σ s st0 p m.space t21.2 := by
+        rcases ite_ok h21 with ⟨_, h21⟩ | ⟨_, h21⟩
+        · cases h21
+          exact k19
+        · obtain ⟨t20, h20, h21⟩ := Rust.bind_eq_ok h21
+          cases h21
+          exact reachC_congr k19 (hufa _ _ _ h20)
+      rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+      · cases h
+        exact k21
+      · exact sbrk_j_reachC hc k21 h
+    · exact sbrk_j_reachC hc h0 h
+  · cases h
+    exact h0
+
+
 end PtOs.MmRust
