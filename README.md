@@ -149,10 +149,31 @@ cargo build --release
 ./target/release/basalt my.lean    # or: cargo run --release --bin basalt -- my.lean
 
 # Run everything: unit tests, both corpora, differential tests, the pt-os
-# proofs (a few minutes in release mode). CI runs this and Clippy.
+# proofs (a few minutes in release mode).
 cargo test --release --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+### CI
+
+On every pull request and push to `main`
+(`.github/workflows/ci.yml`):
+
+- **Build and test**, which passes only when all of the following pass:
+  the default test suite (everything `cargo test --release --workspace`
+  runs), split over three parallel jobs with
+  [cargo-nextest](https://nexte.st) (`Test (1/3)` to `Test (3/3)`; the
+  third runs every test the first two do not), and a job that runs
+  `cargo build --release --locked`, the doctests, and installs `basalt`
+  with `cargo install --locked` and checks a file outside the repository;
+- **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings`.
+
+Every night on `main` (`.github/workflows/nightly.yml`, also started by
+hand from the Actions tab), the heavy runs, each in its own job:
+`SELFCHECK_HEAVY=1` (the selfcheck corpus with the whole Prelude and the
+slow cases), `DIFF_SCALE=20` (twenty times the difftest mutants) and
+`ARM64_VECTORS=all` (every recorded ARM64 vector rather than 50 per
+class).
 
 `lsp/README.md` explains how to set up the language server for VS Code or
 Neovim; point it at the Prelude of a clone (`preludePath` or

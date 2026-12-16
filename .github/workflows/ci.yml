@@ -12,27 +12,87 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # The default test suite (`cargo test --release --workspace`) runs in three
+  # shards with cargo-nextest, balanced by hand on the slowest test binaries
+  # (seconds when run alone on a runner). The last shard runs everything the
+  # first two do not, so a new test always runs somewhere.
+  SHARD_1: >-
+    binary_id(basalt-tactic::arm64_model) | binary_id(basalt-tactic::ptos_rust_calls) |
+    binary_id(basalt-tactic::ptos_mm) | binary_id(basalt-tactic::ptos_el1) |
+    binary_id(basalt-tactic::ptos_vectors)
+  SHARD_2: >-
+    binary_id(basalt-tactic::ptos_boot) | binary_id(basalt-selfcheck::selfcheck) |
+    binary_id(basalt-tactic::ptos_switch) | binary_id(basalt-tactic::ptos_irq) |
+    binary_id(basalt-tactic::ptos_mmu)
 
 jobs:
-  test:
-    name: Build and test
+  shard:
+    name: Test (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       # The workspace uses edition 2024 and let chains: a recent stable toolchain.
       - uses: dtolnay/rust-toolchain@stable
+      # One dependency cache for every release job; one shard writes it.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-tests
+          save-if: ${{ matrix.shard == 1 }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Build the tests
+        run: cargo test --release --workspace --locked --no-run
+      - name: Test
+        run: |
+          case ${{ matrix.shard }} in
+            1) filter="$SHARD_1" ;;
+            2) filter="$SHARD_2" ;;
+            3) filter="not ($SHARD_1) and not ($SHARD_2)" ;;
+          esac
+          cargo nextest run --release --workspace --locked --no-fail-fast -E "$filter"
+
+  build:
+    name: Build, doctests and install
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-tests
+          save-if: false
       - name: Build
         run: cargo build --release --locked
-      - name: Test
-        run: cargo test --release --workspace
+      - name: Doctests
+        run: cargo test --release --workspace --locked --doc
       - name: Install the command-line tool and check a file outside the repository
         run: |
           cargo install --locked --path tactic --root "$RUNNER_TEMP/basalt"
           cd "$RUNNER_TEMP"
           printf 'import BitVec\n\ntheorem t (a b : Nat) : a + b = b + a := by omega\n\nexample : (0xff : BitVec 8) + 1 = 0 := by decide\n' > check.lean
           "$RUNNER_TEMP/basalt/bin/basalt" check.lean
+
+  # The required check: passes only when the build job and every shard passed
+  # (a failed, cancelled or skipped one fails it).
+  test:
+    name: Build and test
+    needs: [shard, build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the build and every test shard
+        run: |
+          echo "build: ${{ needs.build.result }}, test shards: ${{ needs.shard.result }}"
+          test "${{ needs.build.result }}" = success
+          test "${{ needs.shard.result }}" = success
 
   clippy:
     name: Clippy
