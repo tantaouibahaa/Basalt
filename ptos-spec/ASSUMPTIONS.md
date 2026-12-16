@@ -106,10 +106,23 @@ PR #2), which the model follows.
 * `PtOs.Mmu.map_ok`, `unmap_ok` (`PtOs/MmuSafe.lean`): under `Rel` and
   `Handle`, `map` and `unmap` return in both build profiles (no panic, no
   undefined behaviour), given only conditions on the frame allocator
-  (item 2, "Panics"). `pages += 1`/`pages -= 1` never overflow: `Handle`
+  (item 2, "Panics"), which now hold in every reachable state
+  (`map_total`, `unmap_total`, section "Total correctness").
+  `pages += 1`/`pages -= 1` never overflow: `Handle`
   ties `pages` to the number of mapped pages (`pageCount`), at most
   `2^18` (`pageCount_le`), and `unmap` decrements only after finding a
   mapped page.
+* `PtOs.Frame.safeRuns_inv`, `PtOs.Mmu.RelF`, `map_total`, `unmap_total`,
+  `new_total`, `drop_total`, `PtOs.MmRust.map_region_total`,
+  `sbrk_total`, `PtOs.SchedTotal.schedule_impl_total`,
+  `PtOs.KernelFree.reset_to_relF` (section "Total correctness" below):
+  the frame allocator's free list is intact in every reachable state, from
+  `frame::init` and boot through every allocator call and every memory
+  write that leaves free frames alone; in every such state `alloc_frame`,
+  `map`, `unmap`, `AddressSpace::new`, `Drop`, `map_region` and `sbrk`
+  return (no panic, no undefined behaviour, every loop terminates), in
+  both build profiles, and `schedule_impl` returns under stated
+  conditions.
 * `PtOs.Mmu.sync_icache_ok` (`PtOs/MmuIcache.lean`): `sync_icache`
   returns and appends to the instruction log only cache maintenance and
   barriers, which do nothing in the model, if `start + len + 2^17 <
@@ -303,23 +316,47 @@ PR #2), which the model follows.
      against the ELF by `arm64/tests/extract.rs` when it is present).
      From `kernel_main` to the first address-space operation (the `os`
      crate's start-up: `Mm::init_heap`, `kernel::start`) is not covered.
-   * **Panics.** `map_ok` assumes, for each `alloc_frame` call `map`
-     makes (at most two), `AllocSafe` of the allocator state: the free
-     list's head, if any, is a frame handed out and free, and in debug
-     builds the free counter is not 0. Otherwise `alloc_frame` panics
-     (`alloc_frame_bad_head`, `free -= 1`). Whether every reachable
-     allocator state has these properties depends on the free list as a
-     whole (its links live in the free frames' first words, which only
-     the allocator writes if no use after free holds), which is not
-     tracked. `unmap_ok` assumes in debug builds that the free counter is
-     below `2^64 - 1`. `new` and `drop` are not proved panic-free.
-   * **No use after free.** A frame is freed only by its owner and after
-     its last use. The bitmap cannot see this.
-   * **The free counter.** `free -= 1` and `free += 1` are not proved
-     never to overflow. With overflow checks on, a successful free assumes
-     the counter does not overflow (`try_free_frame_live`'s hypothesis).
-     `alloc_frame` panics rather than misbehaving if it underflowed. In
-     release builds the counter wraps and nothing depends on it.
+   * **Panics: proved.** `map_ok` needs, for each `alloc_frame` call
+     `map` makes (at most two), `AllocSafe` of the allocator state: the
+     free list's head, if any, is a frame handed out and free, and in
+     debug builds the free counter is not 0 when a frame is handed out
+     (otherwise `alloc_frame` panics: `alloc_frame_bad_head`, `free -=
+     1`); `unmap_ok` needs in debug builds the free counter below `2^64 -
+     1`. Both now follow from `Frame.FreeList` (`PtOs/FrameList.lean`):
+     the free list, followed through the links in the free frames' first
+     words, is a chain of distinct frames, each handed out and free in
+     the bitmap, ending at 0, and `free` is its length plus the frames
+     not yet handed out. `frame::init` establishes it, every call keeps
+     it (`freeList_alloc`, `freeList_tryFree`, `freeList_free`), and so
+     does every change of memory that leaves the allocator's `Free`
+     frames alone (`freeList_mem`), in particular one that leaves the
+     frames the model has `free` alone (`freeList_owner`, by `Coupled`).
+     So `alloc_frame` never panics (`alloc_frame_total`), the counter
+     stays below `2^48` (`free_lt`, by a pigeonhole argument:
+     `frames_len_le`) and freeing a `Live` frame never panics
+     (`free_frame_total`). `SafeRuns`/`safeRuns_inv` state it over any
+     sequence of calls from `init` with memory writes in between that
+     leave free frames alone. `new` and `drop` are proved total too
+     (`PtOs/MmuLife.lean`).
+   * **No use after free**, where it matters for the list: the frames on
+     the free list must not be written by anyone but the allocator. For
+     the translated code this is proved: its stores go to page tables
+     and pages the address space owns (allocated), to frames
+     `alloc_frame` just returned, to kernel buffers, or to nothing
+     (section "Total correctness"). For the code that is not translated
+     it is a stated condition: the switch contract is stated for
+     `guardFree σ` (the threads that run while the caller is switched
+     out write no frame the model has free), `copy_from_user`'s buffer
+     lies in no frame the model has free (`kernelOwned_relF` derives it
+     for a buffer in frames the kernel owns), and the rest of the kernel
+     is memory-safe Rust (item 7). That a frame is freed only by its owner
+     after its last use is otherwise not visible to the bitmap or the
+     list: a page `unmap` frees is the address space's, and `drop_refines`
+     proves `Drop` frees only frames the address space owned.
+   * **The free counter: proved.** `free -= 1` cannot underflow when a
+     frame is handed out (the list is nonempty, or a frame is left to the
+     bump pointer, and `free` counts both) and `free += 1` cannot
+     overflow (`free_lt`), in both build profiles.
    The pool starts at `max(__kernel_end, next 2 MiB boundary after
    __text_end)` (`frame.rs:103`), so it never contains a code frame: the
    initial state's code frames are owned by the kernel (`init_good`'s
@@ -526,6 +563,17 @@ PR #2), which the model follows.
   builds; in release builds `a` wraps and the loop may not end. Callers
   pass identity-mapped RAM addresses (below `2^48`), so this is
   unreachable today; noted, not fixed.
+* Total correctness (section "Total correctness"): no reachable panic or
+  undefined behaviour in the frame allocator, `map`, `unmap`, `new`,
+  `Drop`, `map_region`, `sbrk` or `schedule_impl`. Notes, not bugs: a
+  failed kernel-heap allocation aborts the kernel where `map_region`
+  pushes its VMA (`mm.rs:153`, reached from `spawn`'s loader and
+  `setup_stack`) and where `schedule_impl` requeues the current thread
+  (`RunQueue::push`) or `reap` keeps a stack (`StackPool::release`), so an
+  exhausted kernel heap stops the kernel rather than failing the system
+  call with `ENOMEM`; `sbrk`'s `page_up(old)` would overflow in a debug
+  build for a break within a page of `2^64`, which no reachable `Mm` has
+  (the break is 0 or at most `HEAP_LIMIT`).
 * Fixed on the same branch: `free_frame` could not detect a double free;
   it now panics on one (item 2), so the "no double free" half of the
   allocator assumption is checked at run time instead of assumed.
@@ -561,6 +609,18 @@ PR #2), which the model follows.
   `irq_dispatch`'s and `schedule_impl`'s `Returns` and the glue of
   `__pt_el0_irq` are still assumed (`irq_dispatch`'s compiled code, 564
   words, is not proved: see "The interrupt dispatch").
+* Total correctness beyond the section "Total correctness": the
+  conditions `SInv` of `schedule_impl_total` that are pt-os invariants
+  (this core's current and idle threads exist with nonzero strong counts,
+  its id is a core, IRQs masked in debug builds) and the switch contract
+  are stated, not proved; `irq_exit`, `irq_dispatch` in debug builds, the
+  user copies, `translate`, the ELF loader, the system call layer and the
+  boot path's untranslated calls are proved only for the runs that
+  return (`irq_dispatch` also totally in release builds, "The interrupt
+  dispatch"); that `RelF` holds through `syscall::dispatch` is not
+  composed (its pieces are: `sbrk_relF`, the copies, `relF_mem` for the
+  kernel-object calls, whose contract `KOnly` would also have to exclude
+  writes to free frames).
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 * Boot, beyond the section "Boot path": entry at EL2 or EL3
@@ -1124,10 +1184,14 @@ Assumed:
   the `Tcb`'s block as freed; what the `Tcb` owns (its `name` string, its
   `start` closure) is freed with it by `Tcb`'s drop glue and is not
   logged.
-* **Partial correctness.** The theorems are about runs that return:
-  that `schedule_impl` does not panic (`expect("no current thread")`,
-  the canary check, a failed allocation) or hit undefined behaviour (a
-  `from_raw` of a freed `Tcb`) is not proved.
+* **Total correctness: proved under stated conditions**
+  (`PtOs/SchedTotal.lean`, section "Total correctness"):
+  `schedule_impl_total` proves that `schedule_impl` does not panic
+  (`expect("no current thread")`, the canary check, a failed allocation,
+  an index, a shift, the `debug_assert!`) or hit undefined behaviour (an
+  `Arc` operation on a freed `Tcb`), given `SInv` and `SwitchTotal`; the
+  conditions that are pt-os invariants are stated, not proved (listed
+  there).
 
 Not proved:
 
@@ -1458,10 +1522,17 @@ code of the exception paths") for these functions. Assumed:
   exception paths"), and for `exit_tcb` that no other thread has the
   exiting process's `TTBR0` saved (a process is one kernel thread,
   `process.rs:3`).
-* **Partial correctness**, as elsewhere: the theorems are about runs that
-  return; that `map_region` and `sbrk` do not panic (`Vec::push` failing
-  to allocate, `map`'s allocator conditions, item 2 "Panics") is not
-  proved.
+* **Total correctness: proved** for `map_region` and `sbrk`
+  (`PtOs/MmTotal.lean`, section "Total correctness"): they return from
+  every `RelF` state, given that the kernel heap can grow `map_region`'s
+  VMA list once (`Vec::push` aborts on a failed allocation:
+  environmental), that the two policy functions return without touching
+  page-table state (`PolicyTotal`), and, for `sbrk` in debug builds, that
+  the break is at most `HEAP_LIMIT` (kept by `sbrk` itself, `sbrk_total`;
+  `Mm::new` sets it to 0 and `elf::load` to a page end it has checked
+  against `HEAP_LIMIT`, `elf.rs:72,96`: read off the source). The other
+  functions of `mm.rs` and the user copies are still proved only for the
+  runs that return.
 
 Not proved: `spawn`'s own code, `setup_stack` and `wait_child`; the bytes `map_region` writes (its page-table and
 allocator stores) as a footprint (what is proved is which page tables
@@ -1719,3 +1790,110 @@ and the BCM2836 controller); the code after `kernel_main`.
 Findings: no bug on this path. `Pl011::init`'s wait for `BUSY` is bounded
 (a million reads), so `early_init` returns whatever the UART answers;
 `init_distributor` reads `GICD_TYPER` once and loops at most 32 times.
+
+## Total correctness (`PtOs/{FrameList,MmuTotal,MmuLife,MmTotal,SchedTotal,KernelFree}.lean`)
+
+Freedom from panics and undefined behaviour where isolation depends on it.
+A panic aborts pt-os (`panic = "abort"`), so the refinement theorems above
+are about the runs that return; these prove that they do. A result `None`
+or `Err` (an allocation that fails as an input of the run, an exhausted
+ASID space) is a return, not a panic.
+
+**The frame allocator's free list** (`PtOs/FrameList.lean`, namespace
+`PtOs.Frame`):
+
+* `FreeList c p m`: following the links in memory `m` from `p.free_list`
+  visits distinct frames, each handed out and free in the bitmap, and ends
+  at 0 (`Chain`, `Distinct`); `p.free` is the number of those frames plus
+  `(end - bump) / 4096`.
+* `freeList_init` (`init` leaves an empty list and the pool's size),
+  `freeList_alloc`, `freeList_tryFree`, `freeList_free`, `freeList_stats`:
+  every call keeps it. `alloc_frame` unlinks the head after reading its
+  link and zeroes only that frame, which holds no other link;
+  `try_free_frame` writes the old head into the freed frame's first word
+  (`le64_writeUsize`), and that frame was allocated, so on no list.
+* `freeList_mem`: a change of memory that leaves every `Free` frame alone
+  keeps it; `freeList_owner`: under `Coupled`, one that leaves every frame
+  the model has `free` alone does.
+* `alloc_frame_total`, `free_lt`, `free_frame_total`: in such a state
+  `alloc_frame` returns, the counter is below `2^48` (`frames_len_le`:
+  distinct frames of `[start, bump)` are at most `(bump - start) / 4096`),
+  and freeing a `Live` frame returns, in both build profiles.
+* `SafeRuns`, `safeRuns_inv`, `safeRuns_alloc`, `safeRuns_free`,
+  `safeRuns_runs`: over any run from `init` (the public functions, and
+  memory writes that leave `Free` frames alone) the invariant holds and
+  neither call panics; such a run is a `Runs`, so `alloc_fresh` applies.
+
+**The relation of reachable states**, `Mmu.RelF c σ st s`
+(`PtOs/MmuTotal.lean`): `Mmu.Rel`, with `Frame.FreeList` and `AsidCtr` (in
+debug builds the ASID allocator's `free` counter plus the bits set in its
+bitmap is 256, and `next` is at most 256, so `asid_alloc`'s `next + i`
+and `asid_free`'s `free += 1` cannot overflow; release builds wrap).
+
+* From boot: `KernelFree.init_relF`, `reset_to_relF`: `reset_to_rel` with
+  `RelF` at `kernel_main` (`frame::init` empties the list; the rest of the
+  Rust boot path writes only the heap region; `ASIDS.init` has 255 free
+  and one bit set). `Mmu.relF_boot` is `rel_boot`'s form.
+* Kept by the page-table operations: `Mmu.map_relF`, `unmap_relF`
+  (`map_keeps`, `unmap_keeps`: their stores go to the address space's L2
+  and L3 tables, which `OwnedLive` makes allocated, and to the frame
+  `alloc_frame` returned), `new_relF`, `drop_relF` (`PtOs/MmuLife.lean`),
+  `MmRust.map_region_relF`, `sbrk_relF` (`PtOs/MmTotal.lean`), the exit
+  sequence (`KernelFree.exit_relF`).
+* Kept by the user copies: `KernelFree.write_unchecked_relF`,
+  `copy_to_user_relF` (only the process's own frames, which are
+  allocated), `copy_from_user_relF` (only the kernel buffer, if it lies in
+  no frame the model has free; `kernelOwned_relF`: true of a buffer in
+  frames the kernel owns, in every state reached from boot).
+* Kept by the interrupt path: `KernelFree.irq_dispatch_exit_relF`
+  (`irq_dispatch` writes no memory; `irq_exit` with the translated
+  `schedule_impl(true)`), given the switch contract for `guardFree σ`.
+* In general, `Mmu.relF_mem`: a step that leaves both allocators alone and
+  writes no frame the model has `free` keeps `RelF`.
+
+**What returns** (all in both build profiles unless said otherwise):
+
+* `Mmu.map_total`, `unmap_total`: `map` and `unmap` from every `RelF`
+  state with a live handle; no other hypothesis.
+* `Mmu.new_total`: `AddressSpace::new` from every `RelF` state, given
+  `BOOT_L1 ≠ 0` (a link-time constant, `0x40118000` in the pinned ELF):
+  every path (`NoAsid`, either allocation failing with its rollback
+  through `free_frame` and `asid_free`, and the 512-entry copy).
+  `asid_alloc_total`, `asid_free_total`, `asidCtr_alloc`, `asidCtr_free`.
+* `Mmu.drop_total`: `Drop for AddressSpace` from every `RelF` state with a
+  live handle: every frame it frees is allocated when it frees it (each
+  page and table frame is the address space's, `ProcOk.page_inj` and the
+  owner tags make them distinct), and `asid_free` finds its bit set.
+* `MmRust.map_region_total`, `sbrk_total`: see "The memory system calls"
+  for the conditions (one heap growth for `map_region`; `PolicyTotal` and,
+  in debug builds, the break at most `HEAP_LIMIT` for `sbrk`). Every loop
+  terminates (the translation's `loopDec` is `ub` otherwise).
+* `SchedTotal.schedule_impl_total`, `schedule_total`: `schedule_impl`
+  returns, for both values of `preempting`, given
+  - `CtxOk`: `TPIDR_EL1` is a `PerCpu` pointer (nonzero, 8-aligned), 1 to
+    8 cores (pt-os has 4; `1 << cpu.id` is a `u8` shift);
+  - `SInv`, pt-os invariants not proved here: IRQs masked in debug builds
+    (every caller masks them), this core's id is a core (`PERCPU[i].id =
+    i`), this core has a current thread and an idle thread (boot's
+    `init_idle_thread`) with nonzero strong counts;
+  - `SInv`, environmental: those counts below `2^63 - 2` (`Arc::clone`
+    aborts past `isize::MAX`), the current thread's stack canary intact
+    (no kernel stack overflowed: otherwise pt-os panics on purpose), and
+    no kernel-heap allocation fails (`HeapOk`);
+  - `SwitchTotal`: `switch_context` returns, handing `finish_switch` a raw
+    `Arc<Tcb>` with a nonzero strong count, a core as `rq_cpu`, a stack
+    size `Layout::from_size_align` accepts, and a heap that can still
+    allocate (the handoff protocol of the thread that switched back).
+  What `schedule_impl`'s own code needs before the switch is proved: the
+  `current` slot it empties stays empty (both `Option<Arc>` drops are
+  no-ops), no strong count goes down (so the handoff's is nonzero), and
+  the two clones stay below `isize::MAX`.
+
+Assumed, beyond the sections above: the conditions just listed; **no use
+after free** by code that is not translated (the switch contract stated
+for `guardFree σ`, the model with every free frame counted as protected:
+the threads that run while the caller is switched out write no free frame;
+`copy_from_user`'s buffer in no free frame); the translation's trusted
+base (`rust/README.md`). The syscall layer's `KOnly` contract does not yet
+say that the kernel-object calls write no free frame, so `RelF` through
+`dispatch` is not composed ("Not yet proved").

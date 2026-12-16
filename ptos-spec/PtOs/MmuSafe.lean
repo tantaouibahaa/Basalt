@@ -8,12 +8,14 @@ frame allocator only:
 * `map` needs `AllocSafe` for the allocator state of each `alloc_frame`
   call it makes: the free list's head, if any, is a frame handed out and
   free (otherwise `alloc_frame`'s `assert!` fires, `frame.rs:121`), and
-  in debug builds the free counter is not 0 (`free -= 1`, `frame.rs:126`
-  and `:134`). Whether every reachable allocator state has these
-  properties is a property of the allocator's free list as a whole (the
-  links live in the free frames), which `FrameAlloc.lean` does not track.
+  in debug builds the free counter is not 0 when a frame is handed out
+  (`free -= 1`, `frame.rs:126` and `:134`).
 * `unmap` needs, in debug builds, that the free counter is below
   `2^64 - 1` (`free += 1`, `frame.rs:157`).
+
+Both hold in every reachable state: they follow from the free list's
+invariant (`Frame.FreeList`, `PtOs/FrameList.lean`), and
+`PtOs/MmuTotal.lean` proves `map` and `unmap` total from `Rel` with it.
 
 `pages += 1` and `pages -= 1` (`mmu.rs:483`, `:502`) never overflow:
 `Handle.pages` ties `pages` to the number of mapped pages, at most
@@ -22,6 +24,7 @@ finding a mapped page.
 -/
 
 import PtOs.MmuDrop
+import PtOs.FrameList
 
 namespace PtOs.Mmu
 
@@ -30,55 +33,16 @@ open PtOs.MmuBits
 
 /-! ## The frame allocator -/
 
-/-- An allocator state from which `alloc_frame` returns. -/
-def AllocSafe (c : Frame.Ctx) (p : Frame.Pool) : Prop :=
-  (p.free_list ≠ 0 → Frame.HandedOut p p.free_list.toNat ∧ Frame.usedBit c p p.free_list.toNat = false) ∧
-  (c.ov = .wrap ∨ 1 ≤ p.free.toNat)
+/-- An allocator state from which `alloc_frame` returns
+(`Frame.AllocOk`): the head of a nonempty free list is a frame handed out
+and free, and in debug builds the counter is not 0 when a frame is handed
+out. `Frame.allocOk_of` derives it from the free list's invariant
+(`Frame.FreeList`), which every reachable state has (`MmuTotal.lean`). -/
+def AllocSafe (c : Frame.Ctx) (p : Frame.Pool) : Prop := Frame.AllocOk c p
 
 theorem alloc_frame_ok {c : Frame.Ctx} (hc : Frame.CtxOk c) {st : Frame.St} (hp : Frame.PoolInv c st.POOL)
-    (hs : AllocSafe c st.POOL) : ∃ r, Frame.alloc_frame c st = .ok r := by
-  have hlt := hc.lt
-  have hfr : c.ov = .wrap ∨ (1 : UInt64).toNat ≤ st.POOL.free.toNat := hs.2
-  unfold Frame.alloc_frame
-  by_cases h0 : st.POOL.free_list ≠ 0
-  · rw [if_pos (decide_eq_true h0)]
-    obtain ⟨hh, hu⟩ := hs.1 h0
-    have hram := Frame.PoolInv.handed_inRam hp hh
-    rw [Frame.handed_out_true hh, Rust.bind_ok, if_pos rfl, Frame.is_used_eq hc hram, Rust.bind_ok, Rust.bind_ok, hu,
-      if_pos (show (!false) = true from rfl)]
-    have hpa := Frame.HandedOut.addr hp hh
-    obtain ⟨v, hv⟩ := Frame.readUsize_some st.mem hpa.1 hpa.2
-    rw [hv, Rust.bind_ok, Frame.set_used_eq hc _ hram true, Rust.bind_ok]
-    refine Frame.ok_bind (Frame.sub_some hfr) (fun fr _ => ?_)
-    have hsz : st.POOL.free_list.toNat + (Frame.FRAME_SIZE c).toNat ≤ UInt64.size := by
-      rw [Frame.frame_size]
-      have := hram.2.2
-      show _ ≤ 2 ^ 64
-      omega
-    exact Frame.ok_bind (Frame.writeBytes_some st.mem 0 hpa.1 hsz) (fun m _ => ⟨_, rfl⟩)
-  · rw [if_neg (fun e => h0 (of_decide_eq_true e))]
-    by_cases hb : st.POOL.bump < st.POOL.«end»
-    · rw [if_pos (decide_eq_true hb)]
-      have hb' : st.POOL.bump.toNat < st.POOL.«end».toNat := hb
-      have hE := hp.rest_ram hb'
-      have hram : Frame.InRam c st.POOL.bump.toNat := ⟨hp.bump_al, Nat.le_trans hp.start_ram hp.start_bump, by omega⟩
-      have hpos := hp.pos (by have := hp.start_bump; omega)
-      have hne : st.POOL.bump.toNat ≠ 0 := by have := hp.start_bump; omega
-      have hsz : st.POOL.bump.toNat + (Frame.FRAME_SIZE c).toNat ≤ UInt64.size := by
-        rw [Frame.frame_size]
-        show _ ≤ 2 ^ 64
-        omega
-      have hadd : c.ov = .wrap ∨ st.POOL.bump.toNat + (Frame.FRAME_SIZE c).toNat < UInt64.size := by
-        refine Or.inr ?_
-        rw [Frame.frame_size]
-        show _ < 2 ^ 64
-        omega
-      refine Frame.ok_bind (Frame.add_some hadd) (fun nb _ => ?_)
-      rw [Frame.set_used_eq hc _ hram true, Rust.bind_ok]
-      refine Frame.ok_bind (Frame.sub_some hfr) (fun fr _ => ?_)
-      exact Frame.ok_bind (Frame.writeBytes_some st.mem 0 hne hsz) (fun m _ => ⟨_, rfl⟩)
-    · rw [if_neg (fun e => hb (of_decide_eq_true e))]
-      exact ⟨_, rfl⟩
+    (hs : AllocSafe c st.POOL) : ∃ r, Frame.alloc_frame c st = .ok r :=
+  Frame.alloc_frame_returns hc hp hs
 
 /-! ## `l2` and `pte` -/
 
