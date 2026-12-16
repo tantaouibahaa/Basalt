@@ -1535,17 +1535,18 @@ theorem inv_kernel {c : Mm.Ctx} {w : W} {st' : Mm.St} {ins : List Rust.Arm.Insn}
   · exact Or.inl hk
   · exact Or.inr ⟨p, m, r, P, hc, hp', by show st'.Process_mm p = _; rw [hm]; exact hmp, hh, htp⟩
 
-/-- **A switch**: the core goes over to another thread, a kernel thread
-with the kernel's tables or a process's thread with its process's tables
-(`load_ttbr0`'s `TTBR0_EL1` write, `sched/mod.rs:695-705`). -/
+/-- **A switch**: the core goes over to another thread and loads the
+kernel's tables (a kernel thread's, or a process thread's before
+`process_main` loads its own) or the tables of the incoming thread's
+process (`load_ttbr0`'s `TTBR0_EL1` write, `sched/mod.rs:695-705`). -/
 theorem inv_switch {c : Mm.Ctx} {w : W} {cur' : Option UInt64} {x : UInt64} (hI : Inv c w)
-    (hx : (cur' = .none ∧ x = c.mmu.BOOT_L1) ∨ ∃ p m, cur' = .some p ∧ w.ph p ≠ .none ∧ w.st.Process_mm p = .some m ∧
+    (hx : x = c.mmu.BOOT_L1 ∨ ∃ p m, cur' = .some p ∧ w.ph p ≠ .none ∧ w.st.Process_mm p = .some m ∧
       Mm.Mm.ttbr0 c m = .ok x) :
     ∃ s', Steps w.σ w.s w.σ s' ∧
       Inv c ⟨w.σ, s', { w.st with asm := w.st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] }, w.ph, cur'⟩ := by
   have hx' : Rust.Arm.bv x = kernelTtbr w.σ.K ∨ ∃ p m r P, cur' = .some p ∧ w.ph p ≠ .none ∧
       w.st.Process_mm p = .some m ∧ Mmu.Handle w.σ r P m.space ∧ Rust.Arm.bv x = ttbrOf P.l1 P.asid := by
-    rcases hx with ⟨_, e⟩ | ⟨p, m, hc, hp, hm, hv⟩
+    rcases hx with e | ⟨p, m, hc, hp, hm, hv⟩
     · rw [e]
       exact Or.inl (bv_boot hI.rel.boot)
     · obtain ⟨r, P, hh⟩ := hI.obj.live p m hm
@@ -1699,8 +1700,8 @@ core. A step is
 * `kernel`: other kernel code (the scheduler, kernel threads, interrupt
   handlers), which writes no protected frame, no frame the model has free,
   no `TTBR0_EL1`, and neither allocator nor any process object;
-* `switch`: the core goes over to a kernel thread (the kernel's tables) or
-  to a process's thread (its tables).
+* `switch`: the core goes over to another thread, loading the kernel's
+  tables or those of the incoming process thread's process.
 
 Each step's untranslated calls meet their contracts (`OpsOk`, `MainOk`) in
 every system the state is related to by `Mmu.Rel`, and the buffers the
@@ -1747,7 +1748,7 @@ inductive Reach (c : Mm.Ctx) (o : Ops) (st0 : Mm.St) : Mm.St → (UInt64 → Ph)
       Reach c o st0 st' ph cur
   | switch (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (cur' : Option UInt64) (x : UInt64) :
       Reach c o st0 st ph cur →
-      ((cur' = .none ∧ x = c.mmu.BOOT_L1) ∨ ∃ p m, cur' = .some p ∧ ph p ≠ .none ∧ st.Process_mm p = .some m ∧
+      (x = c.mmu.BOOT_L1 ∨ ∃ p m, cur' = .some p ∧ ph p ≠ .none ∧ st.Process_mm p = .some m ∧
         Mm.Mm.ttbr0 c m = .ok x) →
       Reach c o st0 { st with asm := st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] } ph cur'
 

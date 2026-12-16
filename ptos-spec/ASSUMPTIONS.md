@@ -2395,9 +2395,8 @@ Assumed, beyond the sections above, as `Reach` states it:
   protected frame or of a frame the model has free written (the switch
   contract for `guardFree σ`; `KernelFree.irq_dispatch_exit_relF` proves it
   of the translated interrupt path given `SwitchOk`), neither allocator
-  nor any process object changed; `switch` steps load the incoming
-  thread's tables (a kernel thread's: the kernel's; a process thread's: its
-  process's), which `SchedRust`'s `TcbTtbrOk` gives for the TCB's `ttbr0`
+  nor any process object changed; `switch` steps load the kernel's
+  tables or those of the incoming process thread's process, which `SchedRust`'s `TcbTtbrOk` gives for the TCB's `ttbr0`
   field, whose link to the process's memory map is assumed.
 * Granularity: each step is atomic: a whole system call (with the
   iteration around it), a whole `spawn`, `wait` or `exit_process`.
