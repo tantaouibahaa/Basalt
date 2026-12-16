@@ -1,0 +1,66 @@
+# Roadmap
+
+Where Basalt stands and what remains before version 1. `PHASE2.md` is the
+detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
+`selfcheck/README.md` list exactly what is proved and what is assumed.
+
+## Where it stands
+
+- **The system.** The kernel, the independent second checker `checker2`
+  (including nested inductive types), the export format, the elaborator and
+  tactics, the language server, CI, and installation from GitHub with the
+  standard library built in.
+- **pt-os, over the ARM64 model** (checked against QEMU and Apple M4 on
+  22,000 instruction executions):
+  - address-space isolation;
+  - on the compiled kernel's bytes: the boot path to `boot_primary`, the
+    context switch, all 16 exception vectors, and the chain from user
+    mode through any number of user instructions back to the kernel;
+  - from the Rust source: the frame allocator, the page-table code in
+    `mmu.rs`, part of the Rust the interrupt path calls, and the
+    scheduler's core `schedule_impl`.
+- **Self-verification.** Basalt's type theory, every declaration form
+  included, is formalized in Basalt. A reference checker is proved sound
+  against it and agrees with `checker2` on the test corpus. Weakening,
+  substitution, closedness of replayed environments and confluence of
+  reduction are proved.
+
+## Version 1
+
+Version 1 ships when each item below is proved, or is listed as an
+explicit, justified assumption.
+
+1. **pt-os on one core.** Every piece of kernel code on the paths the
+   isolation theorem relies on is proved from its Rust source or its
+   compiled bytes:
+   - interrupt dispatch (timer and GIC);
+   - the memory-changing system calls (`sbrk`, mapping, unmapping, exit
+     and process teardown);
+   - the fatal-exception handler;
+   - the Rust boot code up to the first address-space operation;
+   - the scheduler's compiled code;
+   - freedom from panics where isolation depends on it;
+   - the remaining glue words of the EL0 interrupt entry.
+2. **Self-verification closed.**
+   - Subject reduction, and the injectivity it needs, for the full
+     judgment, including function eta, structure eta and proof
+     irrelevance.
+   - A sound checker that runs on real exports: the proved reference
+     checker, extracted to executable code and run in CI next to the
+     kernel and `checker2`.
+3. **Usable by others.**
+   - The common Lean forms still missing are added or documented:
+     recursion over mutual and nested inductive types; `for`, `break` and
+     `continue` in `do`; a `Classical` module; `#print axioms`.
+   - A tutorial, checked by CI.
+   - CI kept fast, with heavy runs in a nightly job.
+4. **Released.** A `v1.0.0` tag, a changelog, and an updated website.
+
+## After version 1
+
+- pt-os on several cores, against the Armv8 memory model with broadcast
+  TLB invalidation.
+- Consistency of the type theory (a model), and a proof that the Rust
+  kernels implement the reference checker.
+- The Raspberry Pi image and entry at EL2.
+- The rest of pt-os's `os` crate (file system, processes).
