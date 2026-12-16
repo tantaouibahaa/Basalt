@@ -464,4 +464,147 @@ theorem inv_life {c : Mm.Ctx} {w : W} {p : UInt64} {q : Nat} {σ' : Sys} {s' : S
       subst e
       exact Or.inr ⟨p, mp, q, P, hcur, hmp, hh, ht⟩
 
+/-! ## `process_main`: one iteration of the run loop -/
+
+/-- `set_address_space(v)` (the core crate's, not translated): it logs
+`load_ttbr0`'s `TTBR0_EL1` write of `v`'s tables (the kernel's for 0),
+and changes nothing else of this unit's state. -/
+def SetAsOk (c : Mm.Ctx) (f : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)) : Prop :=
+  ∀ v st r, f v st = .ok r →
+    r.2 = { st with asm := st.asm ++ [.dsbIshst, .msrTtbr0 (if v = 0 then c.mmu.BOOT_L1 else v), .isb] }
+
+/-- The contracts of `process_main`'s and `exit_process`'s own untranslated
+calls, for process `q`'s thread in the system `σ`: `run_user` runs `q`'s
+user code (it writes only `q`'s frames: `UK`, as `el0_step_confined`
+proves of each EL0 instruction), the others are kernel-only (`KOnly`). -/
+structure MainOk (c : Mm.Ctx) (σ : Sys) (q : Nat) (o : Ops) : Prop where
+  current : KOnly σ o.current
+  killed : ∀ a, KOnly σ (o.Process_killed a)
+  run : ∀ fr st r, o.run_user fr st = .ok r → UK σ q st r.2
+  classify : ∀ a b d, KOnly σ (o.classify a b d)
+  fmt : ∀ k, KOnly σ (o.FaultKind_fmt k)
+  write : ∀ b, KOnly σ (o.write b)
+  setas : SetAsOk c o.set_address_space
+  session_ended : ∀ a, KOnly σ (o.session_ended a)
+  wake : KOnly σ o.EXITED_wake_all
+
+/-- The state at the end of an iteration. -/
+def ctlSt : Rust.Ctl (Mm.TrapFrame × UInt32 × Mm.St) (Unit × Mm.St) → Mm.St
+  | .next x => x.2.2
+  | .brk x => x.2.2
+  | .ret x => x.2
+
+theorem lifeW_pre {σ : Sys} {q : Nat} {p : UInt64} {st st1 st2 : Mm.St} {new : Option UInt64} (k : UK σ q st st1)
+    (h : LifeW p st1 st2 new) : LifeW p st st2 new := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  rw [k.table] at h1 h2 h3 h8
+  rw [k.strong] at h2 h4 h7
+  rw [k.mm] at h3 h5 h6
+  rw [k.pid] at h7
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
+
+theorem post_congr {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} (h : Post c σ s q p st)
+    (e : mmuSt st' = mmuSt st) (em : st'.Process_mm = st.Process_mm) : Post c σ s q p st' := by
+  refine ⟨by rw [e]; exact h.rel, fun m hm => h.mm m (by rw [← em]; exact hm), ⟨fun a m ha hm => h.objs.other a m ha
+    (by rw [← em]; exact hm), fun a b ma mb r P R hab ha hb => h.objs.inj a b ma mb r P R hab (by rw [← em]; exact ha)
+    (by rw [← em]; exact hb)⟩, h.ttbr, fl_congr h.fl e⟩
+
+theorem lifeW_post {p : UInt64} {st st1 st2 : Mm.St} {new : Option UInt64} (h : LifeW p st st1 new)
+    (ht : st2.TABLE = st1.TABLE) (hs : st2.Process_strong = st1.Process_strong) (hm : st2.Process_mm = st1.Process_mm)
+    (hp : st2.Process_pid = st1.Process_pid) : LifeW p st st2 new := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  rw [← ht] at h1 h2 h3 h8 h9
+  rw [← hs] at h2 h5
+  rw [← hm] at h5 h6 h9
+  rw [← hp] at h7 h8
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
+
+theorem life_uk' {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} (E : Pre c σ s q p st)
+    (k : UK σ q st st') : ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p st' ∧ LifeW p st st' new :=
+  life_uk E k
+
+/-- **One iteration of `process_main`'s run loop** (`process.rs:439-470`):
+the kill check, the user code until it traps (`run_user`), and the trap's
+handling: a system call is `dispatch` (`dispatch_life`), the rest touches
+kernel objects and the process's fault record only. -/
+theorem iter_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {σ : Sys} {s : State}
+    {q : Nat} {p : UInt64} {st : Mm.St} {o : Ops} (ok : OpsOk c σ o) (mo : MainOk c σ q o) (E : Pre c σ s q p st)
+    (hself : 2 ≤ st.Process_strong p) (hkeys : KeysNodup st.TABLE) (hmmp : ∃ m, st.Process_mm p = .some m)
+    {frame fr : Mm.TrapFrame} {b : UInt32} {r : Rust.Ctl (Mm.TrapFrame × UInt32 × Mm.St) (Unit × Mm.St)}
+    (h : o.iter c p frame (fr, b, st) = .ok r) :
+    ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p (ctlSt r) ∧ LifeW p st (ctlSt r) new := by
+  unfold Ops.iter Mm.process_main.loop_1 at h
+  obtain ⟨t5, h5, h⟩ := Rust.bind_eq_ok h
+  have k5 := uk_kOnly (uk_refl σ q st) (mo.killed p) h5
+  rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+  · cases h
+    exact life_uk E k5
+  obtain ⟨t6, h6, h⟩ := Rust.bind_eq_ok h
+  have k6 := uk_trans k5 (mo.run _ _ _ h6)
+  cases hx : t6.1.1 with
+  | Interrupted =>
+    rw [hx] at h
+    cases h
+    exact life_uk E k6
+  | Exception esr far =>
+    rw [hx] at h
+    obtain ⟨t8, h8, h⟩ := Rust.bind_eq_ok h
+    have k8 := uk_kOnly k6 (mo.classify _ _ _) h8
+    cases hy : t8.1 with
+    | Syscall x =>
+      rw [hy] at h
+      rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+      · obtain ⟨t9, _, h⟩ := Rust.bind_eq_ok h
+        obtain ⟨t10, _, h⟩ := Rust.bind_eq_ok h
+        obtain ⟨ob, hob, h⟩ := Rust.bind_eq_ok h
+        have eob : ob.2.addr = t8.2.stack.addr := by
+          unfold Rust.stackObj at hob
+          rcases ite_ok hob with ⟨_, hob⟩ | ⟨_, hob⟩
+          · cases hob
+          · cases hob
+            rfl
+        have k11 : UK σ q st { { t8.2 with Process_in_syscall := Rust.Field.set t8.2.Process_in_syscall p (Rust.trunc32 (Rust.min t9 t10)) } with stack := ob.2, TrapFrame_x := Rust.Field.set t8.2.TrapFrame_x ob.1 t6.1.2.x } :=
+          uk_step k8 rfl rfl rfl eob rfl rfl rfl rfl rfl (fun _ _ hne => absurd rfl hne)
+        obtain ⟨t11, h11, h⟩ := Rust.bind_eq_ok h
+        have E11 := pre_uk E k11.w
+        obtain ⟨σ', s', new, hs, hP, hL⟩ := ops_dispatch_life hc hb ok E11 (by rw [k11.strong]; exact hself)
+          (by rw [k11.table]; exact hkeys) (by rw [k11.mm]; exact hmmp) h11
+        have hs0 := (uk_steps E.rel k11.w).1
+        have fin : ∃ σ' s' new, Steps σ s σ' s' ∧
+            Post c σ' s' q p { t11.2 with Process_in_syscall := Rust.Field.set t11.2.Process_in_syscall p (Mm.NO_SYSCALL c) } ∧
+            LifeW p st { t11.2 with Process_in_syscall := Rust.Field.set t11.2.Process_in_syscall p (Mm.NO_SYSCALL c) } new :=
+          ⟨σ', s', new, Mmu.steps_trans hs0 hs, post_congr hP rfl rfl, lifeW_post (lifeW_pre k11 hL) rfl rfl rfl rfl⟩
+        cases ha : t11.1 with
+        | Return v =>
+          rw [ha] at h
+          obtain ⟨a, _, h⟩ := Rust.bind_eq_ok h
+          cases h
+          exact fin
+        | Exit code =>
+          rw [ha] at h
+          cases h
+          exact fin
+      · obtain ⟨t12, _, h⟩ := Rust.bind_eq_ok h
+        obtain ⟨a1, _, h⟩ := Rust.bind_eq_ok h
+        cases h
+        exact life_uk E k8
+    | WaitForInterrupt =>
+      rw [hy] at h
+      obtain ⟨t13, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t14, h14, h⟩ := Rust.bind_eq_ok h
+      cases h
+      exact life_uk E (uk_kOnly k8 ok.hyield_now h14)
+    | Fault x1 x2 =>
+      rw [hy] at h
+      obtain ⟨t15, h15, h⟩ := Rust.bind_eq_ok h
+      have k15 := uk_kOnly k8 (mo.fmt _) h15
+      obtain ⟨t16, h16, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨k16, _, _⟩ := uk_placeBytes E k15 h16
+      obtain ⟨t17, h17, h⟩ := Rust.bind_eq_ok h
+      have k17 := uk_kOnly k16 (mo.write _) h17
+      obtain ⟨t18, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t19, _, h⟩ := Rust.bind_eq_ok h
+      cases h
+      exact life_uk E (uk_same k17 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+
 end PtOs.Life
