@@ -2,8 +2,8 @@
 //! the pinned ELF's link-time symbols, a byte range in the heap
 //! `[__heap_start, __heap_end)` or the boot stacks is a kernel buffer
 //! (`KernelBuf`) in every state reached from `σBoot`, so the stack arrays
-//! and heap buffers of a run laid out there satisfy `StackOk` and
-//! `BufsOkW`: every module elaborates, every declaration is kernel-checked,
+//! and heap buffers of a run laid out there satisfy `StackOk`, `BufsOkW`
+//! and `BufsK` (in frames the kernel owns): every module elaborates, every declaration is kernel-checked,
 //! and the export round trips through `export::replay` and `checker2` with
 //! the standard axioms only.
 
@@ -15,7 +15,7 @@ use elab::Frontend;
 /// In dependency order.
 const MODULES: [&str; 3] = ["PtOs.SyscallRust", "PtOs.InitMain", "PtOs.BufLayout"];
 
-const THEOREMS: [&str; 10] = [
+const THEOREMS: [&str; 11] = [
     "PtOs.MmRust.heap_kdata",
     "PtOs.MmRust.bootStacks_kdata",
     "PtOs.MmRust.kdata_kernelBuf",
@@ -26,6 +26,7 @@ const THEOREMS: [&str; 10] = [
     "PtOs.MmRust.bufsOkW_of_layout",
     "PtOs.MmRust.uk_heapBuf_w",
     "PtOs.MmRust.uk_placeBytes_w",
+    "PtOs.MmRust.bufsK_of_layout",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {
