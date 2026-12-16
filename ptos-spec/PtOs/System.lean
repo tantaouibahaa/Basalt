@@ -74,8 +74,14 @@ inductive KStep : Sys → State → Sys → State → Prop where
       (ht : P.l3 j = .some t) :
       KStep σ s (σ.unmap p P j k f) (tlbi .VAE1 (tlbiVal P.asid (pageNum j k)) { s with mem := writeSlot s.mem t k 0 })
   /-- `Drop for AddressSpace` (frames): only when the address space is not
-  loaded (pt-os switches to the kernel's tables first). -/
-  | destroy {σ : Sys} {s : State} {p : Nat} (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) : KStep σ s (σ.destroy p) s
+  the one `TTBR0_EL1` holds. `exit_process` switches to the kernel's
+  tables first; on `spawn`'s error paths an address space that was never
+  loaded is dropped while the spawning process's tables are loaded. Its
+  TLB entries may survive the step: they are tagged with its ASID, which
+  stays allocated (so no loaded table has it) until `freeAsid` flushes
+  it (`TlbOk`). -/
+  | destroy {σ : Sys} {s : State} {p : Nat}
+      (ht : ∀ P : Proc, σ.procs p = .some P → s.sys.TTBR0_EL1 ≠ ttbrOf P.l1 P.asid) : KStep σ s (σ.destroy p) s
   /-- `asid_free`: `TLBI ASIDE1` with the ASID, then the ASID is free. -/
   | freeAsid {σ : Sys} {s : State} {a : Nat} (ha : a < 256) (hfree : ∀ (p : Nat) (P : Proc), σ.procs p = .some P → P.asid ≠ a) :
       KStep σ s (σ.freeAsid a) (tlbi .ASIDE1 (tlbiVal a 0) s)
@@ -564,9 +570,43 @@ theorem destroy_procs {σ : Sys} {p q : Nat} {Q : Proc} (hq : (σ.destroy p).pro
     rw [upd_ne _ _ e] at h
     exact ⟨e, h⟩
 
-theorem destroy_good {σ : Sys} {s : State} {p : Nat} (hg : Good σ s) (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) :
+/-- `TTBR0_EL1` still holds the kernel's tables or a live address space's
+after `destroy p`, if it did not hold `p`'s. -/
+theorem destroy_ttbrOk {σ : Sys} {ttbr : BitVec 64} {p : Nat} (h : TtbrOk σ ttbr)
+    (ht : ∀ P : Proc, σ.procs p = .some P → ttbr ≠ ttbrOf P.l1 P.asid) : TtbrOk (σ.destroy p) ttbr := by
+  rcases h with hk | ⟨q, Q, hq, hQ⟩
+  · exact Or.inl hk
+  · by_cases e : q = p
+    · rw [e] at hq
+      exact absurd hQ (ht Q hq)
+    · refine Or.inr ⟨q, Q, ?_, hQ⟩
+      show upd σ.procs p .none q = .some Q
+      rw [upd_ne _ _ e]
+      exact hq
+
+/-- The kernel's tables are no address space's: their ASID is 0. -/
+theorem kernelTtbr_ne {σ : Sys} {p : Nat} {P : Proc} (hi : Inv σ) (hp : σ.procs p = .some P) :
+    kernelTtbr σ.K ≠ ttbrOf P.l1 P.asid := by
+  intro h
+  have ok := hi.procs p P hp
+  have e := congrArg (fun v => fld v 48 16) h
+  have e1 : fld (kernelTtbr σ.K) 48 16 = 0 := ttbr_asid hi.kernel.l1f_lt (by decide)
+  have e2 : fld (ttbrOf P.l1 P.asid) 48 16 = P.asid := ttbr_asid ok.l1_lt (lt_256_lt_16 ok.asid_lt)
+  have e3 : 0 = P.asid := e1.symm.trans (e.trans e2)
+  have := ok.asid_pos
+  omega
+
+/-- The old precondition of `KStep.destroy`: the kernel's tables loaded. -/
+theorem destroy_of_kernel {σ : Sys} {s : State} {p : Nat} (hi : Inv σ) (ht : s.sys.TTBR0_EL1 = kernelTtbr σ.K) :
+    ∀ P : Proc, σ.procs p = .some P → s.sys.TTBR0_EL1 ≠ ttbrOf P.l1 P.asid := by
+  intro P hp
+  rw [ht]
+  exact kernelTtbr_ne hi hp
+
+theorem destroy_good {σ : Sys} {s : State} {p : Nat} (hg : Good σ s)
+    (ht : ∀ P : Proc, σ.procs p = .some P → s.sys.TTBR0_EL1 ≠ ttbrOf P.l1 P.asid) :
     Good (σ.destroy p) s := by
-  refine ⟨destroy_inv hg.inv, hg.ctl, hg.kmem, ?_, Or.inl ht, ?_⟩
+  refine ⟨destroy_inv hg.inv, hg.ctl, hg.kmem, ?_, destroy_ttbrOk hg.ttbr ht, ?_⟩
   · intro q Q hq
     exact hg.smem q Q (destroy_procs hq).2
   · apply tlbOk_of hg.tlb (by rfl)

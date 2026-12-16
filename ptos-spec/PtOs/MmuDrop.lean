@@ -132,15 +132,15 @@ theorem tlbi_with_mem (op : TlbiOp) (v : BitVec 64) (s : State) (m : BitVec 64 �
     { tlbi op v s with mem := m } = tlbi op v { s with mem := m } := rfl
 
 /-- `Drop for AddressSpace` (`mmu.rs:524-548`) refines the model, for an
-address space that is not loaded (`TTBR0_EL1` holds the kernel's
-tables, as `KStep.destroy` requires): the run is `TLBI ASIDE1IS`,
+address space that is not loaded (`TTBR0_EL1` holds the kernel's tables
+or another address space's, as `KStep.destroy` requires): the run is `TLBI ASIDE1IS`,
 `Sys.destroy`, the allocator's writes (to frames the address space owned
 only), and `Sys.freeAsid` with its `TLBI ASIDE1IS`. Afterwards `Rel`
 holds and the L1 and L2 tables, every L3 table and every mapped page
 are `Free` in the allocator. -/
 theorem drop_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St} {s : State}
     {self self' : AddressSpace} {u : Unit} {p : Nat} {P : Proc}
-    (hr : Rel c σ st s) (hh : Handle σ p P self) (httbr : s.sys.TTBR0_EL1 = kernelTtbr σ.K)
+    (hr : Rel c σ st s) (hh : Handle σ p P self) (httbr : s.sys.TTBR0_EL1 ≠ ttbrOf P.l1 P.asid)
     (h : AddressSpace.drop c self st = .ok (u, self', st')) :
     st'.asm = st.asm ++ (flushAsidIns self.asid ++ flushAsidIns self.asid) ∧
     Steps σ s ((σ.destroy p).freeAsid P.asid) (after (flushAsidIns self.asid ++ flushAsidIns self.asid) s st') ∧
@@ -348,7 +348,11 @@ theorem drop_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : S
       rw [hst12]
       unfold after
       rw [flush_twice, hAs, tlbi_with_mem]
-      exact Steps.step (KStep.tlbiAny .ASIDE1 (tlbiVal P.asid 0)) (Steps.step (KStep.destroy (p := p) httbr)
+      exact Steps.step (KStep.tlbiAny .ASIDE1 (tlbiVal P.asid 0)) (Steps.step (KStep.destroy (p := p) (fun P' hp' => by
+          rw [hh.live] at hp'
+          injection hp' with e
+          rw [← e]
+          exact httbr))
         (Steps.step (KStep.other (s' := { tlbi .ASIDE1 (tlbiVal P.asid 0) s with mem := armMem fs11.mem }) rfl rfl rfl rfl
           (fun x hx => hm x (fun hb => free_not_protected (destroy_inv hi) (destroy_owner_free hb) hx rfl)))
         (Steps.step (KStep.freeAsid ok.asid_lt hfree) (Steps.refl _ _))))
