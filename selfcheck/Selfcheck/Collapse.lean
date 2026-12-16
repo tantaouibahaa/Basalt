@@ -20,8 +20,10 @@ nor well-formed contexts would block it.
 
 Consequences:
 
-* every field of `InjWF` fails, in the empty context of every
-  environment (`not_injWF`: `Prop ≡ Type`);
+* `InjWF` fails, in the empty context of every environment
+  (`not_injWF`: `Prop ≡ Type`); its fields `sort`, `sortPi`, `spine` and
+  `spinePi` fail, and `pi` holds vacuously (its conclusions are
+  equations);
 * the judgment is inconsistent: `Prop` has type `∀ p : Prop, p` in the
   empty context of every environment (`hasType_false`);
 * replay accepts `theorem bad : ∀ p : Prop, p := Prop`
@@ -31,9 +33,8 @@ Consequences:
   the ill-typed redexes this derivation needs, and the kernels never
   compare such terms.
 
-Blocking this needs beta to be typed (`IsDefEq.beta` with the premise
-`a : A`), or application congruence to be typed; see
-`selfcheck/README.md`, "Injectivity of the full judgment".
+The proposed fix is typed beta (`IsDefEq.beta` with the premise
+`a : A`); see `selfcheck/README.md`, "The judgment collapses".
 -/
 
 import Selfcheck.InjReplay
