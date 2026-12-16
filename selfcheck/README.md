@@ -53,7 +53,10 @@ inductive types (fourth). It contains:
   confluence and Church–Rosser, injectivity) and
   `Selfcheck/Injectivity.lean` (the untyped fragment of `IsDefEq` is the
   convertibility of parallel reduction; `PiInj` refuted in ill-formed
-  contexts).
+  contexts), `Selfcheck/Ortho.lean` (replayed environments are
+  orthogonal, so confluence holds in them unconditionally) and
+  `Selfcheck/SubjectReduction.lean` (subject reduction for delta;
+  injectivity of inductive-type and constructor spines).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
@@ -281,6 +284,18 @@ theorem HasType.zeta_sr (hc : Env.Closed env) (h : HasType env U Γ (.letE X v b
     HasType env U Γ (Expr.inst b v) T
 theorem HasType.beta_sr (hc : Env.Closed env) (hpi : PiInj env U)
     (h : HasType env U Γ (.app (.lam A b) a) T) : HasType env U Γ (Expr.inst b a) T
+
+-- Subject reduction for delta (SubjectReduction.lean): in a replayed
+-- environment every value has its constant's type (Env.ValsTyped), so
+-- the unfolding has the constant's type, in every context, given the
+-- hypothesis of universe instantiation for the constant's levels.
+theorem Replays.valsTyped_nil (h : Replays .nil ds env') : Env.ValsTyped env'
+theorem HasType.delta_sr (hc : Env.Closed env) (hV : Env.ValsTyped env)
+    (hf : Env.find env c = .some ci) (hv : ci.value = .some v) (hP : ProjInstOK env ci.lparams U ls)
+    (h : HasType env U Γ (.const c ls) T) : HasType env U Γ (Expr.instL ls v) T
+theorem HasType.delta_sr_replay (hr : Replays .nil ds env) (hf : Env.find env c = .some ci)
+    (hv : ci.value = .some v) (hP : ProjInstOK env ci.lparams U ls)
+    (h : HasType env U Γ (.const c ls) T) : HasType env U Γ (Expr.instL ls v) T
 ```
 
 **Hypotheses, and what they say about the rules.** No rule was changed.
@@ -377,9 +392,67 @@ the environment, `Env.Ortho`: recursors have no value and, once `QUOT`
 is declared, are not `Quot.lift`/`Quot.ind`; the constructors iota and
 projection reduction fire on have no value and are not redex heads; the
 quotient constants have no value and are not recursors. Replay
-establishes this (recursors and constructors are added without values,
-all names are fresh, `QUOT` adds the quotient constants with their
-kinds), but `Replays → Env.Ortho` is not proved yet.
+establishes it (`Ortho.lean`, below), so confluence and the injectivity
+of `DefEqU` hold unconditionally in every replayed environment.
+
+**Orthogonality of replayed environments** (`Ortho.lean`).
+
+```lean
+structure Env.OrthoInv (env : Env) : Prop where
+  value : ∀ c ci v, Env.find env c = .some ci → ci.value = .some v → ci.kind = .defn ∨ ci.kind = .thm
+  quot : quotOn env = true →
+    (∃ ci, Env.find env WK.quotLift = .some ci ∧ ci.kind = .quot .lift) ∧
+    (∃ ci, Env.find env WK.quotInd = .some ci ∧ ci.kind = .quot .ind)
+  rules : ∀ c ci ri j rule, Env.find env c = .some ci → ci.kind = .recursor ri →
+    List.get? ri.rules j = .some rule →
+    ∃ ck, Env.find env rule.ctor = .some ck ∧ ConstKind.inert ck.kind = true  -- inductive type or constructor
+theorem Env.OrthoInv.nil : Env.OrthoInv .nil
+theorem Env.OrthoInv.ortho (hI : Env.OrthoInv env) : Env.Ortho env
+theorem DeclOK.orthoInv (h : DeclOK env d env') (hI : Env.OrthoInv env) : Env.OrthoInv env'
+theorem Replays.orthoInv (h : Replays env ds env') (hI : Env.OrthoInv env) : Env.OrthoInv env'
+theorem Replays.ortho (h : Replays env ds env') (hI : Env.OrthoInv env) : Env.Ortho env'
+theorem Replays.ortho_nil (h : Replays .nil ds env') : Env.Ortho env'
+theorem Env.Ortho.nil : Env.Ortho .nil
+theorem ortho_not_preserved : ∃ env d env', DeclOK env d env' ∧ Env.Ortho env ∧ ¬ Env.Ortho env'
+```
+
+`Replays env ds env' → Env.Ortho env → Env.Ortho env'` is false as
+stated, but not because of an overlap in any environment replay builds:
+`Env.Ortho` asks only that the constant an iota rule names be inert *if
+it is there*, and a later `DEF` may then give that name a value
+(`ortho_not_preserved`: a recursor whose rule names an absent constant
+41, then `DEF 41`). Replay never builds such a rule, so the proof
+carries the stronger `Env.OrthoInv`, which holds for `.nil` and implies
+`Env.Ortho`; `Env.Ortho` itself is not changed, and no rule is.
+
+The cases: `AX`…`OPQ` add one constant, with a value only for `DEF` and
+`THM`; `QUOT` adds the four quotient constants with their kinds and no
+values; an ordinary block adds types, constructors and recursors without
+values, and each recursor's rules name the block's constructors
+(`BlockD.rulesFor`), which the new environment finds as constructors
+because the block's names are distinct (`IndOK.fresh`: a recursor never
+shadows a constructor).
+
+Nested blocks are where the auxiliary recursors' rules point elsewhere.
+A restored rule for an auxiliary constructor `aux.c` is a rule for the
+constructor `J.c` (or, if a table name were reused, the inductive type
+`J`) that it copies, and the elimination recorded that `J.c` is a
+constructor of the environment when it was copied (`AuxOK`, from
+`copyCtors`), so it still is. The rules of `T.rec_k` and of `J.rec`
+thus fire on the same constants `J.c`, but they are different redex
+heads (`T.rec_k` is a fresh name), and the major premise `J.c Ds fields`
+is inert in both: there is no overlap, and `Env.Ortho` needs no change.
+A rule for one of the block's own constructors names a constant that is
+not auxiliary; to show the final environment finds it as a constructor,
+the proof needs the elimination's bookkeeping: the eliminated block's
+types are the line's types followed by one type per auxiliary type, with
+the same recursor and constructor names (`elimNested_sigs`, an invariant
+of the work queue). So a non-auxiliary constructor is one of the line's
+(`own_ctor_line`), every auxiliary recursor's internal name is a
+recursor name of the eliminated block (`aux_rec_mem`), hence the
+constructor is not renamed by restoration, and neither a renamed
+`T.rec_k` (distinct by `NestedOK.fresh`) nor another recursor (distinct
+by `IndOK.fresh`) shadows it (`nested_own_found`).
 
 **What is proved.**
 
@@ -423,8 +496,10 @@ theorem HasType.beta_sr_wf (hc : Env.Closed env) (hpi : PiInjWF env U) (hΓ : Ct
 ```
 
 So (a) parallel reduction and (b) its confluence are done, for every
-reduction rule of the judgment, under `Env.Closed` (proved for replays)
-and `Env.Ortho` (not yet). (c) holds for the untyped fragment: any
+reduction rule of the judgment, under `Env.Closed` and `Env.Ortho`, both
+proved for every replayed environment (`Replays.church_rosser`,
+`Replays.defEqU_pi_inj`, `Replays.defEqU_sort_inj` state the
+consequences without hypotheses). (c) holds for the untyped fragment: any
 `IsDefEq` derivation that uses neither eta, nor proof irrelevance, nor
 structure eta is a `DefEqU` derivation, and for those Π-injectivity
 holds in exactly the form `PiInj` states.
@@ -450,10 +525,75 @@ counterexample to the instantiation lemma in replayed environments: the
 instability of `Level.alwaysZero` under instantiation is only a failure
 of the proof method until typed sort injectivity is available.
 
-Subject reduction for the other rules (delta: needs `Env` well-typedness
-from `Replays`; iota and projection reduction: needs the constructor
-inversion of a typed major premise, again through injectivity of the
-inductive's head) is not started.
+*An idea for the full system (not attempted).* Proof irrelevance is the
+only rule that can relate two Π-types, or two sorts, with different
+components (eta and structure eta relate a term to an expansion of the
+same term), and it does so only when they are proofs, as in the
+ill-formed context of `piInj_sortInj_false`. So the three statements
+"`IsDefEq` is Π- and sort-injective", "`sort ≢ pi`" and "in a
+well-formed context no sort and no Π-type is a proof" could be proved
+together by induction on the height of the mutual `HasType`/`IsDefEq`
+derivation: a `proofIrrel` step's typing premises are strict
+subderivations, and a sort or Π-type typed by `p : Prop` gives, by
+inversion of those subderivations, a conversion `sort (succ l) ≡ p`
+(or `sort (imax u v) ≡ p`) of smaller height. What is missing to close
+the step is uniqueness of types for the smaller derivations (to compare
+`p`'s type `Prop` with the type of `sort (succ l)`), which is where
+lean4lean stops too; a height-indexed uniqueness lemma proved in the
+same induction is the part to try.
+
+**Subject reduction for delta** is proved (`HasType.delta_sr`, under
+"Metatheory" above): replay checks each value against its constant's
+type, and only `DEF`/`THM` add values. Its one hypothesis is
+`ProjInstOK` for the constant's levels (universe instantiation), not
+injectivity.
+
+**Iota and projection reduction.** What is proved towards them is the
+conversion half of constructor inversion, for `DefEqU`:
+
+```lean
+-- SubjectReduction.lean: inert heads (inductive types, constructors) stay heads.
+theorem PConv.spine_inj (hc) (ho) (hi : Inert env c) (hi' : Inert env c')
+    (h : PConv env L (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys)) :
+    c = c' ∧ Level.Equivs ls ls' ∧ PConvs env L xs ys
+theorem DefEqU.spine_inj (hc) (ho) (hi : Inert env c) (hi' : Inert env c')
+    (h : DefEqU env L (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys)) :
+    c = c' ∧ Level.Equivs ls ls' ∧ List.length xs = List.length ys ∧
+      ∀ i x y, List.get? xs i = .some x → List.get? ys i = .some y → DefEqU env L x y
+theorem Replays.inert (hr : Replays .nil ds env) (hf : Env.find env c = .some ci)
+    (hk : ConstKind.inert ci.kind = true) : Inert env c
+```
+
+Subject reduction for iota (`rec params motives minors idx (c ps
+fields)` to the rule's reduct) still needs, in a well-formed context:
+
+1. Π-injectivity of `IsDefEq` (`PiInjWF`), to invert the application
+   spine against the recursor's type `Π params motives minors indices
+   (t : I params indices), motive indices t` and against the
+   constructor's type, so that each argument has the telescope's type;
+2. injectivity of inert spines for `IsDefEq` (the statement above with
+   `IsDefEq` for `DefEqU`), so that the major premise's type `I ps' idx'`
+   (from the constructor's type) and the expected `I params idx` give
+   `ps ≡ params` and `idx ≡ idx'`;
+3. universe instantiation for the recursor's levels (`ProjInstOK`);
+4. the typing of the rule (`GenOK.rules`/`NestedGenOK.rules`: left-hand
+   side and reduct have a common type over `prefix ++ fields`),
+   instantiated by substitution (`HasType.subst`, proved) along the
+   telescope;
+5. uniqueness of types up to conversion, to identify that common type,
+   instantiated, with the redex's type (the redex and the instantiated
+   left-hand side differ in `ps`/`idx` only up to conversion).
+
+Projection reduction (`proj S i (c ps fields)` to `fields[i]`) needs 1,
+2 and 5 the same way (the field's type in the `proj` rule is the
+constructor's field type with earlier fields replaced by projections,
+which `projIota` relates to the fields). 3, 4 and substitution are
+available; 1, 2 and 5 hold for `DefEqU` (Π-injectivity and spine
+injectivity are proved; uniqueness would follow for a typing judgment
+whose conversion is `DefEqU`), but not for `IsDefEq`, whose proof
+irrelevance, eta and structure eta are not reductions. A typing judgment
+with `DefEqU` conversion would need its own copy of the substitution and
+instantiation metatheory, so it is not done here.
 
 ## The rules
 
@@ -875,14 +1015,16 @@ own, so it is far slower than `checker2`.
   context conversion and inversion are proved ("Metatheory" above), under
   `Env.Closed` (proved for replayed environments) and, for universe
   instantiation, `ProjInstOK`. Parallel reduction is confluent for every
-  reduction rule, under `Env.Ortho` (not yet derived from `Replays`), so
-  the untyped fragment of `IsDefEq` is Π- and sort-injective ("Confluence"
-  above). Not proved: Π- and sort injectivity of `IsDefEq` with eta,
-  proof irrelevance and structure eta (open, as in lean4lean; and `PiInj`
-  needs well-formed contexts), so `ProjInstOK` and `PiInj` stay
-  hypotheses; subject reduction (only zeta, and beta given
-  Π-injectivity); uniqueness of types; and that restoration preserves
-  typing.
+  reduction rule in every replayed environment (`Env.Ortho` is proved
+  for them, `Replays.ortho_nil`), so the untyped fragment of `IsDefEq` is
+  Π-, sort- and spine-injective there ("Confluence" above). Not proved:
+  Π- and sort injectivity of `IsDefEq` with eta, proof irrelevance and
+  structure eta (open, as in lean4lean; and `PiInj` needs well-formed
+  contexts), so `ProjInstOK` and `PiInj` stay hypotheses; subject
+  reduction for iota and projection reduction (what they need is listed
+  under "Confluence"; zeta is proved, beta given Π-injectivity, delta
+  given `ProjInstOK`); uniqueness of types; and that restoration
+  preserves typing.
 - **Completeness** of the reference checker (for nested blocks: at most
   32 auxiliary types, the converter's `AUX_RECS`).
 

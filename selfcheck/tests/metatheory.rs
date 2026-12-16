@@ -1,7 +1,7 @@
 //! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
 //! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
 //! `Metatheory.lean`, `Closed.lean`, `ParRed.lean`, `Confluence.lean`,
-//! `Injectivity.lean`) elaborates and
+//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`) elaborates and
 //! round trips through both kernels with standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
@@ -34,9 +34,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Injectivity\n";
+    let src = "import Selfcheck.SubjectReduction\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.Injectivity:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.SubjectReduction:\n{}", errs.join("\n"));
     fe
 }
 
@@ -84,6 +84,22 @@ fn metatheory_round_trip() {
                 "Selfcheck.DefEqU.sort_ne_pi",
                 "Selfcheck.piInj_sortInj_false",
                 "Selfcheck.HasType.beta_sr_wf",
+                "Selfcheck.Env.OrthoInv.ortho",
+                "Selfcheck.Env.Ortho.nil",
+                "Selfcheck.DeclOK.orthoInv",
+                "Selfcheck.Replays.orthoInv",
+                "Selfcheck.Replays.ortho",
+                "Selfcheck.Replays.ortho_nil",
+                "Selfcheck.ortho_not_preserved",
+                "Selfcheck.elimNested_sigs",
+                "Selfcheck.Replays.valsTyped_nil",
+                "Selfcheck.HasType.delta_sr",
+                "Selfcheck.HasType.delta_sr_replay",
+                "Selfcheck.PConv.spine_inj",
+                "Selfcheck.DefEqU.spine_inj",
+                "Selfcheck.Replays.church_rosser",
+                "Selfcheck.Replays.defEqU_pi_inj",
+                "Selfcheck.Replays.defEqU_sort_inj",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }
