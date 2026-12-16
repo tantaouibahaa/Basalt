@@ -437,6 +437,28 @@ out of that:
 - Evaluation fires only on applications with exactly the operation's arity
   whose arguments reduce to numerals. It is tried in `whnf` before delta,
   and at each lazy-delta step.
+- **Result size (proposed for both checkers; `checker2` implements it).**
+  The exponent limit does not bound a result: `pow` of a 2^26-bit numeral
+  to the 2^24 would have 2^50 bits. Before evaluating, `checker2` bounds the
+  result's length from its arguments' lengths (`max + 1` for `add` and
+  `Nat.succ`, the sum for `mul`, `bits(n)·m` for `pow`, `bits(n) + m` for
+  `shiftLeft`, at most the longer argument for the rest) and reports
+  `RESOURCE` if the bound exceeds 2^26 bits (8 MiB; `2^(2^24)` has
+  2^24 + 1). Each computed literal (also the `n - 1` of iota and of the
+  offset rule on a literal) costs one unit of work per 64-bit limb, and the
+  arguments are charged as read. `RESOURCE` is not a verdict, so this can
+  only make `checker2` give up where another checker decides; no file in
+  this repository comes near the bound.
+- **Memory (`checker2`).** Besides the work budget, each checker has a
+  memory budget (`tc::MEMORY`, 2^20 units): one unit per entry added to its
+  caches and one per 32 limbs of every computed literal; past it,
+  `RESOURCE`. Without it a declaration that unfolds a huge numeral (a
+  non-reference `Nat.div` on 10^30, `checker2/tests/cases/nat_unfold_memory`)
+  fills the caches for its whole work budget, about 6 GB; with it, it stops
+  after ~0.3 GB. The largest use by an export in this repository's tests is
+  about 0.33M units. Like any budget it can also stop a slow decision: one
+  mutant of difftest's case-mutation suite, which `checker2` used to reject
+  after 10 s and 0.8 GB, is now `RESOURCE` (the kernel rejects it at once).
 
 See `kernel/src/nat.rs`. Sixteen operations are evaluated with big integers
 on numerals (literals or `Nat.zero`), on terms without free variables. Each

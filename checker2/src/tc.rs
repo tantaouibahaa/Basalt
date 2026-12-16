@@ -9,7 +9,7 @@ use crate::env::{Env, Hint, Kind as CK, QuotKind};
 use crate::expr::*;
 use crate::level::{self, Level};
 use crate::name::Name;
-use crate::nat::Val;
+use crate::nat::{MAX_BITS, Val};
 use num_bigint::BigUint;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -35,6 +35,16 @@ pub struct Local {
 /// Work budget per checker (one declaration): beyond it, `RESOURCE`. It
 /// counts checking and reduction steps; cache hits cost nothing.
 pub const FUEL: u64 = 200_000_000;
+/// Memory budget per checker (one declaration): beyond it, `RESOURCE`. It
+/// counts one unit per entry added to the caches (an entry and the terms it
+/// keeps alive take a few hundred bytes) and one unit per `LIMBS_PER_UNIT`
+/// 64-bit limbs of every Nat literal the checker computes. Without it a
+/// pathological declaration fills the caches for its whole work budget
+/// (gigabytes); the largest use by an export in this repository's tests is
+/// about 0.33M units (DESIGN.md §9a).
+pub const MEMORY: u64 = 1 << 20;
+/// Limbs of a computed Nat literal per unit of `MEMORY`.
+pub const LIMBS_PER_UNIT: u64 = 32;
 /// Recursion budget of the checker's own functions.
 pub const MAX_DEPTH: u32 = 40_000;
 /// An outermost same-head shortcut of lazy delta may spend at most
@@ -48,6 +58,8 @@ pub struct TC<'e> {
     /// Declared universe parameters (checked in checking mode).
     pub lparams: Vec<Name>,
     fuel: u64,
+    /// What is left of `MEMORY`.
+    mem: u64,
     depth: u32,
     /// Inside a same-head shortcut: `fuel` is then that shortcut's allowance.
     in_shortcut: bool,
@@ -92,6 +104,7 @@ impl<'e> TC<'e> {
             ctx: Vec::new(),
             lparams,
             fuel: FUEL,
+            mem: MEMORY,
             depth: 0,
             in_shortcut: false,
             infer_cache: HashMap::new(),
@@ -109,6 +122,36 @@ impl<'e> TC<'e> {
         }
         self.fuel -= 1;
         Ok(())
+    }
+
+    /// Charge `n` units of work at once.
+    fn spend(&mut self, n: u64) -> R<()> {
+        if n > self.fuel {
+            self.fuel = 0;
+            return Err(Error::Resource("work budget exhausted".into()));
+        }
+        self.fuel -= n;
+        Ok(())
+    }
+
+    /// Charge `n` units of memory (a cache entry is one).
+    fn alloc(&mut self, n: u64) -> R<()> {
+        if n > self.mem {
+            self.mem = 0;
+            return Err(Error::Resource("memory budget exhausted".into()));
+        }
+        self.mem -= n;
+        Ok(())
+    }
+
+    /// A Nat literal computed by the checker. Its 64-bit limbs beyond the
+    /// first are charged as work (computing it took time linear in them, or
+    /// more) and as memory (a cache entry may keep it alive).
+    fn new_nat(&mut self, v: BigUint) -> R<Expr> {
+        let limbs = v.bits() / 64;
+        self.spend(limbs)?;
+        self.alloc(limbs / LIMBS_PER_UNIT)?;
+        Ok(nat(v))
     }
 
     fn enter(&mut self) -> R<()> {
@@ -152,8 +195,8 @@ impl<'e> TC<'e> {
         let r = self.infer_core(e, chk);
         self.depth -= 1;
         let r = r?;
-        if cacheable {
-            self.infer_cache.insert(Rc::as_ptr(e), (e.clone(), r.clone(), chk));
+        if cacheable && self.infer_cache.insert(Rc::as_ptr(e), (e.clone(), r.clone(), chk)).is_none() {
+            self.alloc(1)?;
         }
         Ok(r)
     }
@@ -409,7 +452,7 @@ impl<'e> TC<'e> {
                 if let Kind::Nat(v) = &major.kind
                     && env.nat
                 {
-                    major = self.nat_to_ctor(v);
+                    major = self.nat_to_ctor(v)?;
                 }
                 let find = |m: &Expr| {
                     let h = head(m);
@@ -440,17 +483,18 @@ impl<'e> TC<'e> {
         }
     }
 
-    fn nat_to_ctor(&self, v: &BigUint) -> Expr {
-        if v.bits() == 0 {
+    fn nat_to_ctor(&mut self, v: &BigUint) -> R<Expr> {
+        Ok(if v.bits() == 0 {
             cnst(self.n_zero.clone(), vec![])
         } else {
-            app(cnst(self.n_succ.clone(), vec![]), nat(v - 1u32))
-        }
+            app(cnst(self.n_succ.clone(), vec![]), self.new_nat(v - 1u32)?)
+        })
     }
 
     /// Nat acceleration (DESIGN.md §9a) on a closed application: `Nat.succ`
     /// of a numeral, or an enabled operation on numerals (arguments whose
-    /// whnf is a literal or `Nat.zero`).
+    /// whnf is a literal or `Nat.zero`). A result that could be longer than
+    /// `nat::MAX_BITS` is not computed: that is `RESOURCE`.
     fn reduce_nat(&mut self, e: &Expr) -> R<Option<Expr>> {
         if e.lbr > 0 || !self.env.nat || !matches!(e.kind, Kind::App(..)) {
             return Ok(None);
@@ -468,15 +512,23 @@ impl<'e> TC<'e> {
         let mut vals = Vec::new();
         for a in &args {
             match self.numeral(a)? {
-                Some(v) => vals.push((*v).clone()),
+                Some(v) => vals.push(v),
                 None => return Ok(None),
             }
         }
-        let Some(op) = op else { return Ok(Some(nat(&vals[0] + 1u32))) };
-        Ok(op.eval(&vals).map(|v| match v {
-            Val::Nat(v) => nat(v),
-            Val::Bool(b) => cnst(Name::of(if b { "Bool.true" } else { "Bool.false" }), vec![]),
-        }))
+        let vals: Vec<&BigUint> = vals.iter().map(|v| &**v).collect();
+        let bits = op.map_or(vals[0].bits() + 1, |o| o.result_bits(&vals));
+        if bits > MAX_BITS {
+            return Err(Error::Resource(format!("Nat literal of more than {MAX_BITS} bits")));
+        }
+        // Reading the arguments costs as much as writing them.
+        self.spend(vals.iter().map(|v| v.bits() / 64).sum())?;
+        let Some(op) = op else { return Ok(Some(self.new_nat(vals[0] + 1u32)?)) };
+        Ok(match op.eval(&vals) {
+            Some(Val::Nat(v)) => Some(self.new_nat(v)?),
+            Some(Val::Bool(b)) => Some(cnst(Name::of(if b { "Bool.true" } else { "Bool.false" }), vec![])),
+            None => None,
+        })
     }
 
     /// The value of `e` if its whnf is a numeral.
@@ -494,7 +546,9 @@ impl<'e> TC<'e> {
             _ if self.zero_like(&w) => Some(Rc::new(BigUint::default())),
             _ => None,
         };
-        self.numeral_cache.insert(Rc::as_ptr(e), (e.clone(), v.clone()));
+        if self.numeral_cache.insert(Rc::as_ptr(e), (e.clone(), v.clone())).is_none() {
+            self.alloc(1)?;
+        }
         Ok(v)
     }
 
@@ -602,8 +656,8 @@ impl<'e> TC<'e> {
             return Ok(r.clone());
         }
         let r = self.whnf_uncached(e)?;
-        if cacheable {
-            self.whnf_cache.insert(Key(e.clone()), r.clone());
+        if cacheable && self.whnf_cache.insert(Key(e.clone()), r.clone()).is_none() {
+            self.alloc(1)?;
         }
         Ok(r)
     }
@@ -678,7 +732,8 @@ impl<'e> TC<'e> {
                 if self.zero_like(&t) && self.zero_like(&s) {
                     return Ok(true);
                 }
-                if let (Some(a), Some(b)) = (self.pred(&t), self.pred(&s)) {
+                if self.has_pred(&t) && self.has_pred(&s) {
+                    let (a, b) = (self.pred(&t)?, self.pred(&s)?);
                     t = self.whnf_core(&a)?;
                     s = self.whnf_core(&b)?;
                     if eq(&t, &s) {
@@ -843,14 +898,21 @@ impl<'e> TC<'e> {
         }
     }
 
-    fn pred(&self, e: &Expr) -> Option<Expr> {
+    /// Is `e` a nonzero literal or a `Nat.succ` application?
+    fn has_pred(&self, e: &Expr) -> bool {
         match &e.kind {
-            Kind::Nat(v) if v.bits() > 0 => Some(nat(&**v - 1u32)),
-            Kind::App(f, a) => match &f.kind {
-                Kind::Const(n, ls) if *n == self.n_succ && ls.is_empty() => Some(a.clone()),
-                _ => None,
-            },
-            _ => None,
+            Kind::Nat(v) => v.bits() > 0,
+            Kind::App(f, _) => matches!(&f.kind, Kind::Const(n, ls) if *n == self.n_succ && ls.is_empty()),
+            _ => false,
+        }
+    }
+
+    /// The predecessor of a term `has_pred` holds of.
+    fn pred(&mut self, e: &Expr) -> R<Expr> {
+        match &e.kind {
+            Kind::Nat(v) => self.new_nat(&**v - 1u32),
+            Kind::App(_, a) => Ok(a.clone()),
+            _ => unreachable!("pred of a term without one"),
         }
     }
 
