@@ -1,0 +1,53 @@
+name: Nightly
+
+# The heavy runs of the test suites, too slow for every pull request. The
+# schedule runs on main; `workflow_dispatch` runs it by hand on any branch.
+# Not a required check.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  heavy:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    # GitHub-hosted jobs are stopped at 6 hours.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Selfcheck (SELFCHECK_HEAVY=1)
+            env: SELFCHECK_HEAVY=1
+            target: -p basalt-selfcheck --test selfcheck
+            filter: ""
+          - name: Difftest mutations (DIFF_SCALE=20)
+            env: DIFF_SCALE=20
+            target: -p basalt-difftest --test mutation
+            filter: ""
+          - name: ARM64 model, all vectors (ARM64_VECTORS=all)
+            env: ARM64_VECTORS=all
+            target: -p basalt-tactic --test arm64_model
+            filter: vectors
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      # Restores the dependencies the pull request jobs cached; never saves.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-tests
+          save-if: false
+      - name: Build
+        run: cargo test --release --locked ${{ matrix.target }} --no-run
+      - name: Run with ${{ matrix.env }}
+        run: env ${{ matrix.env }} cargo test --release --locked ${{ matrix.target }} -- ${{ matrix.filter }} --nocapture

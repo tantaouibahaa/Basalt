@@ -12,27 +12,113 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # The default test suite (`cargo test --release --workspace`) runs in six
+  # shards with cargo-nextest. A runner's four vCPUs give about two tests'
+  # worth of parallelism, and building every test binary takes about two
+  # minutes, so shards 1 to 4 build and run only the slowest test binaries
+  # (`package::test`), balanced by hand on their times alone. The longest is
+  # `arm64_model` (about 80 s), alone in shard 1. Shard 5 runs the rest of
+  # `basalt-tactic` and shard 6 the rest of the workspace, so a new test
+  # always runs somewhere.
+  SHARD_1: >-
+    basalt-tactic::arm64_model
+  SHARD_2: >-
+    basalt-tactic::ptos_boot basalt-tactic::ptos_switch
+    basalt-tactic::ptos_irq basalt-tactic::ptos_vectors
+  SHARD_3: >-
+    basalt-selfcheck::selfcheck basalt-tactic::ptos_rust_calls
+    basalt-tactic::ptos_el1
+  SHARD_4: >-
+    basalt-tactic::ptos_schedule basalt-tactic::ptos_mm
+    basalt-tactic::ptos_mmu basalt-tactic::ptos_kernel
+    basalt-tactic::ptos_frame basalt-tactic::ptos_spec
 
 jobs:
-  test:
-    name: Build and test
+  shard:
+    name: Test (${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v5
       # The workspace uses edition 2024 and let chains: a recent stable toolchain.
       - uses: dtolnay/rust-toolchain@stable
+      # One dependency cache for every release job; the shard that builds the
+      # most writes it.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-tests
+          save-if: ${{ matrix.shard == 6 }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Select the shard's tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          # For a list of `package::test`: the cargo arguments building those
+          # test binaries, and the nextest filterset matching them.
+          build_args() {
+            for t in $1; do echo "-p ${t%%::*}"; done | sort -u
+            for t in $1; do echo "--test ${t##*::}"; done | sort -u
+          }
+          filterset() { for t in $1; do echo "binary_id($t)"; done | paste -sd'|' -; }
+          assigned="not ($(filterset "$SHARD_1 $SHARD_2 $SHARD_3 $SHARD_4"))"
+          case $SHARD in
+            [1-4]) list="$(printenv "SHARD_$SHARD")"
+                   select="$(build_args "$list")"; filter="$(filterset "$list")" ;;
+            5) select="-p basalt-tactic"; filter="$assigned" ;;
+            6) select="--workspace --exclude basalt-tactic"; filter="$assigned" ;;
+          esac
+          select="$(echo $select)"
+          echo "cargo selection: $select"
+          echo "filterset: $filter"
+          echo "SELECT=$select" >> "$GITHUB_ENV"
+          echo "FILTER=$filter" >> "$GITHUB_ENV"
+      - name: Build the tests
+        run: cargo nextest run --release --locked $SELECT --no-run
+      - name: Test
+        run: cargo nextest run --release --locked $SELECT --no-fail-fast -E "$FILTER"
+
+  build:
+    name: Build, doctests and install
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-tests
+          save-if: false
       - name: Build
         run: cargo build --release --locked
-      - name: Test
-        run: cargo test --release --workspace
+      - name: Doctests
+        run: cargo test --release --workspace --locked --doc
       - name: Install the command-line tool and check a file outside the repository
         run: |
           cargo install --locked --path tactic --root "$RUNNER_TEMP/basalt"
           cd "$RUNNER_TEMP"
           printf 'import BitVec\n\ntheorem t (a b : Nat) : a + b = b + a := by omega\n\nexample : (0xff : BitVec 8) + 1 = 0 := by decide\n' > check.lean
           "$RUNNER_TEMP/basalt/bin/basalt" check.lean
+
+  # The required check: passes only when the build job and every shard passed
+  # (a failed, cancelled or skipped one fails it).
+  test:
+    name: Build and test
+    needs: [shard, build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the build and every test shard
+        run: |
+          echo "build: ${{ needs.build.result }}, test shards: ${{ needs.shard.result }}"
+          test "${{ needs.build.result }}" = success
+          test "${{ needs.shard.result }}" = success
 
   clippy:
     name: Clippy
