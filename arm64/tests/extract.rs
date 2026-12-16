@@ -128,17 +128,21 @@ fn boot_reextracts_identically() {
 
 /// Compiled Rust functions the IRQ path calls (`ptos-spec/PtOs/RustCalls.lean`):
 /// mangled symbol, generated file, Lean base name, number of words.
-const RUST_CODE: [(&str, &str, &str, usize); 2] = [
+const RUST_CODE: [(&str, &str, &str, usize); 3] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu13irq_stack_top", "IrqStackTop.lean", "irqStackTop", 13),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel8irq_exit", "KernelIrqExit.lean", "kernelIrqExit", 6),
+    // `ptos-spec/PtOs/El0IrqBin.lean`.
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads4arch4user13el0_irq_leave", "El0IrqLeave.lean", "el0IrqLeave", 22),
 ];
 
 /// Symbols whose addresses the proofs about `RUST_CODE` name as numbers:
 /// `IRQ_STACKS` (what `adr` in `irq_stack_top` computes) and
-/// `schedule_impl` (the target of `irq_exit`'s tail call).
-const RUST_SYMBOLS: [(&str, u64); 12] = [
+/// `schedule_impl` (the target of `irq_exit`'s tail call), and
+/// `irq_dispatch` (called by `__pt_el0_irq` and `__pt_irq_el1h`).
+const RUST_SYMBOLS: [(&str, u64); 13] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu10IRQ_STACKS", 0x40120030),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl", 0x40089220),
+    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12irq_dispatch", 0x4008f210),
     // The link-time facts of the Rust boot path (`PtOs.InitRust.Link`,
     // `PtOs.InitRust.InHeap`, `initElf`, `mmuElf`, `kregion`, `ktext`).
     ("__kernel_start", 0x40080000),

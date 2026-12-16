@@ -77,7 +77,10 @@ explicit, justified assumption.
      conditions; the scheduler's invariants those conditions name, the
      rest of the system call layer, `irq_exit` and the user copies (proved
      for the runs that return) remain;
-   - the remaining glue words of the EL0 interrupt entry.
+   - the glue words of the EL0 interrupt entry: done (words 44–48 of
+     `__pt_el0_irq` and `el0_irq_leave` on the bytes,
+     `el0_irq_round_trip_bin`); `irq_dispatch`'s and `schedule_impl`'s
+     compiled code (their `Returns`) remain, as above.
 2. **Self-verification closed.**
    - Subject reduction, and the injectivity it needs, for the full
      judgment, including function eta, structure eta and proof
