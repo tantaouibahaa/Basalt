@@ -1244,7 +1244,7 @@ console's shell) keeps the invariant, the new process's thread made. -/
 theorem spawnK_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {w : W} {o : Ops}
     (hI : Inv c w) (ok : OpsOk c w.σ o) (hB : BufsK w.σ w.st.bufs) {image : Mm.Image} {argv : List Rust.Slice}
     {opts : Mm.SpawnOptions} {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : o.spawn c image argv opts w.st = .ok r) :
-    ∃ σ' s' new, Steps w.σ w.s σ' s' ∧ Inv c ⟨σ', s', r.2, phNew w.ph new, w.cur⟩ := by
+    ∃ σ' s' new, Steps w.σ w.s σ' s' ∧ Inv c ⟨σ', s', r.2, phNew w.ph new, w.cur⟩ ∧ SpFr w.st new r.2 := by
   obtain ⟨pn, hfresh⟩ := free_pn hI.rel.good.inv
   have hend := spawn_end hc ok.hdrop_SpawnOptions ok.hclone_FdTableR ok.hdrop_FdTableR ok.hProcess_parentR ok.halloc_pid
     ok.hProcess_killed ok.hProcess_pgidR ok.hProcess_statusR ok.hFdTable_clear ok.hdrop_FileR ok.hbuilder_stack_size
@@ -1314,7 +1314,7 @@ theorem spawnK_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT
       rw [e2]
       omega
   refine ⟨σ', s', new, hs, ⟨hr, hf hb hI.fl, ⟨fun a ma hma => ?_, fun a b ma mb r' P R hab ha hb' h1 h2 => ?_⟩,
-    hk hI.keys, fun k a ha => ?_, hc, fun a ha => ?_, ?_⟩⟩
+    hk hI.keys, fun k a ha => ?_, hc, fun a ha => ?_, ?_⟩, ⟨hk, hcn, hg, hfz, hm, hpd, htb, hin⟩⟩
   · rcases hany a ma hma with ⟨r', P, _, hh, _⟩ | ⟨_, P, hh⟩
     · exact ⟨r', P, hold r' P _ hh⟩
     · exact ⟨pn, P, hh⟩
@@ -1646,5 +1646,142 @@ theorem phNew_step {c : Mm.Ctx} {w : W} {st' : Mm.St} {new : Option UInt64} {v :
   by_cases e : new = .some a
   · rw [if_pos e, if_pos ((hch a).1 e)]
   · rw [if_neg e, if_neg (fun h => e ((hch a).2 h))]
+
+/-! ## Every reachable state -/
+
+/-- **The reachable states** of pt-os's process lifecycle on the
+translation, from the `os` crate's state `st0` at `kernel_main`: the Rust
+state, each process object's thread's phase, and the process thread on the
+core. A step is
+
+* `start`, `next`, `brk`, `exit`: the process thread on the core runs
+  `process_main`'s prologue, one iteration of its run loop (which ends the
+  loop, `brk`, or not, `next`), or its end (`exit_process`, then the drop
+  of its reference);
+* `spawnK`, `waitK`: a kernel thread calls `process::spawn` or
+  `process::wait` (`os/src/main.rs`);
+* `kernel`: other kernel code (the scheduler, kernel threads, interrupt
+  handlers), which writes no protected frame, no frame the model has free,
+  no `TTBR0_EL1`, and neither allocator nor any process object;
+* `switch`: the core goes over to a kernel thread (the kernel's tables) or
+  to a process's thread (its tables).
+
+Each step's untranslated calls meet their contracts (`OpsOk`, `MainOk`) in
+every system the state is related to by `Mmu.Rel`, and the buffers the
+translated code uses lie in the heap or on the boot stacks
+(`StackLayout`, `BufsLayout`). -/
+inductive Reach (c : Mm.Ctx) (o : Ops) (st0 : Mm.St) : Mm.St → (UInt64 → Ph) → Option UInt64 → Prop where
+  | init : Reach c o st0 st0 (fun _ => .none) .none
+  | start (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (p : UInt64) (frame : Mm.TrapFrame)
+      (r : Mm.TrapFrame × UInt32 × Mm.St) :
+      Reach c o st0 st ph cur → cur = .some p → ph p = .start →
+      (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → MainOk c σ p o) → o.pre c p frame st = .ok r →
+      Reach c o st0 r.2.2 (fun a => if a = p then .loop else ph a) cur
+  | next (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (p : UInt64) (frame fr : Mm.TrapFrame) (b : UInt32)
+      (x : Mm.TrapFrame × UInt32 × Mm.St) :
+      Reach c o st0 st ph cur → cur = .some p → ph p = .loop →
+      (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OpsOk c σ o ∧ MainOk c σ p o) → StackLayout st.stack →
+      BufsLayout st.bufs → o.iter c p frame (fr, b, st) = .ok (.next x) →
+      Reach c o st0 x.2.2 (phStep ph (.some p) .loop st x.2.2) cur
+  | brk (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (p : UInt64) (frame fr : Mm.TrapFrame) (b : UInt32)
+      (x : Mm.TrapFrame × UInt32 × Mm.St) :
+      Reach c o st0 st ph cur → cur = .some p → ph p = .loop →
+      (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OpsOk c σ o ∧ MainOk c σ p o) → StackLayout st.stack →
+      BufsLayout st.bufs → o.iter c p frame (fr, b, st) = .ok (.brk x) →
+      Reach c o st0 x.2.2 (phStep ph (.some p) .exit st x.2.2) cur
+  | exit (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (p : UInt64) (frame fr : Mm.TrapFrame) (b : UInt32)
+      (r : Unit × Mm.St) :
+      Reach c o st0 st ph cur → cur = .some p → ph p = .exit →
+      (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OpsOk c σ o ∧ MainOk c σ p o) → o.post c p frame (fr, b, st) = .ok r →
+      Reach c o st0 r.2 (phEnd ph p) .none
+  | spawnK (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (image : Mm.Image) (argv : List Rust.Slice)
+      (opts : Mm.SpawnOptions) (r : Rust.Result UInt32 Mm.Errno × Mm.St) :
+      Reach c o st0 st ph cur → (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OpsOk c σ o) → BufsLayout st.bufs →
+      o.spawn c image argv opts st = .ok r → Reach c o st0 r.2 (phStep ph .none .start st r.2) cur
+  | waitK (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (parent : UInt32) (target : Option UInt32)
+      (interruptible nohang : Bool) (r : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Mm.St) :
+      Reach c o st0 st ph cur → (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OpsOk c σ o) →
+      o.wait c parent target interruptible nohang st = .ok r → Reach c o st0 r.2 ph cur
+  | kernel (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (st' : Mm.St) (ins : List Rust.Arm.Insn) :
+      Reach c o st0 st ph cur → st'.asm = st.asm ++ ins → NoTtbr ins → st'.POOL = st.POOL → st'.ASIDS = st.ASIDS →
+      st'.Process_mm = st.Process_mm → st'.TABLE = st.TABLE → st'.Process_strong = st.Process_strong →
+      st'.Process_pid = st.Process_pid →
+      (∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → ∀ x, (Protected σ (x / 4096) ∨ σ.owner (x / 4096) = .free) →
+        st'.mem x = st.mem x) →
+      Reach c o st0 st' ph cur
+  | switch (st : Mm.St) (ph : UInt64 → Ph) (cur : Option UInt64) (cur' : Option UInt64) (x : UInt64) :
+      Reach c o st0 st ph cur →
+      ((cur' = .none ∧ x = c.mmu.BOOT_L1) ∨ ∃ p m, cur' = .some p ∧ ph p ≠ .none ∧ st.Process_mm p = .some m ∧
+        Mm.Mm.ttbr0 c m = .ok x) →
+      Reach c o st0 { st with asm := st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] } ph cur'
+
+/-- **The invariant holds in every reachable state**, from a start where it
+holds and the model is `σBoot` (as `Boot.boot_good` gives after boot). -/
+theorem reach_inv {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {o : Ops} {sB : State}
+    {st0 : Mm.St} (hg : Good Boot.σBoot sB) (hI0 : Inv c ⟨Boot.σBoot, sB, st0, fun _ => .none, .none⟩)
+    {st : Mm.St} {ph : UInt64 → Ph} {cur : Option UInt64} (h : Reach c o st0 st ph cur) :
+    ∃ σ s, Steps Boot.σBoot sB σ s ∧ Inv c ⟨σ, s, st, ph, cur⟩ := by
+  induction h with
+  | init => exact ⟨_, _, Steps.refl _ _, hI0⟩
+  | start st ph cur p frame r _ hcur hph hctr hpre ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    have hph' : ph p ≠ .none := by rw [hph]; exact fun e => by cases e
+    obtain ⟨s', hs', hI'⟩ := pre_life (w := ⟨σ, s, _, _, _⟩) hI hcur hph' (hctr σ s hI.rel) hpre
+    refine ⟨σ, s', Mmu.steps_trans hs hs', inv_thr (w := ⟨σ, s', _, _, _⟩) hI' (fun a => ?_)⟩
+    show thr (if a = p then Ph.loop else ph a) = thr (ph a)
+    by_cases e : a = p
+    · rw [if_pos e, e, hph]
+      rfl
+    · rw [if_neg e]
+  | next st ph cur p frame fr b x _ hcur hph hctr hst hbf hit ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨ok, mo⟩ := hctr σ s hI.rel
+    have hph' : ph p ≠ .none := by rw [hph]; exact fun e => by cases e
+    obtain ⟨q, m, P, hm, _, E, hself⟩ := pre_of_inv (w := ⟨σ, s, st, ph, cur⟩) hI hcur hph'
+      (stackOk_of_layout hg hs hst) (bufsK_of_layout hg hs hbf)
+    obtain ⟨σ', s', new, hs', hP, hL⟩ := iter_life hc hb ok mo E hself hI.keys ⟨m, hm⟩ hit
+    have hnp : new ≠ .some p := fun e => by
+      have := hL.fresh p e
+      omega
+    have hI' := inv_life (w := ⟨σ, s, st, ph, cur⟩) (v := .loop) hI hcur hph' (fun e => by cases e) hP hL
+    rw [phAfter_step (w := ⟨σ, s, st, ph, cur⟩) hI hI'.keys hL hnp] at hI'
+    exact ⟨σ', s', Mmu.steps_trans hs hs', hI'⟩
+  | brk st ph cur p frame fr b x _ hcur hph hctr hst hbf hit ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨ok, mo⟩ := hctr σ s hI.rel
+    have hph' : ph p ≠ .none := by rw [hph]; exact fun e => by cases e
+    obtain ⟨q, m, P, hm, _, E, hself⟩ := pre_of_inv (w := ⟨σ, s, st, ph, cur⟩) hI hcur hph'
+      (stackOk_of_layout hg hs hst) (bufsK_of_layout hg hs hbf)
+    obtain ⟨σ', s', new, hs', hP, hL⟩ := iter_life hc hb ok mo E hself hI.keys ⟨m, hm⟩ hit
+    have hnp : new ≠ .some p := fun e => by
+      have := hL.fresh p e
+      omega
+    have hI' := inv_life (w := ⟨σ, s, st, ph, cur⟩) (v := .exit) hI hcur hph' (fun e => by cases e) hP hL
+    rw [phAfter_step (w := ⟨σ, s, st, ph, cur⟩) hI hI'.keys hL hnp] at hI'
+    exact ⟨σ', s', Mmu.steps_trans hs hs', hI'⟩
+  | exit st ph cur p frame fr b r _ hcur hph hctr hpo ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨ok, mo⟩ := hctr σ s hI.rel
+    have hph' : ph p ≠ .none := by rw [hph]; exact fun e => by cases e
+    obtain ⟨σ', s', hs', hI'⟩ := post_life (w := ⟨σ, s, st, ph, cur⟩) hc hI hph' ok mo hpo
+    exact ⟨σ', s', Mmu.steps_trans hs hs', hI'⟩
+  | spawnK st ph cur image argv opts r _ hctr hbf hsp ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨σ', s', new, hs', hI', fr⟩ := spawnK_life (w := ⟨σ, s, st, ph, cur⟩) hc hb hI (hctr σ s hI.rel)
+      (bufsK_of_layout hg hs hbf) hsp
+    rw [phNew_step (w := ⟨σ, s, st, ph, cur⟩) (v := .start) hI hI'.keys fr] at hI'
+    exact ⟨σ', s', Mmu.steps_trans hs hs', hI'⟩
+  | waitK st ph cur parent target interruptible nohang r _ hctr hw ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨s', hs', hI'⟩ := waitK_life (w := ⟨σ, s, st, ph, cur⟩) hI (hctr σ s hI.rel) hw
+    exact ⟨σ, s', Mmu.steps_trans hs hs', hI'⟩
+  | kernel st ph cur st' ins _ ha hn hp has hm ht hst hpid hmem ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨s', hs', hI'⟩ := inv_kernel (w := ⟨σ, s, st, ph, cur⟩) hI ha hn hp has hm ht hst hpid (hmem σ s hI.rel)
+    exact ⟨σ, s', Mmu.steps_trans hs hs', hI'⟩
+  | switch st ph cur cur' x _ hx ih =>
+    obtain ⟨σ, s, hs, hI⟩ := ih
+    obtain ⟨s', hs', hI'⟩ := inv_switch (w := ⟨σ, s, st, ph, cur⟩) hI hx
+    exact ⟨σ, s', Mmu.steps_trans hs hs', hI'⟩
 
 end PtOs.Life
