@@ -1226,4 +1226,215 @@ theorem post_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {w : W} {p : UInt6
       exact fun h => by cases h) _ I8.2.2.2.2.2
     omega
 
+/-! ## The kernel's own calls: `spawn` and `wait_child` from a kernel thread -/
+
+/-- The phases after a `spawn`: the new process's thread made. -/
+def phNew (ph : UInt64 → Ph) (new : Option UInt64) : UInt64 → Ph :=
+  fun a => if new = .some a then .start else ph a
+
+/-- **`process::spawn` from a kernel thread** (`os/src/main.rs:35`: the
+console's shell) keeps the invariant, the new process's thread made. -/
+theorem spawnK_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {w : W} {o : Ops}
+    (hI : Inv c w) (ok : OpsOk c w.σ o) (hB : BufsK w.σ w.st.bufs) {image : Mm.Image} {argv : List Rust.Slice}
+    {opts : Mm.SpawnOptions} {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : o.spawn c image argv opts w.st = .ok r) :
+    ∃ σ' s' new, Steps w.σ w.s σ' s' ∧ Inv c ⟨σ', s', r.2, phNew w.ph new, w.cur⟩ := by
+  obtain ⟨pn, hfresh⟩ := free_pn hI.rel.good.inv
+  have hend := spawn_end hc ok.hdrop_SpawnOptions ok.hclone_FdTableR ok.hdrop_FdTableR ok.hProcess_parentR ok.halloc_pid
+    ok.hProcess_killed ok.hProcess_pgidR ok.hProcess_statusR ok.hFdTable_clear ok.hdrop_FileR ok.hbuilder_stack_size
+    ok.hbuilder_name ok.hbuilder_new ok.hbuilder_cpu ok.hBuilder_spawn_process_main ok.hjoin_handle_thread ok.hset_session
+    ok.hFdTable_newR ok.hOutput_file ok.hFdTable_setR ok.hFile_console ok.hresolve_program ok.hInode_with_data
+    ok.hdrop_InodeR ok.hu16_at ok.hu64_at ok.hu32_at hI.rel hfresh hB h
+  obtain ⟨new, fr, hcase⟩ := hend
+  obtain ⟨hk, hcn, hg, hfz, hm, hpd, htb, hin⟩ := fr
+  have run : ∃ σ' s', Steps w.σ w.s σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt r.2) s' ∧ s'.sys.TTBR0_EL1 = w.s.sys.TTBR0_EL1 ∧
+      Grow w.σ σ' pn ∧ (c.mmu.BOOT_L1.toNat ≠ 0 → FL c w.st → FL c r.2) ∧
+      (∀ a m, new = .some a → r.2.Process_mm a = .some m → ∃ P, Mmu.Handle σ' pn P m.space) ∧
+      (∀ a, new = .some a → ∃ m, r.2.Process_mm a = .some m) := by
+    rcases hcase with ⟨en, σ', s', hs, hr, ht, hgr, hf⟩ | ⟨a, m, en, hma, hl⟩
+    · exact ⟨σ', s', hs, hr, ht, hgr, hf, fun a m e => by rw [en] at e; cases e, fun a e => by rw [en] at e; cases e⟩
+    · obtain ⟨σ', s', P, hs, hr, ht, hgr, hf, hh⟩ := live_doneH hl
+      refine ⟨σ', s', hs, hr, ht, hgr, hf, fun a' m' e hm' => ?_, fun a' e => ?_⟩
+      · rw [en] at e
+        have e' : a = a' := Option.some.inj e
+        rw [← e', hma] at hm'
+        have e2 : m = m' := Option.some.inj hm'
+        rw [← e2]
+        exact ⟨P, hh⟩
+      · rw [en] at e
+        have e' : a = a' := Option.some.inj e
+        rw [← e']
+        exact ⟨m, hma⟩
+  obtain ⟨σ', s', hs, hr, ht, hgr, hf, hnew, hnm⟩ := run
+  have hold : ∀ r P a, Mmu.Handle w.σ r P a → Mmu.Handle σ' r P a := fun r P a h => by
+    have hr' : r ≠ pn := fun e => by
+      have := h.live
+      rw [e, hfresh] at this
+      cases this
+    exact ⟨by rw [hgr.procs r hr']; exact h.live, h.l1, h.asid, h.pages⟩
+  have hmold : ∀ b mb, new ≠ .some b → r.2.Process_mm b = .some mb → w.st.Process_mm b = .some mb := by
+    intro b mb hb e
+    rcases hm b hb with e1 | ⟨e1, _⟩
+    · rw [← e1]
+      exact e
+    · rw [e1] at e
+      cases e
+  have hany : ∀ b mb, r.2.Process_mm b = .some mb → (∃ r P, r ≠ pn ∧ Mmu.Handle w.σ r P mb.space ∧
+      w.st.Process_mm b = .some mb) ∨ (new = .some b ∧ ∃ P, Mmu.Handle σ' pn P mb.space) := by
+    intro b mb e
+    by_cases eb : new = .some b
+    · exact Or.inr ⟨eb, hnew b mb eb e⟩
+    · have e' := hmold b mb eb e
+      obtain ⟨r, P, hh⟩ := hI.obj.live b mb e'
+      have hr' : r ≠ pn := fun e3 => by
+        have := hh.live
+        rw [e3, hfresh] at this
+        cases this
+      exact Or.inl ⟨r, P, hr', hh, e'⟩
+  have hc : ∀ b, r.2.Process_strong b = occ b (Rust.mapValues r.2.TABLE) + thr (phNew w.ph new b) := by
+    intro b
+    have h1 := hcn b
+    have h2 := hI.cnt b
+    by_cases e : new = .some b
+    · have e2 : phNew w.ph new b = .start := if_pos e
+      rw [if_pos e] at h1
+      rw [e2]
+      have h0 := hfz b e
+      have h3 := thr_le (w.ph b)
+      show _ = _ + 1
+      omega
+    · have e2 : phNew w.ph new b = w.ph b := if_neg e
+      rw [if_neg e] at h1
+      rw [e2]
+      omega
+  refine ⟨σ', s', new, hs, ⟨hr, hf hb hI.fl, ⟨fun a ma hma => ?_, fun a b ma mb r' P R hab ha hb' h1 h2 => ?_⟩,
+    hk hI.keys, fun k a ha => ?_, hc, fun a ha => ?_, ?_⟩⟩
+  · rcases hany a ma hma with ⟨r', P, _, hh, _⟩ | ⟨_, P, hh⟩
+    · exact ⟨r', P, hold r' P _ hh⟩
+    · exact ⟨pn, P, hh⟩
+  · rcases hany a ma ha with ⟨ra, Pa, hra, hha, ea⟩ | ⟨ena, Pa, hha⟩ <;>
+      rcases hany b mb hb' with ⟨rb, Pb, hrb, hhb, eb⟩ | ⟨enb, Pb, hhb⟩
+    · have e1 : r' = ra := handle_uniq hr h1 (hold ra Pa _ hha)
+      have e2 : r' = rb := handle_uniq hr h2 (hold rb Pb _ hhb)
+      have e3 : rb = ra := e2.symm.trans e1
+      rw [e3] at hhb
+      exact hI.obj.inj a b ma mb ra Pa Pb hab ea eb hha hhb
+    · have e1 : r' = ra := handle_uniq hr h1 (hold ra Pa _ hha)
+      have e2 : r' = pn := handle_uniq hr h2 hhb
+      exact hra (e1.symm.trans e2)
+    · have e1 : r' = pn := handle_uniq hr h1 hha
+      have e2 : r' = rb := handle_uniq hr h2 (hold rb Pb _ hhb)
+      exact hrb (e2.symm.trans e1)
+    · rw [ena] at enb
+      exact hab (Option.some.inj enb)
+  · rcases htb hI.keys k a ha with e | ⟨_, e⟩
+    · have h1 := occ_of_get k a _ e
+      have h2 : w.st.Process_strong a ≠ 0 := by
+        rw [hI.cnt a]
+        omega
+      show r.2.Process_pid a = k
+      rw [hpd a h2]
+      exact hI.pidk k a e
+    · exact e
+  · have ha' : phNew w.ph new a ≠ .none := ha
+    by_cases e : new = .some a
+    · exact ⟨hnm a e, hin a e⟩
+    · have e2 : phNew w.ph new a = w.ph a := if_neg e
+      rw [e2] at ha'
+      obtain ⟨⟨ma, hma⟩, hocc⟩ := hI.live a ha'
+      refine ⟨?_, Nat.le_trans hocc (hg a)⟩
+      rcases hm a e with e3 | ⟨_, e3⟩
+      · exact ⟨ma, by rw [e3]; exact hma⟩
+      · have := hc a
+        rw [e2, thr_ne ha', e3] at this
+        omega
+  · show s'.sys.TTBR0_EL1 = kernelTtbr σ'.K ∨ _
+    rw [ht]
+    rcases hI.ttbr with hk' | ⟨p, mp, rp, Pp, hcur, hpp, hmp, hhp, htp⟩
+    · exact Or.inl (by rw [hk', hgr.K])
+    · have hnp : new ≠ .some p := fun e => by
+        have h0 := hfz p e
+        rw [hI.cnt p, thr_ne hpp] at h0
+        omega
+      have hmp' : r.2.Process_mm p = .some mp := by
+        rcases hm p hnp with e3 | ⟨_, e3⟩
+        · rw [e3]
+          exact hmp
+        · have h3 := hc p
+          have e4 : phNew w.ph new p = w.ph p := if_neg hnp
+          rw [e4, thr_ne hpp, e3] at h3
+          omega
+      refine Or.inr ⟨p, mp, rp, Pp, hcur, ?_, hmp', hold rp Pp _ hhp, htp⟩
+      have e4 : phNew w.ph new p = w.ph p := if_neg hnp
+      show phNew w.ph new p ≠ .none
+      rw [e4]
+      exact hpp
+
+/-- **`process::wait` from a kernel thread** (`os/src/main.rs:37`) keeps the
+invariant: it reaps at most one zombie, which has no memory map. -/
+theorem waitK_life {c : Mm.Ctx} {w : W} {o : Ops} (hI : Inv c w) (ok : OpsOk c w.σ o) {parent : UInt32}
+    {target : Option UInt32} {interruptible nohang : Bool} {r : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Mm.St}
+    (h : o.wait c parent target interruptible nohang w.st = .ok r) :
+    ∃ s', Steps w.σ w.s w.σ s' ∧ Inv c ⟨w.σ, s', r.2, w.ph, w.cur⟩ := by
+  have k := wait_child_uk (q := 0) (ukw_refl w.σ 0 w.st) hI.keys ok.hProcess_parent ok.hProcess_status ok.hdrop_FdTable
+    ok.hEXITED_block ok.hEXITED_interrupted h
+  have wr := wait_child_life hI.keys ok.hProcess_parent ok.hProcess_status ok.hdrop_FdTable ok.hEXITED_block
+    ok.hEXITED_interrupted h
+  obtain ⟨hs, hr⟩ := uk_steps hI.rel k
+  have hm : r.2.Process_mm = w.st.Process_mm := k.mm
+  refine ⟨_, hs, ⟨hr, fl_ukw hI.rel hI.fl k, ⟨fun a m e => hI.obj.live a m (by rw [← hm]; exact e),
+    fun a b ma mb r' P R hab ha hb h1 h2 => hI.obj.inj a b ma mb r' P R hab (by rw [← hm]; exact ha)
+      (by rw [← hm]; exact hb) h1 h2⟩, ?_, ?_, ?_, ?_, ?_⟩⟩
+  · rcases wr with ⟨ht, _, _, _⟩ | ⟨pid, z, _, ht, _, _, _, _, _⟩
+    · show KeysNodup r.2.TABLE
+      rw [ht]
+      exact hI.keys
+    · show KeysNodup r.2.TABLE
+      rw [ht]
+      exact keysNodup_remove pid _ hI.keys
+  · intro k' a hk
+    have hp : r.2.Process_pid = w.st.Process_pid := by
+      rcases wr with ⟨_, _, _, e⟩ | ⟨_, _, _, _, _, _, _, _, e⟩ <;> exact e
+    show r.2.Process_pid a = k'
+    rw [hp]
+    rcases wr with ⟨ht, _, _, _⟩ | ⟨pid, z, _, ht, _, _, _, _, _⟩
+    · exact hI.pidk k' a (by rw [← ht]; exact hk)
+    · exact hI.pidk k' a (mapGet_remove_some k' pid a _ hI.keys (by rw [← ht]; exact hk))
+  · intro a
+    show r.2.Process_strong a = occ a (Rust.mapValues r.2.TABLE) + thr (w.ph a)
+    rcases wr with ⟨ht, hs', _, _⟩ | ⟨pid, z, hz, ht, hs', hn, _, hmz, _⟩
+    · rw [ht, hs']
+      exact hI.cnt a
+    · have ho := occ_remove a pid w.st.TABLE
+      rw [hz] at ho
+      rw [ht, hs']
+      have h4 := hI.cnt a
+      show (if a = z then w.st.Process_strong z - 1 else w.st.Process_strong a) = _
+      by_cases e : a = z
+      · rw [if_pos e]
+        rw [e] at ho h4 ⊢
+        rw [if_pos rfl] at ho
+        omega
+      · rw [if_neg e]
+        rw [if_neg (fun h => e (Option.some.inj h).symm)] at ho
+        omega
+  · intro a ha
+    obtain ⟨⟨ma, hma⟩, hocc⟩ := hI.live a ha
+    refine ⟨⟨ma, by show r.2.Process_mm a = _; rw [hm]; exact hma⟩, ?_⟩
+    show 1 ≤ occ a (Rust.mapValues r.2.TABLE)
+    rcases wr with ⟨ht, _, _, _⟩ | ⟨pid, z, hz, ht, _, _, _, hmz, _⟩
+    · rw [ht]
+      exact hocc
+    · have ho := occ_remove a pid w.st.TABLE
+      rw [hz] at ho
+      rw [ht]
+      have hne : z ≠ a := fun e => by
+        rw [e, hma] at hmz
+        cases hmz
+      rw [if_neg (fun h => hne (Option.some.inj h))] at ho
+      omega
+  · show ({ w.s with mem := armMem r.2.mem } : State).sys.TTBR0_EL1 = _ ∨ _
+    rcases hI.ttbr with hk' | ⟨p, mp, rp, Pp, hcur, hpp, hmp, hhp, htp⟩
+    · exact Or.inl hk'
+    · exact Or.inr ⟨p, mp, rp, Pp, hcur, hpp, by show r.2.Process_mm p = _; rw [hm]; exact hmp, hhp, htp⟩
+
 end PtOs.Life
