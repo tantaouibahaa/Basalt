@@ -40,30 +40,55 @@ pub(crate) struct WfOut {
     pub eq_def: (Expr, Expr),
 }
 
-struct WfCtx {
-    f: FVarId,
-    nargs: usize,
-    mu_lam: Expr,
-    rec: Expr,
-    n: Expr,
-    tactics: TacticSeq,
-    user_tactic: bool,
-    span: Span,
+/// A function whose recursive calls are replaced: `f as` becomes
+/// `rec (μ as) p as rfl`, or, in a mutual block whose motive is a `PProd`
+/// of the functions' motives, `(rec (μ as) p).j as rfl` (`proj` = `(j, k)`
+/// for the `j`-th of `k` functions).
+pub(crate) struct WfTarget {
+    pub f: FVarId,
+    pub nargs: usize,
+    pub mu_lam: Expr,
+    pub proj: Option<(usize, usize)>,
 }
 
-fn c0(n: &str) -> Expr {
+pub(crate) struct WfCtx {
+    pub targets: Vec<WfTarget>,
+    pub rec: Expr,
+    pub n: Expr,
+    pub tactics: TacticSeq,
+    pub user_tactic: bool,
+    pub span: Span,
+}
+
+impl WfCtx {
+    fn fids(&self) -> Vec<FVarId> {
+        self.targets.iter().map(|t| t.f).collect()
+    }
+}
+
+/// The `j`-th component of a right-nested `PProd` of `k` components.
+pub(crate) fn pprod_proj(e: Expr, j: usize, k: usize) -> Expr {
+    let pp = Name::from("PProd");
+    let mut e = e;
+    for _ in 0..j {
+        e = Expr::proj(pp.clone(), 1, e);
+    }
+    if j + 1 < k { Expr::proj(pp, 0, e) } else { e }
+}
+
+pub(crate) fn c0(n: &str) -> Expr {
     Expr::cnst(Name::from_dotted(n), Vec::new())
 }
 
-fn nat() -> Expr {
+pub(crate) fn nat() -> Expr {
     c0("Nat")
 }
 
-fn eq_nat(a: Expr, b: Expr) -> Expr {
+pub(crate) fn eq_nat(a: Expr, b: Expr) -> Expr {
     Expr::apps(Expr::cnst(Name::from("Eq"), vec![Level::one()]), [nat(), a, b])
 }
 
-fn refl_nat(a: Expr) -> Expr {
+pub(crate) fn refl_nat(a: Expr) -> Expr {
     Expr::apps(Expr::cnst(Name::from_dotted("Eq.refl"), vec![Level::one()]), [nat(), a])
 }
 
@@ -72,7 +97,7 @@ fn lt_nat(a: Expr, b: Expr) -> Expr {
 }
 
 /// `first | omega | (apply Nat.mod_lt; omega) | assumption | ...`.
-fn default_decreasing_tactic() -> Option<TacticSeq> {
+pub(crate) fn default_decreasing_tactic() -> Option<TacticSeq> {
     let src = "example : True := by\n  first\n  | omega\n  | (apply Nat.mod_lt; omega)\n  | assumption\n  | (simp_all; omega)\n  | simp_all\n";
     let (m, _) = syntax::parse_file(src);
     let c = m.commands.first()?;
@@ -162,7 +187,7 @@ impl<'a> Elab<'a> {
 
     /// The `termination_by` measure: a `Nat` term over the arguments, or a
     /// function of the trailing ones (`termination_by x y => e`).
-    fn elab_measure(&mut self, tb: &syntax::Term, args: &[Expr]) -> EResult<Expr> {
+    pub(crate) fn elab_measure(&mut self, tb: &syntax::Term, args: &[Expr]) -> EResult<Expr> {
         // `termination_by x y => e`: the names refer to the trailing arguments.
         if let TermKind::Fun { binders, body } = &tb.kind {
             let mut names = Vec::new();
@@ -254,7 +279,15 @@ impl<'a> Elab<'a> {
         let rec = self.meta.push_local(Name::from("rec✝"), BinderInfo::Default, rec_ty);
         let mu_lam = self.meta.mk_lambda_fvars(args, mu).map_err(|e| self.merr(span, e))?;
         let fid = f.as_fvar().expect("local");
-        let mut cx = WfCtx { f: fid, nargs: args.len(), mu_lam, rec: rec.clone(), n: n.clone(), tactics: tactics.clone(), user_tactic: d.decreasing_by.is_some(), span };
+        let target = WfTarget { f: fid, nargs: args.len(), mu_lam, proj: None };
+        let mut cx = WfCtx {
+            targets: vec![target],
+            rec: rec.clone(),
+            n: n.clone(),
+            tactics: tactics.clone(),
+            user_tactic: d.decreasing_by.is_some(),
+            span,
+        };
         let body2 = self.wf_replace(&mut cx, &body)?;
         let body2 = self.instantiate(&body2);
         if has_any_fvar(&body2, &[fid]) {
@@ -319,35 +352,40 @@ impl<'a> Elab<'a> {
         Ok(WfOut { value, eq_def: (stmt, proof) })
     }
 
-    fn wf_replace(&mut self, cx: &mut WfCtx, e: &Expr) -> EResult<Expr> {
-        if !has_any_fvar(e, &[cx.f]) {
+    pub(crate) fn wf_replace(&mut self, cx: &mut WfCtx, e: &Expr) -> EResult<Expr> {
+        let fids = cx.fids();
+        if !has_any_fvar(e, &fids) {
             return Ok(e.clone());
         }
         match e.kind() {
             ExprKind::App(..) => {
                 let (head, args) = e.get_app_fn_args();
-                if head.as_fvar() == Some(cx.f) {
-                    if args.len() < cx.nargs {
+                if let Some(ti) = cx.targets.iter().position(|t| head.as_fvar() == Some(t.f)) {
+                    let nargs = cx.targets[ti].nargs;
+                    if args.len() < nargs {
                         return Err(ElabError::new(cx.span, "recursive calls must be applied to all arguments"));
                     }
                     let mut new_args = Vec::new();
                     for a in &args {
                         new_args.push(self.wf_replace(cx, a)?);
                     }
-                    let call_args = &new_args[..cx.nargs];
-                    let mu_a = head_beta(&beta(&cx.mu_lam, call_args));
+                    let call_args = &new_args[..nargs];
+                    let mu_a = head_beta(&beta(&cx.targets[ti].mu_lam, call_args));
                     let pf = self.wf_prove(cx, &mu_a)?;
                     let mut call = Expr::apps(cx.rec.clone(), [mu_a.clone(), pf]);
+                    if let Some((j, k)) = cx.targets[ti].proj {
+                        call = pprod_proj(call, j, k);
+                    }
                     call = Expr::apps(call, call_args.iter().cloned());
                     call = Expr::app(call, refl_nat(mu_a));
-                    return Ok(Expr::apps(call, new_args[cx.nargs..].iter().cloned()));
+                    return Ok(Expr::apps(call, new_args[nargs..].iter().cloned()));
                 }
                 // `ite c t e` with recursive calls: `dite`, so that the
                 // condition is a hypothesis of the branches.
                 if head.is_const_named(&Name::from("ite"))
                     && args.len() == 5
                     && self.env().contains(&Name::from("dite"))
-                    && (has_any_fvar(&args[3], &[cx.f]) || has_any_fvar(&args[4], &[cx.f]))
+                    && (has_any_fvar(&args[3], &fids) || has_any_fvar(&args[4], &fids))
                 {
                     let ls = head.as_const().map(|(_, l)| l.to_vec()).unwrap_or_default();
                     let c = args[1].clone();

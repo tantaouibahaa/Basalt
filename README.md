@@ -209,8 +209,11 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
   the result types of a component must live in one universe. Plain
   `induction h` on a mutual or nested type is rejected, as in Lean: give
   the other motives (`induction h using T.rec (motive_2 := M)`).
-  `termination_by` (well-founded recursion) is not supported in `mutual`
-  blocks yet.
+  With `termination_by` or `decreasing_by` on its functions, a `mutual`
+  block is compiled by well-founded recursion on `Nat` measures, all its
+  functions at once (no split into components, and each function needs a
+  measure: its `termination_by`, else its first `Nat` argument; Lean's
+  `GuessLex` search over argument combinations is not implemented).
 - **Nested structure updates in `checker2`.** `{ { s with a := 1 } with
   b := 2 }` with a non-atomic source binds the source once (`let`, as Lean's
   `have __src := …`), so elaboration and the kernel are linear in the
