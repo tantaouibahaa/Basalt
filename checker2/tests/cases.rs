@@ -88,6 +88,11 @@ fn reject_at(b: Builder, decl: &str) -> String {
     b.finish(&format!("REJECT {l}"))
 }
 
+fn resource_at(b: Builder, decl: &str) -> String {
+    let l = b.line_of(decl);
+    b.finish(&format!("RESOURCE {l}"))
+}
+
 fn id_const_compose() -> String {
     let mut b = Builder::new();
     eq(&mut b);
@@ -1181,6 +1186,30 @@ fn nat_accel_big() -> String {
         fact(&mut b, &format!("big{i}"), l, r);
     }
     accept(b)
+}
+
+/// A minimized mutant of `nat_accel_big` from difftest's case-mutation
+/// suite: its `Nat.div` step tests `Nat.ble (Nat.succ m) n` instead of
+/// `Nat.ble (Nat.mul (Nat.succ q) m) n`, so it is not accelerated and
+/// `Nat.div 10^30 7` unfolds a `Nat.rec` over 10^30, adding cache entries at
+/// every step. The memory budget stops it after a few seconds; before, the
+/// caches grew for the whole work budget (6 GB, 100 s).
+fn nat_unfold_memory() -> String {
+    let mut b = Builder::new();
+    nat(&mut b);
+    bool_ind(&mut b);
+    eq(&mut b);
+    for op in ["beq", "ble"] {
+        let (ty, body) = nat_ref(op);
+        b.def(&format!("Nat.{op}"), &[], ty, &body);
+    }
+    let step = "(Bool.rec.{1} (fun ((_ Bool)) Nat) q (Nat.succ q) (Nat.ble (Nat.succ m) n))";
+    let lp = format!("(Nat.rec.{{1}} (fun ((_ Nat)) Nat) Nat.zero (fun ((_ Nat) (q Nat)) {step}) n)");
+    let ite = format!("(Bool.rec.{{1}} (fun ((_ Bool)) Nat) {lp} Nat.zero (Nat.beq m Nat.zero))");
+    b.def("Nat.div", &[], "(-> Nat Nat Nat)", &format!("(fun ((n Nat) (m Nat)) {ite})"));
+    let t30 = big("1000000000000000000000000000000");
+    fact(&mut b, "big", &format!("(Nat.div {t30} 7)"), &(&t30 / 7u32).to_string());
+    resource_at(b, "big")
 }
 
 /// On small inputs every operation agrees with an unaccelerated copy of
@@ -2447,6 +2476,7 @@ const CASES: &[Case] = &[
     ("opaque_not_unfolded", opaque_not_unfolded),
     ("theorem_unfolds", theorem_unfolds),
     ("nat_accel_big", nat_accel_big),
+    ("nat_unfold_memory", nat_unfold_memory),
     ("nat_accel_matches_unfolding", nat_accel_matches_unfolding),
     ("nat_accel_symbolic", nat_accel_symbolic),
     ("nat_accel_user_add", nat_accel_user_add),
@@ -2533,6 +2563,7 @@ fn every_case_file_gets_its_verdict() {
             (Verdict::Accept, "ACCEPT") => true,
             (Verdict::Reject { line: l, .. }, "REJECT") => Some(*l) == line,
             (Verdict::Unsupported { line: l, .. }, "UNSUPPORTED") => Some(*l) == line,
+            (Verdict::Resource { line: l, .. }, "RESOURCE") => Some(*l) == line,
             _ => false,
         };
         let mism_ok = mismatches.is_none_or(|n| n == report.expected_mismatches.len());

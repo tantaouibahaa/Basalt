@@ -39,6 +39,12 @@ const ALL: [Op; 16] = [Add, Pred, Sub, Mul, Pow, Beq, Ble, Mod, Div, Gcd, Log2, 
 /// `Nat.pow` and `Nat.shiftLeft` with a larger exponent/shift are not evaluated.
 const MAX_EXP: u32 = 1 << 24;
 
+/// No accelerated result (nor `Nat.succ` of a numeral) longer than this many
+/// bits (8 MiB) is built: `TC::reduce_nat` checks `Op::result_bits` first and
+/// stops with `RESOURCE` above it. `2^(2^24)`, the largest power of two the
+/// exponent limit allows, has `2^24 + 1` bits.
+pub const MAX_BITS: u64 = 1 << 26;
+
 pub enum Val {
     Nat(BigUint),
     Bool(bool),
@@ -74,13 +80,39 @@ impl Op {
         if matches!(self, Pred | Log2) { 1 } else { 2 }
     }
 
+    /// An upper bound on the length in bits of `eval(args)`, computed
+    /// without evaluating (0 for a `Bool` result or where `eval` declines).
+    pub fn result_bits(self, args: &[&BigUint]) -> u64 {
+        let bn = args[0].bits();
+        let bm = args.get(1).map_or(0, |m| m.bits());
+        match self {
+            Beq | Ble => 0,
+            Add => bn.max(bm) + 1,
+            Mul if bn == 0 || bm == 0 => 0,
+            Mul => bn + bm,
+            Pow => match small_exp(args[1]) {
+                None => 0,
+                Some(e) if e == 0 || bn <= 1 => 1,
+                Some(e) => bn.saturating_mul(u64::from(e)),
+            },
+            ShiftLeft => match small_exp(args[1]) {
+                None => 0,
+                Some(_) if bn == 0 => 0,
+                Some(s) => bn + u64::from(s),
+            },
+            Log2 => 64,
+            // At most the larger argument.
+            Pred | Sub | Mod | Div | Gcd | Land | Lor | Xor | ShiftRight => bn.max(bm),
+        }
+    }
+
     /// The value on numerals; `None` beyond the exponent limit.
-    pub fn eval(self, args: &[BigUint]) -> Option<Val> {
-        let n = &args[0];
-        let m = || &args[1];
+    pub fn eval(self, args: &[&BigUint]) -> Option<Val> {
+        let n = args[0];
+        let m = || args[1];
         let zero = BigUint::default();
         let sub = |a: &BigUint, b: &BigUint| if a > b { a - b } else { BigUint::default() };
-        let small = |x: &BigUint| u32::try_from(x).ok().filter(|e| *e <= MAX_EXP);
+        let small = small_exp;
         Some(Val::Nat(match self {
             Add => n + m(),
             Pred => sub(n, &BigUint::from(1u32)),
@@ -209,6 +241,11 @@ impl Op {
     }
 }
 
+/// An exponent or shift within the limit.
+fn small_exp(x: &BigUint) -> Option<u32> {
+    u32::try_from(x).ok().filter(|e| *e <= MAX_EXP)
+}
+
 fn c(s: &str) -> Expr {
     cnst(Name::of(s), vec![])
 }
@@ -281,6 +318,7 @@ mod tests {
 
     fn ev(op: Op, args: &[u64]) -> Option<String> {
         let args: Vec<BigUint> = args.iter().map(|a| BigUint::from(*a)).collect();
+        let args: Vec<&BigUint> = args.iter().collect();
         op.eval(&args).map(|v| match v {
             Val::Nat(n) => n.to_string(),
             Val::Bool(b) => b.to_string(),
@@ -310,6 +348,32 @@ mod tests {
         assert_eq!(ev(Pow, &[1, 1 << 24]), s("1"));
         assert_eq!(ev(Pow, &[1, (1 << 24) + 1]), None);
         assert_eq!(ev(ShiftLeft, &[0, (1 << 24) + 1]), None);
+    }
+
+    #[test]
+    fn result_bits_bounds_every_result() {
+        let mut xs: Vec<BigUint> =
+            [0u64, 1, 2, 3, 7, 64, 255, 256, 1 << 40, u64::MAX].iter().map(|x| BigUint::from(*x)).collect();
+        xs.push(BigUint::from(3u32).pow(100));
+        xs.push(BigUint::from(1u32) << 200u32);
+        for op in ALL {
+            for a in &xs {
+                for b in &xs {
+                    let args = [a, b];
+                    let args = &args[..op.arity()];
+                    if let Some(Val::Nat(v)) = op.eval(args) {
+                        assert!(v.bits() <= op.result_bits(args), "{op:?} {a} {b}");
+                    }
+                }
+            }
+        }
+        // Checked before anything is built.
+        let huge = BigUint::from(1u32) << (MAX_BITS - 1);
+        assert!(Mul.result_bits(&[&huge, &huge]) > MAX_BITS);
+        assert!(Pow.result_bits(&[&BigUint::from(3u32), &BigUint::from(MAX_EXP)]) <= MAX_BITS);
+        assert!(Pow.result_bits(&[&huge, &BigUint::from(2u32)]) > MAX_BITS);
+        assert!(ShiftLeft.result_bits(&[&huge, &BigUint::from(MAX_EXP)]) > MAX_BITS);
+        assert_eq!(Mul.result_bits(&[&BigUint::default(), &huge]), 0);
     }
 
     #[test]
