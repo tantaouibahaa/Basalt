@@ -8,8 +8,7 @@
   (`placeAll` of the argument strings) are kernel buffers, ending in the
   final state.
 * `sys_spawn_done`: with `MmRust.spawn_done` (`SpawnRust.lean`), every run
-  of `sys_spawn` that returns, from `Pre`, is `Done`, given a process id not
-  in use.
+  of `sys_spawn` that returns, from `Pre`, is `Done`.
 -/
 
 import PtOs.SpawnRust
@@ -564,8 +563,8 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
 
 /-- **`sys_spawn` is accepted** (`syscall.rs:331-388`): every run of
 `sys_spawn` that returns, from `Pre`, is a run of accepted `Steps` keeping
-`Mmu.Rel`, given a process id `pn` not in use. The functions `sys_spawn`
-calls before `process::spawn` are `KOnly σ` (`KOnlyM σ`); those of
+`Mmu.Rel` (the new process's id is one not in use, `free_pn`). The
+functions `sys_spawn` calls before `process::spawn` are `KOnly σ` (`KOnlyM σ`); those of
 `process::spawn` are `KOnlyR` (`KOnlyRM`), relative to the system the state
 is related to, since `spawn` makes an address space; the six called by both
 have both contracts (the second named `h<Param>R`). -/
@@ -602,14 +601,13 @@ theorem sys_spawn_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    {path argv attr : UInt64} {r : Rust.Result UInt64 Mm.Errno × Mm.St} {pn : Nat}
+    {path argv attr : UInt64} {r : Rust.Result UInt64 Mm.Errno × Mm.St}
     (E : Pre c σ s q p st) (hclone_FdTable : ∀ a, KOnly σ (clone_FdTable a))
     (hdrop_FdTable : ∀ a, KOnly σ (drop_FdTable a)) (hFdTable_new : KOnly σ FdTable_new)
     (hFdTable_get : ∀ a b, KOnly σ (FdTable_get a b)) (hFdTable_set : ∀ a b d, KOnlyM σ (FdTable_set a b d))
     (hdrop_File : ∀ a, KOnly σ (drop_File a)) (hProcess_pgid : ∀ a, KOnly σ (Process_pgid a))
     (hgroup_in_session : ∀ a b, KOnly σ (group_in_session a b)) (hProcess_sid : ∀ a, KOnly σ (Process_sid a))
     (huser_frames_available : ∀ a, KOnly σ (user_frames_available a)) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
-    (hfresh : σ.procs pn = .none)
     (hdrop_SpawnOptions : ∀ a, KOnlyR c (drop_SpawnOptions a)) (hclone_FdTableR : ∀ a, KOnlyR c (clone_FdTable a))
     (hdrop_FdTableR : ∀ a, KOnlyR c (drop_FdTable a)) (hProcess_parent : ∀ a, KOnlyR c (Process_parent a))
     (halloc_pid : AllocOkR c alloc_pid) (hProcess_killed : ∀ a, KOnlyR c (Process_killed a))
@@ -635,6 +633,7 @@ theorem sys_spawn_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s
   · obtain ⟨hs, hr⟩ := uk_steps E.rel k
     exact ⟨_, _, hs, hr⟩
   · obtain ⟨hs1, hr1⟩ := uk_steps E.rel k
+    obtain ⟨pn, hfresh⟩ := free_pn E.rel.good.inv
     obtain ⟨σ', s', hs2, hr2⟩ := spawn_done hc hdrop_SpawnOptions hclone_FdTableR hdrop_FdTableR
       hProcess_parent halloc_pid hProcess_killed hProcess_pgidR hProcess_status hFdTable_clear hdrop_FileR hbuilder_stack_size
       hbuilder_name hbuilder_new hbuilder_cpu hBuilder_spawn_process_main hjoin_handle_thread hset_session hFdTable_newR

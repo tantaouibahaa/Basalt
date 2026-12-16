@@ -27,6 +27,8 @@ last drop drops the memory map.
   its drop is not the last; every other drop of a process reference is of
   the new process, whose memory map, if still there, is the new address
   space, never loaded (`live_drop`).
+* `free_pn`: a system in `Inv` has a process id not in use (live processes
+  have distinct ASIDs below 256).
 -/
 
 import PtOs.StackRust
@@ -479,6 +481,96 @@ theorem new_kept {c : Mm.Ctx} {st st' : Mm.St} {r : Rust.Result Mm.Mm Mm.Errno} 
 
 theorem bufsK_kept {σ : Sys} {x y : Mm.St} (e : Kept x = Kept y) (h : BufsK σ y.bufs) : BufsK σ x.bufs :=
   bufsK_addr (kept_bufs e) h
+
+/-! ## A process id not in use -/
+
+/-- A bounded search. -/
+theorem bsearch {P : Nat → Prop} (d : ∀ i, P i ∨ ¬P i) : ∀ n, (∃ i, i ≤ n ∧ P i) ∨ (∀ i, i ≤ n → ¬P i) := by
+  intro n
+  induction n with
+  | zero =>
+    rcases d 0 with h | h
+    · exact Or.inl ⟨0, Nat.le_refl 0, h⟩
+    · exact Or.inr (fun i hi => by
+        have e : i = 0 := by omega
+        rw [e]
+        exact h)
+  | succ n ih =>
+    rcases ih with ⟨i, hi, h⟩ | ih
+    · exact Or.inl ⟨i, Nat.le_succ_of_le hi, h⟩
+    · rcases d (n + 1) with h | h
+      · exact Or.inl ⟨n + 1, Nat.le_refl _, h⟩
+      · exact Or.inr (fun i hi => by
+          by_cases e : i = n + 1
+          · rw [e]
+            exact h
+          · exact ih i (by omega))
+
+/-- Pigeonhole: `n + 1` numbers below `n` repeat. -/
+theorem pigeon : ∀ (n : Nat) (f : Nat → Nat), (∀ i, i ≤ n → f i < n) → ∃ i j, i ≤ n ∧ j ≤ n ∧ i ≠ j ∧ f i = f j := by
+  intro n
+  induction n with
+  | zero =>
+    intro f hf
+    have := hf 0 (Nat.le_refl 0)
+    omega
+  | succ n ih =>
+    intro f hf
+    have d : ∀ i, f i = f (n + 1) ∨ ¬f i = f (n + 1) := fun i =>
+      if e : f i = f (n + 1) then Or.inl e else Or.inr e
+    rcases bsearch (P := fun i => f i = f (n + 1)) d n with ⟨i, hi, e⟩ | hk'
+    · exact ⟨i, n + 1, Nat.le_succ_of_le hi, Nat.le_refl _, by omega, e⟩
+    · have hkn : f (n + 1) < n + 1 := hf (n + 1) (Nat.le_refl _)
+      obtain ⟨i, j, hi, hj, hij, e⟩ := ih (fun i => if f i = n then f (n + 1) else f i) (fun i hi => by
+        have h1 : f i < n + 1 := hf i (Nat.le_succ_of_le hi)
+        show (if f i = n then f (n + 1) else f i) < n
+        by_cases e : f i = n
+        · rw [if_pos e]
+          have h2 : f (n + 1) ≠ n := fun e2 => hk' i hi (by rw [e, e2])
+          omega
+        · rw [if_neg e]
+          omega)
+      refine ⟨i, j, Nat.le_succ_of_le hi, Nat.le_succ_of_le hj, hij, ?_⟩
+      have e' : (if f i = n then f (n + 1) else f i) = (if f j = n then f (n + 1) else f j) := e
+      by_cases ei : f i = n
+      · by_cases ej : f j = n
+        · rw [ei, ej]
+        · rw [if_pos ei, if_neg ej] at e'
+          exact absurd e'.symm (hk' j hj)
+      · by_cases ej : f j = n
+        · rw [if_neg ei, if_pos ej] at e'
+          exact absurd e' (hk' i hi)
+        · rw [if_neg ei, if_neg ej] at e'
+          exact e'
+
+/-- A system in `Inv` has a process id not in use (live ones have distinct
+ASIDs below 256). -/
+theorem free_pn {σ : Sys} (hi : Inv σ) : ∃ pn, σ.procs pn = .none := by
+  have d : ∀ i, σ.procs i = .none ∨ ¬σ.procs i = .none := by
+    intro i
+    cases σ.procs i with
+    | none => exact Or.inl rfl
+    | some P => exact Or.inr (fun h => by cases h)
+  rcases bsearch (P := fun i => σ.procs i = .none) d 256 with ⟨i, _, h⟩ | h
+  · exact ⟨i, h⟩
+  · have hs : ∀ pn, pn ≤ 256 → ∃ P, σ.procs pn = .some P := fun pn hpn => by
+      cases e : σ.procs pn with
+      | none => exact absurd e (h pn hpn)
+      | some P => exact ⟨P, rfl⟩
+    let f : Nat → Nat := fun i => match σ.procs i with
+      | .some P => P.asid
+      | .none => 0
+    have hf : ∀ (i : Nat) (P : Proc), σ.procs i = .some P → f i = P.asid := fun i P e => by
+      show (match σ.procs i with | .some P => P.asid | .none => 0) = _
+      rw [e]
+    obtain ⟨i, j, hi', hj', hij, e⟩ := pigeon 256 f (fun i hi2 => by
+      obtain ⟨P, hP⟩ := hs i hi2
+      rw [hf i P hP]
+      exact (hi.procs i P hP).asid_lt)
+    obtain ⟨P, hP⟩ := hs i hi'
+    obtain ⟨Q, hQ⟩ := hs j hj'
+    rw [hf i P hP, hf j Q hQ] at e
+    exact absurd (hi.asid_inj i j P Q hP hQ e) hij
 
 /-! ## `spawn`, join point by join point -/
 
