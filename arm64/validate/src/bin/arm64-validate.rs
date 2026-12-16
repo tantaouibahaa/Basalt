@@ -2,15 +2,18 @@
 //! (VECTORS.md §10).
 //!
 //! ```text
-//! arm64-validate full [--seed N] [--per-opcode N] [--threads N] [--class C]... [--out DIR]
+//! arm64-validate full [--seed N] [--per-opcode N] [--threads N] [--class C]... [--out DIR] [--resume]
 //! arm64-validate check [--kernel] FILE...
 //! arm64-validate inventory
 //! ```
 //!
 //! `full` draws `--per-opcode` vectors (default 100000) for every opcode of
 //! the inventory, records them under QEMU, checks them against the model
-//! and writes `report.md` and the mismatching vectors to `--out`. `check`
-//! checks vector files (fast path, or `--kernel`).
+//! and writes `report.md` and the mismatching vectors to `--out`. It also
+//! keeps `report.partial.md` (rewritten every few minutes) and
+//! `checkpoint.txt` (after every class) there; `--resume` continues an
+//! interrupted run from the checkpoint. `check` checks vector files (fast
+//! path, or `--kernel`).
 
 use arm64_validate::{check, full, model};
 use basalt_arm64::opcodes;
@@ -20,7 +23,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  arm64-validate full [--seed N] [--per-opcode N] [--threads N] [--class C]... [--out DIR]\n  \
+        "usage:\n  arm64-validate full [--seed N] [--per-opcode N] [--threads N] [--class C]... [--out DIR] [--resume]\n  \
          arm64-validate check [--kernel] FILE...\n  arm64-validate inventory"
     );
     ExitCode::from(2)
@@ -69,6 +72,7 @@ fn cmd_full(args: &[String]) -> ExitCode {
                 Some(c) => cfg.classes.push(c.clone()),
                 None => return usage(),
             },
+            "--resume" => cfg.resume = true,
             "--out" => match it.next() {
                 Some(d) => out = PathBuf::from(d),
                 None => return usage(),
@@ -86,6 +90,7 @@ fn cmd_full(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     cfg.snapshot = Some(out.join("report.partial.md"));
+    cfg.checkpoint = Some(out.join("checkpoint.txt"));
     // Progress lines must not abort the run if stderr cannot be written
     // (`eprintln!` panics then).
     let progress = |line: String| {

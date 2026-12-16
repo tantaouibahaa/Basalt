@@ -52,6 +52,11 @@ pub struct Config {
     /// If set, the report so far is rendered to this file every few
     /// minutes, so that a run that dies leaves its partial results.
     pub snapshot: Option<std::path::PathBuf>,
+    /// If set, the state of the run is written to this file after every
+    /// class (once all of its vectors are checked), and a run started with
+    /// `resume` continues from it.
+    pub checkpoint: Option<std::path::PathBuf>,
+    pub resume: bool,
 }
 
 impl Default for Config {
@@ -67,6 +72,8 @@ impl Default for Config {
             max_draws: 60_000_000,
             keep_mismatches: 50,
             snapshot: None,
+            checkpoint: None,
+            resume: false,
         }
     }
 }
@@ -115,6 +122,8 @@ pub struct Report {
     pub wall: Duration,
     pub qemu: Duration,
     pub shortfall: Vec<(&'static str, u64)>,
+    /// Classes taken from a checkpoint (a resumed run).
+    pub resumed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -360,6 +369,116 @@ fn sample(class: &str, seed: u64, draws: usize) -> BTreeMap<&'static str, u64> {
     out
 }
 
+/// The state of a run after its first `done` classes: what every later
+/// class needs to draw the same cases as an uninterrupted run, and the
+/// results so far. Only counts are kept, so a run with mismatches, harness
+/// errors or decoder disagreements is not checkpointed (it fails anyway and
+/// must be rerun to keep its vectors).
+struct Checkpoint {
+    done: usize,
+    needed: BTreeMap<&'static str, u64>,
+    class_stats: BTreeMap<String, ClassStats>,
+    report: Report,
+}
+
+fn op_name(name: &str) -> Result<&'static str, String> {
+    opcodes::ALL.iter().find(|o| o.name == name).map(|o| o.name).ok_or_else(|| format!("unknown opcode {name}"))
+}
+
+fn write_checkpoint(path: &std::path::Path, cfg: &Config, c: &Checkpoint) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(s, "seed\t{}\nper_opcode\t{}\nclasses\t{}", cfg.seed, cfg.per_opcode, cfg.classes.join(","));
+    let r = &c.report;
+    let _ = writeln!(s, "done\t{}\nwall\t{}\nqemu\t{}\nwords\t{}", c.done, r.wall.as_nanos(), r.qemu.as_nanos(), r.words_decoded);
+    for (op, n) in &c.needed {
+        let _ = writeln!(s, "needed\t{op}\t{n}");
+    }
+    for (cl, st) in &c.class_stats {
+        let _ = writeln!(s, "class\t{cl}\t{}\t{}", st.drawn, st.kept);
+    }
+    for (op, t) in &r.ops {
+        let by: Vec<String> = t.by_class.iter().map(|(c, n)| format!("{c}={n}")).collect();
+        let _ = writeln!(
+            s,
+            "op\t{op}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            t.vectors,
+            t.agree,
+            t.disagree,
+            t.error,
+            t.harness,
+            t.eval.as_nanos(),
+            t.kernel_checked,
+            t.kernel_differs,
+            t.controls,
+            t.controls_accepted,
+            by.join(",")
+        );
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, s)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn read_checkpoint(path: &std::path::Path, cfg: &Config) -> Result<Checkpoint, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut c = Checkpoint { done: 0, needed: BTreeMap::new(), class_stats: BTreeMap::new(), report: Report::default() };
+    let num = |x: &str| x.parse::<u64>().map_err(|e| format!("checkpoint: {x}: {e}"));
+    let nanos = |x: &str| x.parse::<u128>().map(|n| Duration::from_nanos(n as u64)).map_err(|e| format!("checkpoint: {x}: {e}"));
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            ["seed", v] => {
+                if num(v)? != cfg.seed {
+                    return Err("checkpoint is for another seed".into());
+                }
+            }
+            ["per_opcode", v] => {
+                if num(v)? != cfg.per_opcode as u64 {
+                    return Err("checkpoint is for another per-opcode target".into());
+                }
+            }
+            ["classes", v] => {
+                if *v != cfg.classes.join(",") {
+                    return Err("checkpoint is for other classes".into());
+                }
+            }
+            ["done", v] => c.done = num(v)? as usize,
+            ["wall", v] => c.report.wall = nanos(v)?,
+            ["qemu", v] => c.report.qemu = nanos(v)?,
+            ["words", v] => c.report.words_decoded = num(v)?,
+            ["needed", op, n] => {
+                c.needed.insert(op_name(op)?, num(n)?);
+            }
+            ["class", cl, d, k] => {
+                c.class_stats.insert(cl.to_string(), ClassStats { drawn: num(d)?, kept: num(k)? });
+            }
+            ["op", op, v, a, d, e, h, ev, kc, kd, co, ca, by] => {
+                let mut t = OpStats {
+                    vectors: num(v)?,
+                    agree: num(a)?,
+                    disagree: num(d)?,
+                    error: num(e)?,
+                    harness: num(h)?,
+                    eval: nanos(ev)?,
+                    kernel_checked: num(kc)?,
+                    kernel_differs: num(kd)?,
+                    controls: num(co)?,
+                    controls_accepted: num(ca)?,
+                    by_class: BTreeMap::new(),
+                };
+                for p in by.split(',').filter(|p| !p.is_empty()) {
+                    let (cl, n) = p.split_once('=').ok_or("checkpoint: bad class count")?;
+                    t.by_class.insert(cl.to_string(), num(n)?);
+                }
+                c.report.ops.insert(op_name(op)?, t);
+            }
+            _ => return Err(format!("checkpoint: bad line {line:?}")),
+        }
+    }
+    Ok(c)
+}
+
 /// Run the full validation. `progress` gets a line now and then.
 pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) -> Result<Report, String> {
     let start = Instant::now();
@@ -375,18 +494,33 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
         }
     }
     let mut needed: BTreeMap<&'static str, u64> = producers.keys().map(|op| (*op, cfg.per_opcode as u64)).collect();
+    let mut class_stats: BTreeMap<String, ClassStats> = BTreeMap::new();
+    let mut report = Report::default();
+    let mut first_class = 0;
+    if let Some(path) = cfg.checkpoint.as_ref().filter(|p| cfg.resume && p.exists()) {
+        let c = read_checkpoint(path, cfg)?;
+        progress(format!("resuming after {} of {} classes", c.done, classes.len()));
+        needed = c.needed;
+        class_stats = c.class_stats;
+        report = c.report;
+        report.resumed = classes[..c.done].iter().map(|c| c.to_string()).collect();
+        first_class = c.done;
+    }
+    let (prior_wall, prior_qemu) = (report.wall, report.qemu);
     let sh = Shared {
         cfg,
         env,
-        kernel_seen: opcodes::ALL.iter().map(|o| (o.name, AtomicU64::new(0))).collect(),
-        report: Mutex::new(Report::default()),
+        kernel_seen: opcodes::ALL
+            .iter()
+            .map(|o| (o.name, AtomicU64::new(report.ops.get(o.name).map(|t| t.vectors).unwrap_or(0))))
+            .collect(),
+        report: Mutex::new(report),
         qemu_ns: AtomicU64::new(0),
         done: AtomicU64::new(0),
     };
     let target: u64 = needed.values().sum();
     let (tx, rx) = mpsc::sync_channel::<Batch>(cfg.threads * 2);
     let rx = Mutex::new(rx);
-    let mut class_stats: BTreeMap<String, ClassStats> = BTreeMap::new();
     let finished = std::sync::atomic::AtomicBool::new(false);
     let mut panicked = 0usize;
     std::thread::scope(|s| {
@@ -401,8 +535,8 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
                     }
                     last = Instant::now();
                     let mut r = sh.report.lock().unwrap().clone();
-                    r.wall = start.elapsed();
-                    r.qemu = Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
+                    r.wall = prior_wall + start.elapsed();
+                    r.qemu = prior_qemu + Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
                     let text = format!(
                         "PARTIAL: {} of {target} vectors checked\n\n{}",
                         sh.done.load(Ordering::Relaxed),
@@ -423,7 +557,8 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
             );
         }
         let mut last = Instant::now();
-        for (ci, &class) in classes.iter().enumerate() {
+        let mut sent = 0u64;
+        for (ci, &class) in classes.iter().enumerate().skip(first_class) {
             // This class's share of what is still needed, in proportion to
             // how often it produces the opcode among the classes left.
             let mut quota: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -453,6 +588,7 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
                 batch.push(c);
                 if batch.len() == BATCH {
                     let n = batch.len();
+                    sent += n as u64;
                     if tx.send(Batch { class, first, cases: std::mem::take(&mut batch) }).is_err() {
                         break;
                     }
@@ -470,9 +606,25 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
                 }
             }
             if !batch.is_empty() {
+                sent += batch.len() as u64;
                 let _ = tx.send(Batch { class, first, cases: batch });
             }
             progress(format!("{:?}: class {class}: drew {}, kept {}", start.elapsed(), cs.drawn, cs.kept));
+            if let Some(path) = &cfg.checkpoint {
+                // Wait until the class is checked, then save the run.
+                while sh.done.load(Ordering::Relaxed) < sent && !handles.iter().all(|h| h.is_finished()) {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                let mut r = sh.report.lock().unwrap().clone();
+                if r.mismatches.is_empty() && r.decode_mismatches.is_empty() && r.harness_errors.is_empty() {
+                    r.wall = prior_wall + start.elapsed();
+                    r.qemu = prior_qemu + Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
+                    let c = Checkpoint { done: ci + 1, needed: needed.clone(), class_stats: class_stats.clone(), report: r };
+                    if let Err(e) = write_checkpoint(path, cfg, &c) {
+                        progress(format!("writing the checkpoint {}: {e}", path.display()));
+                    }
+                }
+            }
         }
         drop(tx);
         for h in handles {
@@ -487,8 +639,8 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
     }
     let mut r = sh.report.into_inner().unwrap();
     r.classes = class_stats;
-    r.qemu = Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
-    r.wall = start.elapsed();
+    r.qemu = prior_qemu + Duration::from_nanos(sh.qemu_ns.load(Ordering::Relaxed));
+    r.wall = prior_wall + start.elapsed();
     r.shortfall = needed.into_iter().filter(|(_, n)| *n > 0).collect();
     for o in opcodes::ALL {
         if !r.ops.contains_key(o.name) && cfg.classes.is_empty() {
@@ -513,6 +665,13 @@ pub fn render(r: &Report, cfg: &Config) -> String {
         r.wall,
         r.qemu
     );
+    if !r.resumed.is_empty() {
+        let _ = writeln!(
+            s,
+            "Resumed from a checkpoint taken after the classes {} (the same cases; the times add both runs).\n",
+            r.resumed.join(", ")
+        );
+    }
     let _ = writeln!(s, "| opcode | decoder | vectors | agree | mismatch | error | harness | kernel checks | controls | eval time | classes |");
     let _ = writeln!(s, "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|");
     for o in opcodes::ALL {
@@ -543,7 +702,7 @@ pub fn render(r: &Report, cfg: &Config) -> String {
     for (c, st) in &r.classes {
         let _ = writeln!(s, "| {c} | {} | {} |", st.drawn, st.kept);
     }
-    let _ = writeln!(s, "\n{} distinct instruction words decoded by the Lean decoder; {} disagree with the classifier.", r.words_decoded, r.decode_mismatches.len());
+    let _ = writeln!(s, "\n{} instruction words decoded by the Lean decoder (each thread decodes each distinct word once); {} disagree with the classifier.", r.words_decoded, r.decode_mismatches.len());
     for (w, ours, lean) in r.decode_mismatches.iter().take(50) {
         let _ = writeln!(s, "- {w:08x}: classifier {ours}, Lean decoder {lean}");
     }
