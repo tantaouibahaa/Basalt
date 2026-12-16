@@ -883,4 +883,136 @@ theorem wait_child_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
     cases h
     exact wres_drop hdrop_FdTable hW hd
 
+theorem wres_pre {st t st' : Mm.St} (ht : t.TABLE = st.TABLE) (hs : t.Process_strong = st.Process_strong)
+    (hm : t.Process_mm = st.Process_mm) (h : WRes t st') : WRes st st' := by
+  rcases h with ⟨a, b, d⟩ | ⟨pid, z, h1, h2, h3, h4, h5, h6⟩
+  · exact Or.inl ⟨a.trans ht, b.trans hs, d.trans hm⟩
+  · rw [ht] at h1 h2
+    rw [hs] at h3 h4
+    rw [hm] at h5 h6
+    exact Or.inr ⟨pid, z, h1, h2, h3, h4, h5, h6⟩
+
+theorem wres_post {st t st' : Mm.St} (h : WRes st t) (ht : st'.TABLE = t.TABLE) (hs : st'.Process_strong = t.Process_strong)
+    (hm : st'.Process_mm = t.Process_mm) : WRes st st' := by
+  rcases h with ⟨a, b, d⟩ | ⟨pid, z, h1, h2, h3, h4, h5, h6⟩
+  · exact Or.inl ⟨ht.trans a, hs.trans b, hm.trans d⟩
+  · exact Or.inr ⟨pid, z, h1, ht.trans h2, hs.trans h3, h4, hm.trans h5, h6⟩
+
+theorem wres_refl (st : Mm.St) : WRes st st := Or.inl ⟨rfl, rfl, rfl⟩
+
+/-- **`sys_wait`**: `wait_child`'s, and the rest touches no process object. -/
+theorem sys_wait_life {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St}
+    {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {EXITED_block : Mm.St → Rust.Out (Unit × Mm.St)}
+    {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)}
+    {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)} (E : Pre c σ s q p st) (hkeys : KeysNodup st.TABLE)
+    (hProcess_parent : ∀ a, KOnly σ (Process_parent a)) (hProcess_status : StatusOk σ Process_status)
+    (hdrop_FdTable : ∀ x, KOnly σ (drop_FdTable x)) (hEXITED_block : KOnly σ EXITED_block)
+    (hEXITED_interrupted : KOnly σ EXITED_interrupted) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
+    {pid status flags : UInt64} {r : Rust.Result UInt64 Mm.Errno × Mm.St}
+    (h : Mm.sys_wait c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p pid status
+      flags st = .ok r) : WRes st r.2 := by
+  -- The join point after the `check`, from a state with `st`'s table, counts and maps.
+  have j1 : ∀ (cur : Mm.St) (target : Option UInt32) (r : Rust.Result UInt64 Mm.Errno × Mm.St),
+      UKW σ q st cur → cur.TABLE = st.TABLE → cur.Process_strong = st.Process_strong →
+      Mm.sys_wait.j_1 c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags
+        target cur = .ok r → WRes st r.2 := by
+    intro cur target r k ht hs h
+    unfold Mm.sys_wait.j_1 at h
+    obtain ⟨t, h0, h⟩ := Rust.bind_eq_ok h
+    have o0 := hProcess_pid _ _ _ h0
+    have k0 := ukw_kOnly k (hProcess_pid _) h0
+    have hk0 : KeysNodup t.2.TABLE := by rw [o0.table, ht]; exact hkeys
+    obtain ⟨t1, h1, h⟩ := Rust.bind_eq_ok h
+    have w1 := wres_pre (o0.table.trans ht) (o0.strong.trans hs) (o0.mm.trans k.mm)
+      (wait_child_life hk0 hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted h1)
+    have k1 := wait_child_uk k0 hk0 hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted h1
+    refine res_cases h (fun e h => by cases h; exact w1) (fun x h => ?_)
+    rcases opt_ok h with ⟨y, _, hy⟩ | ⟨_, hy⟩
+    · rcases ite_ok hy with ⟨_, h⟩ | ⟨_, h⟩
+      · obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
+        have E1 := pre_uk E k1
+        obtain ⟨u2, _, _⟩ := uk_placeBytes E1 (uk_refl σ q t1.2) h2
+        obtain ⟨t3, h3, h⟩ := Rust.bind_eq_ok h
+        have u3 := copy_out_uk E1 u2 h3
+        refine res_cases h (fun e h => ?_) (fun _ h => ?_)
+        · cases h
+          exact wres_post w1 u3.table u3.strong u3.mm
+        · cases h
+          exact wres_post w1 u3.table u3.strong u3.mm
+      · cases h
+        exact w1
+    · cases hy
+      exact w1
+  unfold Mm.sys_wait at h
+  have jj : ∀ (x : Option UInt32) (r : Rust.Result UInt64 Mm.Errno × Mm.St),
+      Mm.sys_wait.j c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags x
+        st = .ok r → WRes st r.2 := by
+    intro x r h
+    unfold Mm.sys_wait.j at h
+    rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+    · obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok h
+      have e4 := check_uk h4
+      refine res_cases h (fun e h => by cases h; rw [e4]; exact wres_refl st) (fun _ h => ?_)
+      exact j1 t4.2 x r (by rw [e4]; exact ukw_refl σ q st) (by rw [e4]) (by rw [e4]) h
+    · exact j1 st x r (ukw_refl σ q st) rfl rfl h
+  rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+  · exact jj _ _ h
+  rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+  · exact jj _ _ h
+  · cases h
+    exact wres_refl st
+
+/-- `WRes` as `LifeW`. -/
+theorem occ_remove (a : UInt64) (k : UInt32) : ∀ (l : List (UInt32 × UInt64)),
+    occ a (Rust.mapValues (Rust.mapRemove k l).2) + (if (Rust.mapRemove k l).1 = .some a then 1 else 0) =
+      occ a (Rust.mapValues l)
+  | [] => rfl
+  | ⟨k', v⟩ :: l => by
+    by_cases e : decide (k' = k) = true
+    · have e1 : Rust.mapRemove k ((k', v) :: l) = (.some v, l) := if_pos e
+      rw [e1]
+      show occ a (Rust.mapValues l) + (if Option.some v = Option.some a then 1 else 0) =
+        (if v = a then 1 else 0) + occ a (Rust.mapValues l)
+      by_cases ev : v = a
+      · rw [if_pos (by rw [ev]), if_pos ev]
+        omega
+      · rw [if_neg (fun h => ev (Option.some.inj h)), if_neg ev]
+        omega
+    · have e1 : Rust.mapRemove k ((k', v) :: l) = ((Rust.mapRemove k l).1, (k', v) :: (Rust.mapRemove k l).2) := if_neg e
+      rw [e1]
+      have ih := occ_remove a k l
+      show (if v = a then 1 else 0) + occ a (Rust.mapValues (Rust.mapRemove k l).2) +
+        (if (Rust.mapRemove k l).1 = .some a then 1 else 0) = (if v = a then 1 else 0) + occ a (Rust.mapValues l)
+      omega
+
+theorem lifeW_wres {p : UInt64} {st st' : Mm.St} (h : WRes st st') (hp : ∃ m, st.Process_mm p = .some m) :
+    LifeW p st st' .none := by
+  rcases h with ⟨ht, hs, hm⟩ | ⟨pid, z, hz, ht, hs, hn, hm, hmz⟩
+  · exact lifeW_same ht hs hm
+  · have ho := fun a => occ_remove a pid st.TABLE
+    rw [hz] at ho
+    refine ⟨fun k => by rw [ht]; exact keysNodup_remove pid _ k, fun a => ?_, fun a e => ?_, fun a e => by cases e,
+      fun a _ _ => Or.inl (by rw [hm]), fun h => by rw [hm]; exact h⟩
+    · have hoa := ho a
+      rw [ht, hs]
+      show (if a = z then st.Process_strong z - 1 else st.Process_strong a) + occ a (Rust.mapValues st.TABLE) =
+        st.Process_strong a + occ a (Rust.mapValues (Rust.mapRemove pid st.TABLE).2) + 0
+      by_cases e : a = z
+      · rw [if_pos e]
+        rw [e, if_pos rfl] at hoa
+        rw [e]
+        omega
+      · rw [if_neg e]
+        rw [if_neg (fun h => e (Option.some.inj h).symm)] at hoa
+        omega
+    · rw [ht] at e
+      have hoa := ho a
+      by_cases ea : a = z
+      · rw [ea]
+        exact hmz
+      · rw [if_neg (fun h => ea (Option.some.inj h).symm)] at hoa
+        omega
+
 end PtOs.MmRust
