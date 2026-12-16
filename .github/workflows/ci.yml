@@ -12,28 +12,33 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # The default test suite (`cargo test --release --workspace`) runs in three
-  # shards with cargo-nextest, balanced by hand on the slowest test binaries
-  # (seconds when run alone on a runner). The last shard runs everything the
-  # first two do not, so a new test always runs somewhere.
+  # The default test suite (`cargo test --release --workspace`) runs in four
+  # shards with cargo-nextest, balanced by hand on the slowest test binaries:
+  # a runner's four vCPUs give about two tests' worth of parallelism, and
+  # `arm64_model`'s `vectors` (about 80 s alone) is the longest test. The
+  # last shard runs everything the first three do not, so a new test always
+  # runs somewhere.
   SHARD_1: >-
-    binary_id(basalt-tactic::arm64_model) | binary_id(basalt-tactic::ptos_rust_calls) |
-    binary_id(basalt-tactic::ptos_mm) | binary_id(basalt-tactic::ptos_el1) |
-    binary_id(basalt-tactic::ptos_vectors)
+    binary_id(basalt-tactic::arm64_model) | binary_id(basalt-tactic::ptos_vectors) |
+    binary_id(basalt-tactic::ptos_frame) | binary_id(basalt-tactic::ptos_spec) |
+    binary_id(basalt-kernel::nat)
   SHARD_2: >-
-    binary_id(basalt-tactic::ptos_boot) | binary_id(basalt-selfcheck::selfcheck) |
-    binary_id(basalt-tactic::ptos_switch) | binary_id(basalt-tactic::ptos_irq) |
-    binary_id(basalt-tactic::ptos_mmu)
+    binary_id(basalt-tactic::ptos_boot) | binary_id(basalt-tactic::ptos_switch) |
+    binary_id(basalt-tactic::ptos_rust_calls) | binary_id(basalt-tactic::ptos_el1)
+  SHARD_3: >-
+    binary_id(basalt-selfcheck::selfcheck) | binary_id(basalt-tactic::ptos_irq) |
+    binary_id(basalt-tactic::ptos_mm) | binary_id(basalt-tactic::ptos_mmu) |
+    binary_id(basalt-tactic::ptos_kernel)
 
 jobs:
   shard:
-    name: Test (${{ matrix.shard }}/3)
+    name: Test (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
       # The workspace uses edition 2024 and let chains: a recent stable toolchain.
@@ -53,7 +58,8 @@ jobs:
           case ${{ matrix.shard }} in
             1) filter="$SHARD_1" ;;
             2) filter="$SHARD_2" ;;
-            3) filter="not ($SHARD_1) and not ($SHARD_2)" ;;
+            3) filter="$SHARD_3" ;;
+            4) filter="not ($SHARD_1) and not ($SHARD_2) and not ($SHARD_3)" ;;
           esac
           cargo nextest run --release --workspace --locked --no-fail-fast -E "$filter"
 

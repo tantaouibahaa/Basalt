@@ -161,9 +161,9 @@ On every pull request and push to `main`
 
 - **Build and test**, which passes only when all of the following pass:
   the default test suite (everything `cargo test --release --workspace`
-  runs), split over three parallel jobs with
-  [cargo-nextest](https://nexte.st) (`Test (1/3)` to `Test (3/3)`; the
-  third runs every test the first two do not), and a job that runs
+  runs), split over four parallel jobs with
+  [cargo-nextest](https://nexte.st) (`Test (1/4)` to `Test (4/4)`; the
+  last runs every test the others do not), and a job that runs
   `cargo build --release --locked`, the doctests, and installs `basalt`
   with `cargo install --locked` and checks a file outside the repository;
 - **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings`.
