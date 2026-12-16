@@ -394,22 +394,22 @@ theorem mmDrop_state {c : Mm.Ctx} {m : Mm.Mm} {st : Mm.St} {r : Unit × Mm.St} (
   cases h
   exact ⟨t2.2.2, rfl⟩
 
-/-- After `Arc::new` of the new process `p`: the run is `Done`, and while
+/-- After `Arc::new` of the new process `p`: the run is `DoneG`, and while
 `p` holds the memory map it is still a run on the new address space. -/
 def SI (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (pn : Nat) (p : UInt64) (st : Mm.St) : Prop :=
-  Done c σ0 s0 st ∧ ∀ m, st.Process_mm p = .some m → Live c σ0 s0 st0 pn m.space st
+  DoneG c σ0 s0 st0 pn st ∧ ∀ m, st.Process_mm p = .some m → Live c σ0 s0 st0 pn m.space st
 
 theorem si_congr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : Nat} {p : UInt64}
     (h : SI c σ0 s0 st0 pn p st) (e : mmuSt st' = mmuSt st) (em : st'.Process_mm p = st.Process_mm p) :
     SI c σ0 s0 st0 pn p st' :=
-  ⟨done_congr h.1 e, fun m hm => live_congr (h.2 m (by rw [← em]; exact hm)) e⟩
+  ⟨doneG_congr h.1 e, fun m hm => live_congr (h.2 m (by rw [← em]; exact hm)) e⟩
 
 theorem si_okr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : Nat} {p : UInt64}
     (h : SI c σ0 s0 st0 pn p st) (ho : ∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OKR σ st st') :
     SI c σ0 s0 st0 pn p st' ∧ Kept st' = Kept st ∧ st'.Process_pid = st.Process_pid := by
-  obtain ⟨σ, s, hs, hr⟩ := h.1
+  obtain ⟨σ, s, _, hr, _⟩ := h.1
   have o := ho σ s hr
-  refine ⟨⟨done_ok h.1 (fun σ' s' hr' => (ho σ' s' hr').ok), fun m hm => ?_⟩, ?_, o.pid⟩
+  refine ⟨⟨doneG_ok h.1 (fun σ' s' hr' => (ho σ' s' hr').ok), fun m hm => ?_⟩, ?_, o.pid⟩
   · rw [o.ok.mm] at hm
     exact live_ok (h.2 m hm) (fun σ' s' hr' => (ho σ' s' hr').ok)
   · show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm) =
@@ -427,13 +427,16 @@ theorem si_kOnlyM {α β : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st :
   si_okr h (fun σ s hr => hf σ s st r hr e)
 
 /-- **Dropping a reference to the new process**: at the last one its memory
-map, if it still holds it, is dropped (`live_drop`); the run stays `Done`,
-the table, the pids and every other object's count are kept. -/
+map, if it still holds it, is dropped (`live_dropG`); the run stays `SI`,
+the table, the pids and every other object's count are kept, the
+object's count goes down by one and its memory map goes at the last one. -/
 theorem si_dropArc {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat}
     {p : UInt64} {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St}
     (h : SI c σ0 s0 st0 pn p st) (hfd : ∀ x, KOnlyR c (drop_FdTable x)) (hd : Mm.Process.dropArc c drop_FdTable p st = .ok r) :
     SI c σ0 s0 st0 pn p r.2 ∧ r.2.TABLE = st.TABLE ∧ (∀ y, y ≠ p → r.2.Process_strong y = st.Process_strong y) ∧
-      r.2.Process_pid = st.Process_pid := by
+      r.2.Process_pid = st.Process_pid ∧
+      r.2.Process_strong = Rust.Field.set st.Process_strong p (st.Process_strong p - 1) ∧
+      r.2.Process_mm = (if st.Process_strong p = 1 then Rust.Field.set st.Process_mm p .none else st.Process_mm) := by
   unfold Mm.Process.dropArc at hd
   by_cases h0 : st.Process_strong p = 0
   · rw [if_pos h0] at hd
@@ -444,22 +447,21 @@ theorem si_dropArc {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 :
     obtain ⟨r0, h0', hd⟩ := Rust.bind_eq_ok hd
     obtain ⟨r1, h1', hd⟩ := Rust.bind_eq_ok hd
     cases hd
-    -- After the memory map's drop: `Done`, no memory map at `p`, the rest kept.
-    have k0 : Done c σ0 s0 r0.2 ∧ r0.2.Process_mm p = .none ∧ r0.2.TABLE = st.TABLE ∧
+    -- After the memory map's drop: `DoneG`, no memory map at `p`, the rest kept.
+    have k0 : DoneG c σ0 s0 st0 pn r0.2 ∧ r0.2.Process_mm = Rust.Field.set st.Process_mm p .none ∧ r0.2.TABLE = st.TABLE ∧
         r0.2.Process_strong = st.Process_strong ∧ r0.2.Process_pid = st.Process_pid ∧ r0.2.Process_files = st.Process_files := by
-      have hn : Rust.Field.set st.Process_mm p .none p = .none := if_pos rfl
       cases hm : st.Process_mm p with
       | none =>
         rw [hm] at h0'
         cases h0'
-        exact ⟨done_congr h.1 rfl, hn, rfl, rfl, rfl, rfl⟩
+        exact ⟨doneG_congr h.1 rfl, rfl, rfl, rfl, rfl, rfl⟩
       | some m =>
         rw [hm] at h0'
         have hl := live_congr (st' := { st with Process_mm := Rust.Field.set st.Process_mm p .none }) (h.2 m hm) rfl
         obtain ⟨m3, e3⟩ := mmDrop_state h0'
-        refine ⟨live_drop hc hl h0', ?_, ?_, ?_, ?_, ?_⟩
+        refine ⟨live_dropG hc hl h0', ?_, ?_, ?_, ?_, ?_⟩
         · rw [e3]
-          exact hn
+          rfl
         · rw [e3]
           rfl
         · rw [e3]
@@ -470,12 +472,13 @@ theorem si_dropArc {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 :
           rfl
     obtain ⟨kd, kn, kt, ks, kp, kf⟩ := k0
     have kd2 := kd
-    obtain ⟨σ, s, hs, hr⟩ := kd2
+    obtain ⟨σ, s, hs, hr, _⟩ := kd2
     have o := hfd (st.Process_files p) σ s r0.2 r1 hr (by rw [← kf]; exact h1')
-    refine ⟨⟨?_, fun m hm => ?_⟩, ?_, fun y hy => ?_, ?_⟩
-    · exact done_congr (done_ok kd (fun σ' s' hr' => (hfd (st.Process_files p) σ' s' r0.2 r1 hr' (by rw [← kf]; exact h1')).ok)) rfl
+    have hmm : r1.2.Process_mm = Rust.Field.set st.Process_mm p .none := by rw [o.ok.mm, kn]
+    refine ⟨⟨?_, fun m hm => ?_⟩, ?_, fun y hy => ?_, ?_, ?_, ?_⟩
+    · exact doneG_congr (doneG_ok kd (fun σ' s' hr' => (hfd (st.Process_files p) σ' s' r0.2 r1 hr' (by rw [← kf]; exact h1')).ok)) rfl
     · have hm' : r1.2.Process_mm p = .some m := hm
-      rw [o.ok.mm, kn] at hm'
+      rw [hmm, Rust.Field.set_same] at hm'
       cases hm'
     · show r1.2.TABLE = st.TABLE
       rw [o.ok.table, kt]
@@ -483,11 +486,16 @@ theorem si_dropArc {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 :
       rw [if_neg hy, o.ok.strong, ks]
     · show r1.2.Process_pid = st.Process_pid
       rw [o.pid, kp]
+    · show Rust.Field.set r1.2.Process_strong p 0 = _
+      rw [o.ok.strong, ks, h1]
+    · show r1.2.Process_mm = _
+      rw [if_pos h1, hmm]
   · rw [if_neg h1] at hd
     cases hd
-    refine ⟨si_congr h rfl rfl, rfl, fun y hy => ?_, rfl⟩
-    show (if y = p then st.Process_strong p - 1 else st.Process_strong y) = st.Process_strong y
-    rw [if_neg hy]
+    refine ⟨si_congr h rfl rfl, rfl, fun y hy => ?_, rfl, rfl, ?_⟩
+    · show (if y = p then st.Process_strong p - 1 else st.Process_strong y) = st.Process_strong y
+      rw [if_neg hy]
+    · rw [if_neg h1]
 
 /-! ## Combinators whose closures keep a property of the state -/
 
@@ -1329,7 +1337,7 @@ theorem spawn_j1 {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOpt
       · exact j2 _ _ _ _ p43 hd
       · exact fail _ _ _ _ p43 hd
   · obtain ⟨σ', ins, _, _, hs, hr', _, herr⟩ := new_spec hc hr hfresh h1
-    have eσ := herr e7 he7
+    have eσ := (herr e7 he7).1
     rw [eσ] at hs hr'
     obtain ⟨r45, h45, hd⟩ := Rust.bind_eq_ok hd
     cases hd

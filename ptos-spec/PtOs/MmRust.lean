@@ -1432,7 +1432,7 @@ theorem new_spec {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : Sta
       Steps σ s σ' (Mmu.after ins s (mmuSt st')) ∧ Mmu.Rel c.mmu σ' (mmuSt st') (Mmu.after ins s (mmuSt st')) ∧
       (∀ m, r = .ok m → ins = [.dsbIshst] ∧ m.vmas = [] ∧ ∃ (a l1 l2 : Nat), CreatePre σ p a l1 l2 ∧
         σ' = σ.create p a l1 l2 ∧ Mmu.Handle σ' p (Proc.empty a l1 l2) m.space) ∧
-      (∀ e, r = .err e → σ' = σ) := by
+      (∀ e, r = .err e → σ' = σ ∧ (Mmu.after ins s (mmuSt st')).sys.TTBR0_EL1 = s.sys.TTBR0_EL1) := by
   unfold Mm.Mm.new at h
   obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
   obtain ⟨r1, m1⟩ := t
@@ -1468,7 +1468,8 @@ theorem new_spec {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : Sta
     rcases res_ok h with ⟨x, _, h⟩ | ⟨e', he', h⟩
     · cases h
       cases he
-    · exact (herr e' he').1
+    · rw [em]
+      exact ⟨(herr e' he').1, (herr e' he').2.2⟩
 
 /-! ## Exit: `set_address_space(0)`, then the `Mm`'s drop -/
 
