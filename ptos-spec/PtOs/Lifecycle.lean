@@ -6,6 +6,7 @@ PLACEHOLDER_DOC
 
 import PtOs.SyscallLife
 import PtOs.KernelFree
+import PtOs.BufLayout
 
 namespace PtOs.Life
 
@@ -478,13 +479,16 @@ def SetAsOk (c : Mm.Ctx) (f : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)) : P
     r.2 = { st with asm := st.asm ++ [.dsbIshst, .msrTtbr0 (if v = 0 then c.mmu.BOOT_L1 else v), .isb] }
 
 /-- The contracts of `process_main`'s and `exit_process`'s own untranslated
-calls, for process `q`'s thread in the system `σ`: `run_user` runs `q`'s
-user code (it writes only `q`'s frames: `UK`, as `el0_step_confined`
-proves of each EL0 instruction), the others are kernel-only (`KOnly`). -/
-structure MainOk (c : Mm.Ctx) (σ : Sys) (q : Nat) (o : Ops) : Prop where
+calls, for the thread of process object `p` in the system `σ`: `run_user`
+runs the process's user code, which writes only frames of its address space
+(`UK`, as `el0_step_confined` proves of each EL0 instruction), the others
+are kernel-only (`KOnly`), `set_address_space` loads the tables it is given
+(`SetAsOk`). -/
+structure MainOk (c : Mm.Ctx) (σ : Sys) (p : UInt64) (o : Ops) : Prop where
   current : KOnly σ o.current
   killed : ∀ a, KOnly σ (o.Process_killed a)
-  run : ∀ fr st r, o.run_user fr st = .ok r → UK σ q st r.2
+  run : ∀ (fr : Mm.TrapFrame) (st : Mm.St) (r : (Mm.UserExit × Mm.TrapFrame) × Mm.St) (m : Mm.Mm) (q : Nat) (P : Proc),
+    st.Process_mm p = .some m → Mmu.Handle σ q P m.space → o.run_user fr st = .ok r → UK σ q st r.2
   classify : ∀ a b d, KOnly σ (o.classify a b d)
   fmt : ∀ k, KOnly σ (o.FaultKind_fmt k)
   write : ∀ b, KOnly σ (o.write b)
@@ -532,7 +536,7 @@ the kill check, the user code until it traps (`run_user`), and the trap's
 handling: a system call is `dispatch` (`dispatch_life`), the rest touches
 kernel objects and the process's fault record only. -/
 theorem iter_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {σ : Sys} {s : State}
-    {q : Nat} {p : UInt64} {st : Mm.St} {o : Ops} (ok : OpsOk c σ o) (mo : MainOk c σ q o) (E : Pre c σ s q p st)
+    {q : Nat} {p : UInt64} {st : Mm.St} {o : Ops} (ok : OpsOk c σ o) (mo : MainOk c σ p o) (E : Pre c σ s q p st)
     (hself : 2 ≤ st.Process_strong p) (hkeys : KeysNodup st.TABLE) (hmmp : ∃ m, st.Process_mm p = .some m)
     {frame fr : Mm.TrapFrame} {b : UInt32} {r : Rust.Ctl (Mm.TrapFrame × UInt32 × Mm.St) (Unit × Mm.St)}
     (h : o.iter c p frame (fr, b, st) = .ok r) :
@@ -544,7 +548,10 @@ theorem iter_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L
   · cases h
     exact life_uk E k5
   obtain ⟨t6, h6, h⟩ := Rust.bind_eq_ok h
-  have k6 := uk_trans k5 (mo.run _ _ _ h6)
+  have hmmp' := hmmp
+  obtain ⟨m0, hm0⟩ := hmmp'
+  obtain ⟨P0, hP0⟩ := E.mm m0 hm0
+  have k6 := uk_trans k5 (mo.run _ _ _ m0 q P0 (by rw [k5.mm]; exact hm0) hP0 h6)
   cases hx : t6.1.1 with
   | Interrupted =>
     rw [hx] at h
@@ -715,7 +722,7 @@ theorem inv_setas {c : Mm.Ctx} {w : W} {x : UInt64} (hI : Inv c w)
 published, the process's tables loaded (`set_address_space`), nothing else
 that the invariant constrains changed; the thread enters its run loop. -/
 theorem pre_life {c : Mm.Ctx} {w : W} {p : UInt64} {o : Ops} (hI : Inv c w) (hcur : w.cur = .some p)
-    (hph : w.ph p ≠ .none) {q : Nat} (mo : MainOk c w.σ q o) {frame : Mm.TrapFrame} {r : Mm.TrapFrame × UInt32 × Mm.St}
+    (hph : w.ph p ≠ .none) (mo : MainOk c w.σ p o) {frame : Mm.TrapFrame} {r : Mm.TrapFrame × UInt32 × Mm.St}
     (h : o.pre c p frame w.st = .ok r) :
     ∃ s', Steps w.σ w.s w.σ s' ∧ Inv c ⟨w.σ, s', r.2.2, w.ph, w.cur⟩ := by
   obtain ⟨⟨m, hm⟩, _⟩ := hI.live p hph
@@ -990,7 +997,7 @@ orphans that have exited reaped) and the drop of the thread's reference.
 The invariant holds after it, with the process's thread gone and a kernel
 thread on the core. -/
 theorem post_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {w : W} {p : UInt64} {o : Ops} (hI : Inv c w)
-    (hph : w.ph p ≠ .none) {q : Nat} (ok : OpsOk c w.σ o) (mo : MainOk c w.σ q o) {frame fr : Mm.TrapFrame} {b : UInt32}
+    (hph : w.ph p ≠ .none) (ok : OpsOk c w.σ o) (mo : MainOk c w.σ p o) {frame fr : Mm.TrapFrame} {b : UInt32}
     {r : Unit × Mm.St} (h : o.post c p frame (fr, b, w.st) = .ok r) :
     ∃ σ' s', Steps w.σ w.s σ' s' ∧ Inv c ⟨σ', s', r.2, phEnd w.ph p, .none⟩ := by
   obtain ⟨⟨m, hm⟩, _⟩ := hI.live p hph
@@ -1436,5 +1443,208 @@ theorem waitK_life {c : Mm.Ctx} {w : W} {o : Ops} (hI : Inv c w) (ok : OpsOk c w
     rcases hI.ttbr with hk' | ⟨p, mp, rp, Pp, hcur, hpp, hmp, hhp, htp⟩
     · exact Or.inl hk'
     · exact Or.inr ⟨p, mp, rp, Pp, hcur, hpp, by show r.2.Process_mm p = _; rw [hm]; exact hmp, hhp, htp⟩
+
+/-! ## The kernel between process steps: other kernel code, and switches -/
+
+theorem allOk_noTtbr (σ : Sys) : ∀ (ins : List Rust.Arm.Insn), NoTtbr ins → El1Rust.AllOk σ ins
+  | [], _ => True.intro
+  | .msrTtbr0 _ :: _, h => absurd h id
+  | .dsbIshst :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .dsbIsh :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .isb :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .tlbiVae1is _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .tlbiAside1is _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .tlbiVmalle1is :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .dcCvau _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .icIalluis :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .daifSet _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .daifClr _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .msrDaif _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .msrCntpCval _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .msrCntpCtl _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+  | .msrTpidr _ :: is, h => ⟨True.intro, allOk_noTtbr σ is h⟩
+
+/-- **Kernel code that runs between process steps** (the scheduler, other
+kernel threads, the interrupt handlers): its instructions do not write
+`TTBR0_EL1`, it leaves both allocators and the process objects alone, and
+it writes no byte of a protected frame or of a frame the model has free (as
+`KernelFree.irq_dispatch_exit_relF`'s switch contract for `guardFree σ`
+says of the code the core runs while a thread is switched out). -/
+theorem inv_kernel {c : Mm.Ctx} {w : W} {st' : Mm.St} {ins : List Rust.Arm.Insn} (hI : Inv c w)
+    (ha : st'.asm = w.st.asm ++ ins) (hn : NoTtbr ins) (hp : st'.POOL = w.st.POOL) (has : st'.ASIDS = w.st.ASIDS)
+    (hm : st'.Process_mm = w.st.Process_mm) (ht : st'.TABLE = w.st.TABLE) (hs : st'.Process_strong = w.st.Process_strong)
+    (hpid : st'.Process_pid = w.st.Process_pid)
+    (hmem : ∀ x, (Protected w.σ (x / 4096) ∨ w.σ.owner (x / 4096) = .free) → st'.mem x = w.st.mem x) :
+    ∃ s', Steps w.σ w.s w.σ s' ∧ Inv c ⟨w.σ, s', st', w.ph, w.cur⟩ := by
+  obtain ⟨hs1, hr1⟩ := rel_mem (m' := mmuSt st') hI.rel hp has (fun x hx => hmem x (Or.inl hx))
+  have hs2 := El1Rust.run_steps ins { w.s with mem := armMem st'.mem } (allOk_noTtbr w.σ ins hn)
+  have hr2 : Mmu.Rel c.mmu w.σ (mmuSt st') (Rust.Arm.run ins { w.s with mem := armMem st'.mem }) :=
+    ⟨steps_good hr1.good hs2, by rw [El1Rust.run_mem]; exact hr1.mem, hr1.pool, hr1.coupled, hr1.live, hr1.asids,
+      hr1.boot⟩
+  have htt : (Rust.Arm.run ins { w.s with mem := armMem st'.mem }).sys.TTBR0_EL1 = w.s.sys.TTBR0_EL1 :=
+    noTtbr_ttbr0 ins _ hn
+  refine ⟨_, Mmu.steps_trans hs1 hs2, ⟨hr2, fl_mem hI.rel hI.fl hp has (fun x hx => hmem x (Or.inr hx)),
+    ⟨fun a m e => hI.obj.live a m (by rw [← hm]; exact e), fun a b ma mb r P R hab h1 h2 =>
+      hI.obj.inj a b ma mb r P R hab (by rw [← hm]; exact h1) (by rw [← hm]; exact h2)⟩,
+    by show KeysNodup st'.TABLE; rw [ht]; exact hI.keys,
+    fun k a e => by show st'.Process_pid a = k; rw [hpid]; exact hI.pidk k a (by rw [← ht]; exact e),
+    fun a => by show st'.Process_strong a = _; rw [hs, ht]; exact hI.cnt a,
+    fun a e => by
+      show (∃ m, st'.Process_mm a = .some m) ∧ 1 ≤ occ a (Rust.mapValues st'.TABLE)
+      rw [hm, ht]
+      exact hI.live a e, ?_⟩⟩
+  show (Rust.Arm.run ins { w.s with mem := armMem st'.mem }).sys.TTBR0_EL1 = _ ∨ _
+  rw [htt]
+  rcases hI.ttbr with hk | ⟨p, m, r, P, hc, hp', hmp, hh, htp⟩
+  · exact Or.inl hk
+  · exact Or.inr ⟨p, m, r, P, hc, hp', by show st'.Process_mm p = _; rw [hm]; exact hmp, hh, htp⟩
+
+/-- **A switch**: the core goes over to another thread, a kernel thread
+with the kernel's tables or a process's thread with its process's tables
+(`load_ttbr0`'s `TTBR0_EL1` write, `sched/mod.rs:695-705`). -/
+theorem inv_switch {c : Mm.Ctx} {w : W} {cur' : Option UInt64} {x : UInt64} (hI : Inv c w)
+    (hx : (cur' = .none ∧ x = c.mmu.BOOT_L1) ∨ ∃ p m, cur' = .some p ∧ w.ph p ≠ .none ∧ w.st.Process_mm p = .some m ∧
+      Mm.Mm.ttbr0 c m = .ok x) :
+    ∃ s', Steps w.σ w.s w.σ s' ∧
+      Inv c ⟨w.σ, s', { w.st with asm := w.st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] }, w.ph, cur'⟩ := by
+  have hx' : Rust.Arm.bv x = kernelTtbr w.σ.K ∨ ∃ p m r P, cur' = .some p ∧ w.ph p ≠ .none ∧
+      w.st.Process_mm p = .some m ∧ Mmu.Handle w.σ r P m.space ∧ Rust.Arm.bv x = ttbrOf P.l1 P.asid := by
+    rcases hx with ⟨_, e⟩ | ⟨p, m, hc, hp, hm, hv⟩
+    · rw [e]
+      exact Or.inl (bv_boot hI.rel.boot)
+    · obtain ⟨r, P, hh⟩ := hI.obj.live p m hm
+      obtain ⟨v, hv1, hv2⟩ := Rust.bind_eq_ok hv
+      have ev := Rust.ok_inj hv2
+      subst ev
+      exact Or.inr ⟨p, m, r, P, hc, hp, hm, hh, ttbr0_eq hh (hI.rel.good.inv.procs r P hh.live).l1_lt hv1⟩
+  have hok : TtbrOk w.σ (Rust.Arm.bv x) := by
+    rcases hx' with hk | ⟨p, m, r, P, _, _, _, hh, ht⟩
+    · exact Or.inl hk
+    · exact Or.inr ⟨r, P, hh.live, ht⟩
+  obtain ⟨hs, hr, ht⟩ := setas_steps (st := w.st) hI.rel hok
+  refine ⟨_, hs, ⟨hr, hI.fl, ⟨hI.obj.live, hI.obj.inj⟩, hI.keys, hI.pidk, hI.cnt, hI.live, ?_⟩⟩
+  show (Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] w.s (mmuSt w.st)).sys.TTBR0_EL1 = _ ∨ _
+  rw [ht]
+  exact hx'
+
+/-! ## Threads' phases -/
+
+theorem thr_zero {x : Ph} (h : thr x = 0) : x = .none := by
+  cases x with
+  | none => rfl
+  | start => cases h
+  | loop => cases h
+  | exit => cases h
+
+/-- The invariant sees the phases only through `thr`. -/
+theorem inv_thr {c : Mm.Ctx} {w : W} {ph : UInt64 → Ph} (hI : Inv c w) (h : ∀ a, thr (ph a) = thr (w.ph a)) :
+    Inv c ⟨w.σ, w.s, w.st, ph, w.cur⟩ := by
+  have hne : ∀ a, ph a ≠ .none → w.ph a ≠ .none := fun a ha e => by
+    have h1 := h a
+    rw [e, thr_ne ha] at h1
+    cases h1
+  refine ⟨hI.rel, hI.fl, hI.obj, hI.keys, hI.pidk, fun a => ?_, fun a ha => hI.live a (hne a ha), ?_⟩
+  · show w.st.Process_strong a = _ + thr (ph a)
+    rw [h a]
+    exact hI.cnt a
+  · rcases hI.ttbr with hk | ⟨p, m, r, P, hc, hp, hm, hh, ht⟩
+    · exact Or.inl hk
+    · refine Or.inr ⟨p, m, r, P, hc, fun e => ?_, hm, hh, ht⟩
+      have e' : ph p = .none := e
+      have h1 := h p
+      rw [e', thr_ne hp] at h1
+      cases h1
+
+/-- The phases after a step of process `p` (`.some p`) or of a kernel
+thread (`.none`): `p`'s set to `v`, and an object that had no reference and
+has one now is a new process, whose thread was made. -/
+def phStep (ph : UInt64 → Ph) (p : Option UInt64) (v : Ph) (st st' : Mm.St) : UInt64 → Ph :=
+  fun a => if p = .some a then v else if st.Process_strong a = 0 ∧ st'.Process_strong a ≠ 0 then .start else ph a
+
+/-- An object in a table with distinct keys is at some key. -/
+theorem occ_get : ∀ (l : List (UInt32 × UInt64)), KeysNodup l → ∀ b, 1 ≤ occ b (Rust.mapValues l) →
+    ∃ k, Rust.mapGet k l = .some b
+  | [], _, b, h => absurd h (by show ¬ 1 ≤ 0; omega)
+  | ⟨k', v⟩ :: l, hn, b, h => by
+    obtain ⟨h1, h2⟩ := hn
+    have h1' : Rust.mapGet k' l = .none := h1
+    by_cases e : v = b
+    · rw [← e]
+      exact ⟨k', if_pos (decide_eq_true rfl)⟩
+    · have h' : 1 ≤ occ b (Rust.mapValues l) := by
+        have e2 : occ b (Rust.mapValues ((k', v) :: l)) = (if v = b then 1 else 0) + occ b (Rust.mapValues l) := rfl
+        rw [e2, if_neg e] at h
+        omega
+      obtain ⟨k, hk⟩ := occ_get l h2 b h'
+      refine ⟨k, ?_⟩
+      show (if decide (k' = k) = true then Option.some v else Rust.mapGet k l) = .some b
+      by_cases ek : decide (k' = k) = true
+      · have e3 : k' = k := of_decide_eq_true ek
+        rw [← e3, h1'] at hk
+        cases hk
+      · rw [if_neg ek]
+        exact hk
+
+/-- The new process of a step is the object that had no reference and has
+one now. -/
+theorem new_char {st st' : Mm.St} {ph : UInt64 → Ph} {new : Option UInt64}
+    (h0 : ∀ a, st.Process_strong a = occ a (Rust.mapValues st.TABLE) + thr (ph a)) (hk' : KeysNodup st'.TABLE)
+    (hcnt : ∀ a, st'.Process_strong a + occ a (Rust.mapValues st.TABLE) =
+      st.Process_strong a + occ a (Rust.mapValues st'.TABLE) + (if new = .some a then 1 else 0))
+    (hfresh : ∀ a, new = .some a → st.Process_strong a = 0)
+    (htab : ∀ k a, Rust.mapGet k st'.TABLE = .some a → Rust.mapGet k st.TABLE = .some a ∨ new = .some a)
+    (a : UInt64) : new = .some a ↔ (st.Process_strong a = 0 ∧ st'.Process_strong a ≠ 0) := by
+  constructor
+  · intro e
+    have f := hfresh a e
+    have c := hcnt a
+    rw [if_pos e] at c
+    have z := h0 a
+    exact ⟨f, by omega⟩
+  · intro ⟨f, nz⟩
+    by_cases e : new = .some a
+    · exact e
+    · have c := hcnt a
+      rw [if_neg e] at c
+      have z := h0 a
+      have ho : 1 ≤ occ a (Rust.mapValues st'.TABLE) := by omega
+      obtain ⟨k, hk⟩ := occ_get _ hk' a ho
+      rcases htab k a hk with e2 | e2
+      · have := occ_of_get k a _ e2
+        omega
+      · exact absurd e2 e
+
+theorem phAfter_step {c : Mm.Ctx} {w : W} {p : UInt64} {st' : Mm.St} {new : Option UInt64} {v : Ph} (hI : Inv c w)
+    (hk' : KeysNodup st'.TABLE) (hL : LifeW p w.st st' new) (hnp : new ≠ .some p) :
+    phAfter w.ph p v new = phStep w.ph (.some p) v w.st st' := by
+  have hch := new_char hI.cnt hk' hL.cnt hL.fresh (fun k a e => by
+    rcases hL.tab hI.keys k a e with e2 | ⟨e2, _⟩
+    · exact Or.inl e2
+    · exact Or.inr e2)
+  funext a
+  rcases phAfter_cases w.ph p v new a with ⟨e, e2⟩ | ⟨e, e1, e2⟩ | ⟨e, e1, e2⟩
+  · rw [e2]
+    show v = if Option.some p = Option.some a then v else _
+    rw [if_pos (by rw [e])]
+  · rw [e2]
+    show Ph.start = if Option.some p = Option.some a then v else _
+    rw [if_neg (fun h => e (Option.some.inj h).symm), if_pos ((hch a).1 e1)]
+  · rw [e2]
+    show w.ph a = if Option.some p = Option.some a then v else _
+    rw [if_neg (fun h => e (Option.some.inj h).symm), if_neg (fun h => e1 ((hch a).2 h))]
+
+theorem phNew_step {c : Mm.Ctx} {w : W} {st' : Mm.St} {new : Option UInt64} {v : Ph} (hI : Inv c w)
+    (hk' : KeysNodup st'.TABLE) (fr : SpFr w.st new st') : phNew w.ph new = phStep w.ph .none v w.st st' := by
+  obtain ⟨_, hcn, _, hfz, _, _, htb, _⟩ := fr
+  have hch := new_char hI.cnt hk' hcn hfz (fun k a e => by
+    rcases htb hI.keys k a e with e2 | ⟨e2, _⟩
+    · exact Or.inl e2
+    · exact Or.inr e2)
+  funext a
+  show (if new = .some a then Ph.start else w.ph a) = if (Option.none : Option UInt64) = Option.some a then v else _
+  rw [if_neg (show ¬((Option.none : Option UInt64) = Option.some a) from fun h => by cases h)]
+  by_cases e : new = .some a
+  · rw [if_pos e, if_pos ((hch a).1 e)]
+  · rw [if_neg e, if_neg (fun h => e ((hch a).2 h))]
 
 end PtOs.Life
