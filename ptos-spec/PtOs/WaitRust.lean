@@ -29,11 +29,6 @@ open PtOs.MmuBits
 
 /-! ## The process table's keys -/
 
-/-- The keys of a map (a list of pairs) are distinct. -/
-def KeysNodup : List (UInt32 × UInt64) → Prop
-  | [] => True
-  | e :: l => Rust.mapGet e.1 l = .none ∧ KeysNodup l
-
 /-- Every element of a list satisfies `Q`. -/
 def AllL {β : Type} (Q : β → Prop) : List β → Prop
   | [] => True

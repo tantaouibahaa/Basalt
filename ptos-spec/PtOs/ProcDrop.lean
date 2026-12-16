@@ -385,6 +385,11 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
     · rw [if_pos e.symm, if_pos e, e]
     · rw [if_neg (Ne.symm e), if_neg e]
 
+/-- The keys of a map (a list of pairs) are distinct. -/
+def KeysNodup : List (UInt32 × UInt64) → Prop
+  | [] => True
+  | e :: l => Rust.mapGet e.1 l = .none ∧ KeysNodup l
+
 /-! ## The contracts of the process table's functions -/
 
 /-- How often `a` is in a list. -/

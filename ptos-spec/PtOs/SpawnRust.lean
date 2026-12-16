@@ -371,6 +371,205 @@ theorem mapGet_insert {ν : Type} (lt : UInt32 → UInt32 → Bool) (k : UInt32)
       rw [if_neg e]
       exact mapGet_insert lt k v l
 
+
+theorem dne {a b : UInt32} (h : a ≠ b) : ¬(decide (a = b) = true) := fun e => h (of_decide_eq_true e)
+
+theorem mapGet_insert_ne {ν : Type} (lt : UInt32 → UInt32 → Bool) (k j : UInt32) (v : ν) (hj : j ≠ k) :
+    ∀ (l : List (UInt32 × ν)), Rust.mapGet j (Rust.mapInsert lt k v l).2 = Rust.mapGet j l
+  | [] => by
+    show (if decide (k = j) = true then Option.some v else Rust.mapGet j []) = Rust.mapGet j []
+    rw [if_neg (dne (Ne.symm hj))]
+  | q :: l => by
+    show Rust.mapGet j (if decide (q.1 = k) = true then (Option.some q.2, (k, v) :: l)
+      else if lt k q.1 = true then (Option.none, (k, v) :: q :: l)
+      else ((Rust.mapInsert lt k v l).1, q :: (Rust.mapInsert lt k v l).2)).2 = Rust.mapGet j (q :: l)
+    have hkj : ∀ (t : List (UInt32 × ν)), Rust.mapGet j ((k, v) :: t) = Rust.mapGet j t := fun t => by
+      show (if decide (k = j) = true then Option.some v else Rust.mapGet j t) = _
+      rw [if_neg (dne (Ne.symm hj))]
+    by_cases e : decide (q.1 = k) = true
+    · rw [if_pos e, hkj]
+      have eq : q.1 = k := of_decide_eq_true e
+      show Rust.mapGet j l = (if decide (q.1 = j) = true then Option.some q.2 else Rust.mapGet j l)
+      have hqj : q.1 ≠ j := fun e2 => hj (e2.symm.trans eq)
+      rw [if_neg (dne hqj)]
+    rw [if_neg e]
+    by_cases e2 : lt k q.1 = true
+    · rw [if_pos e2, hkj]
+    · rw [if_neg e2]
+      show (if decide (q.1 = j) = true then Option.some q.2 else Rust.mapGet j (Rust.mapInsert lt k v l).2) =
+        (if decide (q.1 = j) = true then Option.some q.2 else Rust.mapGet j l)
+      rw [mapGet_insert_ne lt k j v hj l]
+
+theorem occ_insert {ν : Type} (b : UInt64) (lt : UInt32 → UInt32 → Bool) (k : UInt32) (v : UInt64) :
+    ∀ (l : List (UInt32 × UInt64)), Rust.mapGet k l = .none →
+      occ b (Rust.mapValues (Rust.mapInsert lt k v l).2) = occ b (Rust.mapValues l) + (if v = b then 1 else 0)
+  | [], _ => by
+    show (if v = b then 1 else 0) + 0 = 0 + (if v = b then 1 else 0)
+    omega
+  | q :: l, h => by
+    have h' : (if decide (q.1 = k) = true then Option.some q.2 else Rust.mapGet k l) = .none := h
+    by_cases e : decide (q.1 = k) = true
+    · rw [if_pos e] at h'
+      cases h'
+    rw [if_neg e] at h'
+    show occ b (Rust.mapValues (if decide (q.1 = k) = true then (Option.some q.2, (k, v) :: l)
+      else if lt k q.1 = true then (Option.none, (k, v) :: q :: l)
+      else ((Rust.mapInsert lt k v l).1, q :: (Rust.mapInsert lt k v l).2)).2) =
+        (if q.2 = b then 1 else 0) + occ b (Rust.mapValues l) + (if v = b then 1 else 0)
+    rw [if_neg e]
+    by_cases e2 : lt k q.1 = true
+    · rw [if_pos e2]
+      show (if v = b then 1 else 0) + ((if q.2 = b then 1 else 0) + occ b (Rust.mapValues l)) = _
+      omega
+    · rw [if_neg e2]
+      show (if q.2 = b then 1 else 0) + occ b (Rust.mapValues (Rust.mapInsert lt k v l).2) = _
+      rw [occ_insert (ν := ν) b lt k v l h']
+      omega
+
+theorem keys_insert (lt : UInt32 → UInt32 → Bool) (k : UInt32) (v : UInt64) :
+    ∀ (l : List (UInt32 × UInt64)), Rust.mapGet k l = .none → KeysNodup l → KeysNodup (Rust.mapInsert lt k v l).2
+  | [], _, _ => ⟨rfl, True.intro⟩
+  | q :: l, h, hk => by
+    have h' : (if decide (q.1 = k) = true then Option.some q.2 else Rust.mapGet k l) = .none := h
+    by_cases e : decide (q.1 = k) = true
+    · rw [if_pos e] at h'
+      cases h'
+    rw [if_neg e] at h'
+    show KeysNodup (if decide (q.1 = k) = true then (Option.some q.2, (k, v) :: l)
+      else if lt k q.1 = true then (Option.none, (k, v) :: q :: l)
+      else ((Rust.mapInsert lt k v l).1, q :: (Rust.mapInsert lt k v l).2)).2
+    rw [if_neg e]
+    by_cases e2 : lt k q.1 = true
+    · rw [if_pos e2]
+      exact ⟨h, hk⟩
+    · rw [if_neg e2]
+      refine ⟨?_, keys_insert lt k v l h' hk.2⟩
+      rw [mapGet_insert_ne lt k q.1 v (fun e3 => e (decide_eq_true e3)) l]
+      exact hk.1
+
+theorem remove_insert (lt : UInt32 → UInt32 → Bool) (k : UInt32) (v : UInt64) :
+    ∀ (l : List (UInt32 × UInt64)), Rust.mapGet k l = .none → (Rust.mapRemove k (Rust.mapInsert lt k v l).2).2 = l
+  | [], _ => by
+    show (if decide (k = k) = true then ((Option.some v, []) : Option UInt64 × List (UInt32 × UInt64))
+      else ((Rust.mapRemove k []).1, (k, v) :: (Rust.mapRemove k []).2)).2 = []
+    rw [if_pos (decide_eq_true rfl)]
+  | q :: l, h => by
+    have h' : (if decide (q.1 = k) = true then Option.some q.2 else Rust.mapGet k l) = .none := h
+    by_cases e : decide (q.1 = k) = true
+    · rw [if_pos e] at h'
+      cases h'
+    rw [if_neg e] at h'
+    have hrm : ∀ t : List (UInt32 × UInt64), (Rust.mapRemove k ((k, v) :: t)).2 = t := fun t => by
+      show (if decide (k = k) = true then ((Option.some v, t) : Option UInt64 × List (UInt32 × UInt64))
+        else ((Rust.mapRemove k t).1, (k, v) :: (Rust.mapRemove k t).2)).2 = t
+      rw [if_pos (decide_eq_true rfl)]
+    show (Rust.mapRemove k (if decide (q.1 = k) = true then (Option.some q.2, (k, v) :: l)
+      else if lt k q.1 = true then (Option.none, (k, v) :: q :: l)
+      else ((Rust.mapInsert lt k v l).1, q :: (Rust.mapInsert lt k v l).2)).2).2 = q :: l
+    rw [if_neg e]
+    by_cases e2 : lt k q.1 = true
+    · rw [if_pos e2, hrm]
+    · rw [if_neg e2]
+      show (if decide (q.1 = k) = true then ((Option.some q.2, (Rust.mapInsert lt k v l).2) : Option UInt64 × List (UInt32 × UInt64))
+        else ((Rust.mapRemove k (Rust.mapInsert lt k v l).2).1, q :: (Rust.mapRemove k (Rust.mapInsert lt k v l).2).2)).2 = q :: l
+      rw [if_neg e, remove_insert lt k v l h']
+
+/-! ## What `spawn` does to the process objects -/
+
+/-- The new process's table entry. -/
+def Tins (st0 : Mm.St) (a : UInt64) (pid : UInt32) : List (UInt32 × UInt64) :=
+  (Rust.mapInsert (fun (a b : UInt32) => decide (a < b)) pid a st0.TABLE).2
+
+/-- What a run of `spawn` from `st0` did to the process objects (`new`: the
+new process's object if its thread was made): the table's keys still
+distinct, every count as its entries in the table (one more for `new`'s
+thread), no entry gone, `new`'s object was free, every other memory map as
+it was or dropped with its object's last reference. -/
+def SpFr (st0 : Mm.St) (new : Option UInt64) (st : Mm.St) : Prop :=
+  (KeysNodup st0.TABLE → KeysNodup st.TABLE) ∧
+  (∀ b, st.Process_strong b + occ b (Rust.mapValues st0.TABLE) =
+    st0.Process_strong b + occ b (Rust.mapValues st.TABLE) + (if new = .some b then 1 else 0)) ∧
+  (∀ b, occ b (Rust.mapValues st0.TABLE) ≤ occ b (Rust.mapValues st.TABLE)) ∧
+  (∀ a, new = .some a → st0.Process_strong a = 0) ∧
+  (∀ b, new ≠ .some b → st.Process_mm b = st0.Process_mm b ∨ (st.Process_mm b = .none ∧ st.Process_strong b = 0))
+
+/-- **The end of a run of `spawn`** from `st0`: `SpFr`, and the model's side:
+`DoneG`, or the new process's memory map the handle of the new address
+space (`Live`). -/
+def SpEnd (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (pn : Nat) (st : Mm.St) : Prop :=
+  ∃ new, SpFr st0 new st ∧ ((new = .none ∧ DoneG c σ0 s0 st0 pn st) ∨
+    ∃ a m, new = .some a ∧ st.Process_mm a = .some m ∧ Live c σ0 s0 st0 pn m.space st)
+
+theorem spEnd_done {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {st : Mm.St}
+    (h : SpEnd c σ0 s0 st0 pn st) : Done c σ0 s0 st := by
+  obtain ⟨_, _, ⟨_, hd⟩ | ⟨_, _, _, _, hl⟩⟩ := h
+  · exact doneG_done hd
+  · exact live_done hl
+
+theorem spFr_same {st0 st : Mm.St} (ht : st.TABLE = st0.TABLE) (hs : st.Process_strong = st0.Process_strong)
+    (hm : st.Process_mm = st0.Process_mm) : SpFr st0 .none st := by
+  refine ⟨fun k => by rw [ht]; exact k, fun b => ?_, fun b => by rw [ht], fun a e => by cases e,
+    fun b _ => Or.inl (by rw [hm])⟩
+  rw [ht, hs]
+  rfl
+
+theorem spFr_drop {st0 st : Mm.St} {a : UInt64} (ht : st.TABLE = st0.TABLE) (hs : st.Process_strong = st0.Process_strong)
+    (hm : st.Process_mm = Rust.Field.set st0.Process_mm a .none) (h0 : st0.Process_strong a = 0) : SpFr st0 .none st := by
+  refine ⟨fun k => by rw [ht]; exact k, fun b => ?_, fun b => by rw [ht], fun a e => by cases e,
+    fun b _ => ?_⟩
+  · rw [ht, hs]
+    rfl
+  · rw [hm, hs]
+    by_cases e : b = a
+    · rw [e, Rust.Field.set_same]
+      exact Or.inr ⟨rfl, h0⟩
+    · rw [Rust.Field.set_other _ _ e]
+      exact Or.inl rfl
+
+theorem spFr_new {st0 st : Mm.St} {a : UInt64} {pid : UInt32} {m : Mm.Mm} (hf : Rust.mapGet pid st0.TABLE = .none)
+    (ht : st.TABLE = Tins st0 a pid) (hs : st.Process_strong = Rust.Field.set st0.Process_strong a 2)
+    (hm : st.Process_mm = Rust.Field.set st0.Process_mm a (.some m)) (h0 : st0.Process_strong a = 0) :
+    SpFr st0 (.some a) st := by
+  have ho : ∀ b, occ b (Rust.mapValues (Tins st0 a pid)) = occ b (Rust.mapValues st0.TABLE) + (if a = b then 1 else 0) :=
+    fun b => occ_insert (ν := UInt64) b (fun (a b : UInt32) => decide (a < b)) pid a st0.TABLE hf
+  refine ⟨fun k => by rw [ht]; exact keys_insert _ pid a st0.TABLE hf k, fun b => ?_, fun b => ?_, fun a' e => ?_,
+    fun b hb => ?_⟩
+  · rw [ht, hs]
+    show Rust.Field.set st0.Process_strong a 2 b + _ = _ + occ b (Rust.mapValues (Tins st0 a pid)) + _
+    rw [ho b]
+    by_cases e : b = a
+    · rw [e, Rust.Field.set_same, if_pos rfl, if_pos rfl, h0]
+      omega
+    · have e1 : ¬(a = b) := fun h => e h.symm
+      have e2 : ¬((Option.some a : Option UInt64) = Option.some b) := fun h => e1 (Option.some.inj h)
+      rw [Rust.Field.set_other _ _ e, if_neg e1, if_neg e2]
+      omega
+  · rw [ht]
+    show _ ≤ occ b (Rust.mapValues (Tins st0 a pid))
+    rw [ho b]
+    omega
+  · injection e with e
+    rw [← e]
+    exact h0
+  · have e : b ≠ a := fun e => hb (by rw [e])
+    rw [hm, Rust.Field.set_other _ _ e]
+    exact Or.inl rfl
+
+theorem set_zero {f : Rust.Field Nat} {k : UInt64} (h0 : f k = 0) : Rust.Field.set f k 0 = f := by
+  funext y
+  show (if y = k then 0 else f y) = f y
+  by_cases e : y = k
+  · rw [if_pos e, e, h0]
+  · rw [if_neg e]
+
+theorem set_set {α : Type} (f : Rust.Field α) (k : UInt64) (x y : α) :
+    Rust.Field.set (Rust.Field.set f k x) k y = Rust.Field.set f k y := by
+  funext z
+  show (if z = k then y else (if z = k then x else f z)) = (if z = k then y else f z)
+  by_cases e : z = k
+  · rw [if_pos e, if_pos e]
+  · rw [if_neg e, if_neg e, if_neg e]
+
 /-! ## Dropping process references -/
 
 /-- A reference that is not the last: only the count goes down. -/
@@ -599,15 +798,15 @@ theorem arc_clone_spec {n n' : Rust.Field Nat} {p : UInt64} (h : Rust.Arc.clone 
 
 /-- The new process `p`'s run, with the table, the counts and the pids fixed. -/
 def Fx (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (pn : Nat) (p : UInt64) (T : List (UInt32 × UInt64))
-    (S : Rust.Field Nat) (Q : Rust.Field UInt32) (x : Mm.St) : Prop :=
-  SI c σ0 s0 st0 pn p x ∧ x.TABLE = T ∧ x.Process_strong = S ∧ x.Process_pid = Q
+    (S : Rust.Field Nat) (Q : Rust.Field UInt32) (M : Rust.Field (Option Mm.Mm)) (x : Mm.St) : Prop :=
+  SI c σ0 s0 st0 pn p x ∧ x.TABLE = T ∧ x.Process_strong = S ∧ x.Process_pid = Q ∧ x.Process_mm = M
 
 theorem fx_kOnly {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {p : UInt64}
-    {T : List (UInt32 × UInt64)} {S : Rust.Field Nat} {Q : Rust.Field UInt32} {x : Mm.St}
-    {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : Fx c σ0 s0 st0 pn p T S Q x) (hf : KOnlyR c f)
-    (e : f x = .ok r) : Fx c σ0 s0 st0 pn p T S Q r.2 := by
+    {T : List (UInt32 × UInt64)} {S : Rust.Field Nat} {Q : Rust.Field UInt32} {M : Rust.Field (Option Mm.Mm)} {x : Mm.St}
+    {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : Fx c σ0 s0 st0 pn p T S Q M x) (hf : KOnlyR c f)
+    (e : f x = .ok r) : Fx c σ0 s0 st0 pn p T S Q M r.2 := by
   obtain ⟨k, ek, ep⟩ := si_kOnly h.1 hf e
-  exact ⟨k, (kept_table ek).trans h.2.1, (kept_strong ek).trans h.2.2.1, ep.trans h.2.2.2⟩
+  exact ⟨k, (kept_table ek).trans h.2.1, (kept_strong ek).trans h.2.2.1, ep.trans h.2.2.2.1, (kept_mm ek).trans h.2.2.2.2⟩
 
 theorem live_okr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
     (h : Live c σ0 s0 st0 pn a st) (ho : ∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OKR σ st st') :
@@ -741,6 +940,115 @@ ends on one that `!t.contains_key(&pid)`). -/
 def AllocOkR (c : Mm.Ctx) (alloc_pid : List (UInt32 × UInt64) → Mm.St → Rust.Out (UInt32 × Mm.St)) : Prop :=
   ∀ σ s t st r, Mmu.Rel c.mmu σ (mmuSt st) s → alloc_pid t st = .ok r → OKR σ st r.2 ∧ Rust.mapGet r.1 t = .none
 
+/-- After the new process `A` is in the table `T`: its count `k` and its
+memory map `mm` over `st0`'s. -/
+def FB (st0 : Mm.St) (A : UInt64) (k : Nat) (mm : Mm.Mm) (T : List (UInt32 × UInt64)) (x : Mm.St) : Prop :=
+  x.TABLE = T ∧ x.Process_strong = Rust.Field.set st0.Process_strong A k ∧
+    x.Process_mm = Rust.Field.set st0.Process_mm A (.some mm)
+
+theorem fb_kept {st0 : Mm.St} {A : UInt64} {k : Nat} {mm : Mm.Mm} {T : List (UInt32 × UInt64)} {x y : Mm.St}
+    (h : FB st0 A k mm T x) (e : Kept y = Kept x) : FB st0 A k mm T y :=
+  ⟨(kept_table e).trans h.1, (kept_strong e).trans h.2.1, (kept_mm e).trans h.2.2⟩
+
+/-- Before `Arc::new`: the table and the memory maps as at the start, the
+counts with the parent's clone. -/
+def po : Option UInt64 → List UInt64
+  | .some b => [b]
+  | .none => []
+
+def PA (st0 : Mm.St) (parent : Option UInt64) (x : Mm.St) : Prop :=
+  x.TABLE = st0.TABLE ∧ x.Process_mm = st0.Process_mm ∧
+    x.Process_strong = (fun y => st0.Process_strong y + occ y (po parent))
+
+theorem pa_kept {st0 : Mm.St} {parent : Option UInt64} {x y : Mm.St} (h : PA st0 parent x) (e : Kept y = Kept x) :
+    PA st0 parent y :=
+  ⟨(kept_table e).trans h.1, (kept_mm e).trans h.2.1, (kept_strong e).trans h.2.2⟩
+
+theorem po_none (S : Rust.Field Nat) : (fun y => S y + occ y (po .none)) = S := by
+  funext y
+  rfl
+
+/-- The parent's clone dropped (`drop(parent)`). -/
+def dropPar (parent : Option UInt64) (f : Rust.Field Nat) : Rust.Field Nat :=
+  match parent with
+  | .some b => Rust.Field.set f b (f b - 1)
+  | .none => f
+
+theorem dropPar_new (S0 : Rust.Field Nat) (A : UInt64) (parent : Option UInt64) (v : Nat)
+    (hp : ∀ b, parent = .some b → b ≠ A) :
+    dropPar parent (Rust.Field.set (fun y => S0 y + occ y (po parent)) A v) = Rust.Field.set S0 A v := by
+  funext y
+  cases hpa : parent with
+  | none =>
+    show (if y = A then v else S0 y + 0) = (if y = A then v else S0 y)
+    rfl
+  | some b =>
+    have hb := hp b hpa
+    show (if y = b then (if b = A then v else S0 b + occ b [b]) - 1
+      else (if y = A then v else S0 y + occ y [b])) = (if y = A then v else S0 y)
+    by_cases e : y = b
+    · rw [if_pos e, if_neg hb, e, if_neg hb]
+      show S0 b + ((if b = b then 1 else 0) + 0) - 1 = S0 b
+      rw [if_pos rfl]
+      omega
+    · rw [if_neg e]
+      by_cases e2 : y = A
+      · rw [if_pos e2, if_pos e2]
+      · rw [if_neg e2, if_neg e2]
+        show S0 y + ((if b = y then 1 else 0) + 0) = S0 y
+        rw [if_neg (Ne.symm e)]
+        omega
+
+theorem dropPar_old (S0 : Rust.Field Nat) (parent : Option UInt64) :
+    dropPar parent (fun y => S0 y + occ y (po parent)) = S0 := by
+  funext y
+  cases hpa : parent with
+  | none => rfl
+  | some b =>
+    show (if y = b then S0 b + occ b [b] - 1 else S0 y + occ y [b]) = S0 y
+    by_cases e : y = b
+    · rw [if_pos e, e]
+      show S0 b + ((if b = b then 1 else 0) + 0) - 1 = S0 b
+      rw [if_pos rfl]
+      omega
+    · rw [if_neg e]
+      show S0 y + ((if b = y then 1 else 0) + 0) = S0 y
+      rw [if_neg (Ne.symm e)]
+      omega
+
+/-- Dropping the parent's clone (not its last reference). -/
+theorem dropOpt_parent {c : Mm.Ctx} {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {parent : Option UInt64}
+    {x : Mm.St} {q : Unit × Mm.St} (hc2 : ∀ b, parent = .some b → 2 ≤ x.Process_strong b)
+    (hq : Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) parent x = .ok q) :
+    q.2 = { x with Process_strong := dropPar parent x.Process_strong } := by
+  cases hpa : parent with
+  | none =>
+    rw [hpa] at hq
+    cases hq
+    rfl
+  | some b =>
+    rw [hpa] at hq
+    rw [dropArc_big (hc2 b hpa) hq]
+    rfl
+
+/-- An opaque function after a `DoneG` run: `DoneG`, and what `Kept` keeps. -/
+theorem doneG_kOnlyK {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {st : Mm.St}
+    {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : DoneG c σ0 s0 st0 pn st) (hf : KOnlyR c f)
+    (e : f st = .ok r) : DoneG c σ0 s0 st0 pn r.2 ∧ Kept r.2 = Kept st := by
+  refine ⟨doneG_kOnly h hf e, ?_⟩
+  obtain ⟨σ, s, _, hr, _⟩ := h
+  have o := hf σ s st r hr e
+  show (r.2.bufs.addr, r.2.TABLE, r.2.Process_strong, r.2.Process_mm) = (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
+  rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm]
+
+theorem live_dropG_kept {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat}
+    {m : Mm.Mm} {r : Unit × Mm.St} (h : Live c σ0 s0 st0 pn m.space st) (hd : Mm.Mm.drop c m st = .ok r) :
+    DoneG c σ0 s0 st0 pn r.2 ∧ Kept r.2 = Kept st := by
+  refine ⟨live_dropG hc h hd, ?_⟩
+  obtain ⟨m3, e3⟩ := mmDrop_state hd
+  rw [e3]
+  rfl
+
 section
 
 variable {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat}
@@ -800,39 +1108,67 @@ variable {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {s
 include hc hdrop_SpawnOptions hdrop_FdTable
 
 theorem spawn_j8 {opts : Mm.SpawnOptions} {p : UInt64} {x : Rust.Result UInt32 Mm.Errno} {st : Mm.St}
-    {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : SI c σ0 s0 st0 pn p st)
-    (hd : Mm.spawn.j_8 c drop_SpawnOptions drop_FdTable opts p x st = .ok r) : Done c σ0 s0 r.2 := by
+    {r : Rust.Result UInt32 Mm.Errno × Mm.St} {pid : UInt32} {mm : Mm.Mm} {k : Nat} {T : List (UInt32 × UInt64)}
+    (h : SI c σ0 s0 st0 pn p st) (h0 : st0.Process_strong p = 0) (hfr : Rust.mapGet pid st0.TABLE = .none)
+    (hF : FB st0 p k mm T st) (hk : (k = 3 ∧ T = Tins st0 p pid) ∨ (k = 1 ∧ T = st0.TABLE))
+    (hd : Mm.spawn.j_8 c drop_SpawnOptions drop_FdTable opts p x st = .ok r) : SpEnd c σ0 s0 st0 pn r.2 := by
   unfold Mm.spawn.j_8 at hd
   obtain ⟨r1, h1, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨r2, h2, hd⟩ := Rust.bind_eq_ok hd
   cases hd
-  exact done_kOnly (f := drop_SpawnOptions opts) (si_dropArc hc h hdrop_FdTable h1).1.1 (hdrop_SpawnOptions opts) h2
+  obtain ⟨k1, t1, _, _, s1, m1⟩ := si_dropArc hc h hdrop_FdTable h1
+  obtain ⟨k2, e2, _⟩ := si_kOnly (f := drop_SpawnOptions opts) k1 (hdrop_SpawnOptions opts) h2
+  have ht : r2.2.TABLE = T := (kept_table e2).trans (t1.trans hF.1)
+  have hs := (kept_strong e2).trans s1
+  have hm := (kept_mm e2).trans m1
+  rw [hF.2.1, Rust.Field.set_same, set_set] at hs
+  rw [hF.2.1, Rust.Field.set_same, hF.2.2] at hm
+  rcases hk with ⟨ek, eT⟩ | ⟨ek, eT⟩
+  · subst ek
+    rw [if_neg (by decide : ¬((3 : Nat) = 1))] at hm
+    have hmp : r2.2.Process_mm p = .some mm := by rw [hm, Rust.Field.set_same]
+    exact ⟨.some p, spFr_new hfr (ht.trans eT) hs hm h0, Or.inr ⟨p, mm, rfl, hmp, k2.2 mm hmp⟩⟩
+  · subst ek
+    rw [if_pos rfl, set_set] at hm
+    have hs' : r2.2.Process_strong = st0.Process_strong := by
+      rw [hs]
+      show Rust.Field.set st0.Process_strong p 0 = _
+      rw [set_zero h0]
+    exact ⟨.none, spFr_drop (ht.trans eT) hs' hm h0, Or.inl ⟨rfl, k2.1⟩⟩
 
 theorem spawn_j10 {opts : Mm.SpawnOptions} {p : UInt64} {x : Rust.Result UInt32 Mm.Errno} {st : Mm.St}
-    {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : SI c σ0 s0 st0 pn p st)
-    (hd : Mm.spawn.j_10 c drop_SpawnOptions drop_FdTable opts p x st = .ok r) : Done c σ0 s0 r.2 := by
-  unfold Mm.spawn.j_10 at hd
-  obtain ⟨r1, h1, hd⟩ := Rust.bind_eq_ok hd
-  obtain ⟨r2, h2, hd⟩ := Rust.bind_eq_ok hd
-  cases hd
-  exact done_kOnly (f := drop_SpawnOptions opts) (si_dropArc hc h hdrop_FdTable h1).1.1 (hdrop_SpawnOptions opts) h2
+    {r : Rust.Result UInt32 Mm.Errno × Mm.St} {pid : UInt32} {mm : Mm.Mm} {k : Nat} {T : List (UInt32 × UInt64)}
+    (h : SI c σ0 s0 st0 pn p st) (h0 : st0.Process_strong p = 0) (hfr : Rust.mapGet pid st0.TABLE = .none)
+    (hF : FB st0 p k mm T st) (hk : (k = 3 ∧ T = Tins st0 p pid) ∨ (k = 1 ∧ T = st0.TABLE))
+    (hd : Mm.spawn.j_10 c drop_SpawnOptions drop_FdTable opts p x st = .ok r) : SpEnd c σ0 s0 st0 pn r.2 :=
+  spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable h h0 hfr hF hk hd
 
 include hFdTable_clear hdrop_File hjoin_handle_thread
 
+/-- After `Builder::spawn`: its `Ok` makes the thread (count 3: the table,
+the thread, `p`), its `Err` dropped the closure's (count 2). -/
 theorem spawn_j7 {opts : Mm.SpawnOptions} {p : UInt64} {pid : UInt32} {x : Rust.Result Nat Unit} {st : Mm.St}
-    {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : SI c σ0 s0 st0 pn p st) (hT : Rust.mapGet pid st.TABLE = .some p)
+    {r : Rust.Result UInt32 Mm.Errno × Mm.St} {mm : Mm.Mm} (h : SI c σ0 s0 st0 pn p st)
+    (h0 : st0.Process_strong p = 0) (hfr : Rust.mapGet pid st0.TABLE = .none)
+    (hF : FB st0 p (match x with | .ok _ => 3 | .err _ => 2) mm (Tins st0 p pid) st)
     (hd : Mm.spawn.j_7 c drop_SpawnOptions drop_FdTable FdTable_clear drop_File join_handle_thread opts p pid x st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
+  have hT : Rust.mapGet pid st.TABLE = .some p := by rw [hF.1]; exact mapGet_insert _ pid p _
   unfold Mm.spawn.j_7 at hd
-  rcases res_ok hd with ⟨h1, _, hd⟩ | ⟨e, _, hd⟩
-  · rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
+  rcases res_ok hd with ⟨h1, ex, hd⟩ | ⟨e, ex, hd⟩
+  · subst ex
+    rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
     · obtain ⟨t, ht, hd⟩ := Rust.bind_eq_ok hd
-      have k := (si_kOnly (f := join_handle_thread h1) h (hjoin_handle_thread h1) ht).1
+      obtain ⟨k, ek, _⟩ := si_kOnly (f := join_handle_thread h1) h (hjoin_handle_thread h1) ht
       have k' : SI c σ0 s0 st0 pn p { t.2 with Process_thread := Rust.Field.set t.2.Process_thread p (Option.some t.1) } :=
         si_congr k rfl rfl
-      exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable k' hd
-    · exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable h hd
-  · have eg : (Rust.mapRemove pid st.TABLE).1 = .some p := (mapRemove_fst pid st.TABLE).trans hT
+      exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable k' h0 hfr (fb_kept hF ek) (Or.inl ⟨rfl, rfl⟩) hd
+    · exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable h h0 hfr hF (Or.inl ⟨rfl, rfl⟩) hd
+  · subst ex
+    have eg : (Rust.mapRemove pid st.TABLE).1 = .some p := (mapRemove_fst pid st.TABLE).trans hT
+    have er : (Rust.mapRemove pid st.TABLE).2 = st0.TABLE := by
+      rw [hF.1]
+      exact remove_insert _ pid p st0.TABLE hfr
     have k0 : SI c σ0 s0 st0 pn p { st with TABLE := (Rust.mapRemove pid st.TABLE).2 } := si_congr h rfl rfl
     rcases opt_ok hd with ⟨p2, hp2, hd⟩ | ⟨hn, hd⟩
     · have e2 : p2 = p := by
@@ -842,29 +1178,47 @@ theorem spawn_j7 {opts : Mm.SpawnOptions} {p : UInt64} {pid : UInt32} {x : Rust.
         exact e3.symm
       subst e2
       obtain ⟨t, ht, hd⟩ := Rust.bind_eq_ok hd
-      have k1 := (si_kOnlyM (f := FdTable_clear _) k0 (hFdTable_clear _) ht).1
+      obtain ⟨k1, e1, _⟩ := si_kOnlyM (f := FdTable_clear _) k0 (hFdTable_clear _) ht
       obtain ⟨t2, ht2, hd⟩ := Rust.bind_eq_ok hd
       have k1' : SI c σ0 s0 st0 pn p2 { t.2.2 with Process_files := Rust.Field.set t.2.2.Process_files p2 t.2.1 } :=
         si_congr k1 rfl rfl
-      have k2 := (si_list_drop k1' ht2 hdrop_File).1
+      obtain ⟨k2, e2', _⟩ := si_list_drop k1' ht2 hdrop_File
       obtain ⟨t3, ht3, hd⟩ := Rust.bind_eq_ok hd
-      exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable (si_dropArc hc k2 hdrop_FdTable ht3).1 hd
-    · exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable k0 hd
+      obtain ⟨k3, t3e, _, _, s3, m3⟩ := si_dropArc hc k2 hdrop_FdTable ht3
+      have f0 : FB st0 p2 2 mm st0.TABLE { st with TABLE := (Rust.mapRemove pid st.TABLE).2 } := ⟨er, hF.2.1, hF.2.2⟩
+      have f1 : FB st0 p2 2 mm st0.TABLE t.2.2 := fb_kept f0 e1
+      have f2 : FB st0 p2 2 mm st0.TABLE t2.2 := fb_kept f1 e2'
+      have hs3 := s3
+      rw [f2.2.1, Rust.Field.set_same, set_set] at hs3
+      have hm3 := m3
+      rw [f2.2.1, Rust.Field.set_same, if_neg (by decide : ¬((2 : Nat) = 1)), f2.2.2] at hm3
+      exact spawn_j8 hc hdrop_SpawnOptions hdrop_FdTable k3 h0 hfr ⟨t3e.trans f2.1, hs3, hm3⟩ (Or.inr ⟨rfl, rfl⟩) hd
+    · have : (Rust.mapRemove pid st.TABLE).1 = .none := hn
+      rw [eg] at this
+      cases this
 
 theorem spawn_j9 {opts : Mm.SpawnOptions} {p : UInt64} {pid : UInt32} {x : Rust.Result Nat Unit} {st : Mm.St}
-    {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : SI c σ0 s0 st0 pn p st) (hT : Rust.mapGet pid st.TABLE = .some p)
+    {r : Rust.Result UInt32 Mm.Errno × Mm.St} {mm : Mm.Mm} (h : SI c σ0 s0 st0 pn p st)
+    (h0 : st0.Process_strong p = 0) (hfr : Rust.mapGet pid st0.TABLE = .none)
+    (hF : FB st0 p (match x with | .ok _ => 3 | .err _ => 2) mm (Tins st0 p pid) st)
     (hd : Mm.spawn.j_9 c drop_SpawnOptions drop_FdTable FdTable_clear drop_File join_handle_thread opts p pid x st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
+  have hT : Rust.mapGet pid st.TABLE = .some p := by rw [hF.1]; exact mapGet_insert _ pid p _
   unfold Mm.spawn.j_9 at hd
-  rcases res_ok hd with ⟨h1, _, hd⟩ | ⟨e, _, hd⟩
-  · rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
+  rcases res_ok hd with ⟨h1, ex, hd⟩ | ⟨e, ex, hd⟩
+  · subst ex
+    rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
     · obtain ⟨t, ht, hd⟩ := Rust.bind_eq_ok hd
-      have k := (si_kOnly (f := join_handle_thread h1) h (hjoin_handle_thread h1) ht).1
+      obtain ⟨k, ek, _⟩ := si_kOnly (f := join_handle_thread h1) h (hjoin_handle_thread h1) ht
       have k' : SI c σ0 s0 st0 pn p { t.2 with Process_thread := Rust.Field.set t.2.Process_thread p (Option.some t.1) } :=
         si_congr k rfl rfl
-      exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable k' hd
-    · exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable h hd
-  · have eg : (Rust.mapRemove pid st.TABLE).1 = .some p := (mapRemove_fst pid st.TABLE).trans hT
+      exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable k' h0 hfr (fb_kept hF ek) (Or.inl ⟨rfl, rfl⟩) hd
+    · exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable h h0 hfr hF (Or.inl ⟨rfl, rfl⟩) hd
+  · subst ex
+    have eg : (Rust.mapRemove pid st.TABLE).1 = .some p := (mapRemove_fst pid st.TABLE).trans hT
+    have er : (Rust.mapRemove pid st.TABLE).2 = st0.TABLE := by
+      rw [hF.1]
+      exact remove_insert _ pid p st0.TABLE hfr
     have k0 : SI c σ0 s0 st0 pn p { st with TABLE := (Rust.mapRemove pid st.TABLE).2 } := si_congr h rfl rfl
     rcases opt_ok hd with ⟨p2, hp2, hd⟩ | ⟨hn, hd⟩
     · have e2 : p2 = p := by
@@ -874,61 +1228,85 @@ theorem spawn_j9 {opts : Mm.SpawnOptions} {p : UInt64} {pid : UInt32} {x : Rust.
         exact e3.symm
       subst e2
       obtain ⟨t, ht, hd⟩ := Rust.bind_eq_ok hd
-      have k1 := (si_kOnlyM (f := FdTable_clear _) k0 (hFdTable_clear _) ht).1
+      obtain ⟨k1, e1, _⟩ := si_kOnlyM (f := FdTable_clear _) k0 (hFdTable_clear _) ht
       obtain ⟨t2, ht2, hd⟩ := Rust.bind_eq_ok hd
       have k1' : SI c σ0 s0 st0 pn p2 { t.2.2 with Process_files := Rust.Field.set t.2.2.Process_files p2 t.2.1 } :=
         si_congr k1 rfl rfl
-      have k2 := (si_list_drop k1' ht2 hdrop_File).1
+      obtain ⟨k2, e2', _⟩ := si_list_drop k1' ht2 hdrop_File
       obtain ⟨t3, ht3, hd⟩ := Rust.bind_eq_ok hd
-      exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable (si_dropArc hc k2 hdrop_FdTable ht3).1 hd
-    · exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable k0 hd
+      obtain ⟨k3, t3e, _, _, s3, m3⟩ := si_dropArc hc k2 hdrop_FdTable ht3
+      have f0 : FB st0 p2 2 mm st0.TABLE { st with TABLE := (Rust.mapRemove pid st.TABLE).2 } := ⟨er, hF.2.1, hF.2.2⟩
+      have f1 : FB st0 p2 2 mm st0.TABLE t.2.2 := fb_kept f0 e1
+      have f2 : FB st0 p2 2 mm st0.TABLE t2.2 := fb_kept f1 e2'
+      have hs3 := s3
+      rw [f2.2.1, Rust.Field.set_same, set_set] at hs3
+      have hm3 := m3
+      rw [f2.2.1, Rust.Field.set_same, if_neg (by decide : ¬((2 : Nat) = 1)), f2.2.2] at hm3
+      exact spawn_j10 hc hdrop_SpawnOptions hdrop_FdTable k3 h0 hfr ⟨t3e.trans f2.1, hs3, hm3⟩ (Or.inr ⟨rfl, rfl⟩) hd
+    · have : (Rust.mapRemove pid st.TABLE).1 = .none := hn
+      rw [eg] at this
+      cases this
 
 include hbuilder_stack_size hbuilder_name hbuilder_new hbuilder_cpu hBuilder_spawn_process_main
 
 theorem spawn_j6 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {entry sp argv_ptr : UInt64} {p : UInt64}
-    {pid : UInt32} {st : Mm.St} {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : SI c σ0 s0 st0 pn p st)
-    (hT : Rust.mapGet pid st.TABLE = .some p)
+    {pid : UInt32} {st : Mm.St} {r : Rust.Result UInt32 Mm.Errno × Mm.St} {mm : Mm.Mm} (h : SI c σ0 s0 st0 pn p st)
+    (h0 : st0.Process_strong p = 0) (hfr : Rust.mapGet pid st0.TABLE = .none) (hF : FB st0 p 2 mm (Tins st0 p pid) st)
     (hd : Mm.spawn.j_6 c drop_SpawnOptions drop_FdTable FdTable_clear drop_File builder_stack_size builder_name builder_new
       builder_cpu Builder_spawn_process_main join_handle_thread argv opts entry sp argv_ptr p pid st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
   unfold Mm.spawn.j_6 at hd
   obtain ⟨a1, _, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨a2, _, hd⟩ := Rust.bind_eq_ok hd
-  obtain ⟨n1, _, hd⟩ := Rust.bind_eq_ok hd
+  obtain ⟨n1, hn1, hd⟩ := Rust.bind_eq_ok hd
+  have en1 := (arc_clone_spec hn1).1
   have k0 : SI c σ0 s0 st0 pn p { st with Process_strong := n1 } := si_congr h rfl rfl
-  have t0 : ({ st with Process_strong := n1 } : Mm.St).TABLE = st.TABLE := rfl
+  have f0 : FB st0 p 3 mm (Tins st0 p pid) { st with Process_strong := n1 } := by
+    refine ⟨hF.1, ?_, hF.2.2⟩
+    show n1 = _
+    rw [en1, hF.2.1, Rust.Field.set_same, set_set]
   obtain ⟨t18, h18, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨k18, e18, _⟩ := si_kOnly (f := builder_new) k0 hbuilder_new h18
   obtain ⟨t19, h19, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨k19, e19, _⟩ := si_kOnly (f := builder_name _ _) k18 (hbuilder_name _ _) h19
   obtain ⟨t20, h20, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨k20, e20, _⟩ := si_kOnly (f := builder_stack_size _ _) k19 (hbuilder_stack_size _ _) h20
-  have T20 : t20.2.TABLE = st.TABLE := (kept_table e20).trans ((kept_table e19).trans ((kept_table e18).trans t0))
+  have f20 := fb_kept (fb_kept (fb_kept f0 e18) e19) e20
   -- `Builder::spawn`, then on `Err` the drop of the closure's reference.
   have spw : ∀ (b : Nat) (fr : Mm.TrapFrame) (x : Mm.St) (q : Rust.Result Nat Unit × Mm.St), SI c σ0 s0 st0 pn p x →
-      x.TABLE = st.TABLE → Builder_spawn_process_main b p fr x = .ok q → SI c σ0 s0 st0 pn p q.2 ∧ q.2.TABLE = st.TABLE := by
-    intro b fr x q hx hxt hq
+      FB st0 p 3 mm (Tins st0 p pid) x → Builder_spawn_process_main b p fr x = .ok q →
+      SI c σ0 s0 st0 pn p q.2 ∧ FB st0 p 3 mm (Tins st0 p pid) q.2 := by
+    intro b fr x q hx hfx hq
     obtain ⟨kq, eq, _⟩ := si_kOnly (f := Builder_spawn_process_main _ _ _) hx (hBuilder_spawn_process_main _ _ _) hq
-    exact ⟨kq, (kept_table eq).trans hxt⟩
+    exact ⟨kq, fb_kept hfx eq⟩
+  have drp : ∀ (x : Mm.St) (q : Unit × Mm.St), SI c σ0 s0 st0 pn p x → FB st0 p 3 mm (Tins st0 p pid) x →
+      Mm.Process.dropArc c drop_FdTable p x = .ok q → SI c σ0 s0 st0 pn p q.2 ∧ FB st0 p 2 mm (Tins st0 p pid) q.2 := by
+    intro x q hx hfx hq
+    obtain ⟨kq, tq, _, _, sq, mq⟩ := si_dropArc hc hx hdrop_FdTable hq
+    refine ⟨kq, tq.trans hfx.1, ?_, ?_⟩
+    · rw [sq, hfx.2.1, Rust.Field.set_same, set_set]
+    · rw [mq, hfx.2.1, Rust.Field.set_same, if_neg (by decide : ¬((3 : Nat) = 1)), hfx.2.2]
   rcases opt_ok hd with ⟨cpu, _, hd⟩ | ⟨_, hd⟩
   · obtain ⟨t21, h21, hd⟩ := Rust.bind_eq_ok hd
     obtain ⟨k21, e21, _⟩ := si_kOnly (f := builder_cpu _ _) k20 (hbuilder_cpu _ _) h21
     obtain ⟨t22, h22, hd⟩ := Rust.bind_eq_ok hd
-    obtain ⟨k22, T22⟩ := spw _ _ _ _ k21 ((kept_table e21).trans T20) h22
-    rcases res_ok hd with ⟨h2, _, hd⟩ | ⟨e, _, hd⟩
-    · exact spawn_j7 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k22 (by rw [T22]; exact hT) hd
+    obtain ⟨k22, f22⟩ := spw _ _ _ _ k21 (fb_kept f20 e21) h22
+    rcases res_ok hd with ⟨h2, ex, hd⟩ | ⟨e, ex, hd⟩
+    · exact spawn_j7 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k22 h0 hfr
+        f22 hd
     · obtain ⟨r20, h20', hd⟩ := Rust.bind_eq_ok hd
-      obtain ⟨k23, T23, _, _⟩ := si_dropArc hc k22 hdrop_FdTable h20'
-      exact spawn_j7 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k23
-        (by rw [T23, T22]; exact hT) hd
+      obtain ⟨k23, f23⟩ := drp _ _ k22 f22 h20'
+      exact spawn_j7 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k23 h0 hfr
+        f23 hd
   · obtain ⟨t25, h25, hd⟩ := Rust.bind_eq_ok hd
-    obtain ⟨k25, T25⟩ := spw _ _ _ _ k20 T20 h25
-    rcases res_ok hd with ⟨h2, _, hd⟩ | ⟨e, _, hd⟩
-    · exact spawn_j9 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k25 (by rw [T25]; exact hT) hd
+    obtain ⟨k25, f25⟩ := spw _ _ _ _ k20 f20 h25
+    rcases res_ok hd with ⟨h2, ex, hd⟩ | ⟨e, ex, hd⟩
+    · exact spawn_j9 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k25 h0 hfr
+        f25 hd
     · obtain ⟨r25, h25', hd⟩ := Rust.bind_eq_ok hd
-      obtain ⟨k26, T26, _, _⟩ := si_dropArc hc k25 hdrop_FdTable h25'
-      exact spawn_j9 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k26
-        (by rw [T26, T25]; exact hT) hd
+      obtain ⟨k26, f26⟩ := drp _ _ k25 f25 h25'
+      exact spawn_j9 hc hdrop_SpawnOptions hdrop_FdTable hFdTable_clear hdrop_File hjoin_handle_thread k26 h0 hfr
+        f26 hd
 
 include hProcess_killed hProcess_pgid hProcess_status hset_session
 
@@ -936,10 +1314,11 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
     {entry sp argv_ptr : UInt64} {files : Mm.FdTable} {parent : Option UInt64} {pid pgid : UInt32} {st : Mm.St}
     {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : Live c σ0 s0 st0 pn mm.space st)
     (hP : ∀ b, parent = .some b → 2 ≤ st.Process_strong b) (hT : Rust.mapGet pid st.TABLE = .none)
+    (hA : PA st0 parent st)
     (hd : Mm.spawn.j_5 c drop_SpawnOptions drop_FdTable Process_killed Process_pgid Process_status FdTable_clear drop_File
       builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main join_handle_thread set_session argv
       opts cwd mm entry sp argv_ptr files parent pid pgid st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
   unfold Mm.spawn.j_5 at hd
   obtain ⟨t8, h8, hd⟩ := Rust.bind_eq_ok hd
   have e8 : t8.2 = st := sp_mapOrM_inv (P := fun x => x = st) (fun a x q hx hq => by cases hq; exact hx) rfl h8
@@ -952,6 +1331,13 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
     have := hP b hb
     rw [e, a0] at this
     exact absurd this (by decide)
+  have h0 : st0.Process_strong a.1 = 0 := by
+    have e := a0
+    rw [hA.2.2] at e
+    show st0.Process_strong a.1 = 0
+    have : st0.Process_strong a.1 + occ a.1 (po parent) = 0 := e
+    omega
+  have hfr : Rust.mapGet pid st0.TABLE = .none := by rw [← hA.1]; exact hT
   obtain ⟨n, hn, hd⟩ := Rust.bind_eq_ok hd
   have en := (arc_clone_spec hn).1
   -- After `Arc::new`, `clone` and `insert`.
@@ -971,7 +1357,7 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
   have m1 : (Rust.mapInsert (fun (a b : UInt32) => decide (a < b)) pid a.1 t8.2.TABLE).1 = .none :=
     mapInsert_none _ pid a.1 _ (by rw [e8]; exact hT)
   have k29 : SI c σ0 s0 st0 pn a.1 st29 := by
-    refine ⟨done_congr (live_done h) (by rw [← e8]; rfl), fun m hm => ?_⟩
+    refine ⟨doneG_congr (live_doneG h) (by rw [← e8]; rfl), fun m hm => ?_⟩
     have hm' : Rust.Field.set t8.2.Process_mm a.1 (Option.some mm) a.1 = .some m := hm
     rw [Rust.Field.set_same] at hm'
     injection hm' with em
@@ -985,23 +1371,34 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
   let T := st29.TABLE
   let S := st29.Process_strong
   let Q := st29.Process_pid
-  have f9 : Fx c σ0 s0 st0 pn a.1 T S Q r9.2 := by rw [e9]; exact ⟨k29, rfl, rfl, rfl⟩
+  let M := st29.Process_mm
+  have eT : T = Tins st0 a.1 pid := by
+    show (Rust.mapInsert (fun (a b : UInt32) => decide (a < b)) pid a.1 t8.2.TABLE).2 = _
+    rw [e8, hA.1]
+    rfl
+  have eS : S = Rust.Field.set (fun y => st0.Process_strong y + occ y (po parent)) a.1 2 := by
+    show n = _
+    rw [en, a1, Rust.Field.set_same, set_set, hA.2.2]
+  have eM : M = Rust.Field.set st0.Process_mm a.1 (.some mm) := by
+    show Rust.Field.set t8.2.Process_mm a.1 (Option.some mm) = _
+    rw [e8, hA.2.1]
+  have f9 : Fx c σ0 s0 st0 pn a.1 T S Q M r9.2 := by rw [e9]; exact ⟨k29, rfl, rfl, rfl, rfl⟩
   obtain ⟨t10, h10, hd⟩ := Rust.bind_eq_ok hd
-  have f10 : Fx c σ0 s0 st0 pn a.1 T S Q t10.2 := isSomeAndM_inv (P := Fx c σ0 s0 st0 pn a.1 T S Q)
+  have f10 : Fx c σ0 s0 st0 pn a.1 T S Q M t10.2 := isSomeAndM_inv (P := Fx c σ0 s0 st0 pn a.1 T S Q M)
     (fun b x q hx hq => by
       obtain ⟨u, hu, hq⟩ := Rust.bind_eq_ok hq
       cases hq
       exact fx_kOnly (f := Process_killed b) hx (hProcess_killed b) hu) f9 h10
   obtain ⟨t16, h16, hd⟩ := Rust.bind_eq_ok hd
-  have f16 : Fx c σ0 s0 st0 pn a.1 T S Q t16.2 := by
+  have f16 : Fx c σ0 s0 st0 pn a.1 T S Q M t16.2 := by
     rcases ite_ok h16 with ⟨_, h16⟩ | ⟨_, h16⟩
     · cases h16
       exact f10
     obtain ⟨t15, h15, h16⟩ := Rust.bind_eq_ok h16
     cases h16
-    refine sp_anyM_inv (P := Fx c σ0 s0 st0 pn a.1 T S Q) (fun b x q hx hq => ?_) _ t10.2 t15 f10 h15
+    refine sp_anyM_inv (P := Fx c σ0 s0 st0 pn a.1 T S Q M) (fun b x q hx hq => ?_) _ t10.2 t15 f10 h15
     obtain ⟨u, hu, hq⟩ := Rust.bind_eq_ok hq
-    have fu : Fx c σ0 s0 st0 pn a.1 T S Q u.2 := by
+    have fu : Fx c σ0 s0 st0 pn a.1 T S Q M u.2 := by
       rcases ite_ok hu with ⟨_, hu⟩ | ⟨_, hu⟩
       · obtain ⟨v, hv, hu⟩ := Rust.bind_eq_ok hu
         cases hu
@@ -1016,8 +1413,6 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
       exact fx_kOnly (f := Process_status b) fu (hProcess_status b) hv
     · cases hw
       exact fu
-  -- The table holds `p` at `pid`, `p`'s pid is `pid`, the parent's count is
-  -- at least 2.
   have hTp : Rust.mapGet pid T = .some a.1 := mapGet_insert _ pid a.1 _
   have hQp : Q a.1 = pid := Rust.Field.set_same _ _ _
   have hS : ∀ b, parent = .some b → 2 ≤ S b := fun b hb => by
@@ -1027,67 +1422,95 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
     show 2 ≤ (if b = a.1 then _ else (if b = a.1 then 1 else st.Process_strong b))
     rw [if_neg hne, if_neg hne]
     exact hP b hb
-  -- Dropping the parent's reference (not the last).
-  have dpar : ∀ (x : Mm.St) (q : Unit × Mm.St), SI c σ0 s0 st0 pn a.1 x → (∀ b, parent = .some b → 2 ≤ x.Process_strong b) →
-      Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) parent x = .ok q → SI c σ0 s0 st0 pn a.1 q.2 ∧ q.2.Process_pid = x.Process_pid ∧
-        q.2.TABLE = x.TABLE := by
-    intro x q hx hc2 hq
-    cases hpa : parent with
-    | none =>
-      rw [hpa] at hq
-      cases hq
-      exact ⟨hx, rfl, rfl⟩
-    | some b =>
-      rw [hpa] at hq
-      have hb := hpar b hpa
-      rw [dropArc_big (hc2 b hpa) hq]
-      exact ⟨si_congr hx rfl rfl, rfl, rfl⟩
   rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
   · -- doomed
     have eg : (Rust.mapRemove pid t16.2.TABLE).1 = .some a.1 := by
       rw [mapRemove_fst, f16.2.1]
       exact hTp
+    have er : (Rust.mapRemove pid t16.2.TABLE).2 = st0.TABLE := by
+      rw [f16.2.1, eT]
+      exact remove_insert _ pid a.1 st0.TABLE hfr
     obtain ⟨r10, h10', hd⟩ := Rust.bind_eq_ok hd
-    have k10 : SI c σ0 s0 st0 pn a.1 r10.2 ∧ (∀ y, y ≠ a.1 → r10.2.Process_strong y = t16.2.Process_strong y) := by
-      rw [eg] at h10'
-      obtain ⟨k, _, ks, _⟩ := si_dropArc hc (st := { t16.2 with TABLE := (Rust.mapRemove pid t16.2.TABLE).2 })
-        (si_congr f16.1 rfl rfl) hdrop_FdTable h10'
-      exact ⟨k, ks⟩
+    rw [eg] at h10'
+    obtain ⟨k10, t10e, _, _, s10, m10⟩ := si_dropArc hc (st := { t16.2 with TABLE := (Rust.mapRemove pid t16.2.TABLE).2 })
+      (si_congr f16.1 rfl rfl) hdrop_FdTable h10'
+    have S10 : r10.2.Process_strong = Rust.Field.set (fun y => st0.Process_strong y + occ y (po parent)) a.1 1 := by
+      rw [s10]
+      show Rust.Field.set t16.2.Process_strong a.1 (t16.2.Process_strong a.1 - 1) = _
+      rw [f16.2.2.1, eS, Rust.Field.set_same, set_set]
+    have M10 : r10.2.Process_mm = Rust.Field.set st0.Process_mm a.1 (.some mm) := by
+      rw [m10]
+      show (if t16.2.Process_strong a.1 = 1 then _ else t16.2.Process_mm) = _
+      rw [f16.2.2.1, eS, Rust.Field.set_same, if_neg (by decide : ¬((2 : Nat) = 1)), f16.2.2.2.2, eM]
     obtain ⟨t17, h17, hd⟩ := Rust.bind_eq_ok hd
-    obtain ⟨k17, e17, _⟩ := si_kOnlyM (f := FdTable_clear _) k10.1 (hFdTable_clear _) h17
+    obtain ⟨k17, e17, _⟩ := si_kOnlyM (f := FdTable_clear _) k10 (hFdTable_clear _) h17
     have k17' : SI c σ0 s0 st0 pn a.1 { t17.2.2 with Process_files := Rust.Field.set t17.2.2.Process_files a.1 t17.2.1 } :=
       si_congr k17 rfl rfl
     obtain ⟨r11, h11, hd⟩ := Rust.bind_eq_ok hd
     obtain ⟨k11, e11, _⟩ := si_list_drop k17' h11 hdrop_File
     obtain ⟨r12, h12, hd⟩ := Rust.bind_eq_ok hd
-    obtain ⟨k12, _, ks12, _⟩ := si_dropArc hc k11 hdrop_FdTable h12
+    obtain ⟨k12, t12e, ks12, _, s12, m12⟩ := si_dropArc hc k11 hdrop_FdTable h12
+    have S11 : r11.2.Process_strong = Rust.Field.set (fun y => st0.Process_strong y + occ y (po parent)) a.1 1 := by
+      rw [kept_strong e11]
+      show t17.2.2.Process_strong = _
+      rw [kept_strong e17]
+      exact S10
+    have M11 : r11.2.Process_mm = Rust.Field.set st0.Process_mm a.1 (.some mm) := by
+      rw [kept_mm e11]
+      show t17.2.2.Process_mm = _
+      rw [kept_mm e17]
+      exact M10
+    have T11 : r11.2.TABLE = st0.TABLE := by
+      rw [kept_table e11]
+      show t17.2.2.TABLE = _
+      rw [kept_table e17, t10e]
+      exact er
+    have S12 : r12.2.Process_strong = Rust.Field.set (fun y => st0.Process_strong y + occ y (po parent)) a.1 0 := by
+      rw [s12, S11, Rust.Field.set_same, set_set]
+    have M12 : r12.2.Process_mm = Rust.Field.set st0.Process_mm a.1 .none := by
+      rw [m12, S11, Rust.Field.set_same, if_pos rfl, M11, set_set]
     obtain ⟨r13, h13, hd⟩ := Rust.bind_eq_ok hd
     have c13 : ∀ b, parent = .some b → 2 ≤ r12.2.Process_strong b := fun b hb => by
       have hne := hpar b hb
       rw [ks12 b hne, show r11.2.Process_strong = t17.2.2.Process_strong from kept_strong e11,
-        kept_strong e17, k10.2 b hne, f16.2.2.1]
+        kept_strong e17, s10]
+      show 2 ≤ Rust.Field.set t16.2.Process_strong a.1 (t16.2.Process_strong a.1 - 1) b
+      rw [Rust.Field.set_other _ _ hne, f16.2.2.1]
       exact hS b hb
-    obtain ⟨k13, _, _⟩ := dpar _ _ k12 c13 h13
+    have e13 := dropOpt_parent c13 h13
+    have k13 : SI c σ0 s0 st0 pn a.1 r13.2 := by rw [e13]; exact si_congr k12 rfl rfl
     obtain ⟨r14, h14, hd⟩ := Rust.bind_eq_ok hd
     cases hd
-    exact done_kOnly (f := drop_SpawnOptions opts) k13.1 (hdrop_SpawnOptions opts) h14
+    obtain ⟨k14, e14⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) k13.1 (hdrop_SpawnOptions opts) h14
+    have S14 : r14.2.Process_strong = st0.Process_strong := by
+      rw [kept_strong e14, e13]
+      show dropPar parent r12.2.Process_strong = _
+      rw [S12, dropPar_new st0.Process_strong _ _ _ hpar, set_zero h0]
+    exact ⟨.none, spFr_drop (by rw [kept_table e14, e13]; show r12.2.TABLE = _; rw [t12e]; exact T11) S14
+      (by rw [kept_mm e14, e13]; exact M12) h0, Or.inl ⟨rfl, k14⟩⟩
   · obtain ⟨r15, h15, hd⟩ := Rust.bind_eq_ok hd
-    obtain ⟨k15, ep15, et15⟩ := dpar _ _ f16.1 (fun b hb => by rw [f16.2.2.1]; exact hS b hb) h15
-    have pid1 : r15.2.Process_pid a.1 = pid := by rw [ep15, f16.2.2.2]; exact hQp
-    have tab1 : Rust.mapGet (r15.2.Process_pid a.1) r15.2.TABLE = .some a.1 := by
-      rw [pid1, et15, f16.2.1]
-      exact hTp
+    have e15 := dropOpt_parent (fun b hb => by rw [f16.2.2.1]; exact hS b hb) h15
+    have k15 : SI c σ0 s0 st0 pn a.1 r15.2 := by rw [e15]; exact si_congr f16.1 rfl rfl
+    have pid1 : r15.2.Process_pid a.1 = pid := by rw [e15]; show t16.2.Process_pid a.1 = pid; rw [f16.2.2.2.1]; exact hQp
+    have F15 : FB st0 a.1 2 mm (Tins st0 a.1 pid) r15.2 := by
+      rw [e15]
+      refine ⟨by show t16.2.TABLE = _; rw [f16.2.1, eT], ?_, by show t16.2.Process_mm = _; rw [f16.2.2.2.2, eM]⟩
+      show dropPar parent t16.2.Process_strong = _
+      rw [f16.2.2.1, eS, dropPar_new st0.Process_strong _ _ _ hpar]
     rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
     · obtain ⟨t28, h28, hd⟩ := Rust.bind_eq_ok hd
       obtain ⟨k28, e28, _⟩ := si_kOnly (f := set_session _) k15 (hset_session _) h28
+      rw [pid1] at hd
       exact spawn_j6 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable)
         (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread)
         (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new)
-        (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) k28 (by rw [kept_table e28]; exact tab1) hd
-    · exact spawn_j6 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable)
+        (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) k28 h0 hfr
+        (fb_kept F15 e28) hd
+    · rw [pid1] at hd
+      exact spawn_j6 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable)
         (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread)
         (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new)
-        (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) k15 tab1 hd
+        (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) k15 h0 hfr F15 hd
 
 include hProcess_parent halloc_pid
 
@@ -1095,42 +1518,43 @@ include hProcess_parent halloc_pid
 the fd table, the memory map (`live_drop`), the options. -/
 theorem spawn_fail {opts : Mm.SpawnOptions} {mm : Mm.Mm} {files : Mm.FdTable} {parent : Option UInt64} {st : Mm.St}
     {e : Mm.Errno} {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : Live c σ0 s0 st0 pn mm.space st)
-    (hP : ∀ b, parent = .some b → 2 ≤ st.Process_strong b)
+    (hP : ∀ b, parent = .some b → 2 ≤ st.Process_strong b) (hA : PA st0 parent st)
     (hd : Rust.bind (Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) parent st) (fun r_1 =>
       Rust.bind (drop_FdTable files r_1.2) (fun r_2 =>
       Rust.bind (Mm.Mm.drop c mm r_2.2) (fun r_3 =>
       Rust.bind (drop_SpawnOptions opts r_3.2) (fun r_4 =>
-      .ok (Rust.Result.err e, r_4.2))))) = .ok r) : Done c σ0 s0 r.2 := by
+      .ok (Rust.Result.err e, r_4.2))))) = .ok r) : SpEnd c σ0 s0 st0 pn r.2 := by
   obtain ⟨r1, h1, hd⟩ := Rust.bind_eq_ok hd
-  have k1 : Live c σ0 s0 st0 pn mm.space r1.2 := by
-    cases hpa : parent with
-    | none =>
-      rw [hpa] at h1
-      cases h1
-      exact h
-    | some b =>
-      rw [hpa] at h1
-      rw [dropArc_big (hP b hpa) h1]
-      exact live_congr h rfl
+  have e1 := dropOpt_parent hP h1
+  have k1 : Live c σ0 s0 st0 pn mm.space r1.2 := by rw [e1]; exact live_congr h rfl
   obtain ⟨r2, h2, hd⟩ := Rust.bind_eq_ok hd
-  have k2 := live_kOnly (f := drop_FdTable files) k1 (hdrop_FdTable files) h2
+  obtain ⟨k2, e2, _⟩ := live_kOnly' (f := drop_FdTable files) k1 (hdrop_FdTable files) h2
   obtain ⟨r3, h3, hd⟩ := Rust.bind_eq_ok hd
-  have k3 := live_drop hc k2 h3
+  obtain ⟨k3, e3⟩ := live_dropG_kept hc k2 h3
   obtain ⟨r4, h4, hd⟩ := Rust.bind_eq_ok hd
   cases hd
-  exact done_kOnly (f := drop_SpawnOptions opts) k3 (hdrop_SpawnOptions opts) h4
+  obtain ⟨k4, e4⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) k3 (hdrop_SpawnOptions opts) h4
+  have E := e4.trans (e3.trans e2)
+  refine ⟨.none, spFr_same ?_ ?_ ?_, Or.inl ⟨rfl, k4⟩⟩
+  · rw [kept_table E, e1]
+    exact hA.1
+  · rw [kept_strong E, e1]
+    show dropPar parent st.Process_strong = _
+    rw [hA.2.2, dropPar_old st0.Process_strong]
+  · rw [kept_mm E, e1]
+    exact hA.2.1
 
 theorem spawn_j4 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt64} {cwd : List UInt8} {mm : Mm.Mm}
     {entry sp argv_ptr : UInt64} {files : Mm.FdTable} {parent : Option UInt64} {st : Mm.St}
     {r : Rust.Result UInt32 Mm.Errno × Mm.St} (h : Live c σ0 s0 st0 pn mm.space st)
-    (hP : ∀ b, parent = .some b → 2 ≤ st.Process_strong b)
+    (hP : ∀ b, parent = .some b → 2 ≤ st.Process_strong b) (hA : PA st0 parent st)
     (hd : Mm.spawn.j_4 c drop_SpawnOptions drop_FdTable Process_parent alloc_pid Process_killed Process_pgid Process_status
       FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
       join_handle_thread set_session argv opts limit cwd mm entry sp argv_ptr files parent st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
   unfold Mm.spawn.j_4 at hd
   rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
-  · exact spawn_fail (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) h hP hd
+  · exact spawn_fail (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) h hP hA hd
   obtain ⟨t6, h6, hd⟩ := Rust.bind_eq_ok hd
   -- The children's count reads the table: the state's run, table and counts kept.
   have k6 : Live c σ0 s0 st0 pn mm.space t6.2 ∧ Kept t6.2 = Kept st ∧ t6.2.Process_pid = st.Process_pid := by
@@ -1149,7 +1573,8 @@ theorem spawn_j4 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt
     rw [kept_strong k6.2.1]
     exact hP b hb
   rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
-  · exact spawn_fail (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) k6.1 hP6 hd
+  · exact spawn_fail (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) k6.1 hP6
+      (pa_kept hA k6.2.1) hd
   obtain ⟨t7, h7, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨σ, s, _, hr⟩ := live_done k6.1
   obtain ⟨_, hfr⟩ := halloc_pid σ s t6.2.TABLE t6.2 t7 hr h7
@@ -1158,8 +1583,10 @@ theorem spawn_j4 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt
   have hP7 : ∀ b, parent = .some b → 2 ≤ t7.2.Process_strong b := fun b hb => by
     rw [kept_strong e7]
     exact hP6 b hb
+  have hA7 : PA st0 parent t7.2 := pa_kept (pa_kept hA k6.2.1) e7
   have j5 := fun {pg : UInt32} {x : Mm.St} {q : Rust.Result UInt32 Mm.Errno × Mm.St} (hx : Live c σ0 s0 st0 pn mm.space x)
       (hpx : ∀ b, parent = .some b → 2 ≤ x.Process_strong b) (htx : Rust.mapGet t7.1 x.TABLE = .none)
+      (hax : PA st0 parent x)
       (hq : Mm.spawn.j_5 c drop_SpawnOptions drop_FdTable Process_killed Process_pgid Process_status FdTable_clear drop_File
         builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main join_handle_thread set_session argv
         opts cwd mm entry sp argv_ptr files parent t7.1 pg x = .ok q) =>
@@ -1168,39 +1595,43 @@ theorem spawn_j4 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt
       (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new)
       (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main)
       (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status)
-      (hset_session := hset_session) hx hpx htx hq
+      (hset_session := hset_session) hx hpx htx hax hq
   rcases opt_ok hd with ⟨v, _, hd⟩ | ⟨_, hd⟩
   · rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
-    · exact j5 k7 hP7 hT7 hd
-    · exact j5 k7 hP7 hT7 hd
+    · exact j5 k7 hP7 hT7 hA7 hd
+    · exact j5 k7 hP7 hT7 hA7 hd
   · rcases opt_ok hd with ⟨v, _, hd⟩ | ⟨_, hd⟩
     · obtain ⟨t29, h29, hd⟩ := Rust.bind_eq_ok hd
       obtain ⟨k29, e29, _⟩ := live_kOnly' (f := Process_pgid v) k7 (hProcess_pgid v) h29
-      exact j5 k29 (fun b hb => by rw [kept_strong e29]; exact hP7 b hb) (by rw [kept_table e29]; exact hT7) hd
-    · exact j5 k7 hP7 hT7 hd
+      exact j5 k29 (fun b hb => by rw [kept_strong e29]; exact hP7 b hb) (by rw [kept_table e29]; exact hT7)
+        (pa_kept hA7 e29) hd
+    · exact j5 k7 hP7 hT7 hA7 hd
 
 theorem spawn_j3 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt64} {cwd : List UInt8} {mm : Mm.Mm}
     {entry sp argv_ptr : UInt64} {files : Mm.FdTable} {st : Mm.St} {r : Rust.Result UInt32 Mm.Errno × Mm.St}
-    (h : Live c σ0 s0 st0 pn mm.space st)
+    (h : Live c σ0 s0 st0 pn mm.space st) (hK : Kept st = Kept st0)
     (hd : Mm.spawn.j_3 c drop_SpawnOptions drop_FdTable Process_parent alloc_pid Process_killed Process_pgid Process_status
       FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
       join_handle_thread set_session argv opts limit cwd mm entry sp argv_ptr files st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
+  have hA0 : PA st0 .none st := ⟨kept_table hK, kept_mm hK, by rw [kept_strong hK, po_none st0.Process_strong]⟩
   unfold Mm.spawn.j_3 at hd
   rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
-  · exact spawn_j4 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) h (fun b hb => by cases hb) hd
+  · exact spawn_j4 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) h (fun b hb => by cases hb) hA0 hd
   obtain ⟨n2, h2, hd⟩ := Rust.bind_eq_ok hd
   cases hg : Rust.mapGet opts.parent st.TABLE with
   | none =>
     rw [hg] at h2 hd
     cases h2
     obtain ⟨r1, h1, hd⟩ := Rust.bind_eq_ok hd
-    have k1 := live_kOnly (f := drop_FdTable files) h (hdrop_FdTable files) h1
+    obtain ⟨k1, e1, _⟩ := live_kOnly' (f := drop_FdTable files) h (hdrop_FdTable files) h1
     obtain ⟨r3, h3, hd⟩ := Rust.bind_eq_ok hd
-    have k3 := live_drop hc k1 h3
+    obtain ⟨k3, e3⟩ := live_dropG_kept hc k1 h3
     obtain ⟨r4, h4, hd⟩ := Rust.bind_eq_ok hd
     cases hd
-    exact done_kOnly (f := drop_SpawnOptions opts) k3 (hdrop_SpawnOptions opts) h4
+    obtain ⟨k4, e4⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) k3 (hdrop_SpawnOptions opts) h4
+    have E := e4.trans (e3.trans (e1.trans hK))
+    exact ⟨.none, spFr_same (kept_table E) (kept_strong E) (kept_mm E), Or.inl ⟨rfl, k4⟩⟩
   | some b =>
     rw [hg] at h2 hd
     obtain ⟨e2, hb0⟩ := arc_clone_spec h2
@@ -1212,18 +1643,32 @@ theorem spawn_j3 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt
       show 2 ≤ n2 b
       rw [e2, Rust.Field.set_same]
       omega
-    exact spawn_j4 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (st := { st with Process_strong := n2 }) (live_congr h rfl) hP' hd
+    exact spawn_j4 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (st := { st with Process_strong := n2 }) (live_congr h rfl) hP'
+      ⟨(kept_table hK : st.TABLE = st0.TABLE), (kept_mm hK : st.Process_mm = st0.Process_mm), by
+        show n2 = _
+        funext y
+        rw [e2]
+        show (if y = b then st.Process_strong b + 1 else st.Process_strong y) = st0.Process_strong y + occ y [b]
+        rw [kept_strong hK]
+        by_cases ey : y = b
+        · rw [if_pos ey, ey]
+          show st0.Process_strong b + 1 = st0.Process_strong b + ((if b = b then 1 else 0) + 0)
+          rw [if_pos rfl]
+        · rw [if_neg ey]
+          show st0.Process_strong y = st0.Process_strong y + ((if b = y then 1 else 0) + 0)
+          rw [if_neg (Ne.symm ey)]
+          omega⟩ hd
 
 include hclone_FdTable hFdTable_new hOutput_file hFdTable_set hFile_console
 
 theorem spawn_j2 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt64} {cwd : List UInt8} {mm : Mm.Mm}
     {x : List UInt8 × UInt64} {st : Mm.St} {r : Rust.Result UInt32 Mm.Errno × Mm.St}
-    (h : Live c σ0 s0 st0 pn mm.space st) (hB : BufsK σ0 st.bufs)
+    (h : Live c σ0 s0 st0 pn mm.space st) (hB : BufsK σ0 st.bufs) (hK : Kept st = Kept st0)
     (hd : Mm.spawn.j_2 c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
       Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu
       Builder_spawn_process_main join_handle_thread set_session FdTable_new Output_file FdTable_set File_console argv opts
       limit cwd mm x st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st0 pn r.2 := by
   unfold Mm.spawn.j_2 at hd
   obtain ⟨t2, h2, hd⟩ := Rust.bind_eq_ok hd
   obtain ⟨k2, e2⟩ := live_setup hc h hB h2
@@ -1244,8 +1689,8 @@ theorem spawn_j2 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt
     have j3 : ∀ (fs : Mm.FdTable) (y : Mm.St) (q : Rust.Result UInt32 Mm.Errno × Mm.St), P y →
         Mm.spawn.j_3 c drop_SpawnOptions drop_FdTable Process_parent alloc_pid Process_killed Process_pgid Process_status
           FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
-          join_handle_thread set_session argv opts limit cwd t2.2.1 x.2 x4.1 x4.2 fs y = .ok q → Done c σ0 s0 q.2 :=
-      fun fs y q hy hq => spawn_j3 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) hy.1 hq
+          join_handle_thread set_session argv opts limit cwd t2.2.1 x.2 x4.1 x4.2 fs y = .ok q → SpEnd c σ0 s0 st0 pn q.2 :=
+      fun fs y q hy hq => spawn_j3 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) hy.1 (hy.2.trans (e2.trans hK)) hq
     have p7 : P t2.2.2 := ⟨k2, rfl⟩
     obtain ⟨t3, h3, hd⟩ := Rust.bind_eq_ok hd
     have p8 : P t3.2 := sp_mapOptM_inv (P := P) (fun a y q hy hq => hk (hclone_FdTable a) hy hq) p7 h3
@@ -1271,10 +1716,12 @@ theorem spawn_j2 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt
     have q31 := hdf _ _ _ p38 h31
     exact j3 _ _ _ q31 hd
   · obtain ⟨r32, h32, hd⟩ := Rust.bind_eq_ok hd
-    have k32 := live_drop hc k2 h32
+    obtain ⟨k32, e32⟩ := live_dropG_kept hc k2 h32
     obtain ⟨r33, h33, hd⟩ := Rust.bind_eq_ok hd
     cases hd
-    exact done_kOnly (f := drop_SpawnOptions opts) k32 (hdrop_SpawnOptions opts) h33
+    obtain ⟨k33, e33⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) k32 (hdrop_SpawnOptions opts) h33
+    have E := e33.trans (e32.trans (e2.trans hK))
+    exact ⟨.none, spFr_same (kept_table E) (kept_strong E) (kept_mm E), Or.inl ⟨rfl, k33⟩⟩
 
 include hresolve_program hInode_with_data hdrop_Inode h16 h64 h32
 
@@ -1285,7 +1732,7 @@ theorem spawn_j1 {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOpt
       Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu
       Builder_spawn_process_main join_handle_thread set_session FdTable_new Output_file FdTable_set File_console
       resolve_program Inode_with_data drop_Inode u16_at u64_at u32_at image argv opts limit cwd st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st pn r.2 := by
   unfold Mm.spawn.j_1 at hd
   obtain ⟨t1, h1, hd⟩ := Rust.bind_eq_ok hd
   have e1 := new_kept h1
@@ -1299,18 +1746,21 @@ theorem spawn_j1 {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOpt
       exact ⟨k, ek.trans hy.2⟩
     have fail : ∀ (m : Mm.Mm) (y : Mm.St) (e : Mm.Errno) (q : Rust.Result UInt32 Mm.Errno × Mm.St), P m.space y →
         Rust.bind (Mm.Mm.drop c m y) (fun r_1 => Rust.bind (drop_SpawnOptions opts r_1.2) (fun r_2 =>
-          .ok (Rust.Result.err e, r_2.2))) = .ok q → Done c σ0 s0 q.2 := by
+          .ok (Rust.Result.err e, r_2.2))) = .ok q → SpEnd c σ0 s0 st pn q.2 := by
       intro m y e q hy hq
       obtain ⟨r1, h1', hq⟩ := Rust.bind_eq_ok hq
       obtain ⟨r2, h2', hq⟩ := Rust.bind_eq_ok hq
       cases hq
-      exact done_kOnly (f := drop_SpawnOptions opts) (live_drop hc hy.1 h1') (hdrop_SpawnOptions opts) h2'
+      obtain ⟨k1, e1⟩ := live_dropG_kept hc hy.1 h1'
+      obtain ⟨k2, e2⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) k1 (hdrop_SpawnOptions opts) h2'
+      have E := e2.trans (e1.trans hy.2)
+      exact ⟨.none, spFr_same (kept_table E) (kept_strong E) (kept_mm E), Or.inl ⟨rfl, k2⟩⟩
     have j2 : ∀ (m : Mm.Mm) (x : List UInt8 × UInt64) (y : Mm.St) (q : Rust.Result UInt32 Mm.Errno × Mm.St), P m.space y →
         Mm.spawn.j_2 c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
           Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu
           Builder_spawn_process_main join_handle_thread set_session FdTable_new Output_file FdTable_set File_console argv opts
-          limit cwd m x y = .ok q → Done c σ0 s0 q.2 :=
-      fun m x y q hy hq => spawn_j2 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) hy.1 (bufsK_kept hy.2 hB) hq
+          limit cwd m x y = .ok q → SpEnd c σ0 s0 st pn q.2 :=
+      fun m x y q hy hq => spawn_j2 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) hy.1 (bufsK_kept hy.2 hB) hy.2 hq
     have p1 : P mm.space t1.2 := ⟨k1, e1⟩
     rcases image with path | elf
     · obtain ⟨t40, h40, hd⟩ := Rust.bind_eq_ok hd
@@ -1337,11 +1787,15 @@ theorem spawn_j1 {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOpt
       · exact j2 _ _ _ _ p43 hd
       · exact fail _ _ _ _ p43 hd
   · obtain ⟨σ', ins, _, _, hs, hr', _, herr⟩ := new_spec hc hr hfresh h1
-    have eσ := (herr e7 he7).1
+    obtain ⟨eσ, ett⟩ := herr e7 he7
     rw [eσ] at hs hr'
+    have d1 : DoneG c σ0 s0 st pn t1.2 :=
+      ⟨σ0, _, hs, hr', ett, grow_refl σ0 pn, fun hb f0 => new_fl hc hb hr f0 h1⟩
     obtain ⟨r45, h45, hd⟩ := Rust.bind_eq_ok hd
     cases hd
-    exact done_kOnly (f := drop_SpawnOptions opts) ⟨_, _, hs, hr'⟩ (hdrop_SpawnOptions opts) h45
+    obtain ⟨k45, e45⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) d1 (hdrop_SpawnOptions opts) h45
+    have E := e45.trans e1
+    exact ⟨.none, spFr_same (kept_table E) (kept_strong E) (kept_mm E), Or.inl ⟨rfl, k45⟩⟩
 
 theorem spawn_j {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {limit : UInt64} {st : Mm.St}
     {r : Rust.Result UInt32 Mm.Errno × Mm.St} (hr : Mmu.Rel c.mmu σ0 (mmuSt st) s0) (hfresh : σ0.procs pn = .none)
@@ -1350,7 +1804,7 @@ theorem spawn_j {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOpti
       Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu
       Builder_spawn_process_main join_handle_thread set_session FdTable_new Output_file FdTable_set File_console
       resolve_program Inode_with_data drop_Inode u16_at u64_at u32_at image argv opts limit st = .ok r) :
-    Done c σ0 s0 r.2 := by
+    SpEnd c σ0 s0 st pn r.2 := by
   unfold Mm.spawn.j at hd
   obtain ⟨t, ht, hd⟩ := Rust.bind_eq_ok hd
   unfold Mm.count at ht
@@ -1358,10 +1812,33 @@ theorem spawn_j {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOpti
   rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
   · obtain ⟨r1, h1, hd⟩ := Rust.bind_eq_ok hd
     cases hd
-    exact done_kOnly (f := drop_SpawnOptions opts) (done_rel hr) (hdrop_SpawnOptions opts) h1
+    obtain ⟨k1, e1⟩ := doneG_kOnlyK (f := drop_SpawnOptions opts) (doneG_rel (pn := pn) hr) (hdrop_SpawnOptions opts) h1
+    exact ⟨.none, spFr_same (kept_table e1) (kept_strong e1) (kept_mm e1), Or.inl ⟨rfl, k1⟩⟩
   · rcases opt_ok hd with ⟨v, _, hd⟩ | ⟨_, hd⟩
     · exact spawn_j1 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) (pn := pn) hr hfresh hB hd
     · exact spawn_j1 (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) (pn := pn) hr hfresh hB hd
+
+/-- **What `process::spawn` leaves** (`SpEnd`): every run that returns, from
+a state in `Mmu.Rel` with kernel-owned buffers and a process id `pn` not in
+use, is a run of accepted `Steps` keeping `Mmu.Rel` and the free list,
+leaving `TTBR0_EL1` and every other address space alone; it adds at most
+the new process to the table, referenced by the table and its new thread,
+with its memory map the handle of `pn`'s address space, and changes no
+other process object but for memory maps dropped with their last
+reference. -/
+theorem spawn_end {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {st : Mm.St}
+    {r : Rust.Result UInt32 Mm.Errno × Mm.St} (hr : Mmu.Rel c.mmu σ0 (mmuSt st) s0) (hfresh : σ0.procs pn = .none)
+    (hB : BufsK σ0 st.bufs)
+    (hd : Mm.spawn c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
+      Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu
+      Builder_spawn_process_main join_handle_thread set_session FdTable_new Output_file FdTable_set File_console
+      resolve_program Inode_with_data drop_Inode u16_at u64_at u32_at image argv opts st = .ok r) :
+    SpEnd c σ0 s0 st pn r.2 := by
+  unfold Mm.spawn at hd
+  rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
+  · exact spawn_j (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) hr hfresh hB hd
+  · obtain ⟨t44, _, hd⟩ := Rust.bind_eq_ok hd
+    exact spawn_j (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) hr hfresh hB hd
 
 /-- **`process::spawn` is accepted**: every run of `spawn` that returns, from
 a state in `Mmu.Rel` with kernel-owned buffers and a process id `pn` not in
@@ -1374,12 +1851,8 @@ theorem spawn_done {image : Mm.Image} {argv : List Rust.Slice} {opts : Mm.SpawnO
       Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu
       Builder_spawn_process_main join_handle_thread set_session FdTable_new Output_file FdTable_set File_console
       resolve_program Inode_with_data drop_Inode u16_at u64_at u32_at image argv opts st = .ok r) :
-    Done c σ0 s0 r.2 := by
-  unfold Mm.spawn at hd
-  rcases ite_ok hd with ⟨_, hd⟩ | ⟨_, hd⟩
-  · exact spawn_j (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) hr hfresh hB hd
-  · obtain ⟨t44, _, hd⟩ := Rust.bind_eq_ok hd
-    exact spawn_j (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) hr hfresh hB hd
+    Done c σ0 s0 r.2 :=
+  spEnd_done (spawn_end (hc := hc) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hdrop_FdTable := hdrop_FdTable) (hFdTable_clear := hFdTable_clear) (hdrop_File := hdrop_File) (hjoin_handle_thread := hjoin_handle_thread) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hProcess_killed := hProcess_killed) (hProcess_pgid := hProcess_pgid) (hProcess_status := hProcess_status) (hset_session := hset_session) (hProcess_parent := hProcess_parent) (halloc_pid := halloc_pid) (hclone_FdTable := hclone_FdTable) (hFdTable_new := hFdTable_new) (hOutput_file := hOutput_file) (hFdTable_set := hFdTable_set) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_Inode) (h16 := h16) (h64 := h64) (h32 := h32) hr hfresh hB hd)
 
 end
 
