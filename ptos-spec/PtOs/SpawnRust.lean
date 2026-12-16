@@ -46,7 +46,27 @@ def Live (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (pn : Nat) (a : Mmu
   ∃ (st1 : Mm.St) (a0 l1 l2 : Nat), CreatePre σ0 pn a0 l1 l2 ∧ Mmu.Rel c.mmu σ0 (mmuSt st0) s0 ∧
     st1.asm = st0.asm ++ [Rust.Arm.Insn.dsbIshst] ∧
     Steps σ0 s0 (σ0.create pn a0 l1 l2) (Mmu.after [Rust.Arm.Insn.dsbIshst] s0 (mmuSt st1)) ∧
-    Reach c (σ0.create pn a0 l1 l2) (Mmu.after [Rust.Arm.Insn.dsbIshst] s0 (mmuSt st1)) st1 pn a st
+    Reach c (σ0.create pn a0 l1 l2) (Mmu.after [Rust.Arm.Insn.dsbIshst] s0 (mmuSt st1)) st1 pn a st ∧
+    (c.mmu.BOOT_L1.toNat ≠ 0 → FL c st0 → FL c st1)
+
+/-- `Mm::new` keeps the free list (`Mmu.new_keeps`), given a nonzero
+`BOOT_L1` (a link-time constant). -/
+theorem new_fl {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {σ : Sys} {s : State}
+    {st st' : Mm.St} {r : Rust.Result Mm.Mm Mm.Errno} (hr : Mmu.Rel c.mmu σ (mmuSt st) s) (hf : FL c st)
+    (h : Mm.Mm.new c st = .ok (r, st')) : FL c st' := by
+  unfold Mm.Mm.new at h
+  obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨r1, m1⟩ := t
+  obtain ⟨f1, _, a1⟩ := Mmu.new_keeps hc hb ⟨hr, hf.1, hf.2⟩ ht
+  have est : st' = wb st m1 := by
+    rcases res_ok h with ⟨x, _, h⟩ | ⟨e, _, h⟩
+    · cases h
+      rfl
+    · obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
+      cases h
+      rfl
+  rw [est]
+  exact ⟨f1, a1⟩
 
 theorem live_new {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st1 : Mm.St} {pn : Nat}
     {m : Mm.Mm} (hr : Mmu.Rel c.mmu σ0 (mmuSt st0) s0) (hfresh : σ0.procs pn = .none)
@@ -55,13 +75,13 @@ theorem live_new {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : S
   obtain ⟨hins1, _, a0, l1, l2, pre, eσ1, hh1⟩ := hok m rfl
   subst eσ1
   rw [hins1] at hasm1 hs1 hr1
-  exact ⟨st1, a0, l1, l2, pre, hr, hasm1, hs1, reach_refl hr1 hh1⟩
+  exact ⟨st1, a0, l1, l2, pre, hr, hasm1, hs1, reach_refl hr1 hh1, fun hb f0 => new_fl hc hb hr f0 h⟩
 
 theorem live_reach {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : Nat} {a a' : Mmu.AddressSpace}
     (h : Live c σ0 s0 st0 pn a st)
     (k : ∀ σ1 s1 st1, Reach c σ1 s1 st1 pn a st → Reach c σ1 s1 st1 pn a' st') : Live c σ0 s0 st0 pn a' st' := by
-  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre⟩ := h
-  exact ⟨st1, a0, l1, l2, pre, hr, hasm, hs, k _ _ _ hre⟩
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre, hf1⟩ := h
+  exact ⟨st1, a0, l1, l2, pre, hr, hasm, hs, k _ _ _ hre, hf1⟩
 
 theorem live_congr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
     (h : Live c σ0 s0 st0 pn a st) (e : mmuSt st' = mmuSt st) : Live c σ0 s0 st0 pn a st' :=
@@ -90,17 +110,17 @@ theorem live_load {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {pn : Nat} {mm mm' : Mm.Mm} {elf : Rust.Slice} {r : Rust.Result UInt64 Mm.Errno}
     (h0 : Live c σ0 s0 st0 pn mm.space st) (h : Mm.load c u16_at u64_at u32_at mm elf st = .ok (r, mm', st')) :
     Live c σ0 s0 st0 pn mm'.space st' ∧ Kept st' = Kept st := by
-  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre⟩ := h0
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre, hf1⟩ := h0
   obtain ⟨k, e⟩ := load_reachB hc h16 h64 h32 (B := Kept st) ⟨hre, rfl⟩ h
-  exact ⟨⟨st1, a0, l1, l2, pre, hr, hasm, hs, k⟩, e⟩
+  exact ⟨⟨st1, a0, l1, l2, pre, hr, hasm, hs, k, hf1⟩, e⟩
 
 theorem live_setup {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St}
     {pn : Nat} {m m' : Mm.Mm} {argv : List Rust.Slice} {r : Rust.Result (UInt64 × UInt64) Mm.Errno}
     (h0 : Live c σ0 s0 st0 pn m.space st) (hB : BufsK σ0 st.bufs)
     (h : Mm.Mm.setup_stack c m argv st = .ok (r, m', st')) : Live c σ0 s0 st0 pn m'.space st' ∧ Kept st' = Kept st := by
-  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre⟩ := h0
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre, hf1⟩ := h0
   obtain ⟨k, e⟩ := setup_stack_reach hc hre (bufsK_create pre hB) h
-  exact ⟨⟨st1, a0, l1, l2, pre, hr, hasm, hs, k⟩, e⟩
+  exact ⟨⟨st1, a0, l1, l2, pre, hr, hasm, hs, k, hf1⟩, e⟩
 
 /-! ## `Done` -/
 
@@ -130,7 +150,7 @@ theorem done_rel {c : Mm.Ctx} {σ : Sys} {s : State} {st : Mm.St} (hr : Mmu.Rel 
 
 theorem live_done {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
     (h : Live c σ0 s0 st0 pn a st) : Done c σ0 s0 st := by
-  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre⟩ := h
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre, _⟩ := h
   obtain ⟨σ, P, l, _, _, hs2, hr2, _, _⟩ := hre
   rw [after_after] at hs2 hr2
   exact ⟨σ, _, Mmu.steps_trans hs hs2, hr2⟩
@@ -142,7 +162,7 @@ is as at the start, the kernel's or another live address space's) is
 theorem live_drop {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat}
     {m : Mm.Mm} {r : Unit × Mm.St} (h : Live c σ0 s0 st0 pn m.space st) (hd : Mm.Mm.drop c m st = .ok r) :
     Done c σ0 s0 r.2 := by
-  obtain ⟨st1, a0, l1, l2, pre, hr, hasm1, hs1, hre⟩ := h
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm1, hs1, hre, _⟩ := h
   have hfresh := pre.fresh
   obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho, _⟩ := hre
   rw [after_after] at hs2 hr2
@@ -164,6 +184,135 @@ theorem live_drop {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : 
   obtain ⟨_, hs3, hr3, _, _, _, _⟩ := Mmu.drop_refines hc hr2 hh2 hnl h2
   rw [after_after] at hs3 hr3
   exact ⟨_, _, Mmu.steps_trans hs1 (Mmu.steps_trans hs2 hs3), hr3⟩
+
+
+/-! ## What the run of `spawn` leaves of the model -/
+
+/-- Only `pn`'s address space is new: the kernel's tables, every other
+address space and every kernel frame are as in `σ0`. -/
+structure Grow (σ0 σ : Sys) (pn : Nat) : Prop where
+  K : σ.K = σ0.K
+  procs : ∀ r, r ≠ pn → σ.procs r = σ0.procs r
+  kernel : ∀ x, σ0.owner x = .kernel → σ.owner x = .kernel
+
+theorem grow_refl (σ : Sys) (pn : Nat) : Grow σ σ pn := ⟨rfl, fun _ _ => rfl, fun _ h => h⟩
+
+theorem grow_create {σ : Sys} {pn a l1 l2 : Nat} (pre : CreatePre σ pn a l1 l2) : Grow σ (σ.create pn a l1 l2) pn := by
+  refine ⟨rfl, fun r hr => upd_ne _ _ hr, fun x hk => ?_⟩
+  have e2 : x ≠ l2 := fun e => by
+    rw [e, pre.l2_free] at hk
+    cases hk
+  have e1 : x ≠ l1 := fun e => by
+    rw [e, pre.l1_free] at hk
+    cases hk
+  show upd (upd σ.owner l1 (.l1 pn)) l2 (.l2 pn) x = .kernel
+  rw [upd_ne _ _ e2, upd_ne _ _ e1]
+  exact hk
+
+theorem grow_others {σ0 σ1 σ2 : Sys} {pn : Nat} (hg : Grow σ0 σ1 pn) (ho : Others σ1 σ2 pn) : Grow σ0 σ2 pn := by
+  refine ⟨ho.K.trans hg.K, fun r hr => (ho.procs r hr).trans (hg.procs r hr), fun x hk => ?_⟩
+  have hk1 := hg.kernel x hk
+  rcases ho.chg x with e | e | e
+  · rw [← e]
+    exact hk1
+  · rw [hk1] at e
+    cases e
+  · rw [hk1] at e
+    cases e
+
+theorem grow_destroy {σ0 σ : Sys} {pn : Nat} (hg : Grow σ0 σ pn) (A : Nat) : Grow σ0 ((σ.destroy pn).freeAsid A) pn := by
+  refine ⟨hg.K, fun r hr => ?_, fun x hk => ?_⟩
+  · show upd σ.procs pn .none r = σ0.procs r
+    rw [upd_ne _ _ hr]
+    exact hg.procs r hr
+  · show (if (σ.owner x).belongs pn = true then Owner.free else σ.owner x) = Owner.kernel
+    rw [hg.kernel x hk]
+    rfl
+
+/-- A run of `spawn` so far: accepted steps keeping `Mmu.Rel`, `TTBR0_EL1`
+as it was, only `pn`'s address space new, the free list kept. -/
+def DoneG (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (pn : Nat) (st : Mm.St) : Prop :=
+  ∃ σ' s', Steps σ0 s0 σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st) s' ∧ s'.sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 ∧
+    Grow σ0 σ' pn ∧ (c.mmu.BOOT_L1.toNat ≠ 0 → FL c st0 → FL c st)
+
+theorem doneG_done {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {st : Mm.St}
+    (h : DoneG c σ0 s0 st0 pn st) : Done c σ0 s0 st := by
+  obtain ⟨σ', s', hs, hr, _⟩ := h
+  exact ⟨σ', s', hs, hr⟩
+
+theorem doneG_rel {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} (hr : Mmu.Rel c.mmu σ0 (mmuSt st0) s0) :
+    DoneG c σ0 s0 st0 pn st0 := by
+  obtain ⟨hs, hr'⟩ := Mmu.rel_same hr
+  exact ⟨σ0, _, hs, hr', rfl, grow_refl σ0 pn, fun _ f => f⟩
+
+theorem doneG_congr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {st st' : Mm.St}
+    (h : DoneG c σ0 s0 st0 pn st) (e : mmuSt st' = mmuSt st) : DoneG c σ0 s0 st0 pn st' := by
+  obtain ⟨σ', s', hs, hr, ht, hg, hf⟩ := h
+  exact ⟨σ', s', hs, by rw [e]; exact hr, ht, hg, fun hb f0 => fl_congr (hf hb f0) e⟩
+
+theorem doneG_ok {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {st st' : Mm.St}
+    (h : DoneG c σ0 s0 st0 pn st) (ho : ∀ σ' s', Mmu.Rel c.mmu σ' (mmuSt st) s' → OK σ' st st') :
+    DoneG c σ0 s0 st0 pn st' := by
+  obtain ⟨σ', s', hs, hr, ht, hg, hf⟩ := h
+  have o := ho σ' s' hr
+  obtain ⟨hs', hr'⟩ := rel_mem (m' := mmuSt st') hr o.pool o.asids (fun x hx => o.mem x (Or.inl hx))
+  exact ⟨σ', _, Mmu.steps_trans hs hs', hr', ht, hg,
+    fun hb f0 => fl_mem hr (hf hb f0) o.pool o.asids (fun x hx => o.mem x (Or.inr (Or.inr hx)))⟩
+
+theorem doneG_kOnly {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat} {st : Mm.St}
+    {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : DoneG c σ0 s0 st0 pn st) (hf : KOnlyR c f)
+    (e : f st = .ok r) : DoneG c σ0 s0 st0 pn r.2 :=
+  doneG_ok h (fun σ' s' hr => (hf σ' s' st r hr e).ok)
+
+/-- A run on the new address space, with the handle there. -/
+theorem live_doneH {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
+    (h : Live c σ0 s0 st0 pn a st) :
+    ∃ σ' s' P, Steps σ0 s0 σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st) s' ∧ s'.sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 ∧
+      Grow σ0 σ' pn ∧ (c.mmu.BOOT_L1.toNat ≠ 0 → FL c st0 → FL c st) ∧ Mmu.Handle σ' pn P a := by
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm, hs, hre, hf1⟩ := h
+  obtain ⟨σ, P, l, _, hn, hs2, hr2, hh2, ho, hfl⟩ := hre
+  rw [after_after] at hs2 hr2
+  have hn12 : NoTtbr ([Rust.Arm.Insn.dsbIshst] ++ l) := noTtbr_append _ l True.intro hn
+  exact ⟨σ, _, P, Mmu.steps_trans hs hs2, hr2, noTtbr_ttbr0 _ s0 hn12, grow_others (grow_create pre) ho,
+    fun hb f0 => hfl (hf1 hb f0), hh2⟩
+
+theorem live_doneG {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
+    (h : Live c σ0 s0 st0 pn a st) : DoneG c σ0 s0 st0 pn st := by
+  obtain ⟨σ', s', P, hs, hr, ht, hg, hf, _⟩ := live_doneH h
+  exact ⟨σ', s', hs, hr, ht, hg, hf⟩
+
+/-- **Dropping the new memory map**, with what `DoneG` tracks. -/
+theorem live_dropG {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat}
+    {m : Mm.Mm} {r : Unit × Mm.St} (h : Live c σ0 s0 st0 pn m.space st) (hd : Mm.Mm.drop c m st = .ok r) :
+    DoneG c σ0 s0 st0 pn r.2 := by
+  obtain ⟨st1, a0, l1, l2, pre, hr, hasm1, hs1, hre, hf1⟩ := h
+  have hfresh := pre.fresh
+  obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho, hfl⟩ := hre
+  rw [after_after] at hs2 hr2
+  have hn12 : NoTtbr ([Rust.Arm.Insn.dsbIshst] ++ l) := noTtbr_append _ l True.intro hn2
+  have httbr2 : (Mmu.after ([Rust.Arm.Insn.dsbIshst] ++ l) s0 (mmuSt st)).sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 :=
+    noTtbr_ttbr0 _ s0 hn12
+  have hq : ∀ q, q ≠ pn → σ2.procs q = σ0.procs q := fun q hne => by
+    rw [ho.procs q hne]
+    exact upd_ne _ _ hne
+  have hnl : (Mmu.after ([Rust.Arm.Insn.dsbIshst] ++ l) s0 (mmuSt st)).sys.TTBR0_EL1 ≠ ttbrOf P2.l1 P2.asid := by
+    rw [httbr2]
+    exact fresh_not_loaded hr.good.ttbr hfresh hr2.good.inv hh2.live ho.K hq
+  unfold Mm.Mm.drop at hd
+  obtain ⟨t1, h1, hd⟩ := Rust.bind_eq_ok hd
+  obtain ⟨t2, h2, h1⟩ := Rust.bind_eq_ok h1
+  cases h1
+  cases hd
+  obtain ⟨t2a, t2b, t2c⟩ := t2
+  obtain ⟨hasm3, hs3, hr3, _, _, _, _⟩ := Mmu.drop_refines hc hr2 hh2 hnl h2
+  rw [after_after] at hs3 hr3
+  have hn3 : NoTtbr (([Rust.Arm.Insn.dsbIshst] ++ l) ++ (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid)) :=
+    noTtbr_append _ _ hn12 True.intro
+  refine ⟨_, _, Mmu.steps_trans hs1 (Mmu.steps_trans hs2 hs3), hr3, noTtbr_ttbr0 _ s0 hn3,
+    grow_destroy (grow_others (grow_create pre) ho) _, fun hb f0 => ?_⟩
+  have f := hfl (hf1 hb f0)
+  obtain ⟨hf, _, ha⟩ := Mmu.drop_keeps hc ⟨hr2, f.1, f.2⟩ hh2 h2
+  exact ⟨hf, ha⟩
 
 /-! ## The process table -/
 
