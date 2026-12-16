@@ -21,7 +21,7 @@ Not translated, and called by translated code through a parameter of the same na
 * `crate::mem::heap::init`: `linked_list_allocator::Heap::init` on `__heap_start..__heap_end` under the heap's lock
 * `crate::platform::print_boot_info`: `println!`: the boot breadcrumb, which writes only the console
 * `crate::kernel::kernel_main`: the application's entry point (`extern "Rust"`), where the boot path ends
-* `crate::sched::init_idle_thread`: the idle thread
+* `crate::sched::init_idle_thread`: the boot core's idle thread: an `Arc<Tcb>` allocated on the kernel heap (`Arc::new` of a `Tcb` literal) and stored in `PERCPU[0].idle` and `.current`
 -/
 
 import Rust.Core

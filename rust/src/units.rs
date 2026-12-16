@@ -649,8 +649,9 @@ pub const PTOS_MM: Unit = Unit {
 /// pt-os's boot-time initialisation on the boot core, from `boot_primary`
 /// (`src/kernel.rs`) to its call of the application's `kernel_main`, on
 /// the QEMU `virt` board (GICv2): the per-core pointer, the PSCI conduit,
-/// the PL011 and the GIC set-up (MMIO), the frame allocator's `init`, and
-/// the boot core's idle thread.
+/// the PL011 and the GIC set-up (MMIO) and the frame allocator's `init`;
+/// the boot breadcrumbs, the heap's `init`, the idle thread and
+/// `kernel_main` are parameters.
 pub const PTOS_INIT: Unit = Unit {
     name: "ptos-init",
     file: "src/kernel.rs",
@@ -745,7 +746,8 @@ pub const PTOS_INIT: Unit = Unit {
         ExternOpaque {
             path: "crate::sched::init_idle_thread",
             sig: "fn init_idle_thread(cpu: &PerCpu)",
-            reason: "the idle thread",
+            reason: "the boot core's idle thread: an `Arc<Tcb>` allocated on the kernel heap (`Arc::new` of a \
+                     `Tcb` literal) and stored in `PERCPU[0].idle` and `.current`",
         },
     ],
     heap: false,
