@@ -153,6 +153,7 @@ theorem noTtbr_append : ∀ (a b : List Rust.Arm.Insn), NoTtbr a → NoTtbr b �
   | .msrDaif _ :: is, b, ha, hb => noTtbr_append is b ha hb
   | .msrCntpCval _ :: is, b, ha, hb => noTtbr_append is b ha hb
   | .msrCntpCtl _ :: is, b, ha, hb => noTtbr_append is b ha hb
+  | .msrTpidr _ :: is, b, ha, hb => noTtbr_append is b ha hb
 
 /-- Instructions without `msr ttbr0_el1` leave `TTBR0_EL1` alone. -/
 theorem noTtbr_ttbr0 : ∀ (l : List Rust.Arm.Insn) (s : State), NoTtbr l → (Rust.Arm.run l s).sys.TTBR0_EL1 = s.sys.TTBR0_EL1
@@ -171,6 +172,7 @@ theorem noTtbr_ttbr0 : ∀ (l : List Rust.Arm.Insn) (s : State), NoTtbr l → (R
   | .msrDaif _ :: is, s, h => noTtbr_ttbr0 is _ h
   | .msrCntpCval _ :: is, s, h => noTtbr_ttbr0 is _ h
   | .msrCntpCtl _ :: is, s, h => noTtbr_ttbr0 is _ h
+  | .msrTpidr _ :: is, s, h => noTtbr_ttbr0 is _ h
 
 /-- From `σ` to `σ'` only address space `p` changed: the kernel's tables,
 every other address space and every frame of another address space are
