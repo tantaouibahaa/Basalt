@@ -582,17 +582,17 @@ theorem writable_path_arg_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : 
 theorem sys_close_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St}
     {FdTable_remove : Mm.FdTable → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.FdTable × Mm.St)}
     {drop_File : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)} (E : Pre c σ s q p st)
-    (hrm : ∀ a b, KOnlyM σ (FdTable_remove a b)) (hdf : ∀ a, KOnly σ (drop_File a)) {fd : UInt64}
+    (hFdTable_remove : ∀ a b, KOnlyM σ (FdTable_remove a b)) (hdrop_File : ∀ a, KOnly σ (drop_File a)) {fd : UInt64}
     {r : Rust.Result UInt64 Mm.Errno × Mm.St} (h : Mm.sys_close c FdTable_remove drop_File p fd st = .ok r) : UK σ q st r.2 := by
   have _ := E
   unfold Mm.sys_close at h
   obtain ⟨t, _, h⟩ := Rust.bind_eq_ok h
   refine res_cases h (fun e h => by cases h; exact uk_refl σ q st) (fun x h => ?_)
   obtain ⟨t1, h1, h⟩ := Rust.bind_eq_ok h
-  have k1 := uk_files (p := p) (uk_refl σ q st) (hrm _ _) h1
+  have k1 := uk_files (p := p) (uk_refl σ q st) (hFdTable_remove _ _) h1
   refine res_cases h (fun e h => by cases h; exact k1) (fun f h => ?_)
   obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
   cases h
-  exact uk_kOnly (f := drop_File f) k1 (hdf f) h2
+  exact uk_kOnly (f := drop_File f) k1 (hdrop_File f) h2
 
 end PtOs.MmRust
