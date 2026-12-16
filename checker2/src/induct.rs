@@ -137,7 +137,7 @@ impl Block<'_> {
             tc.pop();
             return r;
         }
-        if self.valid_app(&t, tc.ctx.len()).is_some() {
+        if self.valid_app(&t, tc.ctx_len()).is_some() {
             return Ok(());
         }
         fail("invalid occurrence of a type being declared")
@@ -153,18 +153,18 @@ impl Block<'_> {
             t = match tc.whnf(&b) {
                 Ok(t) => t,
                 Err(e) => {
-                    tc.ctx.truncate(tc.ctx.len() - ys.len());
+                    tc.truncate_ctx(tc.ctx_len() - ys.len());
                     return Err(e);
                 }
             };
         }
-        let r = self.valid_app(&t, tc.ctx.len()).map(|target| RecField {
+        let r = self.valid_app(&t, tc.ctx_len()).map(|target| RecField {
             pos,
             idx: head_args(&t).1[self.np..].to_vec(),
             ys: ys.clone(),
             target,
         });
-        tc.ctx.truncate(tc.ctx.len() - ys.len());
+        tc.truncate_ctx(tc.ctx_len() - ys.len());
         Ok(r)
     }
 }
@@ -316,7 +316,7 @@ pub(crate) fn admit(env: &mut Env, lparams: &[Name], np: usize, input: &[IndType
             } else if !level::equiv(l, &rl) {
                 return fail("the types of a mutual block must live in the same universe");
             }
-            tc.ctx.clear();
+            tc.truncate_ctx(0);
             idx_tys.push(idx);
         }
     }
@@ -450,7 +450,7 @@ fn check_ctors(env: &Env, lparams: &[Name], block: &Block, param_tys: &[Expr], r
     for (j, t) in block.input.iter().enumerate() {
         let mut cs = Vec::new();
         for (cn, cty) in &t.ctors {
-            tc.ctx.clear();
+            tc.truncate_ctx(0);
             tc.infer(cty, true)?;
             let mut ty = cty.clone();
             let mut i = 0;
@@ -478,7 +478,7 @@ fn check_ctors(env: &Env, lparams: &[Name], block: &Block, param_tys: &[Expr], r
                 ty = b;
                 i += 1;
             }
-            if i < np || block.valid_app(&ty, tc.ctx.len()) != Some(j) {
+            if i < np || block.valid_app(&ty, tc.ctx_len()) != Some(j) {
                 return fail(format!("{cn}: invalid result type"));
             }
             cs.push(CtorData { name: cn.clone(), fields, ret_args: head_args(&ty).1, recs });
@@ -671,7 +671,7 @@ pub(crate) fn check_iota(
         tc.sort_of(&rty, true)?;
     }
     for case in cases {
-        tc.ctx.clear();
+        tc.truncate_ctx(0);
         for d in &case.ctx {
             tc.push(map(d)?);
         }
