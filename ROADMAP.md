@@ -17,8 +17,10 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
     context switch, all 16 exception vectors, and the chain from user
     mode through any number of user instructions back to the kernel;
   - from the Rust source: the frame allocator, the page-table code in
-    `mmu.rs`, part of the Rust the interrupt path calls, and the
-    scheduler's core `schedule_impl`.
+    `mmu.rs`, part of the Rust the interrupt path calls, the scheduler's
+    core `schedule_impl`, and the interrupt dispatch `irq_dispatch` on
+    the timer and GIC paths (accepted, composing with `irq_exit`, and
+    returning under stated conditions).
 - **Self-verification.** Basalt's type theory, every declaration form
   included, is formalized in Basalt. A reference checker is proved sound
   against it and agrees with `checker2` on the test corpus. Weakening,
@@ -33,7 +35,9 @@ explicit, justified assumption.
 1. **pt-os on one core.** Every piece of kernel code on the paths the
    isolation theorem relies on is proved from its Rust source or its
    compiled bytes:
-   - interrupt dispatch (timer and GIC);
+   - interrupt dispatch: the timer and GIC paths are proved from their
+     Rust source; the UART handler and `irq_dispatch`'s compiled code
+     (its `Returns`) remain;
    - the memory-changing system calls (`sbrk`, mapping, unmapping, exit
      and process teardown);
    - the fatal-exception handler;

@@ -148,6 +148,11 @@ def shl8 (ov : Overflow) (a : UInt8) (b : UInt64) : Out UInt8 :=
     | .panic => .panic
     | .wrap => .ok (a <<< UInt8.ofNat b.toNat)
 
+/-- `Heap.grow` when `collect` builds a `Vec` of `n` elements: one block,
+none for an empty one. -/
+def Heap.collect (h : Heap) (n : UInt64) : Out Heap :=
+  if n = 0 then .ok h else h.grow
+
 /-! ## Devices -/
 
 /-- `platform::send_resched_ipi(cpu)`: a write to the interrupt controller
@@ -156,5 +161,176 @@ registers are MMIO outside the memory the model contains, and the write
 changes nothing the model holds: the target core takes an interrupt
 later, which the model of that core's run accounts for. -/
 def sendReschedIpi (_cpu : UInt64) : Out Unit := .ok ()
+
+/-- `arch::halt()`: IRQs and the other exceptions masked, then `wfe` for
+ever. The core stops; like a panic (pt-os aborts), the run ends here. -/
+def halt : Out Unit := .panic
+
+/-- A device access, as `Dev.log` records it. -/
+inductive DevAccess where
+  /-- A 32-bit MMIO read at address `a` that returned `v`. -/
+  | read32 (a : UInt64) (v : UInt32)
+  /-- A 32-bit MMIO write of `v` at address `a`. -/
+  | write32 (a : UInt64) (v : UInt32)
+
+/-- The devices, as translated code sees them (`Unit::mmio`,
+`Unit::dev_regs`).
+
+* What a device read returns is an input of the run: the `k`-th read of
+  the MMIO register at `a` returns `mmio a k`, the `k`-th read of a system
+  register that is a device (the physical counter) `regs k`. Every run of
+  the real code is a run of the translation for some `mmio` and `regs`
+  (the values it read, in order), so a theorem for all of them covers
+  every behaviour of the devices, whatever they do in between.
+* `cnt a` and `nr` count those reads so far, `n` all MMIO reads; `log`
+  records the MMIO accesses, oldest first (addresses and values). They
+  touch no memory of the model: device registers are not RAM
+  (`ptos-spec/ASSUMPTIONS.md`).
+* `bound` is the measure of loops that run while a device answers
+  (`while let Some(x) = ack()`): such a loop must make an MMIO read in
+  every iteration, and runs while `n < bound` (`Dev.left`). A run whose
+  loop makes `k` MMIO reads is the translation's for any `bound` above
+  `n + k`; for a loop that never ends (a device that never stops
+  answering) the translation claims nothing (`loopDec`'s `ub`). -/
+structure Dev where
+  mmio : UInt64 → Nat → UInt32
+  regs : Nat → UInt64
+  cnt : Field Nat
+  nr : Nat
+  n : Nat
+  bound : Nat
+  log : List DevAccess
+
+/-- The MMIO reads left before `bound`: the measure of a device loop. -/
+def Dev.left (d : Dev) : Nat := d.bound - d.n
+
+/-- A read of a system register that is a device (the physical counter):
+the next value of the run. -/
+def Dev.readReg (d : Dev) : UInt64 × Dev := (d.regs d.nr, { d with nr := d.nr + 1 })
+
+/-- `read_volatile(a as *const u32)` in a device function: the register's
+next value (`.ub` on a null or misaligned address, as for any pointer). -/
+def mmioRead32 (d : Dev) (a : UInt64) : Out (UInt32 × Dev) :=
+  if a.toNat % 4 = 0 ∧ a.toNat ≠ 0 then
+    .ok (d.mmio a (d.cnt a),
+      { d with cnt := Field.set d.cnt a (d.cnt a + 1), n := d.n + 1, log := d.log ++ [.read32 a (d.mmio a (d.cnt a))] })
+  else .ub
+
+/-- `write_volatile(a as *mut u32, v)` in a device function: logged. -/
+def mmioWrite32 (d : Dev) (a : UInt64) (v : UInt32) : Out Dev :=
+  if a.toNat % 4 = 0 ∧ a.toNat ≠ 0 then .ok { d with log := d.log ++ [.write32 a v] } else .ub
+
+/-! ## `u32` arithmetic -/
+
+/-- `a + b` on `u32`: overflow panics or wraps, as for `usize` (`add`). -/
+def add32 (ov : Overflow) (a b : UInt32) : Out UInt32 :=
+  if a.toNat + b.toNat < UInt32.size then .ok (a + b)
+  else match ov with
+    | .panic => .panic
+    | .wrap => .ok (a + b)
+
+/-- `a - b` on `u32`. -/
+def sub32 (ov : Overflow) (a b : UInt32) : Out UInt32 :=
+  if b.toNat ≤ a.toNat then .ok (a - b)
+  else match ov with
+    | .panic => .panic
+    | .wrap => .ok (a - b)
+
+/-! ## `Result`, `Option` and lists, as the interrupt path uses them -/
+
+/-- `r.is_ok()`. -/
+def isOk {α ε : Type} (r : Result α ε) : Bool :=
+  match r with
+  | .ok _ => true
+  | .err _ => false
+
+/-- `o.unwrap_or(d)`. -/
+def unwrapOr {α : Type} (o : Option α) (d : α) : α :=
+  match o with
+  | .some a => a
+  | .none => d
+
+/-- `o.map(f)`, with `f` reading and changing the state. -/
+def mapOptM {α β σ : Type} (f : α → σ → Out (β × σ)) (o : Option α) (s : σ) : Out (Option β × σ) :=
+  match o with
+  | .none => .ok (.none, s)
+  | .some a => bind (f a s) (fun r => .ok (.some r.1, r.2))
+
+/-- The elements `i, i + 1, …` of an array, `n` of them. -/
+def Arr.listFrom {α : Type} (a : Arr α) : Nat → Nat → List α
+  | _, 0 => []
+  | i, k + 1 => a i :: Arr.listFrom a (i + 1) k
+
+/-- The first `n` elements of an array (`S.iter()` of a `static` array of
+`n` objects: their addresses). -/
+def Arr.toList {α : Type} (a : Arr α) (n : Nat) : List α := Arr.listFrom a 0 n
+
+/-- `for x in v { body }` for a `Vec` `v` (moved): the body on each
+element in turn; structural on the list. -/
+def forList {σ ρ α : Type} : List α → σ → (α → σ → Out (Ctl σ ρ)) → Out (Ctl σ ρ)
+  | [], s, _ => .ok (.next s)
+  | a :: l, s, body => bind (body a s) (fun c => match c with
+    | .next s' => forList l s' body
+    | .brk s' => .ok (.brk s')
+    | .ret r => .ok (.ret r))
+
+/-- The number of leading elements satisfying `p`. -/
+def prefixLen {α : Type} (p : α → Bool) : List α → Nat
+  | [] => 0
+  | a :: l => if p a = true then prefixLen p l + 1 else 0
+
+/-- No element satisfies `p`. -/
+def noneSat {α : Type} (p : α → Bool) : List α → Bool
+  | [] => true
+  | a :: l => if p a = true then false else noneSat p l
+
+/-- `l` is partitioned by `p`: the elements satisfying it come first. -/
+def partitioned {α : Type} (p : α → Bool) : List α → Bool
+  | [] => true
+  | a :: l => if p a = true then partitioned p l else noneSat p l
+
+/-- `v.partition_point(p)`: a binary search for the end of the prefix
+satisfying `p`, which is the prefix's length if `v` is partitioned by
+`p`; Rust leaves the result unspecified otherwise, and the translation
+claims nothing then (`ub`). `p` is pure. -/
+def partitionPoint {α : Type} (p : α → Bool) (l : List α) : Out UInt64 :=
+  if partitioned p l = true then .ok (UInt64.ofNat (prefixLen p l)) else .ub
+
+/-- `v.drain(..n).collect()`: the first `n` elements, and the rest (which
+stay in `v`); a panic if `n` is past the end. -/
+def drainTo {α : Type} (l : List α) (n : UInt64) : Out (List α × List α) :=
+  if n.toNat ≤ l.length then .ok (l.take n.toNat, l.drop n.toNat) else .panic
+
+/-- `v.first().map_or(d, f)` with `f` pure. -/
+def firstMapOr {α β : Type} (l : List α) (d : β) (f : α → β) : β :=
+  match l with
+  | [] => d
+  | a :: _ => f a
+
+/-- `it.any(f)`: `f` on the elements in order until one holds. -/
+def anyM {α σ : Type} (f : α → σ → Out (Bool × σ)) : List α → σ → Out (Bool × σ)
+  | [], s => .ok (false, s)
+  | a :: l, s => bind (f a s) (fun r => if r.1 = true then .ok (true, r.2) else anyM f l r.2)
+
+/-- `it.filter(f).find(g)`: for each element in order, `f`, and `g` if `f`
+holds, until `g` holds. -/
+def filterFindM {α σ : Type} (f g : α → σ → Out (Bool × σ)) : List α → σ → Out (Option α × σ)
+  | [], s => .ok (.none, s)
+  | a :: l, s => bind (f a s) (fun r =>
+      if r.1 = true then bind (g a r.2) (fun q => if q.1 = true then .ok (.some a, q.2) else filterFindM f g l q.2)
+      else filterFindM f g l r.2)
+
+/-- `it.filter(f).min_by_key(k)`: for each element in order, `f`, and its
+key `k` if `f` holds; the first element of least key (`lt`: the keys'
+order), `best` the one so far. -/
+def filterMinByKeyM {α κ σ : Type} (f : α → σ → Out (Bool × σ)) (k : α → σ → Out (κ × σ)) (lt : κ → κ → Bool) :
+    Option (α × κ) → List α → σ → Out (Option α × σ)
+  | best, [], s => .ok (Option.map Prod.fst best, s)
+  | best, a :: l, s => bind (f a s) (fun r =>
+      if r.1 = true then bind (k a r.2) (fun q =>
+        filterMinByKeyM f k lt (match best with
+          | .none => .some (a, q.1)
+          | .some b => if lt q.1 b.2 = true then .some (a, q.1) else .some b) l q.2)
+      else filterMinByKeyM f k lt best l r.2)
 
 end Rust

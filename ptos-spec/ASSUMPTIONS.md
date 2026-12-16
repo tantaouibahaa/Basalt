@@ -131,6 +131,14 @@ PR #2), which the model follows.
   (by evaluation). For `virt` the tables are also what the boot code
   writes into the ELF's `BOOT_L1`/`BOOT_L2` (`PtOs.Boot.l1_data`,
   `l2_data`, all 512 entries each) and `BOOT_L3` (`l3v_all`).
+* `PtOs.IrqRust.irq_dispatch_kept`, `irq_dispatch_accepted`,
+  `irq_dispatch_rel`, `irq_dispatch_exit_steps`, `irq_dispatch_total`
+  (`PtOs/IrqRust.lean`, section "The interrupt dispatch" below): pt-os's
+  `irq_dispatch`, translated with what it calls on the timer and GIC
+  paths of `virt`, writes no TTBR0 and no byte of memory, its device
+  accesses lie in no protected frame and no process's frame, it keeps
+  `Mmu.Rel` and composes with `irq_exit`; and under stated conditions it
+  returns.
 * `PtOs.Examples`: concrete walks, and the negative example: without the
   `TLBI VAE1` in `unmap`, an allowed translator lets the old owner write a
   frame now mapped by another process.
@@ -378,7 +386,9 @@ PR #2), which the model follows.
     Rust functions the exception paths call this is now a theorem, as far
     as they are translated (`PtOs/El1Rust.lean`, section "The Rust code of
     the exception paths" below): `el0_irq_leave`, `take_user_interrupt`,
-    `set_address_space`, and `irq_exit` with the `schedule_impl(true)`
+    `set_address_space`, `irq_dispatch` (`PtOs/IrqRust.lean`, section
+    "The interrupt dispatch", with the UART's handler as a hypothesis),
+    and `irq_exit` with the `schedule_impl(true)`
     it may call (`PtOs/SchedRust.lean`, section "The scheduler core"),
     are runs of accepted `Steps` (`KStep.other` for their instructions
     and the memory they write, `KStep.switchUser`/`switchKernel` for
@@ -423,6 +433,16 @@ PR #2), which the model follows.
    registers or the TLB (proved of the model's `takeException` and
    `takeInterrupt`: `exception_kstep`, `irq_kstep`; assumed of the
    hardware as part of assumption 1).
+8. **Device registers are not memory.** A load or store to a device
+   register (the GIC's CPU interface at `0x0801_0000` on `virt`, the
+   PL011, the interrupt controllers' IPI registers) reads what the device
+   answers and changes no RAM: the translation's device accesses touch
+   no byte of `St.mem`, and the model's memory at those addresses is not
+   what they read or write. What is proved is that every such address
+   pt-os's GIC path uses lies in `virt`'s first GiB, below RAM, hence in
+   no protected frame and no process's frame (`dev_not_protected`, from
+   `Mmu.Rel` and the kernel tables' frames); that the devices do not write
+   RAM (no DMA, assumption 5) is assumed.
 
 ## Findings about pt-os
 
@@ -466,8 +486,9 @@ PR #2), which the model follows.
   their bytes (sections below). Of the Rust functions those paths call,
   `irq_stack_top`, `el0_irq_leave` and `irq_exit` are translated and
   proved to be accepted steps, on their translation (`PtOs/El1Rust.lean`),
-  and so is the `schedule_impl` `irq_exit` may call, under the switch
-  contract (`PtOs/SchedRust.lean`). Not translated: `irq_dispatch`,
+  and so are the `schedule_impl` `irq_exit` may call, under the switch
+  contract (`PtOs/SchedRust.lean`), and `irq_dispatch`, given the UART's
+  handler (`PtOs/IrqRust.lean`). Not translated: `console::uart_irq`,
   `fatal_exception` and `syscall::dispatch` (see "The Rust code of the
   exception paths").
   `irq_stack_top` and `kernel::irq_exit` are also proved on their
@@ -475,7 +496,8 @@ PR #2), which the model follows.
   below), which discharges `irq_stack_top`'s `Returns` hypothesis of
   `el1_irq_round_trip` and reduces `irq_exit`'s to `schedule_impl`'s;
   `irq_dispatch`'s and `schedule_impl`'s `Returns` and the glue of
-  `__pt_el0_irq` are still assumed.
+  `__pt_el0_irq` are still assumed (`irq_dispatch`'s compiled code, 564
+  words, is not proved: see "The interrupt dispatch").
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 * Boot, beyond the section "Boot path": entry at EL2 or EL3
@@ -744,7 +766,10 @@ The proofs assume:
   compiled code returns, so it does not discharge them. For
   `irq_stack_top` and `irq_exit` the compiled code is proved directly
   (`el1_irq_round_trip_bin`, next section): what remains assumed is
-  `irq_dispatch`'s `Returns` and `schedule_impl`'s.
+  `irq_dispatch`'s `Returns` and `schedule_impl`'s. (`irq_dispatch`'s
+  Rust source is now translated and proved to return under stated
+  conditions, `irq_dispatch_total`; that the compiled code returns per
+  AAPCS64 is the part still assumed.)
 * **`fatal_exception` does not return** (a Rust `-> !`); `fatal_spin`
   shows what happens if it did.
 * **Unreachable entries.** The model has no SError and no AArch32 state,
@@ -821,7 +846,7 @@ steps the isolation theorem accepts. The call graph from the vectors:
 | Called from | Function | Calls | Status |
 |---|---|---|---|
 | `__pt_el0_irq`, `__pt_irq_el1h` | `irq_stack_top` (`sched/percpu.rs`) | `this_cpu` | translated; pure |
-| both | `irq_dispatch` (`kernel.rs`) | `PANICKED`, `platform::dispatch_irqs` (GIC/timer/UART drivers), `on_tick`, `heartbeat`, `console::uart_irq` | not translated |
+| both | `irq_dispatch` (`kernel.rs`) | `PANICKED`, `platform::dispatch_irqs` (GIC driver), `on_tick` (timer, `wake_expired`, `wake`, `make_ready`, `select_cpu`, `kick`), `heartbeat`, `console::uart_irq` | translated (unit `ptos-irq`, `PtOs/IrqRust.lean`) but `console::uart_irq`, a parameter |
 | both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated; `schedule_impl` translated separately (next section) |
 | `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
 | `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
@@ -886,13 +911,14 @@ now includes objects and atomics, items 11 and 12):
   proofs take `TtbrArg σ v` as a hypothesis, and `TcbTtbrOk` must be
   re-established when `σ` destroys an address space, by that caller
   contract.
-* **`irq_dispatch`** (not translated: an `impl FnMut` closure passed to
-  `platform::dispatch_irqs`, which reads and acknowledges the GIC and
-  programs the timer through MMIO, plus `console::uart_irq`'s ring
-  buffer and wakeups) is assumed `KStep.other`: it writes device
-  registers and kernel objects (run queues, `need_resched`, counters,
-  the console buffer), no page-table frame and no `TTBR0`, and calls
-  nothing that maps or unmaps.
+* **`irq_dispatch`** is no longer assumed `KStep.other`: it is
+  translated and proved accepted (section "The interrupt dispatch").
+  What remains of the assumption is its UART path, `console::uart_irq`
+  (not translated: the PL011's MMIO and the receive handler the `os`
+  crate registers, a function pointer), a parameter whose calls are
+  assumed `Kept` (`UartOk`: no TTBR0 write, no memory written, device
+  accesses below RAM, `need_resched` not cleared, the cores' ids and
+  current threads unchanged).
 * **`fatal_exception`** (not translated: `core::fmt` through a `dyn`
   writer) is assumed to write only the console and kernel objects and
   never return (its type is `-> !`; `fatal_spin` covers the hardware
@@ -1052,6 +1078,130 @@ Findings:
   `Tcb` before the last `Arc` is dropped, which matters: `Stack` has no
   `Drop`, so a `Tcb` freed with its `stack` still `Some` would leak the
   stack's block (no path through the scheduler does that).
+
+## The interrupt dispatch (`PtOs/IrqRust.lean`)
+
+`irq_dispatch` (`kernel.rs:220-244`) and what it calls on the timer and
+GIC paths of the QEMU `virt` board (the pinned ELF's: GICv2, the EL1
+physical timer) are translated by `basalt-rust` (unit `ptos-irq`,
+`PtOs/Generated/Irq.lean`) from ten SHA-256-pinned files: `kernel.rs`
+(`irq_dispatch`, its closure, `PANICKED`, `STRAY_IRQS`),
+`platform/mod.rs` (`Irq`), `platform/virt.rs` (`dispatch_irqs`,
+`heartbeat`), `platform/gic.rs` (`rd`, `wr`, `ack`, `eoi`),
+`sched/mod.rs` (`on_tick`, `wake`, `make_ready`, `select_cpu`,
+`should_preempt`, `kick`, `Tcb::priority`), `sched/sleep.rs`
+(`wake_expired`, `SLEEPERS`, `EARLIEST`), `sched/percpu.rs`,
+`sched/runqueue.rs`, `arch/timer.rs` (`counter`, `set_deadline`) and
+`arch/mod.rs` (`irq_save`, `irq_restore`). The model (`rust/README.md`):
+
+* the GIC's registers are MMIO (`Rust.mmioRead32`/`mmioWrite32` on
+  `St.dev`): a read returns the run's next value for that register, a
+  write is logged, neither touches memory; the physical counter is a
+  device read too (each read the next value);
+* `dispatch_irqs`'s `while let Some(iar) = gic::ack()` runs under the
+  measure "MMIO reads left before the run's bound" (`Rust.Dev.left`);
+* the timer's `msr cntp_cval_el0`/`msr cntp_ctl_el0` are instructions of
+  the log with the ARM64 model's meaning (`Rust.Arm.msrCntpCval_exec`);
+* `arch::halt()` ends the run (`Rust.halt`); `send_resched_ipi` changes
+  nothing modelled (as in "The scheduler core");
+* `console::uart_irq` is a parameter.
+
+What is proved:
+
+* `irq_dispatch_kept` (one lemma per function, `select_cpu_kept`,
+  `make_ready_kept`, `wake_kept`, `wake_expired_kept`, `on_tick_kept`,
+  `dispatch_irqs_kept`, ...): every run of `irq_dispatch()` that returns
+  is `Kept`: its instructions are `DAIF` writes, the timer writes and
+  barriers, **no TTBR0 write**; it **changes no byte of memory**; its
+  device accesses are below RAM (the GIC path's: reads of `GICC_IAR` at
+  `0x0801_000c` and writes of `GICC_EOIR` at `0x0801_0010` only,
+  `ack_spec`, `eoi_spec`); the cores' ids and current threads are
+  unchanged and **`need_resched` is never cleared** (`kick`, the
+  reschedule IPI and the tick only set it). Given that of `uart_irq`
+  (`UartOk`).
+* `irq_dispatch_accepted`, `irq_dispatch_steps`: the call is `Accepted`
+  in every abstract state, and on the machine a run of `Steps` keeping
+  the abstract state. `irq_dispatch_rel`: from a state in `Mmu.Rel` with
+  the scheduler's state it keeps `Mmu.Rel`. This discharges
+  `irq_dispatch`'s `KStep.other` assumption (item 11) for its timer and
+  GIC paths.
+* `dev_not_protected`: every address `Kept` lets a device access touch
+  (below `0x4000_0000`) is in no protected frame and in no frame any
+  process owns, under `Mmu.Rel` with `virt`'s `RAM_START` and the
+  kernel's tables in RAM (`bootK`'s frames `0x40118`-`0x4011a`).
+* `irq_dispatch_sched`, `irq_dispatch_exit`, `irq_dispatch_exit_steps`:
+  **`irq_dispatch(); irq_exit()` compose**: on `PtOs.Generated.Sched`'s
+  state (`toSched`, `Agree`), `irq_dispatch` is `SchedOk`, keeps
+  `TcbTtbrOk`, leaves the cores' ids and current threads, and never
+  clears `need_resched`; followed by `irq_exit` with the translated
+  `schedule_impl` (`SchedRust.schedOf`, under `SwitchOk`), the two calls
+  are a run of `Steps` that keeps `Mmu.Rel`.
+* `on_tick_total`: what the tick does to the scheduler's state: it adds
+  one to this core's tick count (`Ticked`) unless the tick is early (then
+  it only re-arms the timer).
+* **Total correctness**, `irq_dispatch_total`: `irq_dispatch()` returns
+  (no panic, no undefined behaviour, the GIC loop ends) and keeps
+  `TInv`, in pt-os's release build (`CtxOk`: overflow wraps; `TPIDR_EL1`
+  a valid `PerCpu`; a core), from a state with `TInv` (no core has
+  panicked; this core has a current thread; the cores' ids are cores;
+  no allocation fails; the sleep queue is in deadline order, its
+  threads' affinities and last cores are cores, and each entry is one of
+  its thread's strong references) in which **the GIC quiets**
+  (`GicQuiets`: some `GICC_IAR` read to come is spurious, within the
+  run's bound), given that the UART's handler returns (`UartTotal`). The
+  pieces: `select_cpu_total`, `make_ready_total`, `wake_total` (a thread
+  not blocked has its reference dropped, never to zero while the queue
+  holds it), `wake_expired_total` (`partition_point` on a sorted queue,
+  the `drain`, the loop over the expired sleepers by its invariant),
+  `on_tick_total`, `dispatch_irqs_total` (the loop by `GicQuiets` and its
+  measure).
+
+Assumed, beyond the translator's trusted base (`rust/README.md`, items
+11-17):
+
+* **The UART path** (`UartOk`, `UartTotal`): `console::uart_irq` is not
+  translated (see "The Rust code of the exception paths").
+* **The GIC quiets.** `dispatch_irqs` loops while the GIC acknowledges an
+  interrupt; total correctness assumes it eventually answers spurious
+  (no interrupt storm). Partial correctness (`Kept`) needs nothing.
+* **The objects and the heap**, as for the scheduler core: `PerCpu`,
+  `Tcb`, the run queues and `SLEEPERS`' buffer are outside the page-table
+  and user frames; `IrqSpinLock`s give exclusive access (pt-os takes
+  `SLEEPERS` and the run queues' locks with IRQs masked), atomic
+  `Ordering`s are ignored.
+* **Device registers are not memory** (hardware assumption 8).
+* **`TInv`'s conditions** for total correctness (above) are invariants of
+  pt-os that are not proved here: `PERCPU[i].id = i` at boot,
+  `Builder::spawn`'s check of the affinity, `sleep_until` inserting at
+  the `partition_point`, and the sleep queue's references counted in the
+  strong count.
+
+Not proved:
+
+* **`irq_dispatch`'s `Returns` on its bytes.** The compiled
+  `irq_dispatch` is 2,256 bytes (564 instructions) at `0x4008f210`: it
+  inlines `dispatch_irqs`, the closure, `on_tick`, `wake_expired` (with
+  `SLEEPERS`' spin lock, the allocator, `memmove` and `Arc::drop_slow`)
+  and calls `make_ready` (2,576 bytes at `0x4008a4b0`, with `select_cpu`,
+  the run queue's growth and `kick` inlined) and the UART handler through
+  a function pointer (`blr`). Proving it would need the compiled
+  layouts of `PerCpu`, `Tcb`, `RunQueue` and the sleep queue, the
+  allocator on its bytes, and the spin lock's loop. So
+  `el1_irq_round_trip_bin` still assumes it.
+* The UART path, and the `rpi` board's `dispatch_irqs` (BCM2836).
+
+Findings:
+
+* No bug on the timer and GIC paths.
+* `kernel::stray_irqs` (`kernel.rs:38-39`) says each stray interrupt "is
+  disabled by the board code when it first fires"; `rpi`'s
+  `dispatch_irqs` does so, but `virt`'s (`virt.rs:105-118`) only counts
+  it (`STRAY_IRQS`) and completes it (`eoi`), without disabling it. On
+  `virt` the only enabled sources besides the timer and the UART are the
+  SGIs 0-15 (`init_cpu`), which are not level-triggered, so this cannot
+  storm today; but a stray level-triggered source would keep
+  `dispatch_irqs` looping (the case `GicQuiets` excludes). Reported, not
+  fixed.
 
 ## Boot path (`PtOs/Boot*.lean`)
 

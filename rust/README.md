@@ -18,7 +18,14 @@ so that properties of Rust code can be proved in Basalt. Its units:
   (`pick_next`, `try_steal_work`, the run queue, `finish_switch`,
   `reap`, `StackPool::release`, the timer read, ...), from six files
   (unit `ptos-schedule`, `ptos-spec/PtOs/Generated/Schedule.lean`),
-  proved accepted in `ptos-spec/PtOs/SchedRust.lean`.
+  proved accepted in `ptos-spec/PtOs/SchedRust.lean`;
+- pt-os's interrupt dispatch, `irq_dispatch` (`src/kernel.rs`) with what
+  it calls on the timer and GIC paths of the QEMU `virt` board: the GICv2
+  driver's `ack`/`eoi`, `platform::dispatch_irqs`, the scheduler's tick
+  `on_tick`, the sleep queue's `wake_expired`, `wake`, `make_ready`,
+  `select_cpu` and the run queue, from ten files (unit `ptos-irq`,
+  `ptos-spec/PtOs/Generated/Irq.lean`), proved accepted and, under
+  stated conditions, to return in `ptos-spec/PtOs/IrqRust.lean`.
 
 ```
 basalt-rust ptos-frame --root PT_OS_CHECKOUT --out ptos-spec/PtOs/Generated/Frame.lean
@@ -45,8 +52,8 @@ work.
   revision named in the header (pt-os is MIT-licensed; its licence is
   copied alongside).
 - `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs`,
-  `rust/tests/ptos_kernel.rs` and `rust/tests/ptos_schedule.rs` check
-  three things:
+  `rust/tests/ptos_kernel.rs`, `rust/tests/ptos_schedule.rs` and
+  `rust/tests/ptos_irq.rs` check three things:
   - the copies have the recorded hashes;
   - translating the copies again gives the checked-in file byte for byte;
   - with `PTOS_SRC=<pt-os checkout>` set, the checkout's files have the
@@ -98,14 +105,18 @@ A unit lists, besides its file (`src/units.rs`):
   with their signature: they become parameters, as `opaque` functions
   (`arch::context::switch_context`, the assembly context switch);
 - `heap`: the unit uses the kernel heap (`Rust.Heap`, below);
-- `arcs`: the objects counted by `Arc` (below).
+- `arcs`: the objects counted by `Arc` (below);
+- `mmio`: the functions (`file:fn`) whose volatile 32-bit accesses are
+  device accesses (below; for pt-os, the GIC driver's `rd` and `wr`);
+- `dev_regs`: system registers read as devices (below; the physical
+  counter `CNTPCT_EL0`).
 
 ## The subset and its meaning
 
 The translator parses the source with `syn` and translates each function
 on its own, in continuation-passing style. Anything outside the subset is
-an error, never a silent approximation: labelled loops, `while let`,
-`for` over anything but a `usize` range, a `loop` or `while` without a
+an error, never a silent approximation: labelled loops, `while let` (but for a device loop, below),
+`for` over anything but a `usize` range or a local `Vec`, a `loop` or `while` without a
 measure, closures other than the argument of a closure parameter,
 generics other than the result type of a closure parameter, traits,
 references other than `self` and those to objects, heap allocation, a
@@ -267,7 +278,67 @@ contents of heap blocks are the translation's values, not `St.mem`
 **Named primitives** (`Unit::prims`) are calls the model gives a
 meaning in `Rust/Std.lean`; for pt-os, `send_resched_ipi(cpu)` (an MMIO
 write to the interrupt controller, outside the modelled memory) is
-`Rust.sendReschedIpi`, which changes nothing (item 15).
+`Rust.sendReschedIpi`, which changes nothing (item 15), and
+`arch::halt()` (`-> !`: `msr daifset, #0xf`, then `wfe` for ever) is
+`Rust.halt`, `.panic`: the run ends there, as after an abort.
+
+**Devices** (`Unit::mmio`, `Unit::dev_regs`). In the functions `mmio`
+lists, `read_volatile(a as *const u32)` is `Rust.mmioRead32 st.dev a` and
+`write_volatile(a as *mut u32, v)` is `Rust.mmioWrite32 st.dev a v`
+(`.ub` on a null or misaligned address); anywhere else a volatile 32-bit
+access is refused. `St.dev : Rust.Dev` holds what device reads return,
+an input of the run (the `k`-th read of the register at `a` returns
+`mmio a k`; the `k`-th read of a register in `dev_regs` returns
+`regs k`), counts the reads, and logs the MMIO accesses (addresses and
+values). They change nothing else: device registers are not memory of
+the model (item 17). Every run of the real code is a run of the
+translation for the values it read, so a theorem for all inputs covers
+whatever the devices do. A read of a register in `dev_regs`
+(`isb; mrs {}, cntpct_el0`) is `Rust.Dev.readReg`: each read is the next
+value, where `sys_regs` gives one value for the run.
+
+**Loops that run while a device answers.** `while let PAT = e { body }`
+is accepted only in a function whose `LoopHint` is `DEVICE_MEASURE`
+(`"@device"`): `loop { match e { PAT => body, _ => break } }` under
+`Rust.loopDec` with the measure `Rust.Dev.left` (the MMIO reads left
+before the run's bound `Dev.bound`, an input), so every iteration must
+make an MMIO read. A run whose loop ends within the bound is translated
+exactly; for one that never ends (a device that keeps answering), the
+translation claims nothing (`ub`).
+
+**The interrupt path's other constructs** (in a unit of several files):
+- an enum may have variants with integer or `bool` fields (`Other(u32)`),
+  constructed as `E::V(x)` and matched as `E::V(p)`;
+- an integer `match` may use a constant of another file of the unit
+  (`gic::TIMER_INTID =>`); `u64::MAX`/`usize::MAX`;
+- `u32` `+` and `-` are checked as `usize`'s (`Rust.add32`, `Rust.sub32`);
+- `x.f.compare_exchange(old, new, o1, o2)` on an atomic field (`Ok(old)`
+  and the field set, or `Err(v)`), and `r.is_ok()`;
+- `asm!` blocks of `msr cntp_cval_el0, {}`, `msr cntp_ctl_el0, {}` and
+  `isb` (the EL1 physical timer) may have `options(nomem)`;
+- a `static` lock may hold a `Vec` (`IrqSpinLock::new(Vec::new())`), its
+  guard may be dropped early with `drop(guard)` (written back then, not
+  again at the end of the scope), and on a guarded `Vec`:
+  `v.partition_point(p)` (`Rust.partitionPoint`: the prefix satisfying
+  `p`, if `v` is partitioned by it, `ub` otherwise, where Rust's binary
+  search is unspecified), `let w: Vec<_> = v.drain(..n).collect()`
+  (`Rust.drainTo`, a panic past the end; `collect` allocates one block
+  if `n > 0`) and `v.first().map_or(d, f)`; `p` and `f` must be pure
+  closures (no effect, no failure), whose parameter may be a tuple
+  pattern of names and `_` (`*d` is the value of a component);
+- `for PAT in v` for a local `Vec` `v` (moved), `PAT` a name or a tuple
+  of names and `_` (`Rust.forList`); an element's `Arc` is moved or
+  dropped at the end of the iteration, a `_` on one is refused, and a
+  `Vec` holding `Arc`s must be moved (dropping one is refused);
+- on a `static` array of objects, `S[i]` as a place and
+  `S.iter().any(f)`, `S.iter().filter(f).find(g)`,
+  `S.iter().filter(f).min_by_key(k)` (first least key; integer, `bool`
+  and pair keys), with the closures run in Rust's lazy order
+  (`Rust.anyM`, `filterFindM`, `filterMinByKeyM`), and on the `Option`
+  of an object `o.map(f)` and `o.unwrap_or(d)`; a closure variable may
+  take `&&T` for an object `T`;
+- a short-circuit operand may call a function that uses the state
+  (`if l then r else false` on the value and the state).
 
 **Join points.** In a unit of several files, when every branch of an
 `if`/`match` reaches the code after it with the same variables, that code
@@ -316,14 +387,15 @@ model's memory and descriptors.
     `.ok` is, among other things, a proof of termination.
   - `while c { ... }` is the same with a measure from `loop_hints`: each
     iteration is `if c then body else brk`, with `c` a `bool`.
-  - Locking inside a loop, `while let`, labels and `break` with a value
+  - Locking inside a loop, `while let` (but for a device loop), labels and `break` with a value
     are refused.
 
 **`asm!`** is allowed only inside `unsafe`, with string templates whose
 every line is one of the instructions of `Rust/Arm.lean` (`dsb ishst`,
 `dsb ish`, `isb`, `tlbi vae1is, {}`, `tlbi aside1is, {}`,
 `tlbi vmalle1is`, `msr ttbr0_el1, {}`, `dc cvau, {}`, `ic ialluis`,
-`msr daifset, #imm`, `msr daifclr, #imm`, `msr daif, {}`), only
+`msr daifset, #imm`, `msr daifclr, #imm`, `msr daif, {}`,
+`msr cntp_cval_el0, {}`, `msr cntp_ctl_el0, {}`), only
 `in(reg)` operands and at most `options(nostack, preserves_flags)`. A
 block appends its instructions, in order, to `St.asm`; the translated
 code is otherwise unaffected, except that a unit whose `asm!` names
@@ -378,7 +450,7 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 7,000 lines of Rust (`src/translate.rs`).
+   CPS plumbing. It is about 7,800 lines of Rust (`src/translate.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -449,6 +521,21 @@ function only if all of the following hold.
     the model.
 16. **Timer.** `CNTPCT_EL0` is read as a context value, as `CTR_EL0`
     and `TPIDR_EL1` (fixed for the run): theorems hold for every value.
+    In units that list it in `dev_regs` (the interrupt dispatch) each
+    read is a device read instead (item 17). The writes of
+    `CNTP_CVAL_EL0` and `CNTP_CTL_EL0` are `Rust.Arm` instructions with
+    the model's meaning (`msrCntpCval_exec`, `msrCntpCtl_exec`).
+17. **Devices.** A volatile 32-bit access in a function `Unit::mmio`
+    lists is an access to a device register at that address, not to
+    memory: it reads a value the run supplies and changes no byte of the
+    model's memory (`St.mem`, and through it the ARM64 model's). That the
+    addresses are device registers is checked where it matters
+    (`PtOs.IrqRust`: every address the GIC path accesses is
+    `0x0801_000c` or `0x0801_0010`, the GIC's CPU interface in `virt`'s
+    first GiB of MMIO, which `dev_not_protected` shows lies in no
+    protected frame and no process's frame); that the device does not
+    write RAM behind the kernel's back (no DMA from the GIC) is assumed.
+    `arch::halt()` stops the core (`Rust.halt`).
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the
