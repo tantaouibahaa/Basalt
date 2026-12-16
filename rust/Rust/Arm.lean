@@ -50,6 +50,11 @@ inductive Insn where
   | daifClr (imm : UInt64)
   /-- `msr daif, Xt` with `Xt = x`: D A I F from bits 9 to 6 of `x` -/
   | msrDaif (x : UInt64)
+  /-- `msr cntp_cval_el0, Xt` with `Xt = x`: the EL1 physical timer's
+  comparator -/
+  | msrCntpCval (x : UInt64)
+  /-- `msr cntp_ctl_el0, Xt` with `Xt = x`: its control (`ENABLE`, `IMASK`) -/
+  | msrCntpCtl (x : UInt64)
 
 /-- The 64-bit value of a register operand. -/
 def bv (x : UInt64) : BitVec 64 := BitVec.ofNat 64 x.toNat
@@ -72,6 +77,8 @@ def Insn.exec : Insn → State → State
   | .daifSet imm, s => s.setDAIF (s.daifBits ||| imm.toNat)
   | .daifClr imm, s => s.setDAIF (s.daifBits &&& (15 - imm.toNat))
   | .msrDaif x, s => s.setDAIF (fld (bv x) 6 4)
+  | .msrCntpCval x, s => { s with sys := { s.sys with CNTP_CVAL_EL0 := bv x } }
+  | .msrCntpCtl x, s => { s with sys := { s.sys with CNTP_CTL_EL0 := BitVec.ofNat 64 (fld (bv x) 0 2) } }
 
 /-- A sequence of instructions, oldest first. -/
 def run : List Insn → State → State
@@ -175,6 +182,49 @@ theorem msrDaif_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) (x : 
 (`0xd51b4228`) decode to these operations. -/
 theorem decode_daifset2 : Arm64.decode 0xd50342df = .MSR_IMM .DAIFSet 2 := rfl
 theorem decode_msr_daif : Arm64.decode 0xd51b4228 = .MSR_REG (sreg 3 3 4 2 1) 8 := rfl
+
+/-- `msr cntp_cval_el0, Xt` and `msr cntp_ctl_el0, Xt` at EL1, if `Xt`
+holds the operand: the model's `exec` of the decoded instruction is
+`Insn.exec` followed by the PC advance. -/
+theorem msrCntpCval_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) (x : UInt64)
+    (hel : s.PSTATE.EL = .EL1) (hx : s.rX t = bv x) :
+    Arm64.exec fail tr (.MSR_REG (sreg 3 3 14 2 2) t) s = .ok ((Insn.msrCntpCval x).exec s).next := by
+  have hw : sysWrite s (sreg 3 3 14 2 2) (s.rX t) = .some { s with sys := { s.sys with CNTP_CVAL_EL0 := s.rX t } } := rfl
+  have e : Arm64.exec fail tr (.MSR_REG (sreg 3 3 14 2 2) t) s = (match s.PSTATE.EL with
+      | .EL1 => (match sysWrite s (sreg 3 3 14 2 2) (s.rX t) with
+        | .some s' => Res.ok s'.next
+        | .none => .exc .UNDEFINED)
+      | .EL0 => (match el0Access s (sreg 3 3 14 2 2) true with
+        | .ok => (match sysWrite s (sreg 3 3 14 2 2) (s.rX t) with
+          | .some s' => Res.ok s'.next
+          | .none => .exc .UNDEFINED)
+        | .undef => .exc .UNDEFINED
+        | .trap => .exc (.SYSTRAP (sysTrapIss (sreg 3 3 14 2 2) t (!true))))) := rfl
+  rw [e, hel, hw, hx]
+  rfl
+
+theorem msrCntpCtl_exec (fail : Bool) (tr : Translator) (t : Nat) (s : State) (x : UInt64)
+    (hel : s.PSTATE.EL = .EL1) (hx : s.rX t = bv x) :
+    Arm64.exec fail tr (.MSR_REG (sreg 3 3 14 2 1) t) s = .ok ((Insn.msrCntpCtl x).exec s).next := by
+  have hw : sysWrite s (sreg 3 3 14 2 1) (s.rX t) =
+      .some { s with sys := { s.sys with CNTP_CTL_EL0 := BitVec.ofNat 64 (fld (s.rX t) 0 2) } } := rfl
+  have e : Arm64.exec fail tr (.MSR_REG (sreg 3 3 14 2 1) t) s = (match s.PSTATE.EL with
+      | .EL1 => (match sysWrite s (sreg 3 3 14 2 1) (s.rX t) with
+        | .some s' => Res.ok s'.next
+        | .none => .exc .UNDEFINED)
+      | .EL0 => (match el0Access s (sreg 3 3 14 2 1) true with
+        | .ok => (match sysWrite s (sreg 3 3 14 2 1) (s.rX t) with
+          | .some s' => Res.ok s'.next
+          | .none => .exc .UNDEFINED)
+        | .undef => .exc .UNDEFINED
+        | .trap => .exc (.SYSTRAP (sysTrapIss (sreg 3 3 14 2 1) t (!true))))) := rfl
+  rw [e, hel, hw, hx]
+  rfl
+
+/-- `msr cntp_cval_el0, x8` (`0xd51be248`) and `msr cntp_ctl_el0, x9`
+(`0xd51be229`) decode to these operations. -/
+theorem decode_msr_cntp_cval : Arm64.decode 0xd51be248 = .MSR_REG (sreg 3 3 14 2 2) 8 := rfl
+theorem decode_msr_cntp_ctl : Arm64.decode 0xd51be229 = .MSR_REG (sreg 3 3 14 2 1) 9 := rfl
 
 theorem tlbiVmalle1is_exec (fail : Bool) (tr : Translator) (s : State) (hel : s.PSTATE.EL = .EL1) :
     Arm64.exec fail tr (.TLBI .VMALLE1 31) s = .ok ((Insn.tlbiVmalle1is).exec s).next := by

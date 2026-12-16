@@ -1,7 +1,8 @@
 //! The pt-os translation units.
 
 use crate::translate::{
-    Board, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, Prim, Skip, SysReg, Unit, UnitFile,
+    Board, DEVICE_MEASURE, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, Prim, Skip, SysReg, Unit,
+    UnitFile,
 };
 
 /// pt-os's physical frame allocator, `src/mem/frame.rs`.
@@ -43,6 +44,8 @@ pub const PTOS_FRAME: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// pt-os's page tables, ASIDs and TLB maintenance, `src/arch/mmu.rs`.
@@ -89,6 +92,8 @@ pub const PTOS_MMU: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// The units below translate a few items of larger files (`Unit::only`).
@@ -123,6 +128,8 @@ pub const PTOS_ARCH: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// The per-core state, `src/sched/percpu.rs`: `this_cpu`, `irq_stack_top`.
@@ -155,6 +162,8 @@ pub const PTOS_PERCPU: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// The scheduler's entry points on the exception paths, `src/sched/mod.rs`.
@@ -194,6 +203,8 @@ pub const PTOS_SCHED: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// The scheduler core, `schedule_impl` (`src/sched/mod.rs`), with the
@@ -335,6 +346,8 @@ pub const PTOS_SCHEDULE: Unit = Unit {
     }],
     heap: true,
     arcs: &["Tcb"],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// `el0_irq_leave`, called by the EL0 IRQ vector, `src/arch/user.rs`.
@@ -366,6 +379,8 @@ pub const PTOS_USER: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// `irq_exit`, called by the IRQ vectors, `src/kernel.rs`.
@@ -397,7 +412,149 @@ pub const PTOS_KERNEL: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
+};
+
+/// The interrupt dispatch, `irq_dispatch` (`src/kernel.rs`), with what it
+/// calls on the timer and GIC paths of the QEMU `virt` board (GICv2, the
+/// EL1 physical timer): `platform::dispatch_irqs` and the GIC driver, the
+/// scheduler's tick (`on_tick`), the sleep queue (`wake_expired`), waking
+/// threads (`wake`, `make_ready`, `select_cpu`) and the run queue.
+pub const PTOS_IRQ: Unit = Unit {
+    name: "ptos-irq",
+    file: "src/kernel.rs",
+    namespace: "PtOs.Irq",
+    output: "ptos-spec/PtOs/Generated/Irq.lean",
+    extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
+    extern_fns: &[],
+    boards: &[],
+    lock_type: "crate::sync::spin::IrqSpinLock",
+    revision: REVISION,
+    copies: "rust/tests/ptos-src",
+    module: "PtOs.Generated.Irq",
+    test: "rust/tests/ptos_irq.rs",
+    deps: &[],
+    ignored_imports: &[],
+    skip: &[],
+    // The GIC answers spurious once nothing is pending.
+    loop_hints: &[LoopHint { func: "dispatch_irqs", measure: DEVICE_MEASURE }],
+    // `this_cpu` reads the core's `PerCpu` address, set once at boot.
+    sys_regs: &[SysReg { reg: "tpidr_el1", field: "TPIDR_EL1" }],
+    rust_module: "crate::kernel",
+    only: &[
+        "src/platform/mod.rs:Irq",
+        "src/sched/mod.rs:ThreadState",
+        "src/sched/mod.rs:READY",
+        "src/sched/mod.rs:BLOCKED",
+        "src/sched/runqueue.rs:BANDS",
+        "src/sched/runqueue.rs:RunQueue",
+        "src/platform/gic.rs:GICC",
+        "src/platform/gic.rs:GICC_IAR",
+        "src/platform/gic.rs:GICC_EOIR",
+        "src/platform/gic.rs:TIMER_INTID",
+        "src/platform/gic.rs:UART_INTID",
+        "src/platform/gic.rs:RESCHED_SGI",
+        "src/platform/gic.rs:SPURIOUS",
+        "src/sched/percpu.rs:PERCPU",
+        "PANICKED",
+        "STRAY_IRQS",
+        "src/sched/mod.rs:POLICY_FIFO",
+        "src/sched/mod.rs:TIME_SLICE",
+        "src/sched/mod.rs:TICK_TICKS",
+        "src/sched/sleep.rs:SLEEPERS",
+        "src/sched/sleep.rs:EARLIEST",
+        "src/arch/mod.rs:IrqState",
+        "src/arch/mod.rs:irq_save",
+        "src/arch/mod.rs:irq_restore",
+        "src/arch/timer.rs:counter",
+        "src/arch/timer.rs:set_deadline",
+        "src/sched/percpu.rs:this_cpu",
+        "src/sched/runqueue.rs:band",
+        "src/sched/mod.rs:Tcb::priority",
+        "src/sched/runqueue.rs:RunQueue::push",
+        "src/sched/mod.rs:should_preempt",
+        "src/sched/mod.rs:kick",
+        "src/sched/mod.rs:select_cpu",
+        "src/sched/mod.rs:make_ready",
+        "src/sched/mod.rs:wake",
+        "src/sched/sleep.rs:wake_expired",
+        "src/sched/mod.rs:on_tick",
+        "src/platform/gic.rs:rd",
+        "src/platform/gic.rs:wr",
+        "src/platform/gic.rs:ack",
+        "src/platform/gic.rs:eoi",
+        "src/platform/virt.rs:heartbeat",
+        "src/platform/virt.rs:dispatch_irqs",
+        "irq_dispatch",
+    ],
+    objects: &[
+        Object { name: "Tcb", fields: &["prio", "state", "affinity", "last_cpu", "rq_cpu", "slice_left", "is_idle"] },
+        Object {
+            name: "PerCpu",
+            fields: &[
+                "id",
+                "online",
+                "current",
+                "rq",
+                "nr_queued",
+                "need_resched",
+                "is_idle",
+                "current_prio",
+                "next_tick",
+                "ticks",
+                "idle_ticks",
+                "ipis",
+            ],
+        },
+    ],
+    opaque: &[],
+    files: &[
+        UnitFile { file: "src/platform/mod.rs", rust_module: "crate::platform" },
+        UnitFile { file: "src/platform/virt.rs", rust_module: "crate::platform::virt" },
+        UnitFile { file: "src/platform/gic.rs", rust_module: "crate::platform::gic" },
+        UnitFile { file: "src/sched/mod.rs", rust_module: "crate::sched" },
+        UnitFile { file: "src/sched/sleep.rs", rust_module: "crate::sched::sleep" },
+        UnitFile { file: "src/sched/percpu.rs", rust_module: "crate::sched::percpu" },
+        UnitFile { file: "src/sched/runqueue.rs", rust_module: "crate::sched::runqueue" },
+        UnitFile { file: "src/arch/timer.rs", rust_module: "crate::arch::timer" },
+        UnitFile { file: "src/arch/mod.rs", rust_module: "crate::arch" },
+    ],
+    features: &["qemu-virt"],
+    prims: &[
+        Prim {
+            path: "crate::platform::send_resched_ipi",
+            lean: "Rust.sendReschedIpi",
+            params: &["usize"],
+            ret: "()",
+            doc: "a write to the interrupt controller's MMIO registers (the GIC's `GICD_SGIR` on `virt`) \
+                  that the model's memory does not contain",
+        },
+        Prim {
+            path: "crate::arch::halt",
+            lean: "Rust.halt",
+            params: &[],
+            ret: "()",
+            doc: "`msr daifset, #0xf` then `wfe` for ever (`-> !`): the core stops, the run ends here, as \
+                  after a panic",
+        },
+    ],
+    extern_opaque: &[ExternOpaque {
+        path: "crate::console::uart_irq",
+        sig: "fn uart_irq()",
+        reason: "the console UART's receive interrupt: the PL011's MMIO and the receive handler the `os` \
+                 crate registers (a function pointer), not on the timer and GIC paths; what the proofs \
+                 need of it is a hypothesis",
+    }],
+    heap: true,
+    arcs: &["Tcb"],
+    // The GIC's registers: `gic::rd` and `gic::wr` are its only accesses.
+    mmio: &["src/platform/gic.rs:rd", "src/platform/gic.rs:wr"],
+    // The physical counter (`timer::counter`) advances: each read is an
+    // input of the run.
+    dev_regs: &[SysReg { reg: "cntpct_el0", field: "CNTPCT_EL0" }],
 };
 
 /// Every unit, by command-line name.
-pub const UNITS: &[&Unit] = &[&PTOS_FRAME, &PTOS_MMU, &PTOS_ARCH, &PTOS_PERCPU, &PTOS_SCHED, &PTOS_USER, &PTOS_KERNEL, &PTOS_SCHEDULE];
+pub const UNITS: &[&Unit] =
+    &[&PTOS_FRAME, &PTOS_MMU, &PTOS_ARCH, &PTOS_PERCPU, &PTOS_SCHED, &PTOS_USER, &PTOS_KERNEL, &PTOS_SCHEDULE, &PTOS_IRQ];

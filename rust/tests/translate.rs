@@ -2,7 +2,8 @@
 //! subset, and that it refuses what is outside it.
 
 use basalt_rust::translate::{
-    Dep, ExternOpaque, LoopHint, Object, Opaque, Prim, SysReg, Unit, UnitFile, translate_files, translate_source,
+    DEVICE_MEASURE, Dep, ExternOpaque, LoopHint, Object, Opaque, Prim, SysReg, Unit, UnitFile, translate_files,
+    translate_source,
 };
 
 const T: Unit = Unit {
@@ -33,6 +34,8 @@ const T: Unit = Unit {
     extern_opaque: &[],
     heap: false,
     arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
@@ -489,4 +492,136 @@ fn units_of_several_files() {
 fn match_guards_are_refused() {
     refused("pub fn f(a: Option<usize>) -> usize { match a { Some(x) if x > 3 => x, _ => 0 } }", "unsupported pattern");
     refused("pub fn f(a: usize) -> usize { match a { 0 if a > 3 => 1, _ => 0 } }", "unsupported pattern");
+}
+
+/// A unit of two files for the interrupt path's constructs: device
+/// functions (`src/d.rs:rd`, `wr`), the counter as a device register, a
+/// `while let` loop that runs while a device answers, a `static` array of
+/// objects, a sleep queue of `Arc`s, an enum with a variant with a field.
+const D_FILE: UnitFile = UnitFile { file: "src/d.rs", rust_module: "crate::d" };
+const IRQT: Unit = Unit {
+    objects: &[Object { name: "Tcb", fields: &["state"] }, Object { name: "Cpu", fields: &["n", "on"] }],
+    files: &[D_FILE],
+    prims: &[Prim { path: "crate::p::halt", lean: "Rust.halt", params: &[], ret: "()", doc: "a test" }],
+    heap: true,
+    arcs: &["Tcb"],
+    mmio: &["src/d.rs:rd", "src/d.rs:wr"],
+    dev_regs: &[SysReg { reg: "cntpct_el0", field: "CNTPCT_EL0" }],
+    loop_hints: &[LoopHint { func: "f", measure: DEVICE_MEASURE }],
+    only: &["E", "CPUS", "Q", "src/d.rs:R", "src/d.rs:K", "src/d.rs:rd", "src/d.rs:wr", "src/d.rs:ack", "f"],
+    ..T
+};
+const IRQT_H: &str = "use alloc::sync::Arc;\nuse alloc::vec::Vec;\nuse core::arch::asm;\n\
+    use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};\nuse crate::sync::IrqSpinLock;\n\
+    pub struct Tcb { pub state: AtomicU8 }\npub struct Cpu { pub n: AtomicUsize, pub on: AtomicBool }\n\
+    pub enum E { A, B(u32) }\npub static CPUS: [Cpu; 2] = [Cpu::new(), Cpu::new()];\n\
+    static Q: IrqSpinLock<Vec<(u64, Arc<Tcb>)>> = IrqSpinLock::new(Vec::new());\n";
+const IRQT_D: &str = "use core::ptr::{read_volatile, write_volatile};\npub const R: usize = 0x1000;\npub const K: u32 = 7;\n\
+    pub fn rd(a: usize) -> u32 { unsafe { read_volatile(a as *const u32) } }\n\
+    pub fn wr(a: usize, v: u32) { unsafe { write_volatile(a as *mut u32, v) } }\n\
+    pub fn ack() -> Option<u32> { let v = rd(R); if v == K { None } else { Some(v) } }\n";
+
+fn irqt(u: &Unit, src: &str) -> Result<String, String> {
+    translate_files(u, &format!("{IRQT_H}{src}"), &[(&D_FILE, IRQT_D.to_string())], &[], &[])
+}
+
+fn irqt_ok(src: &str) -> String {
+    irqt(&IRQT, src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+fn irqt_refused(src: &str, msg: &str) {
+    match irqt(&IRQT, src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
+
+#[test]
+fn devices() {
+    // The device functions' volatile accesses are MMIO on `St.dev`.
+    let t = irqt_ok("pub fn f() -> u32 { crate::d::rd(4096) }");
+    assert!(t.contains("Rust.mmioRead32 st.dev a") && t.contains("Rust.mmioWrite32 st.dev a v"), "{t}");
+    assert!(t.contains("dev : Rust.Dev"), "{t}");
+    // Anywhere else they are refused.
+    irqt_refused("pub fn f(a: usize) -> u32 { unsafe { core::ptr::read_volatile(a as *const u32) } }", "device functions");
+    // The counter is a device register: each read the next value.
+    let t = irqt_ok(
+        "pub fn f() -> u64 { let c: u64; unsafe { asm!(\"isb\", \"mrs {}, cntpct_el0\", out(reg) c, options(nomem, nostack, preserves_flags)); } c }",
+    );
+    assert!(t.contains("Rust.Dev.readReg st.dev") && t.contains("Rust.Arm.Insn.isb"), "{t}");
+    // A `while let` that runs while the device answers, measured by the device reads left.
+    let t = irqt_ok("pub fn f() { while let Some(v) = crate::d::ack() { crate::d::wr(4096, v); } }");
+    assert!(t.contains("Rust.Dev.left") && t.contains("Rust.loopDec") && t.contains("Rust.Ctl.brk"), "{t}");
+    irqt_refused("pub fn f() { loop { crate::d::wr(4096, 1); } }", "for a `while let` loop only");
+    // Without the device measure, `while let` stays refused.
+    refused("pub fn f(a: Option<usize>) { while let Some(x) = a { } }", "`while let`");
+    // The timer's registers, `nomem` on a block that writes them.
+    let t = irqt_ok("pub fn f(d: u64) { unsafe { asm!(\"msr cntp_cval_el0, {}\", \"msr cntp_ctl_el0, {}\", \"isb\", in(reg) d, in(reg) 1u64, options(nomem, nostack, preserves_flags)); } }");
+    assert!(t.contains("Rust.Arm.Insn.msrCntpCval d, Rust.Arm.Insn.msrCntpCtl (1 : UInt64), Rust.Arm.Insn.isb"), "{t}");
+    // A primitive that does not return.
+    let t = irqt_ok("pub fn f() { crate::p::halt(); }");
+    assert!(t.contains("Rust.bind Rust.halt"), "{t}");
+}
+
+#[test]
+fn enums_with_fields_and_u32() {
+    let t = irqt_ok("pub fn f(x: u32) -> u32 { match E::B(x) { E::A => 0, E::B(y) => y } }");
+    assert!(t.contains("| B (f0 : UInt32)") && t.contains("E.B x") && t.contains("| .B y =>"), "{t}");
+    refused("pub enum E { A(u32) }", "only enums of unit variants");
+    // A constant of another file of the unit as a pattern.
+    let t = irqt_ok("pub fn f(x: u32) -> u32 { match x { crate::d::K => 1, _ => 0 } }");
+    assert!(t.contains("decide (x = (K c))"), "{t}");
+    // Checked `u32` arithmetic.
+    let t = irqt_ok("pub fn f(x: u32) -> u32 { x - 1 }");
+    assert!(t.contains("Rust.sub32 c.ov x (1 : UInt32)"), "{t}");
+    // `compare_exchange` and `is_ok`.
+    let t = irqt_ok("pub fn f(t: Arc<Tcb>) -> bool { t.state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::Acquire).is_ok() }");
+    assert!(t.contains("Rust.isOk") && t.contains("Rust.Result.ok old") && t.contains("Rust.Arc.drop"), "{t}");
+    // `u64::MAX`.
+    let t = irqt_ok("pub fn f() -> u64 { u64::MAX }");
+    assert!(t.contains("18446744073709551615"), "{t}");
+}
+
+#[test]
+fn queues_of_arcs() {
+    let t = irqt_ok(
+        "pub fn f(now: u64) { let mut q = Q.lock(); let n = q.partition_point(|(d, _)| *d <= now); \
+         let v: Vec<_> = q.drain(..n).collect(); let e = q.first().map_or(u64::MAX, |(d, _)| *d); drop(q); \
+         for (_, t) in v { drop(t); } }",
+    );
+    for x in ["Rust.partitionPoint (fun (x : (UInt64 × UInt64)) => decide (x.1 ≤ now))", "Rust.drainTo q n", "Rust.Heap.collect",
+        "Rust.firstMapOr", "@Rust.forList", "Q := q_1", "Rust.Arc.drop"]
+    {
+        assert!(t.contains(x), "{x}:\n{t}");
+    }
+    // A `Vec` of `Arc`s that is not moved would be dropped: refused.
+    irqt_refused("pub fn f(n: usize) { let mut q = Q.lock(); let v: Vec<_> = q.drain(..n).collect(); }", "a `Vec` holding `Arc`s is dropped");
+    irqt_refused(
+        "pub fn f(n: usize) { let mut q = Q.lock(); let v: Vec<_> = q.drain(..n).collect(); drop(q); for (_, _) in v { } }",
+        "a pattern that drops an `Arc`",
+    );
+    // `partition_point`'s predicate must be pure.
+    irqt_refused("pub fn f(now: u64) -> usize { let q = Q.lock(); q.partition_point(|(d, _)| *d / now <= 1) }", "must be pure");
+    // `collect` only into a `Vec`.
+    irqt_refused("pub fn f(n: usize) { let mut q = Q.lock(); let v = q.drain(..n).collect(); }", "`collect` into a `Vec` only");
+}
+
+#[test]
+fn iterators_over_static_objects() {
+    let t = irqt_ok(
+        "pub fn f() -> usize { if CPUS.iter().any(|c| c.on.load(Ordering::Relaxed)) { return 1; } \
+         let on = |c: &&Cpu| c.on.load(Ordering::Relaxed); \
+         if let Some(c) = CPUS.iter().filter(on).find(|c| c.n.load(Ordering::Relaxed) == 0) { return c.n.load(Ordering::Relaxed); } \
+         CPUS.iter().filter(on).min_by_key(|c| (c.n.load(Ordering::Relaxed), true)).map(|c| c.n.load(Ordering::Relaxed)).unwrap_or(0) }",
+    );
+    for x in ["@Rust.anyM UInt64 St", "@Rust.filterFindM UInt64 St", "@Rust.filterMinByKeyM UInt64 (UInt64 × Bool) St",
+        "(fun (a b : (UInt64 × Bool)) =>", "@Rust.mapOptM UInt64 UInt64 St", "Rust.unwrapOr", "Rust.Arr.toList c.CPUS (2 : UInt64).toNat"]
+    {
+        assert!(t.contains(x), "{x}:\n{t}");
+    }
+    // A short-circuit operand that uses the state.
+    let t = irqt_ok("pub fn f(b: bool) -> bool { b || CPUS.iter().any(|c| c.on.load(Ordering::Relaxed)) }");
+    assert!(t.contains("if b = true then .ok (true, st)"), "{t}");
+    // Other iterator adaptors are refused.
+    irqt_refused("pub fn f() -> usize { CPUS.iter().count() }", "unknown name `CPUS`");
 }
