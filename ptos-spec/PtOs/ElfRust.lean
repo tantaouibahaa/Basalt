@@ -125,12 +125,18 @@ theorem sync_icache_any {c : Mmu.Ctx} {start len : UInt64} {st : Mmu.St} {r : Un
 theorem reach_icache {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
     {ins : List Rust.Arm.Insn} (h : Reach c σ0 s0 st0 p a st) (e : mmuSt st' = { mmuSt st with asm := st.asm ++ ins })
     (hne : Mmu.NoEffect ins) (hnt : NoTtbr ins) : Reach c σ0 s0 st0 p a st' := by
-  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho⟩ := h
+  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho, hfl⟩ := h
   have ea : Mmu.after (l ++ ins) s0 (mmuSt st') = Mmu.after l s0 (mmuSt st) := by
     show { Rust.Arm.run (l ++ ins) s0 with mem := armMem (mmuSt st').mem } =
       { Rust.Arm.run l s0 with mem := armMem (mmuSt st).mem }
     rw [Rust.Arm.run_append, hne, e]
-  refine ⟨σ, P, l ++ ins, ?_, noTtbr_append l ins hl hnt, ?_, ?_, hh, ho⟩
+  have hfl' : FL c st0 → FL c st' := fun f0 => by
+    have f := hfl f0
+    have e1 : st'.POOL = st.POOL := congrArg Mmu.St.POOL e
+    have e2 : st'.mem = st.mem := congrArg Mmu.St.mem e
+    have e3 : st'.ASIDS = st.ASIDS := congrArg Mmu.St.ASIDS e
+    exact ⟨by rw [e1, e2]; exact f.1, by rw [e3]; exact f.2⟩
+  refine ⟨σ, P, l ++ ins, ?_, noTtbr_append l ins hl hnt, ?_, ?_, hh, ho, hfl'⟩
   · show (mmuSt st').asm = _
     rw [e]
     show st.asm ++ ins = _
@@ -362,7 +368,7 @@ theorem spawn_load {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
   obtain ⟨hins1, _, a0, l1, l2, pre, eσ1, hh1⟩ := hok m rfl
   subst eσ1
   have hrun := local_trans (load_local hc h16 h64 h32 (p := p) hload) hrest
-  obtain ⟨σ, P, l, hasm, hn, hs, hr', hh, ho⟩ := hrun _ _ _ hr1 hh1
+  obtain ⟨σ, P, l, hasm, hn, hs, hr', hh, ho, _⟩ := hrun _ _ _ hr1 hh1
   rw [after_after] at hs hr'
   have hn' : NoTtbr (ins1 ++ l) := noTtbr_append ins1 l (by rw [hins1]; exact True.intro) hn
   refine ⟨σ, P, ins1 ++ l, ?_, hn', Mmu.steps_trans hs1 hs, hr', hh, noTtbr_ttbr0 _ s0 hn', fun q hq => ?_,

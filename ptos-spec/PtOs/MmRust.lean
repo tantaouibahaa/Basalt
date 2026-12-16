@@ -61,6 +61,7 @@ import PtOs.Generated.Mm
 import PtOs.MmuNew
 import PtOs.MmuDrop
 import PtOs.El1Rust
+import PtOs.MmuTotal
 
 namespace PtOs.MmRust
 
@@ -293,18 +294,37 @@ theorem after_after (s : State) (l l' : List Rust.Arm.Insn) (m m' : Mmu.St) :
   rw [Rust.Arm.run_append]
   exact run_with_mem l' (Rust.Arm.run l s) (armMem m.mem) (armMem m'.mem)
 
+/-- The frame allocator's free list intact and the ASID allocator's
+counters right: what `Mmu.RelF` adds to `Mmu.Rel`. -/
+def FL (c : Mm.Ctx) (st : Mm.St) : Prop := Frame.FreeList c.mmu.frame st.POOL st.mem ∧ Mmu.AsidCtr c.mmu st.ASIDS
+
+/-- A change of memory that leaves both allocators alone and no frame the
+model has free keeps the free list (`Frame.freeList_owner`). -/
+theorem fl_mem {c : Mm.Ctx} {σ : Sys} {s : State} {st cur : Mm.St} (hr : Mmu.Rel c.mmu σ (mmuSt st) s) (hf : FL c st)
+    (hp : cur.POOL = st.POOL) (ha : cur.ASIDS = st.ASIDS) (hm : ∀ x, σ.owner (x / 4096) = .free → cur.mem x = st.mem x) :
+    FL c cur := by
+  refine ⟨?_, by rw [ha]; exact hf.2⟩
+  rw [hp]
+  exact Frame.freeList_owner hr.pool hr.coupled hf.1 hm
+
+theorem fl_congr {c : Mm.Ctx} {st st' : Mm.St} (h : FL c st) (e : mmuSt st' = mmuSt st) : FL c st' := by
+  have e1 : st'.POOL = st.POOL := congrArg Mmu.St.POOL e
+  have e2 : st'.mem = st.mem := congrArg Mmu.St.mem e
+  have e3 : st'.ASIDS = st.ASIDS := congrArg Mmu.St.ASIDS e
+  exact ⟨by rw [e1, e2]; exact h.1, by rw [e3]; exact h.2⟩
+
 /-- From `s₀`, related to `σ₀` with `st₀`, the state `st` with the handle
 `a` of `p`'s address space is reached by accepted `Steps` that issued no
 `msr ttbr0_el1` and changed only `p`'s address space. -/
 def Reach (c : Mm.Ctx) (σ0 : Sys) (s0 : State) (st0 : Mm.St) (p : Nat) (a : Mmu.AddressSpace) (st : Mm.St) : Prop :=
   ∃ (σ : Sys) (P : Proc) (l : List Rust.Arm.Insn), st.asm = st0.asm ++ l ∧ NoTtbr l ∧
     Steps σ0 s0 σ (Mmu.after l s0 (mmuSt st)) ∧ Mmu.Rel c.mmu σ (mmuSt st) (Mmu.after l s0 (mmuSt st)) ∧
-    Mmu.Handle σ p P a ∧ Others σ0 σ p
+    Mmu.Handle σ p P a ∧ Others σ0 σ p ∧ (FL c st0 → FL c st)
 
 theorem reach_refl {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {p : Nat} {P : Proc} {a : Mmu.AddressSpace}
     (hr : Mmu.Rel c.mmu σ0 (mmuSt st0) s0) (hh : Mmu.Handle σ0 p P a) : Reach c σ0 s0 st0 p a st0 := by
   obtain ⟨hs, hr'⟩ := Mmu.rel_same hr
-  exact ⟨σ0, P, [], (List.append_nil _).symm, True.intro, hs, hr', hh, others_refl σ0 p⟩
+  exact ⟨σ0, P, [], (List.append_nil _).symm, True.intro, hs, hr', hh, others_refl σ0 p, id⟩
 
 /-- The heap is not part of the relation. -/
 theorem reach_heap {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
@@ -315,7 +335,7 @@ theorem reach_map {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : 
     {a a' : Mmu.AddressSpace} {va : UInt64} {perms : Mmu.PagePerms} {r : Rust.Result UInt64 Mmu.VmError} {m : Mmu.St}
     (h : Reach c σ0 s0 st0 p a st) (hm : Mmu.AddressSpace.map c.mmu a va perms (mmuSt st) = .ok (r, a', m)) :
     Reach c σ0 s0 st0 p a' (wb st m) := by
-  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho⟩ := h
+  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho, hfl⟩ := h
   obtain ⟨σ1, P1, σ', P', ins, hasm', _, hs', hr', hh', _, hcase, hok, herr⟩ := Mmu.map_refines hc hr hh hm
   rw [after_after] at hs' hr'
   have hins : NoTtbr ins := by
@@ -337,7 +357,11 @@ theorem reach_map {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : 
     | err e =>
       rw [(herr e rfl).2.1]
       exact ho1
-  refine ⟨σ', P', l ++ ins, ?_, noTtbr_append l ins hl hins, Mmu.steps_trans hs hs', hr', hh', others_trans ho ho'⟩
+  have hfl' : FL c st0 → FL c (wb st m) := fun f0 => by
+    have f := hfl f0
+    obtain ⟨hf, ha⟩ := Mmu.map_keeps hc hr hh f.1 hm
+    exact ⟨hf, by show Mmu.AsidCtr c.mmu m.ASIDS; rw [ha]; exact f.2⟩
+  refine ⟨σ', P', l ++ ins, ?_, noTtbr_append l ins hl hins, Mmu.steps_trans hs hs', hr', hh', others_trans ho ho', hfl'⟩
   show m.asm = st0.asm ++ (l ++ ins)
   rw [hasm', ← List.append_assoc]
   show st.asm ++ ins = _
@@ -348,7 +372,7 @@ theorem reach_unmap {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 
     {a a' : Mmu.AddressSpace} {va : UInt64} {b : Bool} {m : Mmu.St}
     (h : Reach c σ0 s0 st0 p a st) (hm : Mmu.AddressSpace.unmap c.mmu a va (mmuSt st) = .ok (b, a', m)) :
     Reach c σ0 s0 st0 p a' (wb st m) := by
-  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho⟩ := h
+  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho, hfl⟩ := h
   obtain ⟨σ', P', ins, hasm', _, hs', hr', hh', hf, ht⟩ := Mmu.unmap_refines hc hr hh hm
   rw [after_after] at hs' hr'
   have hins : NoTtbr ins := by
@@ -367,7 +391,11 @@ theorem reach_unmap {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 
       obtain ⟨_, f, r, x, pre, e, _⟩ := ht rfl
       rw [e]
       exact others_unmap hr.good.inv pre
-  refine ⟨σ', P', l ++ ins, ?_, noTtbr_append l ins hl hins, Mmu.steps_trans hs hs', hr', hh', others_trans ho ho'⟩
+  have hfl' : FL c st0 → FL c (wb st m) := fun f0 => by
+    have f := hfl f0
+    obtain ⟨hf, ha⟩ := Mmu.unmap_keeps hc hr hh f.1 hm
+    exact ⟨hf, by show Mmu.AsidCtr c.mmu m.ASIDS; rw [ha]; exact f.2⟩
+  refine ⟨σ', P', l ++ ins, ?_, noTtbr_append l ins hl hins, Mmu.steps_trans hs hs', hr', hh', others_trans ho ho', hfl'⟩
   show m.asm = st0.asm ++ (l ++ ins)
   rw [hasm', ← List.append_assoc]
   show st.asm ++ ins = _
@@ -438,8 +466,8 @@ theorem map_region_reach' {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys}
 /-- A state with the same page-table part is reached as well. -/
 theorem reach_congr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
     (h : Reach c σ0 s0 st0 p a st) (e : mmuSt st' = mmuSt st) : Reach c σ0 s0 st0 p a st' := by
-  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho⟩ := h
-  refine ⟨σ, P, l, ?_, hl, ?_, ?_, hh, ho⟩
+  obtain ⟨σ, P, l, hasm, hl, hs, hr, hh, ho, hfl⟩ := h
+  refine ⟨σ, P, l, ?_, hl, ?_, ?_, hh, ho, fun f0 => fl_congr (hfl f0) e⟩
   · show (mmuSt st').asm = _
     rw [e]
     exact hasm
@@ -1388,7 +1416,7 @@ theorem reach_owner {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {p : 
     (h : Reach c σ0 s0 st0 p a st) :
     ∃ (σ : Sys) (P : Proc) (l : List Rust.Arm.Insn), Mmu.Rel c.mmu σ (mmuSt st) (Mmu.after l s0 (mmuSt st)) ∧
       Mmu.Handle σ p P a ∧ ∀ f q, σ.owner f = .user p → q ≠ p → (σ0.owner f).belongs q = false := by
-  obtain ⟨σ, P, l, _, _, _, hr, hh, ho⟩ := h
+  obtain ⟨σ, P, l, _, _, _, hr, hh, ho, _⟩ := h
   exact ⟨σ, P, l, hr, hh, fun f q hf hq => others_owner ho hf hq⟩
 
 /-! ## `Mm::new` -/
@@ -1584,10 +1612,11 @@ theorem local_refl (c : Mm.Ctx) (p : Nat) (st : Mm.St) (a : Mmu.AddressSpace) : 
 /-- A `Reach` run followed by a `Local` one is a `Reach` run. -/
 theorem reach_local {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a a' : Mmu.AddressSpace}
     (h : Reach c σ0 s0 st0 p a st) (hl : Local c p st a st' a') : Reach c σ0 s0 st0 p a' st' := by
-  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, ho⟩ := h
-  obtain ⟨σ', P', l', hasm', hn', hs', hr', hh', ho'⟩ := hl σ _ P hr hh
+  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, ho, hfl⟩ := h
+  obtain ⟨σ', P', l', hasm', hn', hs', hr', hh', ho', hfl2⟩ := hl σ _ P hr hh
   rw [after_after] at hs' hr'
-  refine ⟨σ', P', l ++ l', ?_, noTtbr_append l l' hn hn', Mmu.steps_trans hs hs', hr', hh', others_trans ho ho'⟩
+  refine ⟨σ', P', l ++ l', ?_, noTtbr_append l l' hn hn', Mmu.steps_trans hs hs', hr', hh', others_trans ho ho',
+    fun f0 => hfl2 (hfl f0)⟩
   rw [hasm', hasm, List.append_assoc]
 
 theorem local_trans {c : Mm.Ctx} {p : Nat} {st1 st2 st3 : Mm.St} {a1 a2 a3 : Mmu.AddressSpace}
@@ -1605,10 +1634,17 @@ theorem local_write_unchecked {c : Mm.Ctx} {st st' : Mm.St} {p : Nat} {m : Mm.Mm
     {r : Rust.Result Unit Mm.Errno} (h : Mm.Mm.write_unchecked c m va data st = .ok (r, st')) :
     Local c p st m.space st' m.space := by
   intro σ s P hr hh
-  obtain ⟨est, hs, hr', _, _⟩ := write_unchecked_spec hr hh h
+  obtain ⟨est, hs, hr', hw, _⟩ := write_unchecked_spec hr hh h
   have ea : st'.asm = st.asm := by rw [est]
   have e : Mmu.after [] s (mmuSt st') = { s with mem := armMem st'.mem } := rfl
-  refine ⟨σ, P, [], by rw [ea, List.append_nil], True.intro, ?_, ?_, hh, others_refl σ p⟩
+  have hfl' : FL c st → FL c st' := fun f0 => by
+    refine fl_mem hr f0 (by rw [est]) (by rw [est]) (fun x hx => ?_)
+    by_cases hne : st'.mem x = st.mem x
+    · exact hne
+    · have := hw x hne
+      rw [hx] at this
+      cases this
+  refine ⟨σ, P, [], by rw [ea, List.append_nil], True.intro, ?_, ?_, hh, others_refl σ p, hfl'⟩
   · rw [e]
     exact hs
   · rw [e]
@@ -1731,7 +1767,7 @@ theorem spawn_rollback {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {
   obtain ⟨σ1, ins1, hasm1, _, hs1, hr1, hok, _⟩ := new_spec hc hr hfresh hnew
   obtain ⟨hins1, _, a0, l1, l2, pre, eσ1, hh1⟩ := hok m rfl
   subst eσ1
-  obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho⟩ := hrun _ _ _ hr1 hh1
+  obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho, _⟩ := hrun _ _ _ hr1 hh1
   rw [after_after] at hs2 hr2
   have hn12 : NoTtbr (ins1 ++ l) := noTtbr_append ins1 l (by rw [hins1]; exact True.intro) hn2
   have httbr2 : (Mmu.after (ins1 ++ l) s0 (mmuSt st2)).sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 :=

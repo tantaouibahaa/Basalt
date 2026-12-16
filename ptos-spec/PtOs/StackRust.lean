@@ -102,11 +102,13 @@ theorem bufsK_create {σ : Sys} {p a l1 l2 : Nat} {b : Rust.Bufs} (pre : CreateP
 theorem reach_ok {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
     (h : Reach c σ0 s0 st0 p a st) (ho : ∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OK σ st st') :
     Reach c σ0 s0 st0 p a st' := by
-  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, hot⟩ := h
+  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, hot, hfl⟩ := h
   have o := ho σ _ hr
   obtain ⟨hs', hr'⟩ := rel_mem (m' := mmuSt st') hr o.pool o.asids (fun x hx => o.mem x (Or.inl hx))
   have e : Mmu.after l s0 (mmuSt st') = { Mmu.after l s0 (mmuSt st) with mem := armMem st'.mem } := rfl
-  refine ⟨σ, P, l, by rw [o.asm]; exact hasm, hn, ?_, ?_, hh, hot⟩
+  have hfl' : FL c st0 → FL c st' := fun f0 =>
+    fl_mem hr (hfl f0) o.pool o.asids (fun x hx => o.mem x (Or.inr (Or.inr hx)))
+  refine ⟨σ, P, l, by rw [o.asm]; exact hasm, hn, ?_, ?_, hh, hot, hfl'⟩
   · rw [e]
     exact Mmu.steps_trans hs hs'
   · rw [e]
@@ -137,7 +139,7 @@ theorem reach_placeBytes {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} 
     have : ¬UInt64.size < (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat + l.length := fun e => hc (Or.inr (Or.inr e))
     rw [hlen]
     omega
-  obtain ⟨σ, P, l', hasm, hn, hs, hr, hh, hot⟩ := h
+  obtain ⟨σ, P, l', hasm, hn, hs, hr, hh, hot, hfl⟩ := h
   have hK := bufsK_others hot hb _ _ h0 hw
   let st' : Mm.St := { st with mem := fun x => if (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
       x < (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat + l.length then
@@ -157,7 +159,15 @@ theorem reach_placeBytes {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} 
           cases e1)
     · exact if_neg e)
   have e : Mmu.after l' s0 (mmuSt st') = { Mmu.after l' s0 (mmuSt st) with mem := armMem st'.mem } := rfl
-  refine ⟨σ, P, l', hasm, hn, ?_, ?_, hh, hot⟩
+  have hfl' : FL c st0 → FL c st' := fun f0 => fl_mem hr (hfl f0) rfl rfl (fun x hx => by
+    show (if _ then _ else st.mem x) = st.mem x
+    by_cases e : (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
+        x < (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat + l.length
+    · obtain ⟨hk, _, _, _⟩ := hK x e.1 (by rw [hlen]; exact e.2)
+      rw [hk] at hx
+      cases hx
+    · exact if_neg e)
+  refine ⟨σ, P, l', hasm, hn, ?_, ?_, hh, hot, hfl'⟩
   · show Steps σ0 s0 σ (Mmu.after l' s0 (mmuSt st'))
     rw [e]
     exact Mmu.steps_trans hs hs'

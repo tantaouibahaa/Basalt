@@ -144,7 +144,7 @@ theorem live_drop {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : 
     Done c σ0 s0 r.2 := by
   obtain ⟨st1, a0, l1, l2, pre, hr, hasm1, hs1, hre⟩ := h
   have hfresh := pre.fresh
-  obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho⟩ := hre
+  obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho, _⟩ := hre
   rw [after_after] at hs2 hr2
   have hn12 : NoTtbr ([Rust.Arm.Insn.dsbIshst] ++ l) := noTtbr_append _ l True.intro hn2
   have httbr2 : (Mmu.after ([Rust.Arm.Insn.dsbIshst] ++ l) s0 (mmuSt st)).sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 :=
