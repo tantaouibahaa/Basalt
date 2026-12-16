@@ -175,4 +175,61 @@ theorem read_u64_spec {c : Mm.Ctx} {σ : Sys} {s : State} {p : Nat} {P : Proc} {
   obtain ⟨hs, hr'⟩ := keeps_rel hr fin.1
   exact ⟨fin.1, hs, hr', fin.2⟩
 
+theorem opt_cases {α β : Type} {o : Option α} {a : α → Rust.Out β} {b : Rust.Out β} {r : β} {P : Prop}
+    (h : @Option.rec α (fun _ => Rust.Out β) b a o = .ok r) (hs : ∀ z, a z = .ok r → P) (hn : b = .ok r → P) : P := by
+  cases o with
+  | some z => exact hs z h
+  | none => exact hn h
+
+theorem keeps_heap {σ : Sys} {st cur : Mm.St} (h : Keeps σ st cur) (hp : Rust.Heap) : Keeps σ st { cur with heap := hp } := h
+
+/-- **`Mm::read_cstr`** (`mm.rs:219-237`) reads the string only through
+`copy_from_user` on the process's own `Mm`, a page (at most 256 bytes) at
+a time, into 256-byte stack arrays, appending to a `Vec` on the heap; it
+changes no page table, no user frame and nothing the page-table code
+keeps: an accepted step keeping `Mmu.Rel`. -/
+theorem read_cstr_spec {c : Mm.Ctx} {σ : Sys} {s : State} {p : Nat} {P : Proc} {m : Mm.Mm} {va max : UInt64}
+    {st st' : Mm.St} {r : Rust.Result (List UInt8) Mm.Errno} (hr : Mmu.Rel c.mmu σ (mmuSt st) s)
+    (hh : Mmu.Handle σ p P m.space) (hk : StackOk σ st.stack) (h : Mm.Mm.read_cstr c m va max st = .ok (r, st')) :
+    Keeps σ st st' ∧ Steps σ s σ { s with mem := armMem st'.mem } ∧
+      Mmu.Rel c.mmu σ (mmuSt st') { s with mem := armMem st'.mem } := by
+  unfold Mm.Mm.read_cstr at h
+  obtain ⟨t9, h9, h⟩ := Rust.bind_eq_ok h
+  have c9 : CtlOk (fun x : List UInt8 × UInt64 × Mm.St => Keeps σ st x.2.2)
+      (fun x : Rust.Result (List UInt8) Mm.Errno × Mm.St => Keeps σ st x.2) t9 := by
+    refine loopDec_ok h9 (keeps_refl σ st) ?_
+    intro x q hx hq
+    obtain ⟨t1, _, hq⟩ := Rust.bind_eq_ok hq
+    obtain ⟨t2, _, hq⟩ := Rust.bind_eq_ok hq
+    obtain ⟨t3, h3, hq⟩ := Rust.bind_eq_ok hq
+    obtain ⟨k3, kb3, hw3⟩ := keeps_stackBuf hx hk (by decide) h3
+    obtain ⟨t4, h4, hq⟩ := Rust.bind_eq_ok hq
+    have kb4 := subslice_kernelBuf kb3 hw3 h4
+    obtain ⟨t5, h5, hq⟩ := Rust.bind_eq_ok hq
+    obtain ⟨k5, _⟩ := keeps_copy hr hh k3 kb4 h5
+    refine res_cases hq (fun e hq => by cases hq; exact k5) (fun x hq => ?_)
+    obtain ⟨t6, _, hq⟩ := Rust.bind_eq_ok hq
+    refine opt_cases hq (fun z hq => ?_) (fun hq => ?_)
+    · obtain ⟨t7, _, hq⟩ := Rust.bind_eq_ok hq
+      obtain ⟨hp, _, hq⟩ := Rust.bind_eq_ok hq
+      cases hq
+      exact keeps_heap k5 hp
+    · obtain ⟨t8, _, hq⟩ := Rust.bind_eq_ok hq
+      obtain ⟨hp, _, hq⟩ := Rust.bind_eq_ok hq
+      rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
+      · cases hq
+        exact keeps_heap k5 hp
+      · refine res_cases hq (fun e hq => by cases hq; exact keeps_heap k5 hp) (fun x2 hq => ?_)
+        cases hq
+        exact keeps_heap k5 hp
+  have fin : Keeps σ st st' := by
+    refine loopThen_ok (P := fun x : Rust.Result (List UInt8) Mm.Errno × Mm.St => Keeps σ st x.2) h c9 ?_ ?_
+    · intro z w _ hw
+      cases hw
+    · intro z w hz hw
+      cases hw
+      exact hz
+  obtain ⟨hs, hr'⟩ := keeps_rel hr fin
+  exact ⟨fin, hs, hr'⟩
+
 end PtOs.MmRust

@@ -1001,8 +1001,9 @@ now includes objects and atomics, items 11 and 12):
   through `Mm`'s methods (Rust's privacy and memory safety of its safe
   code; its only `unsafe` blocks are `mm.rs`'s two copies and
   `process.rs`'s two `set_address_space` calls), that the composition
-  in `process::spawn`/`elf::load`/`setup_stack`/`read_cstr` and
-  `wait_child` is as described, and that it writes the frame only as
+  in `process::spawn`/`setup_stack` and `wait_child` is as described
+  (`elf::load`, `read_u64` and `read_cstr` are translated and proved,
+  "The memory system calls"), and that it writes the frame only as
   `process_main` does (`RunArg`).
 
 Findings:
@@ -1397,6 +1398,16 @@ another, `Others`):
   process's frames, never the kernel's, a page table or another
   process's page.
 
+* **`read_u64_spec`, `read_cstr_spec`** (`PtOs/ArgsRust.lean`):
+  `Mm::read_u64` and `Mm::read_cstr` (`mm.rs:211-237`, translated with
+  their stack byte arrays, `rust/README.md` trusted base item 22), from a
+  state in `Mmu.Rel` with the process's handle live and the run's stack
+  buffers in kernel memory (`StackOk`), change no page table, no user
+  frame, no allocator or ASID state and no `asm!` log (`Keeps`): each run
+  that returns is an accepted step keeping `Mmu.Rel`, and it reads user
+  memory only through `copy_from_user` on the process's own `Mm`
+  (`copy_from_user_spec`: from frames that process owns).
+
 This discharges the `syscall::dispatch` assumption (item 11, "The Rust
 code of the exception paths") for these functions. Assumed:
 
@@ -1421,10 +1432,7 @@ code of the exception paths") for these functions. Assumed:
   `setup_stack`, which calls only `map_region` and `write_unchecked` on
   the new `Mm`, and on an error drops the `Mm` (`spawn_rollback`), is read
   off the source; with that, `spawn_load` and `spawn_rollback` are the
-  composition. `Mm::read_cstr` (`mm.rs:219-237`, a stack chunk and a
-  `Vec`) and `read_u64` are not translated (stack byte arrays as slices
-  are outside the subset); they read user memory only through
-  `copy_from_user`.
+  composition.
 * **Drops outside `exit_process`.** The drops of a never-loaded `Mm` on
   `spawn`'s error paths are now inside `KStep.destroy`'s precondition
   (item 4) and proved (`spawn_rollback`, above), as runs of the translated
@@ -1459,8 +1467,7 @@ code of the exception paths") for these functions. Assumed:
   proved.
 
 Not proved: `dispatch`'s glue and the `sys_*` functions on their
-translation; `spawn`'s own code, `setup_stack`, `read_cstr`, `read_u64`
-and `wait_child`; the bytes `map_region` writes (its page-table and
+translation; `spawn`'s own code, `setup_stack` and `wait_child`; the bytes `map_region` writes (its page-table and
 allocator stores) as a footprint (what is proved is which page tables
 change and which frames change owner); that the VMAs agree with the page tables (each VMA's pages
 mapped with its permissions: the isolation argument rests on the

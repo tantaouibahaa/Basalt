@@ -7,7 +7,8 @@
 //! copies through the process's own tables, `Mm::new`, and the exit
 //! sequence with `drop_refines` and `TcbTtbrOk`, `spawn`'s rollback
 //! through `drop_refines` under the spawning thread's tables, and the ELF
-//! loader `os/src/elf.rs` in `ptos-spec/PtOs/ElfRust.lean`): every module elaborates,
+//! loader `os/src/elf.rs` in `ptos-spec/PtOs/ElfRust.lean`, `read_u64` and
+//! `read_cstr` in `ArgsRust.lean`): every module elaborates,
 //! every declaration is kernel-checked, and the export round trips through
 //! `export::replay` and `checker2` with the standard axioms only.
 
@@ -17,9 +18,9 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 5] = ["Rust.Std", "PtOs.Generated.Mm", "PtOs.El1Rust", "PtOs.MmRust", "PtOs.ElfRust"];
+const MODULES: [&str; 6] = ["Rust.Std", "PtOs.Generated.Mm", "PtOs.El1Rust", "PtOs.MmRust", "PtOs.ElfRust", "PtOs.ArgsRust"];
 
-const THEOREMS: [&str; 33] = [
+const THEOREMS: [&str; 35] = [
     "PtOs.MmRust.reach_map",
     "PtOs.MmRust.reach_unmap",
     "PtOs.MmRust.map_region_reach",
@@ -53,6 +54,8 @@ const THEOREMS: [&str; 33] = [
     "PtOs.MmRust.steps_kernel_owner",
     "PtOs.MmRust.kernelBuf_of_kernel",
     "PtOs.MmRust.reach_kernelBuf",
+    "PtOs.MmRust.read_u64_spec",
+    "PtOs.MmRust.read_cstr_spec",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

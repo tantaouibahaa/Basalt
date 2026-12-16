@@ -31,8 +31,9 @@ so that properties of Rust code can be proved in Basalt. Its units:
   the `ptos-mmu` unit, `map_region`, `sbrk`, `translate`, `check` and the
   copies between user and kernel memory, and the ELF loader
   `os/src/elf.rs` (`load`, with its three reads of the image as opaque
-  functions) (unit `ptos-mm`, `ptos-spec/PtOs/Generated/Mm.lean`), proved
-  in `ptos-spec/PtOs/MmRust.lean` and `ElfRust.lean` to change page
+  functions) and the argument reads `read_u64`/`read_cstr` (unit `ptos-mm`,
+  `ptos-spec/PtOs/Generated/Mm.lean`), proved in
+  `ptos-spec/PtOs/{MmRust,ElfRust,ArgsRust}.lean` to change page
   tables only through the refined `map`/`unmap`/`new` and to copy only to
   and from the process's own frames;
 - pt-os's Rust boot path on the `virt` board, `boot_primary`
@@ -374,6 +375,23 @@ translation does not).
   file had one);
 - a struct literal of a dependency's struct (`PagePerms { write, exec }`).
 
+**Stack byte arrays** (in a unit of several files; `read_u64` and
+`read_cstr` of `os/src/mm.rs`):
+- `let x = [0u8; N];` is a stack buffer (`Rust.stackBuf`, trusted base
+  item 22): `x` is a mutable byte slice of `N` zero bytes of `St.mem`, and
+  the state has `stack : Rust.Stack`; any other array repeat expression
+  stays refused;
+- `&x`, `&mut x` of a byte slice, and subslices `x[lo..hi]`, `x[..hi]`,
+  `x[lo..]` (`Rust.subslice`, a panic out of bounds), also borrowed;
+- `s.iter().position(|&b| p)` for a pure `p` (`Rust.slicePosition`);
+- `v.extend_from_slice(s)` for a `Vec<u8>` `v` (it may allocate,
+  `Rust.Heap.grow`; it counts as an assignment of `v` for the loops that
+  carry it), and `let v = Vec::new();` whose element type such a later
+  call fixes;
+- `u64::from_le_bytes(b)` of an 8-byte stack array (`Rust.readLe64`);
+- a `loop` without `break` in a function returning a value: what would
+  follow it cannot run (`.ub`).
+
 **Devices** (`Unit::mmio`, `Unit::dev_regs`). In the functions `mmio`
 lists, `read_volatile(a as *const u32)` is `Rust.mmioRead32 st.dev a` and
 `write_volatile(a as *mut u32, v)` is `Rust.mmioWrite32 st.dev a v`
@@ -689,6 +707,20 @@ function only if all of the following hold.
     written, as every `asm!` instruction (item 9). A `static`'s value
     when the Rust code starts is its initializer (the loader places
     `.data`; the assembly boot path zeroes `.bss`).
+22. **Stack byte arrays are memory.** A local `[0u8; N]` is `N` bytes of
+    `St.mem` at an address the run supplies (`Rust.Stack`: the `k`-th such
+    array of the run is at `addr k`), zeroed when it is made; the theorems
+    hold for every such address under their hypothesis on it (for pt-os,
+    `StackOk`: in no page table and no user frame, which
+    `ptos-spec/PtOs/ElfRust.lean`'s `reach_kernelBuf` gives for addresses
+    in the kernel image). That rustc places the array there, and does not
+    reuse the bytes for anything else while it is live, is assumed. A
+    `Vec<u8>`'s bytes are values (a list), as every `Vec`'s (item 13);
+    `extend_from_slice` copies the slice's bytes of `St.mem` into it.
+23. **The ELF reads.** `elf::load`'s `u16_at`, `u32_at` and `u64_at` are
+    parameters (their `rd::<N>` has a const generic parameter, outside
+    the subset): the theorems hold for whatever they return, given that
+    they change no page-table state (`PtOs.MmRust.Pure`).
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the

@@ -54,7 +54,8 @@ explicit, justified assumption.
      spawning thread's `TTBR0`, are accepted by the model and proved to
      roll it back (`spawn_rollback`); `dispatch`'s glue and the `sys_*`
      functions, `process::spawn`'s own code (proved only through the
-     calls it makes), `setup_stack`, `read_cstr` and `wait_child` remain;
+     calls it makes), `setup_stack` and `wait_child` remain (`read_u64`
+     and `read_cstr` are proved);
    - the fatal-exception handler;
    - the Rust boot code up to the first address-space operation: proved
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
