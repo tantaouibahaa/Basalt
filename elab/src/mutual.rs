@@ -59,8 +59,8 @@ fn mutual_core(el: &mut Elab, ds: &[(&Decl, Name)], span: Span, out: &mut DeclOu
                 explicit.push(n);
             }
         }
-        if !matches!(d.kind, DeclKind::Def | DeclKind::Abbrev) {
-            return Err(ElabError::new(d.span, "only `def`s are supported in mutual recursion"));
+        if !matches!(d.kind, DeclKind::Def | DeclKind::Abbrev | DeclKind::Theorem | DeclKind::Lemma) {
+            return Err(ElabError::new(d.span, "only `def`s and `theorem`s are supported in mutual recursion"));
         }
         if d.termination_by.is_some() || d.decreasing_by.is_some() || !d.where_decls.is_empty() {
             return Err(ElabError::new(d.span, "mutual recursion: `termination_by`, `decreasing_by` and `where` are not supported"));
@@ -151,6 +151,25 @@ fn mutual_bodies(
         let v = el.meta.mk_lambda_fvars(&xs, &v).map_err(|e| el.merr(span, e))?;
         el.meta.pop_locals_to(len);
         vals.push(v);
+    }
+    // As in Lean, the block is split into strongly connected components of
+    // its call graph, compiled callees first (the other functions stay
+    // locals until the end).
+    let len_b = el.meta.num_locals();
+    let fn_tys: Vec<Expr> = tys.iter().map(|(t, _)| t.clone()).collect();
+    let fids: Vec<FVarId> = fs.iter().map(|f| f.as_fvar().expect("local")).collect();
+    let comps = crate::mutual_block::sccs(&vals, &fids);
+    if comps.len() > 1 {
+        let r = split_block(el, ds, &fn_tys, fs, &vals, &comps, explicit, out, span);
+        el.meta.pop_locals_to(len_b);
+        return r;
+    }
+    // Structural recursion over a mutual or nested block (`mutual_block.rs`).
+    if let Some((values, opened)) = el.block_structural(fs, &fn_tys, &vals, span)? {
+        let opened: Vec<Option<crate::mutual_block::Opened>> = opened.into_iter().map(Some).collect();
+        let r = finish_block(el, ds, &fn_tys, fs, &values, &opened, explicit, out, span);
+        el.meta.pop_locals_to(len_b);
+        return r;
     }
     // The common structural argument: the first one, of a closed inductive type.
     let mut ind: Option<Expr> = None;
@@ -259,16 +278,152 @@ fn mutual_bodies(
         value: vals2[0].clone(),
         hint: None,
     });
-    for (i, (_, n)) in ds.iter().enumerate() {
-        out.decls.push(Declaration::Definition {
-            name: n.clone(),
-            lparams: lparams.clone(),
-            ty: tys2[i + 1].clone(),
-            value: fix(&vals2[i + 1]),
-            hint: None,
-        });
+    for (i, (d, n)) in ds.iter().enumerate() {
+        out.decls.push(mk_decl(d, n.clone(), lparams.clone(), tys2[i + 1].clone(), fix(&vals2[i + 1])));
     }
     out.mutual_folds.push((gname, ds.iter().map(|(_, n)| n.clone()).collect()));
+    Ok(())
+}
+
+fn mk_decl(d: &Decl, name: Name, lparams: Vec<Name>, ty: Expr, value: Expr) -> Declaration {
+    match d.kind {
+        DeclKind::Theorem | DeclKind::Lemma => Declaration::Theorem { name, lparams, ty, value },
+        _ => Declaration::Definition { name, lparams, ty, value, hint: None },
+    }
+}
+
+/// A block whose call graph has several components: each is compiled on
+/// its own (by structural recursion over a mutual or nested block, by
+/// single-function structural recursion, or not at all if it is not
+/// recursive), callees first.
+#[allow(clippy::too_many_arguments)]
+fn split_block(
+    el: &mut Elab,
+    ds: &[(&Decl, Name)],
+    tys: &[Expr],
+    fs: &[Expr],
+    vals: &[Expr],
+    comps: &[Vec<usize>],
+    explicit: &[Name],
+    out: &mut DeclOut,
+    span: Span,
+) -> EResult<()> {
+    let n = fs.len();
+    let fids: Vec<FVarId> = fs.iter().map(|f| f.as_fvar().expect("local")).collect();
+    let mut values: Vec<Option<Expr>> = vec![None; n];
+    let mut opened: Vec<Option<crate::mutual_block::Opened>> = (0..n).map(|_| None).collect();
+    let mut order = Vec::new();
+    for c in comps {
+        order.extend(c.iter().copied());
+        let cf: Vec<FVarId> = c.iter().map(|j| fids[*j]).collect();
+        if c.len() == 1 && !has_any_fvar(&vals[c[0]], &cf) {
+            values[c[0]] = Some(vals[c[0]].clone());
+            continue;
+        }
+        let cfs: Vec<Expr> = c.iter().map(|j| fs[*j].clone()).collect();
+        let ctys: Vec<Expr> = c.iter().map(|j| tys[*j].clone()).collect();
+        let cvals: Vec<Expr> = c.iter().map(|j| vals[*j].clone()).collect();
+        if let Some((vs, os)) = el.block_structural(&cfs, &ctys, &cvals, span)? {
+            for ((j, v), o) in c.iter().zip(vs).zip(os) {
+                values[*j] = Some(v);
+                opened[*j] = Some(o);
+            }
+            continue;
+        }
+        if c.len() > 1 {
+            return Err(ElabError::new(
+                span,
+                "mutual recursion: a group of functions calling each other must recurse on the same type, or on types of one mutual or nested block",
+            ));
+        }
+        let j = c[0];
+        let arity = crate::mutual_block::call_arity(&cvals, fids[j]);
+        let o = el.open_fn(&tys[j], &vals[j], arity, &[]);
+        el.brecon_used = false;
+        let body = el.structural(&fs[j], &o.args, &o.body, &o.result, ds[j].0.span, None)?;
+        values[j] = Some(el.meta.mk_lambda_fvars(&o.args, &body).map_err(|e| el.merr(span, e))?);
+        if el.brecon_used {
+            opened[j] = Some(o);
+        }
+    }
+    // Declarations in dependency order.
+    let ds2: Vec<(&Decl, Name)> = order.iter().map(|j| ds[*j].clone()).collect();
+    let tys2: Vec<Expr> = order.iter().map(|j| tys[*j].clone()).collect();
+    let fs2: Vec<Expr> = order.iter().map(|j| fs[*j].clone()).collect();
+    let values2: Vec<Expr> = order.iter().map(|j| values[*j].clone().expect("compiled")).collect();
+    let mut opened2 = Vec::new();
+    for j in &order {
+        opened2.push(opened[*j].take());
+    }
+    finish_block(el, &ds2, &tys2, &fs2, &values2, &opened2, explicit, out, span)
+}
+
+/// The declarations of a block compiled by `Elab::block_structural`, and the
+/// unfolding equations `fⱼ.eq_def : ∀ args, fⱼ args = body` of its
+/// definitions (proved once they are declared, see
+/// `Frontend::prove_eq_jobs`).
+#[allow(clippy::too_many_arguments)]
+fn finish_block(
+    el: &mut Elab,
+    ds: &[(&Decl, Name)],
+    tys: &[Expr],
+    fs: &[Expr],
+    values: &[Expr],
+    opened: &[Option<crate::mutual_block::Opened>],
+    explicit: &[Name],
+    out: &mut DeclOut,
+    span: Span,
+) -> EResult<()> {
+    let fids: Vec<FVarId> = fs.iter().map(|f| f.as_fvar().expect("local")).collect();
+    let consts: Vec<Expr> = ds.iter().map(|(_, n)| Expr::cnst(n.clone(), Vec::new())).collect();
+    let to_consts = |e: &Expr| {
+        e.replace(&mut |s, _| s.as_fvar().and_then(|x| fids.iter().position(|f| *f == x)).map(|j| consts[j].clone()))
+    };
+    // The functions of other components are still locals in the values.
+    let values: Vec<Expr> = values.iter().map(|v| to_consts(&el.instantiate(v))).collect();
+    let values = &values[..];
+    let mut stmts = Vec::new();
+    for (j, o) in opened.iter().enumerate() {
+        let Some(o) = o else { continue };
+        if matches!(ds[j].0.kind, DeclKind::Theorem | DeclKind::Lemma) {
+            continue;
+        }
+        let result = el.instantiate(&o.result);
+        let Ok(lvl) = el.meta.get_level(&result) else { continue };
+        let lvl = el.meta.instantiate_level_mvars(&lvl);
+        let lhs = Expr::apps(fs[j].clone(), o.args.iter().cloned());
+        let body = el.instantiate(&o.body);
+        let eq = Expr::apps(Expr::cnst(Name::from("Eq"), vec![lvl]), [result, lhs, body]);
+        let Ok(stmt) = el.meta.mk_pi_fvars(&o.args, &eq) else { continue };
+        stmts.push((j, to_consts(&stmt)));
+    }
+    let mut all_tys: Vec<Expr> = tys.to_vec();
+    all_tys.extend(stmts.iter().map(|(_, s)| s.clone()));
+    let (lparams, tys2, vals2) = generalize_levels(el, &all_tys, values, explicit);
+    let lvls: Vec<Level> = lparams.iter().map(|n| Level::param(n.clone())).collect();
+    let names: Vec<Name> = ds.iter().map(|(_, n)| n.clone()).collect();
+    let fix = |e: &Expr| {
+        e.replace(&mut |s, _| match s.kind() {
+            ExprKind::Const(c, _) if names.contains(c) => Some(Expr::cnst(c.clone(), lvls.clone())),
+            _ => None,
+        })
+    };
+    for e in tys2.iter().chain(&vals2) {
+        if crate::util::has_expr_mvar(e) || e.has_mvar() {
+            return Err(ElabError::new(span, "internal: metavariables left after elaboration"));
+        }
+    }
+    for (j, (d, n)) in ds.iter().enumerate() {
+        out.decls.push(mk_decl(d, n.clone(), lparams.clone(), tys2[j].clone(), vals2[j].clone()));
+    }
+    for (k, (j, _)) in stmts.iter().enumerate() {
+        let stmt = fix(&tys2[ds.len() + k]);
+        if crate::util::has_expr_mvar(&stmt) || stmt.has_mvar() {
+            continue;
+        }
+        let n = &names[*j];
+        out.eq_jobs.push((n.clone(), n.append(&Name::from("eq_def")), lparams.clone(), stmt));
+    }
     Ok(())
 }
 

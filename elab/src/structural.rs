@@ -107,6 +107,28 @@ impl<'a> Elab<'a> {
                 ),
             ));
         }
+        // An argument of a mutual or nested inductive type: through the
+        // block's `brecOn` (`mutual_block.rs`).
+        let mut block_err: Option<String> = None;
+        if only.is_none() {
+            let rty = self.instantiate(result_ty);
+            let ty = self.meta.mk_pi_fvars(args, &rty).map_err(|e| self.merr(span, e))?;
+            let val = self.meta.mk_lambda_fvars(args, &body).map_err(|e| self.merr(span, e))?;
+            let len = self.meta.num_locals();
+            match self.block_structural(std::slice::from_ref(f), &[ty], &[val], span) {
+                Ok(Some((vals, _))) => {
+                    self.meta.pop_locals_to(len);
+                    self.brecon_used = true;
+                    return Ok(head_beta(&beta(&vals[0], args)));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Another argument may still work.
+                    self.meta.pop_locals_to(len);
+                    block_err = Some(e.msg.replace("fail to show termination: ", ""));
+                }
+            }
+        }
         for i in fixed..args.len() {
             if only.is_some_and(|k| k != usize::MAX && k != i) {
                 continue;
@@ -129,8 +151,10 @@ impl<'a> Elab<'a> {
         }
         let mut reasons: Vec<String> = reasons
             .into_iter()
+            .filter(|(_, why)| block_err.is_none() || !why.contains("mutual or nested inductive"))
             .map(|(i, why)| format!("argument #{} ({}): {why}", i + 1, self.pp(&args[i])))
             .collect();
+        reasons.extend(block_err);
         if fixed == args.len() {
             reasons.push("every recursive call passes all arguments unchanged".into());
         }
@@ -169,7 +193,7 @@ impl<'a> Elab<'a> {
             return Ok(Err("not an inductive type".into()));
         };
         if iv.all.len() > 1 || iv.nnested > 0 {
-            return Ok(Err("mutual and nested inductive types are not supported".into()));
+            return Ok(Err("its type is a mutual or nested inductive type".into()));
         }
         let np = iv.nparams as usize;
         let params = targs[..np].to_vec();
@@ -360,7 +384,7 @@ impl<'a> Elab<'a> {
 
     /// Iota-reduce recursor applications whose major premise is `major`
     /// (a constructor application).
-    fn iota_on(&mut self, e: &Expr, major: &Expr) -> Expr {
+    pub(crate) fn iota_on(&mut self, e: &Expr, major: &Expr) -> Expr {
         let env = self.env();
         let (mhead, margs) = major.get_app_fn_args();
         let Some((cname, _)) = mhead.as_const() else {
@@ -567,17 +591,51 @@ fn replace_calls(e: &Expr, cx: &RecCtx) -> Result<Expr, String> {
     })
 }
 
+/// A function compiled through `brecOn` (one of several for a mutual
+/// block): which of its arguments is the structural one, and where its
+/// result lives in the motives.
+pub(crate) struct BrecFn {
+    pub f: FVarId,
+    /// The number of arguments the recursion is on (more may be passed).
+    pub nargs: usize,
+    /// The structural argument.
+    pub i: usize,
+    /// Positions of its type's indices.
+    pub idx_pos: Vec<usize>,
+    /// The motive of the structural argument's type.
+    pub motive: usize,
+    /// Position among the functions of that motive and their number; the
+    /// motive is then their tuple (`And` if `prop`, else `PProd`).
+    pub group: (usize, usize),
+    pub prop: bool,
+}
+
 /// What the course-of-values compilation (`brecOn`) needs while it walks
 /// the body.
-struct BrecCtx {
-    f: FVarId,
-    args: Vec<Expr>,
-    fixed: usize,
-    i: usize,
-    idx_pos: Vec<usize>,
-    /// The `brecOn` motive `fun is x => Π others, R`.
-    motive: Expr,
-    span: Span,
+pub(crate) struct BrecCtx {
+    pub fns: Vec<BrecFn>,
+    /// The fixed arguments, passed unchanged in every call.
+    pub fixed_args: Vec<Expr>,
+    /// The `brecOn` motives `fun is x => Π others, R` (tuples of them for
+    /// several functions on one type).
+    pub motives: Vec<Expr>,
+    pub span: Span,
+}
+
+impl BrecCtx {
+    fn fids(&self) -> Vec<FVarId> {
+        self.fns.iter().map(|f| f.f).collect()
+    }
+}
+
+/// Component `pos` of an `n`-tuple `e` (`PProd`/`And` nested to the right).
+pub(crate) fn tuple_proj(e: Expr, pos: usize, n: usize, prop: bool) -> Expr {
+    let s = Name::from(if prop { "And" } else { "PProd" });
+    let mut e = e;
+    for _ in 0..pos.min(n - 1) {
+        e = Expr::proj(s.clone(), 1, e);
+    }
+    if pos < n - 1 { Expr::proj(s, 0, e) } else { e }
 }
 
 impl<'a> Elab<'a> {
@@ -612,12 +670,11 @@ impl<'a> Elab<'a> {
             return Ok(Err("not an inductive type".into()));
         };
         let brec = ind.str("brecOn");
+        if iv.all.len() > 1 || iv.nnested > 0 {
+            // Handled by `block_structural`.
+            return Ok(Err(format!("`{ind}` is a mutual or nested inductive type")));
+        }
         if !env.contains(&brec) || !env.contains(&ind.str("below")) {
-            if iv.all.len() > 1 || iv.nnested > 0 {
-                return Ok(Err(format!(
-                    "structural recursion over the mutual or nested inductive `{ind}` is not supported yet"
-                )));
-            }
             return Ok(Err(format!("`{ind}` has no `brecOn`")));
         }
         let np = iv.nparams as usize;
@@ -652,7 +709,12 @@ impl<'a> Elab<'a> {
         let below_ty = Expr::apps(Expr::cnst(ind.str("below"), blv.clone()), bargs.clone());
         let len = self.meta.num_locals();
         let b = self.meta.push_local(Name::from("below✝"), BinderInfo::Default, below_ty);
-        let cx = BrecCtx { f: fid, args: args.to_vec(), fixed, i, idx_pos, motive: motive.clone(), span };
+        let cx = BrecCtx {
+            fns: vec![BrecFn { f: fid, nargs: args.len(), i, idx_pos, motive: 0, group: (0, 1), prop: false }],
+            fixed_args: args[..fixed].to_vec(),
+            motives: vec![motive.clone()],
+            span,
+        };
         let r = self.brec_walk(&cx, body, &b);
         let r = match r {
             Ok(body2) => {
@@ -678,20 +740,20 @@ impl<'a> Elab<'a> {
 
     /// Replace the recursive calls in `e` by projections of `b` (the
     /// `below` local in scope), generalizing case splits over `b`.
-    fn brec_walk(&mut self, cx: &BrecCtx, e: &Expr, b: &Expr) -> Result<Expr, String> {
-        if !has_any_fvar(e, &[cx.f]) {
+    pub(crate) fn brec_walk(&mut self, cx: &BrecCtx, e: &Expr, b: &Expr) -> Result<Expr, String> {
+        if !has_any_fvar(e, &cx.fids()) {
             return Ok(e.clone());
         }
         match e.kind() {
             ExprKind::FVar(_) => Err("the recursive function is used without arguments".into()),
             ExprKind::App(..) => {
                 let (h, args) = e.get_app_fn_args();
-                if h.as_fvar() == Some(cx.f) {
+                if let Some(j) = h.as_fvar().and_then(|x| cx.fns.iter().position(|f| f.f == x)) {
                     let mut new_args = Vec::new();
                     for a in &args {
                         new_args.push(self.brec_walk(cx, a, b)?);
                     }
-                    return self.brec_call(cx, &new_args, b);
+                    return self.brec_call(cx, j, &new_args, b);
                 }
                 if let Some(r) = self.brec_add_arg(cx, h, &args, b)? {
                     return Ok(r);
@@ -747,20 +809,23 @@ impl<'a> Elab<'a> {
         }
     }
 
-    /// `J.rec ps motive minors is y rest` whose discriminant `y` (or an
+    /// `J.rec ps motives minors is y rest` whose discriminant `y` (or an
     /// index) occurs in the type of `b`: add `b` as an extra argument right
     /// after the major premise, so each branch gets its own refined `b`.
+    /// For a mutual or nested `J` the other motives are the constant
+    /// `PUnit` (the match compiler's `casesOn`), rebuilt at the new level.
     /// `None` if the application is not such a case split.
     fn brec_add_arg(&mut self, cx: &BrecCtx, h: &Expr, args: &[Expr], b: &Expr) -> Result<Option<Expr>, String> {
         let Some((rn, rls)) = h.as_const() else { return Ok(None) };
         let env = self.env();
         let Some(ConstantInfo::Recursor(rv)) = env.get(rn) else { return Ok(None) };
         let mi = rv.major_idx() as usize;
-        if rv.nmotives != 1 || args.len() <= mi {
+        if args.len() <= mi {
             return Ok(None);
         }
+        let Some(layout) = crate::util::rec_layout(rv) else { return Ok(None) };
         let Some(ConstantInfo::Inductive(jv)) = env.get(&rv.induct) else { return Ok(None) };
-        let (np, ni, nminors) = (rv.nparams as usize, rv.nindices as usize, rv.nminors as usize);
+        let (np, nm, ni, nminors) = (rv.nparams as usize, rv.nmotives as usize, rv.nindices as usize, rv.nminors as usize);
         let gens: Vec<Expr> = args[mi - ni..=mi].to_vec();
         let Some(gen_ids) = gens.iter().map(|g| g.as_fvar()).collect::<Option<Vec<FVarId>>>() else {
             return Ok(None);
@@ -781,7 +846,8 @@ impl<'a> Elab<'a> {
         if has_any_fvar(&bty, &rest_ids) {
             return Err("unsupported dependent case split".into());
         }
-        let motive = &args[np];
+        let own = layout.own;
+        let motive = &args[np + own];
         let span = cx.span;
         // New motive: fun is y => Π (b : B[is, y]), M is y.
         let len = self.meta.num_locals();
@@ -805,16 +871,38 @@ impl<'a> Elab<'a> {
             let mut nls = rls.to_vec();
             nls[0] = lvl;
             let mut rty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, &nls);
-            for a in args[..np].iter().chain(std::iter::once(&new_motive)) {
+            for a in &args[..np] {
                 let ExprKind::Pi(_, _, _, bd) = rty.kind() else { return Err("unexpected recursor type".into()) };
                 rty = bd.instantiate1(a);
+            }
+            let mut new_motives = Vec::new();
+            for j in 0..nm {
+                let ExprKind::Pi(_, _, d, bd) = rty.kind() else { return Err("unexpected recursor type".into()) };
+                let m = if j == own {
+                    new_motive.clone()
+                } else {
+                    crate::util::const_motive(d).ok_or("unexpected recursor type")?
+                };
+                rty = bd.instantiate1(&m);
+                new_motives.push(m);
             }
             let mut new_minors = Vec::new();
             for j in 0..nminors {
                 let ExprKind::Pi(_, _, d, bd) = rty.kind() else { return Err("unexpected recursor type".into()) };
                 let d = d.clone();
                 rty = bd.clone();
-                let ConstantInfo::Constructor(cv) = env.get(&jv.ctors[j]).ok_or("unknown constructor")? else {
+                let (owner, ctor) = layout.minors[j].clone();
+                if owner != own {
+                    let mut n = 0;
+                    let mut t = &d;
+                    while let ExprKind::Pi(_, _, _, b) = t.kind() {
+                        n += 1;
+                        t = b;
+                    }
+                    new_minors.push(crate::util::const_minor(&d, n).ok_or("unexpected recursor type")?);
+                    continue;
+                }
+                let ConstantInfo::Constructor(cv) = env.get(&ctor).ok_or("unknown constructor")? else {
                     return Err("unexpected constructor".into());
                 };
                 let nf = cv.nfields as usize;
@@ -832,7 +920,7 @@ impl<'a> Elab<'a> {
                         return Err("internal: refined motive is not a Π".into());
                     };
                     let b3 = self.meta.push_local(n.clone(), *bi, bd_ty.clone());
-                    let old = beta(&args[np + 1 + j], &ys);
+                    let old = beta(&args[np + nm + j], &ys);
                     let ih_ids: Vec<FVarId> = ys[nf.min(ys.len())..].iter().filter_map(|y| y.as_fvar()).collect();
                     if has_any_fvar(&old, &ih_ids) {
                         return Err("a case split uses its induction hypotheses".into());
@@ -846,9 +934,9 @@ impl<'a> Elab<'a> {
                 new_minors.push(r?);
             }
             let mut out: Vec<Expr> = args[..np].to_vec();
-            out.push(new_motive);
+            out.extend(new_motives);
             out.extend(new_minors);
-            out.extend(args[np + 1 + nminors..=mi].iter().cloned());
+            out.extend(args[np + nm + nminors..=mi].iter().cloned());
             out.push(b.clone());
             for a in &args[mi + 1..] {
                 out.push(self.brec_walk(cx, a, b)?);
@@ -859,29 +947,40 @@ impl<'a> Elab<'a> {
         r
     }
 
-    /// A recursive call `f as` (arguments already processed): the component
-    /// of `b` for the call's structural argument, applied to the rest.
-    fn brec_call(&mut self, cx: &BrecCtx, new_args: &[Expr], b: &Expr) -> Result<Expr, String> {
-        let n = cx.args.len();
+    /// A recursive call `fⱼ as` (arguments already processed): the
+    /// component of `b` for the call's structural argument, applied to the
+    /// rest.
+    fn brec_call(&mut self, cx: &BrecCtx, j: usize, new_args: &[Expr], b: &Expr) -> Result<Expr, String> {
+        let fun = &cx.fns[j];
+        let n = fun.nargs;
         if new_args.len() < n {
             return Err("partial application of the recursive function".into());
         }
-        for j in 0..cx.fixed {
-            if new_args[j] != cx.args[j] {
+        for (k, a) in cx.fixed_args.iter().enumerate() {
+            if new_args[k] != *a {
                 return Err("a fixed argument changes in a recursive call".into());
             }
         }
-        let target = new_args[cx.i].clone();
-        let tidx: Vec<Expr> = cx.idx_pos.iter().map(|p| new_args[*p].clone()).collect();
+        let target = new_args[fun.i].clone();
+        let tidx: Vec<Expr> = fun.idx_pos.iter().map(|p| new_args[*p].clone()).collect();
         let bid = b.as_fvar().expect("local");
         let bty = self.meta.lctx().get(bid).map(|d| d.ty.clone()).ok_or("internal: below")?;
         let bty = self.instantiate(&bty);
-        let mty = self.meta.infer_type(&cx.motive).map_err(|e| e.to_string())?;
         let len = self.meta.num_locals();
-        let c = self.meta.push_local(Name::from("motive✝"), BinderInfo::Default, mty);
-        let motive = cx.motive.clone();
-        let bty_c = bty.replace(&mut |s, _| (*s == motive).then(|| c.clone()));
-        let found = self.brec_find(&c, b.clone(), &bty_c, &target, &tidx, 0);
+        let mut cs = Vec::new();
+        for m in &cx.motives {
+            let mty = match self.meta.infer_type(m) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.meta.pop_locals_to(len);
+                    return Err(e.to_string());
+                }
+            };
+            cs.push(self.meta.push_local(Name::from("motive✝"), BinderInfo::Default, mty));
+        }
+        let motives = cx.motives.clone();
+        let bty_c = bty.replace(&mut |s, _| motives.iter().position(|m| m == s).map(|k| cs[k].clone()));
+        let found = self.brec_find(&cs[fun.motive], b.clone(), &bty_c, &target, &tidx, 0);
         self.meta.pop_locals_to(len);
         let Some(proj) = found else {
             let t = self.pp(&target);
@@ -889,14 +988,16 @@ impl<'a> Elab<'a> {
                 "the recursive call has argument `{t}` here, which is not a strict subterm of the matched argument"
             ));
         };
+        let proj = tuple_proj(proj, fun.group.0, fun.group.1, fun.prop);
+        let fixed = cx.fixed_args.len();
         let mut rest: Vec<Expr> =
-            (cx.fixed..n).filter(|j| *j != cx.i && !cx.idx_pos.contains(j)).map(|j| new_args[j].clone()).collect();
+            (fixed..n).filter(|k| *k != fun.i && !fun.idx_pos.contains(k)).map(|k| new_args[k].clone()).collect();
         rest.extend(new_args[n..].iter().cloned());
         Ok(Expr::apps(proj, rest))
     }
 
-    /// Search the `below` tuple `e : ty` (motive replaced by the local `c`)
-    /// for the component `c tidx target`.
+    /// Search the `below` tuple `e : ty` (motives replaced by locals) for
+    /// the component `c tidx target`.
     fn brec_find(&mut self, c: &Expr, e: Expr, ty: &Expr, target: &Expr, tidx: &[Expr], depth: usize) -> Option<Expr> {
         if depth > 64 {
             return None;
@@ -968,12 +1069,12 @@ impl<'a> Elab<'a> {
         let (h, args) = r.get_app_fn_args();
         if let Some((rn, rls)) = h.as_const()
             && let Some(ConstantInfo::Recursor(rv)) = env.get(rn)
-            && rv.nmotives == 1
             && args.len() > rv.major_idx() as usize
             && let Some(ConstantInfo::Inductive(jv)) = env.get(&rv.induct)
+            && let Some(layout) = crate::util::rec_layout(rv)
         {
             let mi = rv.major_idx() as usize;
-            let (np, ni, nminors) = (rv.nparams as usize, rv.nindices as usize, rv.nminors as usize);
+            let (np, nm, ni, nminors) = (rv.nparams as usize, rv.nmotives as usize, rv.nindices as usize, rv.nminors as usize);
             let gens: Vec<Expr> = args[mi - ni..=mi].to_vec();
             let is_local = |me: &Self, e: &Expr| {
                 e.as_fvar().and_then(|id| me.meta.lctx().get(id)).is_some_and(|d| !d.is_let())
@@ -999,15 +1100,33 @@ impl<'a> Elab<'a> {
                     nls[0] = Level::zero();
                 }
                 let mut rty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, &nls);
-                for a in args[..np].iter().chain(std::iter::once(&motive)) {
+                for a in &args[..np] {
                     let ExprKind::Pi(_, _, _, b) = rty.kind() else { return None };
                     rty = b.instantiate1(a);
                 }
+                // The other motives of a mutual or nested recursor are constant.
+                let mut motives = Vec::new();
+                for j in 0..nm {
+                    let ExprKind::Pi(_, _, d, b) = rty.kind() else { return None };
+                    let m = if j == layout.own { motive.clone() } else { crate::util::const_motive(d)? };
+                    rty = b.instantiate1(&m);
+                    motives.push(m);
+                }
                 let mut minors = Vec::new();
-                for _ in 0..nminors {
+                for k in 0..nminors {
                     let ExprKind::Pi(_, _, d, b) = rty.kind() else { return None };
                     let d = d.clone();
                     rty = b.clone();
+                    if layout.minors[k].0 != layout.own {
+                        let mut n = 0;
+                        let mut t = &d;
+                        while let ExprKind::Pi(_, _, _, b) = t.kind() {
+                            n += 1;
+                            t = b;
+                        }
+                        minors.push(crate::util::const_minor(&d, n)?);
+                        continue;
+                    }
                     let len = self.meta.num_locals();
                     let m = (|| {
                         let mut ys = Vec::new();
@@ -1036,7 +1155,7 @@ impl<'a> Elab<'a> {
                     minors.push(m?);
                 }
                 let mut out: Vec<Expr> = args[..np].to_vec();
-                out.push(motive);
+                out.extend(motives);
                 out.extend(minors);
                 out.extend(gens);
                 out.extend(deps);

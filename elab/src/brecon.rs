@@ -319,3 +319,430 @@ pub(crate) fn brecon_decl(env: &Environment, ind: &Name) -> Option<Declaration> 
         hint: Some(ReducibilityHint::Abbrev),
     })
 }
+
+// ---------------------------------------------------------------------------
+// Mutual and nested blocks
+//
+// For a block with motives `motive_1 … motive_n` (one per type of the block,
+// then one per auxiliary type of a nested occurrence, e.g. `List Tree`),
+// each recursor `R_k` (`T.rec`, …, `T₁.rec_1`, …) eliminates the values of
+// motive `k`'s domain and takes every motive and every minor premise. As in
+// Lean 4 (`mkBelow`/`mkBRecOn` on the multi-motive recursor):
+//
+// ```text
+// B_k.{u} ps {motives} {is} (t : D_k ps is) : Sort (max 1 u) :=
+//   R_k ps (fun is t => Sort (max 1 u))… (fun fields ihs => PProd (PProd (motive_j js₁ a₁) ih₁) (… PUnit)) … is t
+// brecOn_k.{u} ps {motives} {is} (t : D_k ps is) (F_1 : (is) → (t : D_1 ps is) → B_1 ps motives is t → motive_1 is t) … F_n
+//     : motive_k is t :=
+//   (R_k ps (fun is t => PProd (motive_j is t) (B_j ps motives is t))…
+//     (fun fields ihs => let b := ⟨ih₁, ⟨…, PUnit.unit⟩⟩; ⟨F_j js (c ps fields) b, b⟩) … is t).1
+// ```
+//
+// where each minor premise belongs to the motive `j` of its constructor's
+// type and `aᵢ` are the fields with an induction hypothesis (whose motive is
+// read off the hypothesis's type). `B_k` is `T.below` for `R_k = T.rec` and
+// `T₁.below_i` for `R_k = T₁.rec_i`; likewise `brecOn`.
+
+/// The shape of a mutual or nested block: per motive, the names of its
+/// recursor, `below` and `brecOn`.
+struct BlockShape {
+    lparams: Vec<Name>,
+    u: Level,
+    one_u: Level,
+    ilv: Vec<Level>,
+    np: usize,
+    names: Vec<(Name, Name, Name)>,
+    nminors: usize,
+}
+
+fn aux_name(rec: &Name, what: &str) -> Option<Name> {
+    match rec.last()? {
+        kernel::name::NamePart::Str(s) => Some(rec.prefix().str(&s.replacen("rec", what, 1))),
+        kernel::name::NamePart::Num(_) => None,
+    }
+}
+
+fn pprod_punit_ok(env: &Environment) -> bool {
+    matches!(env.get(&Name::from("PProd")), Some(ConstantInfo::Inductive(p))
+            if p.nparams == 2 && p.nindices == 0 && p.ctors.len() == 1 && p.cval.lparams.len() == 2)
+        && matches!(env.get(&Name::from_dotted("PProd.mk")), Some(ConstantInfo::Constructor(c)) if c.nfields == 2)
+        && matches!(env.get(&Name::from("PUnit")), Some(ConstantInfo::Inductive(p))
+            if p.nparams == 0 && p.nindices == 0 && p.ctors.len() == 1 && p.cval.lparams.len() == 1)
+        && matches!(env.get(&Name::from_dotted("PUnit.unit")), Some(ConstantInfo::Constructor(c)) if c.nfields == 0)
+}
+
+/// The recursors of the block of `ind` (the types' `rec`, then the
+/// auxiliary `rec_i`), in no particular order.
+pub(crate) fn block_recursors(env: &Environment, ind: &Name) -> Option<Vec<Name>> {
+    let ConstantInfo::Inductive(iv) = env.get(ind)? else { return None };
+    let first = iv.all.first()?.clone();
+    let mut recs: Vec<Name> = iv.all.iter().map(|t| t.str("rec")).collect();
+    for i in 1..=iv.nnested {
+        recs.push(first.str(&format!("rec_{i}")));
+    }
+    Some(recs)
+}
+
+/// Per motive of the mutual or nested block of `ind`: its recursor.
+pub(crate) fn block_rec_names(env: &Environment, ind: &Name) -> Option<Vec<Name>> {
+    let recs = block_recursors(env, ind)?;
+    let mut names: Vec<Option<Name>> = vec![None; recs.len()];
+    for r in &recs {
+        let ConstantInfo::Recursor(rv) = env.get(r)? else { return None };
+        if rv.nmotives as usize != recs.len() {
+            return None;
+        }
+        let own = crate::util::rec_layout(rv)?.own;
+        let slot = names.get_mut(own)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(r.clone());
+    }
+    names.into_iter().collect()
+}
+
+/// Per motive of the mutual or nested block of `ind`: its recursor,
+/// `below` and `brecOn` (`None` for a block without them).
+pub(crate) fn block_names(env: &Environment, ind: &Name) -> Option<Vec<(Name, Name, Name)>> {
+    block_shape(env, ind).map(|s| s.names)
+}
+
+fn block_shape(env: &Environment, ind: &Name) -> Option<BlockShape> {
+    let ConstantInfo::Inductive(iv) = env.get(ind)? else { return None };
+    if iv.all.len() == 1 && iv.nnested == 0 {
+        return None;
+    }
+    for t in &iv.all {
+        let ConstantInfo::Inductive(tv) = env.get(t)? else { return None };
+        if tv.is_reflexive {
+            return None;
+        }
+    }
+    if !pprod_punit_ok(env) {
+        return None;
+    }
+    let recs = block_recursors(env, ind)?;
+    let nm = recs.len();
+    let mut names: Vec<Option<(Name, Name, Name)>> = vec![None; nm];
+    let mut nminors = None;
+    for r in &recs {
+        let ConstantInfo::Recursor(rv) = env.get(r)? else { return None };
+        if rv.nmotives as usize != nm || rv.cval.lparams.len() != iv.cval.lparams.len() + 1 {
+            return None;
+        }
+        if *nminors.get_or_insert(rv.nminors as usize) != rv.nminors as usize {
+            return None;
+        }
+        let own = crate::util::rec_layout(rv)?.own;
+        let slot = names.get_mut(own)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some((r.clone(), aux_name(r, "below")?, aux_name(r, "brecOn")?));
+    }
+    let names = names.into_iter().collect::<Option<Vec<_>>>()?;
+    let mut k = 0;
+    let uname = loop {
+        let n = if k == 0 { Name::from("u") } else { Name::from(format!("u_{k}").as_str()) };
+        if !iv.cval.lparams.contains(&n) {
+            break n;
+        }
+        k += 1;
+    };
+    let mut lparams = vec![uname.clone()];
+    lparams.extend(iv.cval.lparams.iter().cloned());
+    let u = Level::param(uname);
+    let one_u = Level::max(&Level::one(), &u);
+    let ilv = iv.cval.lparams.iter().map(|n| Level::param(n.clone())).collect();
+    Some(BlockShape { lparams, u, one_u, ilv, np: iv.nparams as usize, names, nminors: nminors? })
+}
+
+/// The block's parameters and motives as locals, and the recursor's type
+/// after them (starting at the minor premises, over the motive locals).
+struct BlockOpened {
+    ps: Vec<Expr>,
+    motives: Vec<Expr>,
+    /// Per motive: its index locals and major local (pushed on demand by
+    /// [`open_domain`]); here just the motive types.
+    motive_tys: Vec<Expr>,
+    /// Minor premise types over `ps` and `motives`.
+    minors: Vec<Expr>,
+}
+
+fn block_open(m: &mut Meta, env: &Environment, sh: &BlockShape) -> Option<BlockOpened> {
+    let ConstantInfo::Recursor(rv) = env.get(&sh.names[0].0)? else { return None };
+    let mut lv = vec![sh.u.clone()];
+    lv.extend(sh.ilv.iter().cloned());
+    let mut rty = rv.cval.ty.instantiate_lparams(&rv.cval.lparams, &lv);
+    let mut ps = Vec::new();
+    for _ in 0..sh.np {
+        let ExprKind::Pi(n, _, d, b) = rty.kind() else { return None };
+        let x = m.push_local(n.clone(), BinderInfo::Implicit, d.clone());
+        rty = b.instantiate1(&x);
+        ps.push(x);
+    }
+    let mut motives = Vec::new();
+    let mut motive_tys = Vec::new();
+    for _ in 0..sh.names.len() {
+        let ExprKind::Pi(n, _, d, b) = rty.kind() else { return None };
+        let x = m.push_local(n.clone(), BinderInfo::Implicit, d.clone());
+        motive_tys.push(d.clone());
+        rty = b.instantiate1(&x);
+        motives.push(x);
+    }
+    let mut minors = Vec::new();
+    for _ in 0..sh.nminors {
+        let ExprKind::Pi(_, _, d, b) = rty.kind() else { return None };
+        if b.has_loose_bvar(0) {
+            return None;
+        }
+        minors.push(d.clone());
+        rty = b.instantiate1(&Expr::sort(Level::zero()));
+    }
+    Some(BlockOpened { ps, motives, motive_tys, minors })
+}
+
+/// Open motive `k`'s domain `(is) → (t : D) → Sort u`: the index locals and
+/// the major local (implicit indices, explicit major).
+fn open_domain(m: &mut Meta, mty: &Expr) -> Option<(Vec<Expr>, Expr)> {
+    let mut is = Vec::new();
+    let mut t = mty.clone();
+    loop {
+        let ExprKind::Pi(n, _, d, b) = t.kind() else { return None };
+        if !b.is_pi() {
+            let x = m.push_local(Name::from("t"), BinderInfo::Default, d.clone());
+            return Some((is, x));
+        }
+        let x = m.push_local(n.clone(), BinderInfo::Implicit, d.clone());
+        t = b.instantiate1(&x);
+        is.push(x);
+    }
+}
+
+/// One binder of a minor premise: a field, or an induction hypothesis
+/// `motive_j js a` (`j`, `js`, `a`, over the minor's locals).
+pub(crate) enum MinorBinder {
+    Field,
+    Ih(usize, Vec<Expr>, Expr),
+}
+
+/// Open the minor premise type `orig` (over the motive locals) and, in
+/// parallel, its instance `inst` for other motives: the locals of `inst`,
+/// the classification of each binder, and `orig`'s conclusion
+/// `motive_j js (c ps fields)` as `(j, js, c ps fields)` over those locals.
+#[allow(clippy::type_complexity)]
+pub(crate) fn open_minor_pair(
+    m: &mut Meta,
+    motives: &[Expr],
+    orig: &Expr,
+    inst: &Expr,
+) -> Option<(Vec<Expr>, Vec<MinorBinder>, (usize, Vec<Expr>, Expr))> {
+    let motive_idx = |e: &Expr| motives.iter().position(|x| x == e);
+    let mut zs: Vec<Expr> = Vec::new();
+    let mut kinds = Vec::new();
+    let (mut o, mut t) = (orig.clone(), inst.clone());
+    while let (ExprKind::Pi(_, _, od, ob), ExprKind::Pi(n, bi, d, b)) = (o.kind(), t.kind()) {
+        let od = beta_pis(od);
+        if od.is_pi() {
+            // A reflexive field or hypothesis.
+            return None;
+        }
+        let (h, a) = od.get_app_fn_args();
+        let kind = match motive_idx(h) {
+            Some(j) => {
+                let (js, x) = a.split_at(a.len().checked_sub(1)?);
+                MinorBinder::Ih(j, js.to_vec(), x[0].clone())
+            }
+            None => MinorBinder::Field,
+        };
+        let z = m.push_local(n.clone(), *bi, beta_pis(d));
+        o = ob.instantiate1(&z);
+        t = b.instantiate1(&z);
+        zs.push(z);
+        kinds.push(kind);
+    }
+    if o.is_pi() || t.is_pi() {
+        return None;
+    }
+    let o = head_beta(&o);
+    let (h, a) = o.get_app_fn_args();
+    let j = motive_idx(h)?;
+    let (js, c) = a.split_at(a.len().checked_sub(1)?);
+    Some((zs, kinds, (j, js.to_vec(), c[0].clone())))
+}
+
+pub(crate) fn instantiate_minor(after_motives_minor: &Expr, motives: &[Expr], new: &[Expr]) -> Expr {
+    let ids: Vec<kernel::FVarId> = motives.iter().filter_map(|x| x.as_fvar()).collect();
+    after_motives_minor.abstract_fvars(&ids).instantiate_rev(new)
+}
+
+/// `below` for every motive of the mutual or nested block of `ind` (to be
+/// added before [`block_brecon_decls`] is called). `None` if the block is
+/// not mutual or nested, is reflexive, eliminates only into `Prop`, or
+/// already has them.
+pub(crate) fn block_below_decls(env: &Environment, ind: &Name) -> Option<Vec<Declaration>> {
+    let sh = block_shape(env, ind)?;
+    if sh.names.iter().any(|(_, b, r)| env.contains(b) || env.contains(r)) {
+        return None;
+    }
+    let mut m = Meta::with_lparams(env, sh.lparams.clone());
+    let o = block_open(&mut m, env, &sh)?;
+    let sort = Expr::sort(sh.one_u.clone());
+    // The motives `fun is t => Sort (max 1 u)`.
+    let mut bms = Vec::new();
+    for mty in &o.motive_tys {
+        let len = m.num_locals();
+        let (is, t) = open_domain(&mut m, mty)?;
+        let mut gen_ = is;
+        gen_.push(t);
+        bms.push(m.mk_lambda_fvars(&gen_, &sort).ok()?);
+        m.pop_locals_to(len);
+    }
+    let mut minors = Vec::new();
+    for mty in &o.minors {
+        let len = m.num_locals();
+        let inst = instantiate_minor(mty, &o.motives, &bms);
+        let (zs, kinds, _) = open_minor_pair(&mut m, &o.motives, mty, &inst)?;
+        let mut tuple = punit(sh.one_u.clone());
+        for (z, k) in zs.iter().zip(&kinds).rev() {
+            if let MinorBinder::Ih(j, js, a) = k {
+                let ma = Expr::app(Expr::apps(o.motives[*j].clone(), js.iter().cloned()), a.clone());
+                let comp = pprod(sh.u.clone(), sh.one_u.clone(), ma, z.clone());
+                tuple = pprod(sh.one_u.clone(), sh.one_u.clone(), comp, tuple);
+            }
+        }
+        minors.push(m.mk_lambda_fvars(&zs, &tuple).ok()?);
+        m.pop_locals_to(len);
+    }
+    let mut out = Vec::new();
+    for (k, (rec, below, _)) in sh.names.iter().enumerate() {
+        let len = m.num_locals();
+        let (is, t) = open_domain(&mut m, &o.motive_tys[k])?;
+        let mut gen_ = is;
+        gen_.push(t);
+        let mut rl = vec![sh.one_u.succ()];
+        rl.extend(sh.ilv.iter().cloned());
+        let mut args = o.ps.clone();
+        args.extend(bms.iter().cloned());
+        args.extend(minors.iter().cloned());
+        args.extend(gen_.iter().cloned());
+        let body = Expr::apps(Expr::cnst(rec.clone(), rl), args);
+        let mut xs = o.ps.clone();
+        xs.extend(o.motives.iter().cloned());
+        xs.extend(gen_);
+        let value = m.mk_lambda_fvars(&xs, &body).ok()?;
+        let ty = m.mk_pi_fvars(&xs, &sort).ok()?;
+        m.pop_locals_to(len);
+        out.push(Declaration::Definition {
+            name: below.clone(),
+            lparams: sh.lparams.clone(),
+            ty,
+            value,
+            hint: Some(ReducibilityHint::Abbrev),
+        });
+    }
+    Some(out)
+}
+
+/// `brecOn` for every motive of the mutual or nested block of `ind` (its
+/// `below`s must be in `env`).
+pub(crate) fn block_brecon_decls(env: &Environment, ind: &Name) -> Option<Vec<Declaration>> {
+    let sh = block_shape(env, ind)?;
+    if sh.names.iter().any(|(_, b, r)| !env.contains(b) || env.contains(r)) {
+        return None;
+    }
+    let mut m = Meta::with_lparams(env, sh.lparams.clone());
+    let o = block_open(&mut m, env, &sh)?;
+    let mut blv = vec![sh.u.clone()];
+    blv.extend(sh.ilv.iter().cloned());
+    let below_app = |k: usize, js: &[Expr], t: &Expr| {
+        let mut a = o.ps.clone();
+        a.extend(o.motives.iter().cloned());
+        a.extend(js.iter().cloned());
+        a.push(t.clone());
+        Expr::apps(Expr::cnst(sh.names[k].1.clone(), blv.clone()), a)
+    };
+    let motive_app =
+        |k: usize, js: &[Expr], t: &Expr| Expr::app(Expr::apps(o.motives[k].clone(), js.iter().cloned()), t.clone());
+    // F_k : (is) → (t : D_k) → B_k ps motives is t → motive_k is t, and the
+    // recursion's motives `fun is t => PProd (motive_k is t) (B_k … is t)`.
+    let mut fs = Vec::new();
+    let mut gms = Vec::new();
+    for (k, mty) in o.motive_tys.iter().enumerate() {
+        let len = m.num_locals();
+        let (is, t) = open_domain(&mut m, mty)?;
+        let mut gen_ = is.clone();
+        gen_.push(t.clone());
+        let fty = m.mk_pi_fvars(&gen_, &Expr::arrow(below_app(k, &is, &t), motive_app(k, &is, &t))).ok()?;
+        let gm_body = pprod(sh.u.clone(), sh.one_u.clone(), motive_app(k, &is, &t), below_app(k, &is, &t));
+        gms.push(m.mk_lambda_fvars(&gen_, &gm_body).ok()?);
+        m.pop_locals_to(len);
+        let name = if o.motive_tys.len() == 1 { Name::from("F") } else { Name::from(format!("F_{}", k + 1).as_str()) };
+        fs.push((name, fty));
+    }
+    let mut minors = Vec::new();
+    {
+        let len = m.num_locals();
+        let f_locals: Vec<Expr> =
+            fs.iter().map(|(n, t)| m.push_local(n.clone(), BinderInfo::Default, t.clone())).collect();
+        for mty in &o.minors {
+            let len2 = m.num_locals();
+            let inst = instantiate_minor(mty, &o.motives, &gms);
+            let (zs, kinds, (j, js, capp)) = open_minor_pair(&mut m, &o.motives, mty, &inst)?;
+            let mut b = Expr::cnst(Name::from_dotted("PUnit.unit"), vec![sh.one_u.clone()]);
+            let mut bty = punit(sh.one_u.clone());
+            for (z, k) in zs.iter().zip(&kinds).rev() {
+                if let MinorBinder::Ih(..) = k {
+                    let ihty = m.infer_type(z).ok()?;
+                    b = Expr::apps(
+                        Expr::cnst(Name::from_dotted("PProd.mk"), vec![sh.one_u.clone(), sh.one_u.clone()]),
+                        [ihty.clone(), bty.clone(), z.clone(), b],
+                    );
+                    bty = pprod(sh.one_u.clone(), sh.one_u.clone(), ihty, bty);
+                }
+            }
+            let fapp = Expr::apps(f_locals[j].clone(), js.iter().cloned().chain([capp.clone(), b.clone()]));
+            let pair = Expr::apps(
+                Expr::cnst(Name::from_dotted("PProd.mk"), vec![sh.u.clone(), sh.one_u.clone()]),
+                [motive_app(j, &js, &capp), below_app(j, &js, &capp), fapp, b],
+            );
+            let minor = m.mk_lambda_fvars(&zs, &pair).ok()?;
+            m.pop_locals_to(len2);
+            // Over the `F` locals, abstracted below.
+            minors.push(minor);
+        }
+        let mut out = Vec::new();
+        for (k, (rec, _, brec)) in sh.names.iter().enumerate() {
+            let len2 = m.num_locals();
+            let (is, t) = open_domain(&mut m, &o.motive_tys[k])?;
+            let mut gen_ = is.clone();
+            gen_.push(t.clone());
+            let mut rl = vec![sh.one_u.clone()];
+            rl.extend(sh.ilv.iter().cloned());
+            let mut args = o.ps.clone();
+            args.extend(gms.iter().cloned());
+            args.extend(minors.iter().cloned());
+            args.extend(gen_.iter().cloned());
+            let body = Expr::proj(Name::from("PProd"), 0, Expr::apps(Expr::cnst(rec.clone(), rl), args));
+            // ps motives is t F_1 … F_n (the `F`s were pushed before `is t`,
+            // so abstract them in this order explicitly).
+            let mut xs = o.ps.clone();
+            xs.extend(o.motives.iter().cloned());
+            xs.extend(gen_);
+            xs.extend(f_locals.iter().cloned());
+            let value = m.mk_lambda_fvars(&xs, &body).ok()?;
+            let ty = m.mk_pi_fvars(&xs, &motive_app(k, &is, &t)).ok()?;
+            m.pop_locals_to(len2);
+            out.push(Declaration::Definition {
+                name: brec.clone(),
+                lparams: sh.lparams.clone(),
+                ty,
+                value,
+                hint: Some(ReducibilityHint::Abbrev),
+            });
+        }
+        m.pop_locals_to(len);
+        Some(out)
+    }
+}

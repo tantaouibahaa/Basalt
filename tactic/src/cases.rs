@@ -1174,9 +1174,6 @@ impl<'e, 'a> TacM<'e, 'a> {
             }
             Some(_) => return err(using.expect("using").span, "`using`: expected an eliminator name"),
         };
-        if using_name.is_some() && kind == InductionKind::Cases {
-            return err(using.expect("using").span, "`cases … using` is not supported");
-        }
         if targets.len() != 1 {
             return err(self.span, "only one target is supported in `induction`/`cases`");
         }
@@ -1212,6 +1209,20 @@ impl<'e, 'a> TacM<'e, 'a> {
             return err(self.span, format!("`{}` target is not of an inductive type\n  {p}", if induction { "induction" } else { "cases" }));
         };
         let rv = self.recursor(&iv)?;
+        // Any other eliminator (and `cases … using`): Lean's custom
+        // eliminators.
+        if let Some(u) = using_name {
+            let c = match self.el.resolve_global(&Name::from_dotted(&u.dotted())) {
+                Some(elab::app::Resolved::Const(c)) => c,
+                _ => return err(u.span, format!("`using {}`: unknown constant", u.dotted())),
+            };
+            if c != rv.cval.name || !induction {
+                if !user_motives.is_empty() {
+                    return err(u.span, "`using`: named arguments are only supported with the recursor of the major premise's type");
+                }
+                return self.induction_using(g, x, &c, &gens, alts, u.span);
+            }
+        }
         if let Some(u) = using_name {
             let rn = rv.cval.name.clone();
             match self.el.resolve_global(&Name::from_dotted(&u.dotted())) {
@@ -1300,6 +1311,183 @@ impl<'e, 'a> TacM<'e, 'a> {
         Ok(())
     }
 
+    /// `induction x using e` / `cases x using e` with a custom eliminator
+    /// `e : ∀ … {motive : ∀ targets, Sort u} …, motive targets` (Lean's
+    /// `ElimInfo`): the explicit target is `x`, implicit targets (indices)
+    /// are found by unification and must be distinct variables, the motive
+    /// is the goal abstracted over the targets (with the hypotheses that
+    /// depend on them, and `generalizing` ones, reverted), and each
+    /// argument whose type concludes with the motive is a case, named after
+    /// its binder.
+    fn induction_using(
+        &mut self,
+        g: MVarId,
+        x: FVarId,
+        c: &Name,
+        gens: &[FVarId],
+        alts: &[InductionAlt],
+        uspan: syntax::Span,
+    ) -> EResult<()> {
+        let lctx = self.goal_lctx(g)?;
+        let target = self.goal_type(g)?;
+        let (elim, ms, alt_idx, alt_names, nys, tvars, deps) = self.in_lctx(lctx.clone(), |tm| {
+            let e = tm.mk_const(c)?;
+            let ety = tm.infer(&e)?;
+            // Binder names and the number of syntactic Π-binders of each.
+            let mut names = Vec::new();
+            let mut doms = Vec::new();
+            let mut t = &ety;
+            while let ExprKind::Pi(n, _, d, b) = t.kind() {
+                names.push(n.clone());
+                doms.push(d.clone());
+                t = b;
+            }
+            let (ms, bis, concl) = tm.forall_meta_core(&ety, names.len(), false)?;
+            let (h, targs) = concl.get_app_fn_args();
+            let Some(motive_i) = ms.iter().position(|m| m == h) else {
+                return err(uspan, format!("`{c}` is not an eliminator: its conclusion is not an application of a motive argument"));
+            };
+            let tpos: Vec<usize> = targs.iter().filter_map(|a| ms.iter().position(|m| m == a)).collect();
+            if tpos.len() != targs.len() {
+                return err(uspan, format!("`{c}` is not an eliminator: the motive's arguments in its conclusion are not arguments of it"));
+            }
+            // The major premise is the last target; the others (indices,
+            // explicit in a recursor) are found by unification.
+            let explicit: Vec<usize> = tpos.last().copied().into_iter().collect();
+            if explicit.is_empty() || bis[explicit[0]] != BinderInfo::Default {
+                return err(uspan, format!("`{c}` is not an eliminator: its last target is not an explicit argument"));
+            }
+            // The cases: the other arguments whose type concludes with the motive.
+            let mut alt_idx = Vec::new();
+            let mut nys = Vec::new();
+            for (i, dom) in doms.iter().enumerate().take(ms.len()) {
+                if i == motive_i || tpos.contains(&i) {
+                    continue;
+                }
+                let mut t = dom.clone();
+                let mut k = 0;
+                while let ExprKind::Pi(_, _, _, b) = t.kind() {
+                    t = b.clone();
+                    k += 1;
+                }
+                let refers = match t.get_app_fn().kind() {
+                    ExprKind::BVar(b) => (i + k).checked_sub(1 + motive_i) == Some(*b as usize),
+                    _ => false,
+                };
+                if refers {
+                    alt_idx.push(i);
+                    nys.push(k);
+                }
+            }
+            let alt_names: Vec<Name> = alt_idx.iter().map(|i| names[*i].clone()).collect();
+            // The explicit target.
+            let xe = Expr::fvar(x);
+            let mt = tm.infer(&ms[explicit[0]])?;
+            let xt = tm.infer(&xe)?;
+            if !tm.is_def_eq(&mt, &xt)? || !tm.is_def_eq(&ms[explicit[0]], &xe)? {
+                let p = tm.el.pp(&xt);
+                return err(uspan, format!("`{c}` does not apply to the target, of type\n  {p}"));
+            }
+            // The implicit targets must now be distinct variables.
+            let mut tvars = Vec::new();
+            for i in &tpos {
+                let v = tm.instantiate(&ms[*i]);
+                match v.as_fvar() {
+                    Some(y) if !tvars.contains(&y) && lctx.get(y).is_some_and(|d| !d.is_let()) => tvars.push(y),
+                    _ => {
+                        let p = tm.el.pp(&v);
+                        return err(uspan, format!("`{c}`: the target `{p}` must be a variable"));
+                    }
+                }
+            }
+            // Revert what depends on the targets (and `generalizing`).
+            let mut from = tvars.clone();
+            from.extend(gens.iter().copied());
+            let deps: Vec<FVarId> = tm.dependents(&lctx, &from).into_iter().filter(|y| !tvars.contains(y)).collect();
+            let (deps, _aux) = tm.split_aux(deps, &target)?;
+            let dep_e: Vec<Expr> = deps.iter().map(|y| Expr::fvar(*y)).collect();
+            let body = tm.el.meta.mk_pi_fvars(&dep_e, &target).map_err(|e| tm.el.merr(tm.span, e))?;
+            let tv_e: Vec<Expr> = tvars.iter().map(|y| Expr::fvar(*y)).collect();
+            let motive = tm.el.meta.mk_lambda_fvars(&tv_e, &body).map_err(|e| tm.el.merr(tm.span, e))?;
+            let mty = tm.infer(&ms[motive_i])?;
+            let mty2 = tm.infer(&motive)?;
+            if !tm.is_def_eq(&mty, &mty2)? || !tm.is_def_eq(&ms[motive_i], &motive)? {
+                let p = tm.el.pp(&target);
+                return err(uspan, format!("`{c}`: its motive cannot be the goal\n  {p}\n(its universe does not fit?)"));
+            }
+            // Everything else must be determined.
+            for (i, m) in ms.iter().enumerate() {
+                if alt_idx.contains(&i) {
+                    continue;
+                }
+                let v = tm.instantiate(m);
+                if bis[i] == BinderInfo::InstImplicit && v.as_mvar().is_some() {
+                    tm.synth_inst_mvar(&v)?;
+                }
+                if elab::util::has_expr_mvar(&tm.instantiate(m)) {
+                    return err(uspan, format!("`{c}`: could not determine its argument `{}`", names[i]));
+                }
+            }
+            let elim = tm.instantiate(&Expr::apps(e, ms.iter().cloned()));
+            Ok((elim, ms, alt_idx, alt_names, nys, tvars, deps))
+        })?;
+        // The cases' goals, without the targets and reverted hypotheses.
+        let mut rm: Vec<FVarId> = deps.clone();
+        rm.extend(tvars.iter().copied());
+        let base = Arc::new(lctx.without(&rm));
+        let dep_names = crate::tacm::reintro_names(&lctx, &deps);
+        let alt_of = |n: &Name| -> Option<&InductionAlt> {
+            let short = elab::state::last_part(n);
+            alts.iter()
+                .find(|a| a.ctor.dotted() == short)
+                .or_else(|| alts.iter().find(|a| a.ctor.dotted() == "_"))
+        };
+        for a in alts {
+            let an = a.ctor.dotted();
+            if an != "_" && !alt_names.iter().any(|n| elab::state::last_part(n) == an) {
+                let ns: Vec<String> = alt_names.iter().map(|n| format!("`{n}`")).collect();
+                return err(a.ctor.span, format!("invalid alternative name `{an}`: the cases of `{c}` are {}", ns.join(", ")));
+            }
+        }
+        let mut cases = Vec::new();
+        for (k, i) in alt_idx.iter().enumerate() {
+            let aty = self.el.meta.mvar_type(ms[*i].as_mvar().expect("mvar")).map_err(|e| self.el.merr(self.span, e))?;
+            let aty = beta_all(&self.instantiate(&aty));
+            let ng = self.mk_goal(base.clone(), aty, Some(alt_names[k].clone()));
+            self.assign(ms[*i].as_mvar().expect("mvar"), Expr::mvar(ng));
+            let mut names: Vec<Option<Name>> = match alt_of(&alt_names[k]) {
+                Some(a) => a.args.iter().map(|n| if n.is_hole() { None } else { Some(kname(&n.dotted())) }).collect(),
+                None => Vec::new(),
+            };
+            names.resize(nys[k], None);
+            names.truncate(nys[k]);
+            names.extend(dep_names.iter().cloned().map(Some));
+            let (_, ng) = self.intro_n(ng, &names)?;
+            cases.push((alt_names[k].clone(), ng));
+        }
+        let dep_args: Vec<Expr> =
+            deps.iter().filter(|y| lctx.get(**y).is_some_and(|d| !d.is_let())).map(|y| Expr::fvar(*y)).collect();
+        let elim = self.instantiate(&elim);
+        self.assign(g, Expr::apps(elim, dep_args));
+        if alts.is_empty() {
+            self.replace_main(cases.iter().map(|c| c.1).collect());
+            return Ok(());
+        }
+        self.replace_main(vec![]);
+        let rest = std::mem::take(&mut self.goals);
+        for (n, cg) in &cases {
+            let Some(a) = alt_of(n) else {
+                self.goals = rest;
+                return err(self.span, format!("alternative `{}` has not been provided", elab::state::last_part(n)));
+            };
+            self.goals = vec![*cg];
+            self.eval_seq(&a.body)?;
+            self.done(a.span)?;
+        }
+        self.goals = rest;
+        Ok(())
+    }
+
     // ------------------------------------------------------------------
     // rcases / obtain
 
@@ -1307,11 +1495,13 @@ impl<'e, 'a> TacM<'e, 'a> {
         let g = self.main_goal()?;
         match val {
             Some(v) => {
+                let mark = self.mvar_mark();
                 let t = match ty {
                     Some(t) => Some(self.elab_type_in(g, t)?),
                     None => None,
                 };
                 let e = self.elab_in(g, v, t.as_ref())?;
+                self.no_new_holes(&e, mark, v.span)?;
                 self.rcases_expr(g, &e, &p)
             }
             None => {
@@ -1334,8 +1524,26 @@ impl<'e, 'a> TacM<'e, 'a> {
         {
             return self.rcases_fvar(g, d.fvar, p);
         }
+        let mark = self.mvar_mark();
         let e = self.elab_in(g, t, None)?;
+        self.no_new_holes(&e, mark, t.span)?;
         self.rcases_expr(g, &e, p)
+    }
+
+    /// `obtain`/`rcases` on a term: a `?_` hole in it is an error, as in
+    /// Lean. Unlike Lean, an unsolved `_` is still allowed (a later
+    /// unification may solve it; the formalization in `selfcheck/` relies
+    /// on this); any left at the end is reported with the declaration.
+    fn no_new_holes(&mut self, e: &Expr, mark: u64, span: syntax::Span) -> EResult<()> {
+        let holes: Vec<MVarId> = self.collect_goals(e).into_iter().filter(|m| m.0 >= mark).collect();
+        for m in holes {
+            if self.el.meta.mctx.decl(m).is_some_and(|d| d.kind == elab::MVarKind::SyntheticOpaque) {
+                let sp = self.el.mvar_origin(m).map_or(span, |o| o.0);
+                let ctx = self.pp_goal(m);
+                return err(sp, format!("don't know how to synthesize placeholder\ncontext:\n{ctx}"));
+            }
+        }
+        Ok(())
     }
 
     fn rcases_expr(&mut self, g: MVarId, e: &Expr, p: &RPat) -> EResult<()> {

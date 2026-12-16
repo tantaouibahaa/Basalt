@@ -476,7 +476,7 @@ fn induction_on_mutual_families() {
     );
     rejects(
         &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  induction h using Od.rec (motive_1 := fun _ _ => True)"),
-        "only the recursor `Ev.rec` of the major premise's type is supported",
+        "`using`: named arguments are only supported with the recursor of the major premise's type",
     );
     rejects(
         &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  induction h using Ev.rec (motive_3 := fun _ _ => True)"),
@@ -484,7 +484,7 @@ fn induction_on_mutual_families() {
     );
     rejects(
         &format!("{MEV}theorem t (n : Nat) (h : Ev n) : True := by\n  cases h using Ev.rec"),
-        "`cases … using` is not supported",
+        "`Ev.rec`: could not determine its argument `motive_2`",
     );
     // `rcases` / `obtain` go through `cases`.
     accepts(&format!(
@@ -524,10 +524,11 @@ fn cases_and_match_on_nested_inductives() {
         &format!("{TREE}theorem t (t : Tree) : True := by\n  induction t"),
         "induction: `Tree` is a nested inductive type",
     );
-    rejects(
-        &format!("{TREE}def Tree.depth : Tree → Nat\n  | .leaf _ => 0\n  | .node [] => 1\n  | .node (t :: _) => t.depth + 1"),
-        "structural recursion over the mutual or nested inductive `Tree` is not supported yet",
-    );
+    // Structural recursion through the nested occurrence (`Tree.brecOn`).
+    accepts_nested(&format!(
+        "{TREE}def Tree.depth : Tree → Nat\n  | .leaf _ => 0\n  | .node [] => 1\n  | .node (t :: _) => t.depth + 1\n\
+         example : (Tree.node [.node [.leaf 0]]).depth = 2 := rfl"
+    ));
 }
 
 // ---------------------------------------------------------------- name resolution
