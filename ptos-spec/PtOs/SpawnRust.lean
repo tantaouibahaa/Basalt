@@ -494,7 +494,8 @@ def SpFr (st0 : Mm.St) (new : Option UInt64) (st : Mm.St) : Prop :=
   (∀ b, new ≠ .some b → st.Process_mm b = st0.Process_mm b ∨ (st.Process_mm b = .none ∧ st.Process_strong b = 0)) ∧
   (∀ b, st0.Process_strong b ≠ 0 → st.Process_pid b = st0.Process_pid b) ∧
   (KeysNodup st0.TABLE → ∀ k b, Rust.mapGet k st.TABLE = .some b →
-    Rust.mapGet k st0.TABLE = .some b ∨ (new = .some b ∧ st.Process_pid b = k))
+    Rust.mapGet k st0.TABLE = .some b ∨ (new = .some b ∧ st.Process_pid b = k)) ∧
+  (∀ a, new = .some a → 1 ≤ occ a (Rust.mapValues st.TABLE))
 
 /-- **The end of a run of `spawn`** from `st0`: `SpFr`, and the model's side:
 `DoneG`, or the new process's memory map the handle of the new address
@@ -512,7 +513,8 @@ theorem spEnd_done {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : Nat
 theorem spFr_same {st0 st : Mm.St} (ht : st.TABLE = st0.TABLE) (hs : st.Process_strong = st0.Process_strong)
     (hm : st.Process_mm = st0.Process_mm) (hp : st.Process_pid = st0.Process_pid) : SpFr st0 .none st := by
   refine ⟨fun k => by rw [ht]; exact k, fun b => ?_, fun b => by rw [ht], fun a e => by cases e,
-    fun b _ => Or.inl (by rw [hm]), fun b _ => by rw [hp], fun _ k b e => Or.inl (by rw [← ht]; exact e)⟩
+    fun b _ => Or.inl (by rw [hm]), fun b _ => by rw [hp], fun _ k b e => Or.inl (by rw [← ht]; exact e),
+    fun a e => by cases e⟩
   rw [ht, hs]
   rfl
 
@@ -522,7 +524,7 @@ theorem spFr_drop {st0 st : Mm.St} {a : UInt64} {pv : UInt32} (ht : st.TABLE = s
   refine ⟨fun k => by rw [ht]; exact k, fun b => ?_, fun b => by rw [ht], fun a e => by cases e,
     fun b _ => ?_, fun b hb => by
       have e : b ≠ a := fun e => hb (by rw [e]; exact h0)
-      rw [hp, Rust.Field.set_other _ _ e], fun _ k b e => Or.inl (by rw [← ht]; exact e)⟩
+      rw [hp, Rust.Field.set_other _ _ e], fun _ k b e => Or.inl (by rw [← ht]; exact e), fun a e => by cases e⟩
   · rw [ht, hs]
     rfl
   · rw [hm, hs]
@@ -553,7 +555,12 @@ theorem spFr_new {st0 st : Mm.St} {a : UInt64} {pid : UInt32} {m : Mm.Mm} (hf : 
         exact Or.inr ⟨rfl, by rw [hp, Rust.Field.set_same, ek]⟩
       · have e2 : Rust.mapGet k (Tins st0 a pid) = Rust.mapGet k st0.TABLE := mapGet_insert_ne _ pid k a ek _
         rw [e2] at e
-        exact Or.inl e⟩
+        exact Or.inl e, fun a' e => by
+      have e' : a = a' := Option.some.inj e
+      rw [← e', ht]
+      show 1 ≤ occ a (Rust.mapValues (Tins st0 a pid))
+      rw [ho a, if_pos rfl]
+      omega⟩
   · rw [ht, hs]
     show Rust.Field.set st0.Process_strong a 2 b + _ = _ + occ b (Rust.mapValues (Tins st0 a pid)) + _
     rw [ho b]

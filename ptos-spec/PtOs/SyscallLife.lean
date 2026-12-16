@@ -50,12 +50,15 @@ structure LifeW (p : UInt64) (st st' : Mm.St) (new : Option UInt64) : Prop where
   /-- An entry of the table was there, or is the new process's at its pid. -/
   tab : KeysNodup st.TABLE → ∀ k a, Rust.mapGet k st'.TABLE = .some a →
     Rust.mapGet k st.TABLE = .some a ∨ (new = .some a ∧ st'.Process_pid a = k)
+  /-- The new process is in the table, with a memory map. -/
+  newin : ∀ a, new = .some a → 1 ≤ occ a (Rust.mapValues st'.TABLE) ∧ ∃ m, st'.Process_mm a = .some m
 
 /-- A run that leaves the table, the counts and the memory maps alone. -/
 theorem lifeW_same {p : UInt64} {st st' : Mm.St} (ht : st'.TABLE = st.TABLE) (hs : st'.Process_strong = st.Process_strong)
     (hm : st'.Process_mm = st.Process_mm) (hp : st'.Process_pid = st.Process_pid) : LifeW p st st' .none := by
   refine ⟨fun h => by rw [ht]; exact h, fun a => ?_, fun a h => ?_, fun a h => by cases h, fun a _ _ => Or.inl (by rw [hm]),
-    fun h => by rw [hm]; exact h, fun a _ => by rw [hp], fun _ k a e => Or.inl (by rw [← ht]; exact e)⟩
+    fun h => by rw [hm]; exact h, fun a _ => by rw [hp], fun _ k a e => Or.inl (by rw [← ht]; exact e),
+    fun a e => by cases e⟩
   · rw [ht, hs]
     rfl
   · rw [ht] at h
@@ -199,7 +202,7 @@ the process objects but dropped memory maps. -/
 theorem lifeW_frP {p : UInt64} {st st' : Mm.St} (h : FrP st st.Process_strong st')
     (hself : 2 ≤ st.Process_strong p) : LifeW p st st' .none := by
   refine ⟨fun k => by rw [h.1]; exact k, fun a => ?_, fun a e => ?_, fun a e => by cases e, fun a _ _ => h.2.2.1 a,
-    fun ⟨m, hm⟩ => ?_, fun a _ => by rw [h.2.2.2], fun _ k a e => Or.inl (by rw [← h.1]; exact e)⟩
+    fun ⟨m, hm⟩ => ?_, fun a _ => by rw [h.2.2.2], fun _ k a e => Or.inl (by rw [← h.1]; exact e), fun a e => by cases e⟩
   · rw [h.1, h.2.1]
     rfl
   · rw [h.1] at e
@@ -1037,7 +1040,7 @@ theorem lifeW_wres {p : UInt64} {st st' : Mm.St} (h : WRes st st') (hp : ∃ m, 
     rw [hz] at ho
     refine ⟨fun k => by rw [ht]; exact keysNodup_remove pid _ k, fun a => ?_, fun a e => ?_, fun a e => by cases e,
       fun a _ _ => Or.inl (by rw [hm]), fun h => by rw [hm]; exact h, fun a _ => by rw [hpd],
-      fun hk k a e => Or.inl (mapGet_remove_some k pid a st.TABLE hk (by rw [← ht]; exact e))⟩
+      fun hk k a e => Or.inl (mapGet_remove_some k pid a st.TABLE hk (by rw [← ht]; exact e)), fun a e => by cases e⟩
     · have hoa := ho a
       rw [ht, hs]
       show (if a = z then st.Process_strong z - 1 else st.Process_strong a) + occ a (Rust.mapValues st.TABLE) =
@@ -1275,7 +1278,7 @@ theorem sbrk_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : St
   refine ⟨σ', s', hs, E', ⟨fun k => by show KeysNodup st'.TABLE; rw [sf.1]; exact k, fun a => ?_, fun a e => ?_,
     fun a e => by cases e, fun a ha _ => Or.inl ?_, fun _ => ⟨m', Rust.Field.set_same _ _ _⟩,
     fun a _ => by show st'.Process_pid a = _; rw [sf.2.2.2.2.2],
-    fun _ k a e => Or.inl (by rw [← sf.1]; exact e)⟩⟩
+    fun _ k a e => Or.inl (by rw [← sf.1]; exact e), fun a e => by cases e⟩⟩
   · show st'.Process_strong a + _ = st.Process_strong a + occ a (Rust.mapValues st'.TABLE) + 0
     rw [sf.1, sf.2.1]
     rfl
@@ -1308,22 +1311,27 @@ theorem spawn_post {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {c
     (hself : 2 ≤ cur.Process_strong p) (hmmp : ∃ m, cur.Process_mm p = .some m) (h : SpEnd c σ s cur pn st') :
     ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p st' ∧ LifeW p cur st' new := by
   obtain ⟨new, fr, hcase⟩ := h
-  obtain ⟨hk, hc, hg, hfz, hm, hpd, htb⟩ := fr
+  obtain ⟨hk, hc, hg, hfz, hm, hpd, htb, hin⟩ := fr
   have run : ∃ σ' s', Steps σ s σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st') s' ∧ s'.sys.TTBR0_EL1 = s.sys.TTBR0_EL1 ∧
       Grow σ σ' pn ∧ (c.mmu.BOOT_L1.toNat ≠ 0 → FL c cur → FL c st') ∧
-      (∀ a m, new = .some a → st'.Process_mm a = .some m → ∃ P, Mmu.Handle σ' pn P m.space) := by
+      (∀ a m, new = .some a → st'.Process_mm a = .some m → ∃ P, Mmu.Handle σ' pn P m.space) ∧
+      (∀ a, new = .some a → ∃ m, st'.Process_mm a = .some m) := by
     rcases hcase with ⟨en, σ', s', hs, hr, ht, hgr, hf⟩ | ⟨a, m, en, hma, hl⟩
-    · exact ⟨σ', s', hs, hr, ht, hgr, hf, fun a m e => by rw [en] at e; cases e⟩
+    · exact ⟨σ', s', hs, hr, ht, hgr, hf, fun a m e => by rw [en] at e; cases e, fun a e => by rw [en] at e; cases e⟩
     · obtain ⟨σ', s', P, hs, hr, ht, hgr, hf, hh⟩ := live_doneH hl
-      refine ⟨σ', s', hs, hr, ht, hgr, hf, fun a' m' e hm' => ?_⟩
-      rw [en] at e
-      injection e with e
-      subst e
-      rw [hma] at hm'
-      injection hm' with e2
-      subst e2
-      exact ⟨P, hh⟩
-  obtain ⟨σ', s', hs, hr, ht, hgr, hf, hnew⟩ := run
+      refine ⟨σ', s', hs, hr, ht, hgr, hf, fun a' m' e hm' => ?_, fun a' e => ?_⟩
+      · rw [en] at e
+        injection e with e
+        subst e
+        rw [hma] at hm'
+        injection hm' with e2
+        subst e2
+        exact ⟨P, hh⟩
+      · rw [en] at e
+        injection e with e
+        subst e
+        exact ⟨m, hma⟩
+  obtain ⟨σ', s', hs, hr, ht, hgr, hf, hnew, hnm⟩ := run
   obtain ⟨mp, hmp⟩ := hmmp
   obtain ⟨Pq, hq⟩ := E.mm mp hmp
   have hqpn : q ≠ pn := fun e => by
@@ -1383,7 +1391,8 @@ theorem spawn_post {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {c
           cases this
         exact Or.inl ⟨r, P, hr', hh, e'⟩
   refine ⟨σ', s', new, hs, ⟨hr, fun m hm' => ?_, ⟨fun a ma ha hma => ?_, fun a b ma mb r P R hab ha hb h1 h2 => ?_⟩, ?_,
-    hf hb E.fl⟩, ⟨hk, hc, fun a e => ?_, hfz, fun a ha hn => hm a hn, fun _ => ⟨mp, by rw [hpm]; exact hmp⟩, hpd, htb⟩⟩
+    hf hb E.fl⟩, ⟨hk, hc, fun a e => ?_, hfz, fun a ha hn => hm a hn, fun _ => ⟨mp, by rw [hpm]; exact hmp⟩, hpd, htb,
+      fun a e => ⟨hin a e, hnm a e⟩⟩⟩
   · rw [hpm, hmp] at hm'
     injection hm' with e
     subst e
@@ -1503,9 +1512,9 @@ theorem sys_spawn_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s
       ⟨mp, by rw [k.mm]; exact hmp⟩ hend
     rw [e]
     refine ⟨σ', s', new, Mmu.steps_trans hs1 hs2, P2, ?_⟩
-    obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := L2
+    obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := L2
     refine ⟨fun hk => l1 (by rw [k.table]; exact hk), fun a => ?_, fun a ha => ?_, fun a ha => ?_, fun a h1 h2 => ?_,
-      fun _ => l6 ⟨mp, by rw [k.mm]; exact hmp⟩, fun a ha => ?_, fun hk k' a ha => ?_⟩
+      fun _ => l6 ⟨mp, by rw [k.mm]; exact hmp⟩, fun a ha => ?_, fun hk k' a ha => ?_, l9⟩
     · rw [← k.table, ← k.strong]
       exact l2 a
     · rw [← k.table] at ha
