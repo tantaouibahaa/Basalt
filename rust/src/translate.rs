@@ -2453,10 +2453,11 @@ impl<'s> Cx<'s> {
                 // used through `as` casts in constants.
                 check_attrs_with(&e.attrs, &f, &["repr"])?;
                 let name = e.ident.to_string();
-                if !e.generics.params.is_empty() {
-                    if self.unit.mutex_type.is_empty() || e.generics.params.iter().any(|g| !matches!(g, syn::GenericParam::Lifetime(_))) {
-                        return err(e.span(), &f, "generic enum");
-                    }
+                // Lifetimes (in the `os` crate: `Image<'a>`) are not types.
+                if !e.generics.params.is_empty()
+                    && (self.unit.mutex_type.is_empty() || e.generics.params.iter().any(|g| !matches!(g, syn::GenericParam::Lifetime(_))))
+                {
+                    return err(e.span(), &f, "generic enum");
                 }
                 let mut vs = Vec::new();
                 // Variants with fields (`Other(u32)`): in a unit of several
