@@ -602,13 +602,14 @@ PR #2), which the model follows.
   `fatal_exception`; `syscall::dispatch` is translated and proved (section
   "The system call layer"), with the VFS, pipes, the console, the process
   table and `process::spawn` as parameters under a stated contract.
-  `irq_stack_top` and `kernel::irq_exit` are also proved on their
-  compiled bytes and tied to their translation (`PtOs/RustCalls.lean`,
-  below), which discharges `irq_stack_top`'s `Returns` hypothesis of
-  `el1_irq_round_trip` and reduces `irq_exit`'s to `schedule_impl`'s;
-  `irq_dispatch`'s and `schedule_impl`'s `Returns` and the glue of
-  `__pt_el0_irq` are still assumed (`irq_dispatch`'s compiled code, 564
-  words, is not proved: see "The interrupt dispatch").
+  `irq_stack_top`, `kernel::irq_exit` and `arch::user::el0_irq_leave` are
+  also proved on their compiled bytes and tied to their translation
+  (`PtOs/RustCalls.lean`, `PtOs/El0IrqBin.lean`, below), and so are the
+  glue words 44–48 of `__pt_el0_irq`: `el1_irq_round_trip_bin` and
+  `el0_irq_round_trip_bin` leave only `irq_dispatch`'s and
+  `schedule_impl`'s `Returns` (`Returns0` on the EL0 path) assumed
+  (`irq_dispatch`'s compiled code, 564 words, is not proved: see "The
+  interrupt dispatch").
 * Total correctness beyond the section "Total correctness": the
   conditions `SInv` of `schedule_impl_total` that are pt-os invariants
   (this core's current and idle threads exist with nonzero strong counts,
@@ -754,11 +755,15 @@ The proofs assume:
     follow AAPCS64: they return to `x30` with `x19` (the `KCTX` block) and
     `x20` (the frame) preserved, and leave the frame, the `KCTX` block,
     EL1h and the translation context as they were. So the state after
-    `bl el0_irq_leave` satisfies `ResPre` and `ResumeArg`/`LeaveArg`; the
-    four Rust calls and the `mov sp, x0` / `mov sp, x19` between them (words
-    44–48) are not proved on the bytes. What their Rust source does to the
-    page tables, `TTBR0` and memory is proved on its translation, see
-    below.
+    `bl el0_irq_leave` satisfies `ResPre` and `ResumeArg`/`LeaveArg`. The
+    glue words 44–48 (`mov sp, x0`, `bl irq_dispatch`, `mov sp, x19`, `bl
+    irq_exit`, `bl el0_irq_leave`) and three of the four calls
+    (`irq_stack_top`, `kernel::irq_exit`, `el0_irq_leave`) are now proved on
+    the bytes (`PtOs/El0IrqBin.lean`, section "The compiled Rust calls on
+    their bytes"); what remains assumed of the Rust code on this path is
+    `Returns0` for `irq_dispatch` and `schedule_impl`. What their Rust
+    source does to the page tables, `TTBR0` and memory is proved on its
+    translation, see below.
   * `__pt_run_user` is called per AAPCS64 by `run_user` (`x0` the frame,
     `x30` the return address, `SP` 16-aligned, EL1h).
 
@@ -959,6 +964,72 @@ Assumed, in addition:
 * The ties relate the translation's `St` to memory through those layout
   hypotheses only; the translation keeps `PerCpu` fields as state outside
   `St.mem` (as above).
+
+### The EL0 IRQ path on the bytes (`PtOs/El0IrqBin.lean`)
+
+`arch::user::el0_irq_leave` (22 words at `0x4008e130`,
+`sched::take_user_interrupt` inlined) is extracted from the same pinned
+ELF (`PtOs/Generated/El0IrqLeave.lean`, re-checked by
+`arm64/tests/extract.rs`, which also checks the address of
+`irq_dispatch`, `0x4008f210`) and proved instruction by instruction:
+
+* `gm_run`, `gx_run`, `gl_run`: the glue words 44–45 (`mov sp, x0; bl
+  irq_dispatch`), 46–47 (`mov sp, x19; bl irq_exit`) and 48 (`bl
+  el0_irq_leave`) of `__pt_el0_irq`.
+* `lv_run`: with `PerCpu::current` non-null, the 16 instructions of
+  `el0_irq_leave`'s return path (`str x30, [sp, #-16]!`, `mrs x8, DAIF`,
+  `msr DAIFSet, #2`, the load of `PerCpu::current`, `ldaxrb`/`stlxrb` on
+  the `user_interrupt` byte with the exclusive monitor, `msr DAIF, x8`,
+  `cmp`/`cset`, the pop and `ret`) return to `x30` with `w0 = 1` exactly
+  when the byte was set, the byte cleared, `DAIF` restored, and only
+  `x8`–`x11`, `NZCV` and the 16 bytes below `SP` written (`LvOut`);
+  `lv_panic`: with `PerCpu::current` null the `cbz` goes to the
+  `expect_failed` path.
+* `el0_irq_leave_bin`: the binary agrees with the translation
+  (`User.el0_irq_leave`): same result, the byte left encoding the
+  translation's cleared `user_interrupt`.
+* `el0_irq_tail`: from word 48 to user mode (`El0Back`: every register of
+  the trap frame, `PC` and `PSTATE` from it, 60 steps) when the byte was
+  clear, or out of `run_user` with `LEAVE_IRQ` and the `KCTX` block's
+  kernel context (`El0Left`, 35 steps) when it was set.
+* **`el0_irq_round_trip_bin`**: an IRQ taken at EL0 (`Trapped`, `UserRun`)
+  runs `el0_irq_enter`, `irq_stack_top` on its bytes and words 44–45 to
+  the call of `irq_dispatch` on this core's IRQ stack; if `irq_dispatch`
+  returns (`Returns0`), words 46–47 and `irq_exit` on its bytes follow, and
+  if `need_resched` is set `schedule_impl(true)` is tail-called; if it
+  returns (`Returns0`), or directly otherwise, the path ends in `El0Back`
+  or `El0Left`. The only hypotheses on Rust code are the two `Returns0`.
+
+`Returns0 z z'` (what is assumed of `irq_dispatch` and `schedule_impl`
+here) is `Returns` for the EL0 path: the call comes back to `x30` at EL1h
+with `x19` (the `KCTX` block), `x20` (the trap frame) and `SP` as they
+were, `TPIDR_EL1` still this core's `PerCpu` and `PerCpu::current` still
+this thread's `Tcb` (`schedule_impl` returns only when this thread runs
+again), the trap frame and the `KCTX` block unchanged, and the identity
+map still mapping the code and data the path uses next (`El0Code`).
+
+Assumed, in addition:
+
+* **Layout** (`El0Lay`, `El0Code`): rustc's offsets read off the code,
+  `PerCpu::current` (an `Option<Arc<Tcb>>`, null for `None`) at offset 8
+  of `PerCpu` and `Tcb::user_interrupt` (an `AtomicBool`) at offset
+  `0xc2` of the `Arc`'s allocation; the current `Tcb` non-null (the core
+  has a current thread; otherwise `el0_irq_leave` panics, `lv_panic`); its
+  `user_interrupt` byte in none of the trap frame, the `KCTX` block and
+  the scratch slot below it, and `PerCpu::current` not in the scratch slot
+  (the `Tcb` is on the heap, `PerCpu` a static, the others on the thread's
+  kernel stack); and the identity map of the code, the frame, the `KCTX`
+  block, the scratch slot, `PerCpu::current`, `need_resched` and the
+  `user_interrupt` byte.
+* **The exclusive monitor**: the model's single-core local monitor
+  (`step` takes `fail = false`), so `stlxrb` succeeds on its first try
+  after `ldaxrb` of the same byte. On hardware a spurious failure only
+  repeats the loop.
+
+Findings: no bug. The binary swaps the `user_interrupt` byte with an
+exclusive pair (`AtomicBool::swap`), where the translation reads and
+writes the field under `irq_save`; with IRQs masked on one core they
+agree (`el0_irq_leave_bin`).
 
 ## The Rust code of the exception paths (`PtOs/El1Rust.lean`)
 
