@@ -153,6 +153,16 @@ none for an empty one. -/
 def Heap.collect (h : Heap) (n : UInt64) : Out Heap :=
   if n = 0 then .ok h else h.grow
 
+/-- The values of an `Option`: none or one. -/
+def optToList {α : Type} : Option α → List α
+  | .none => []
+  | .some a => [a]
+
+/-- `v.extend(o)` of an `Option`: a `push` of its value, if any. -/
+def Heap.extendOpt {α : Type} (h : Heap) : Option α → Out Heap
+  | .none => .ok h
+  | .some _ => h.grow
+
 /-! ## Devices -/
 
 /-- `platform::send_resched_ipi(cpu)`: a write to the interrupt controller
@@ -469,6 +479,13 @@ def stackBuf (m : Mem) (k : Stack) (len : UInt64) : Out (Slice × Mem × Stack) 
   if a.toNat = 0 ∨ UInt64.size < a.toNat + len.toNat then .ub
   else .ok (⟨a, len⟩, fun x => if a.toNat ≤ x ∧ x < a.toNat + len.toNat then 0 else m x, { k with n := k.n + 1 })
 
+/-- `&x` of a local record where a reference to an object of its type is
+expected: the record is on the stack, at the next stack address; undefined if
+it is null or not 8-aligned. -/
+def stackObj (k : Stack) : Out (UInt64 × Stack) :=
+  let a := k.addr k.n
+  if a.toNat = 0 ∨ a.toNat % 8 ≠ 0 then .ub else .ok (a, { k with n := k.n + 1 })
+
 /-- `s[lo..hi]` (also `s[..hi]`, `s[lo..]`) for a byte slice `s`: a panic
 unless `lo ≤ hi ≤ s.len`. -/
 def subslice (s : Slice) (lo hi : UInt64) : Out Slice :=
@@ -640,6 +657,10 @@ overflow checks, else `i64::MIN` again). -/
 def negI64 (ov : Overflow) (a : UInt64) : Out UInt64 :=
   if a.toNat = 2 ^ 63 then (match ov with | .panic => .panic | .wrap => .ok a) else .ok (0 - a)
 
+/-- `-a` of the `i32` with bits `a`: overflows for `i32::MIN` (as `negI64`). -/
+def negI32 (ov : Overflow) (a : UInt32) : Out UInt32 :=
+  if a.toNat = 2 ^ 31 then (match ov with | .panic => .panic | .wrap => .ok a) else .ok (0 - a)
+
 /-- `for i in lo..=hi { body }`: the body runs for `i = lo, …, hi` (not at
 all if `hi < lo`). -/
 def forRangeIncl {σ ρ : Type} (lo hi : UInt64) (s : σ) (body : UInt64 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
@@ -755,6 +776,14 @@ def filterCountM {α σ : Type} (f : α → σ → Out (Bool × σ)) : List α �
   | [], s => .ok (0, s)
   | x :: l, s => bind (f x s) (fun r => bind (filterCountM f l r.2) (fun q => .ok (if r.1 = true then q.1 + 1 else q.1, q.2)))
 
+/-- `it.filter(f).map(g).collect()`: for each element in order, `f`, and `g`
+if `f` holds; the values of `g`, in order. -/
+def filterMapM {α β σ : Type} (f : α → σ → Out (Bool × σ)) (g : α → σ → Out (β × σ)) : List α → σ → Out (List β × σ)
+  | [], s => .ok ([], s)
+  | a :: l, s => bind (f a s) (fun r =>
+      if r.1 = true then bind (g a r.2) (fun q => bind (filterMapM f g l q.2) (fun t => .ok (q.1 :: t.1, t.2)))
+      else filterMapM f g l r.2)
+
 /-- The objects of the run (`Arc::new`): the address of the `k`-th (an
 input, as the heap's answers are), and how many were made so far. -/
 structure Objs where
@@ -783,6 +812,16 @@ def decimalAux : Nat → Nat → List UInt8 → List UInt8
 /-- `n` in decimal, as `format!("{}", n)` writes it (20 digits suffice for
 a `u64`). -/
 def decimal (n : Nat) : List UInt8 := decimalAux 20 n []
+
+def hexAux : Nat → Nat → List UInt8 → List UInt8
+  | 0, _, acc => acc
+  | fuel + 1, n, acc =>
+    let d := fun (x : Nat) => UInt8.ofNat (if x < 10 then 48 + x else 87 + x)
+    if n < 16 then d n :: acc else hexAux fuel (n / 16) (d (n % 16) :: acc)
+
+/-- `n` in hexadecimal with the prefix `0x`, as `format!("{:#x}", n)` writes
+it (16 digits suffice for a `u64`). -/
+def hexAlt (n : Nat) : List UInt8 := [48, 120] ++ hexAux 16 n []
 
 /-- `q.wait_until(f)` for a wait queue `q`: `f` (a function of the state `S`
 it passes along) is called; while it returns `false` the thread blocks on

@@ -795,11 +795,17 @@ theorem spawn_j5 {argv : List Rust.Slice} {opts : Mm.SpawnOptions} {cwd : List U
   have en := (arc_clone_spec hn).1
   -- After `Arc::new`, `clone` and `insert`.
   let st29 : Mm.St := { { { t8.2 with Process_strong := a.2.1, objs := a.2.2, heap := g,
-      Process_pid := Rust.Field.set t8.2.Process_pid a.1 pid, Process_sid := Rust.Field.set t8.2.Process_sid a.1 t8.1,
+      Process_pid := Rust.Field.set t8.2.Process_pid a.1 pid, Process_parent := Rust.Field.set t8.2.Process_parent a.1 opts.parent,
+      Process_sid := Rust.Field.set t8.2.Process_sid a.1 t8.1,
       Process_mm := Rust.Field.set t8.2.Process_mm a.1 (Option.some mm),
       Process_files := Rust.Field.set t8.2.Process_files a.1 files, Process_cwd := Rust.Field.set t8.2.Process_cwd a.1 cwd,
+      Process_status := Rust.Field.set t8.2.Process_status a.1 Option.none,
+      Process_kill_status := Rust.Field.set t8.2.Process_kill_status a.1 (0 : UInt32),
       Process_group_killed := Rust.Field.set t8.2.Process_group_killed a.1 false,
-      Process_thread := Rust.Field.set t8.2.Process_thread a.1 Option.none } with Process_strong := n } with
+      Process_detached := Rust.Field.set t8.2.Process_detached a.1 false,
+      Process_in_syscall := Rust.Field.set t8.2.Process_in_syscall a.1 (Mm.NO_SYSCALL c),
+      Process_thread := Rust.Field.set t8.2.Process_thread a.1 Option.none,
+      Process_fault := Rust.Field.set t8.2.Process_fault a.1 Option.none } with Process_strong := n } with
       TABLE := (Rust.mapInsert (fun (a b : UInt32) => decide (a < b)) pid a.1 t8.2.TABLE).2 }
   have m1 : (Rust.mapInsert (fun (a b : UInt32) => decide (a < b)) pid a.1 t8.2.TABLE).1 = .none :=
     mapInsert_none _ pid a.1 _ (by rw [e8]; exact hT)

@@ -1218,6 +1218,38 @@ impl<'a> Fcx<'a> {
                 }),
             ));
         }
+        // `x.f.lock().take()` of an `Option` field holding a struct with drop
+        // glue (`p.mm.lock().take()`): the value, owned (dropped through its
+        // glue), and the field left `None`.
+        if method == "take"
+            && m.args.is_empty()
+            && let Ty::Option(a) = &inner
+            && let Ty::Adt(n) = &**a
+            && self.cx.glues.contains_key(n)
+        {
+            let n = n.clone();
+            return Some(self.borrow(
+                base,
+                env,
+                None,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, b: Val| {
+                    let st = fx.st(&env)?;
+                    let old = format!("({st}.{field} {})", b.p());
+                    let new = format!("{{ {st} with {field} := Rust.Field.set {st}.{field} {} Option.none }}", b.p());
+                    let k = k.clone();
+                    let ty = Ty::Option(Box::new(Ty::Glue(n.clone())));
+                    fx.let_("v", &old, move |fx, v| {
+                        let k = k.clone();
+                        let ty = ty.clone();
+                        fx.let_("st", &new, move |fx, st2| {
+                            let mut env = env;
+                            env.st = Some(st2);
+                            k(fx, env, Val { t: v, ty })
+                        })
+                    })
+                }),
+            ));
+        }
         let (Ty::Adt(s) | Ty::Owned(s)) = &inner else { return None };
         let key = format!("{s}::{method}");
         let sig = self.cx.fns.get(&key).cloned()?;
@@ -1798,6 +1830,34 @@ impl<'a> Fcx<'a> {
                     )
                 }),
             ));
+        }
+        // `m.iter()` for a map held by a locked `static`: its pairs, keys
+        // ascending, borrowed (an `Arc` value as its object's address);
+        // `m.values()`: its values in key order (`Rust.mapValues`).
+        if let Expr::MethodCall(it) = &*fl.expr
+            && it.method == "values"
+            && it.args.is_empty()
+            && let Some((sname, _kt, vt)) = self.map_static(&it.receiver, &env)
+        {
+            let elem = borrowed(&vt);
+            let body = &fl.body;
+            let pat: &'a Pat = &fl.pat;
+            return Some((|| {
+                let st = self.st(&env)?;
+                let list = format!("Rust.mapValues {st}.{sname}");
+                let ety = self.cx.lean_ty(&elem);
+                self.loop_common(
+                    body,
+                    None,
+                    env,
+                    None,
+                    Some((pat, elem)),
+                    move |_fx, sty, rty, init, lam| {
+                        Ok(format!("@Rust.forList {} {} {ety} {} {} {lam}", paren(&sty), paren(&rty), paren(&list), paren(&init)))
+                    },
+                    k,
+                )
+            })());
         }
         // `m.iter()` for a map held by a locked `static`: its pairs, keys
         // ascending, borrowed (an `Arc` value as its object's address).
