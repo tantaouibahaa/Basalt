@@ -869,3 +869,69 @@ fn extern_inputs_of_a_dependency() {
     let r = translate_source(&WITH_DX, "use crate::d;\npub fn f() -> usize { d::g() + d::g() }", &[], &deps);
     assert!(r.is_err_and(|e| e.contains("is called twice")));
 }
+
+#[test]
+fn the_loaders_constructs() {
+    // A function's first parameter `&mut M` for a struct `M` of the unit:
+    // state passing, as `&mut self`; it is returned with the result.
+    let t = mmt_ok(
+        &["M::g"],
+        "impl M { pub fn g(&mut self, k: u64) -> Result<u64, Code> { match self.sp.grow(k) { Ok(v) => Ok(v), Err(e) => Err(e.into()) } } }\n\
+         pub fn f(m: &mut M, k: u64) -> Result<u64, Code> { let v = m.g(k)?; Ok(v) }",
+    );
+    assert!(t.contains("def f (c : Ctx) (m : M) (k : UInt64)") && t.contains("Rust.Out ((Rust.Result UInt64 Code) × M)"), "{t}");
+    assert!(t.contains("M.g c m k") && t.contains(".ok (Rust.Result.ok v, m_1)"), "{t}");
+    // Anywhere else a `&mut` parameter is refused, and so is a call of such a function.
+    mmt_refused(&[], "pub fn f(k: u64, m: &mut M) -> u64 { k }", "a `&mut` parameter other than the first");
+    mmt_refused(&["h"], "pub fn h(m: &mut M) -> u64 { 0 }\npub fn f(m: &mut M) -> u64 { h(m) }", "a call of a function with a `&mut` parameter");
+    // `u16`: literals, comparisons and the cast to `usize`.
+    let t = mmt_ok(&[], "pub fn f(x: u16) -> usize { if x != 2 { x as usize } else { 0 } }");
+    assert!(t.contains("(x : UInt16)") && t.contains("decide (x ≠ (2 : UInt16))") && t.contains("Rust.u16ToU64 x"), "{t}");
+    mmt_refused(&[], "pub fn f(x: u16) -> u16 { x + 1 }", "arithmetic is only supported");
+    // Bytes of a byte slice: an index, a subslice compared with a byte
+    // string, `get` of a range.
+    let t = mmt_ok(
+        &[],
+        "pub fn f(s: &[u8]) -> Result<u64, Code> { if s.len() < 4 || s[0..2] != *b\"ab\" || s[3] != 1 { return Err(Code::A); } \
+         let t = s.get(1..3).ok_or(Code::B)?; Ok(t.len()) }",
+    );
+    assert!(t.contains("Rust.sliceEqBytes st.mem s (0 : UInt64) (2 : UInt64) [(97 : UInt8), (98 : UInt8)]"), "{t}");
+    assert!(t.contains("Rust.sliceIndex st.mem s (3 : UInt64)") && t.contains("Rust.sliceGet s (1 : UInt64) (3 : UInt64)"), "{t}");
+    mmt_refused(&[], "pub fn f(s: &[u8]) -> bool { s[0..2] == s[1..3] }", "a subslice compared with something other than");
+    mmt_refused(&[], "pub fn f(s: &[u8]) -> u8 { let t = &s[1..=2]; 0 }", "a range `lo..hi`");
+    mmt_refused(&[], "pub fn f(s: &[u8]) -> bool { s.get(1).is_some() }", "`get` of a byte slice with a range only");
+    // A short-circuit operand that may return (`?`): `if`, whose branches
+    // go on to the same code.
+    let t = mmt_ok(
+        &["M::g"],
+        "impl M { pub fn g(&mut self, k: u64) -> Result<u64, Code> { match self.sp.grow(k) { Ok(v) => Ok(v), Err(e) => Err(e.into()) } } }\n\
+         pub fn f(m: &mut M, k: u64) -> Result<u64, Code> { if k == 0 || m.g(k)? == 1 { return Ok(1); } Ok(2) }",
+    );
+    assert!(t.contains("(if (decide (k = (0 : UInt64))) = true then") && t.contains(".ok (Rust.Result.err e, m_1)"), "{t}");
+    // A struct of a dependency built with its fields.
+    let t = mmt_ok(&[], "pub fn f(b: bool) -> bool { let p = Perms { write: b }; p.write }");
+    assert!(t.contains("({ write := b } : SP.Perms)"), "{t}");
+}
+
+#[test]
+fn stack_byte_arrays() {
+    // `[0u8; N]` on the stack: a byte slice of the memory at the run's next
+    // stack address, zeroed; the state has `stack`. Subslices, `&mut`,
+    // `iter().position`, `extend_from_slice` into a `Vec<u8>` (whose type
+    // that use fixes) and `u64::from_le_bytes`.
+    let t = mmt_ok(
+        &["g"],
+        "pub fn f(n: usize) -> Result<Vec<u8>, Code> { let mut b = [0u8; 8]; g(&mut b[..n]); let mut out = Vec::new(); \
+         if let Some(z) = b[..n].iter().position(|&x| x == 0) { out.extend_from_slice(&b[..z]); } \
+         let v = u64::from_le_bytes(b); if v == 0 { return Err(Code::A); } Ok(out) }\n\
+         fn g(s: &mut [u8]) {}",
+    );
+    assert!(t.contains("  stack : Rust.Stack") && t.contains("Rust.stackBuf st.mem st.stack (8 : UInt64)"), "{t}");
+    assert!(t.contains("{ st with mem := t.2.1, stack := t.2.2 }") && t.contains("Rust.subslice b (0 : UInt64) n"), "{t}");
+    assert!(t.contains("Rust.slicePosition st_1.mem") && t.contains("(fun (x : UInt8) => decide (x = (0 : UInt8)))"), "{t}");
+    assert!(t.contains("Rust.sliceBytes") && t.contains("Rust.readLe64") && t.contains("Rust.Heap.grow"), "{t}");
+    // Only `[0u8; N]` bound to a name is a stack buffer.
+    mmt_refused(&[], "pub fn f() -> u8 { let a = [1u8; 4]; 0 }", "unsupported expression");
+    mmt_refused(&[], "pub fn f(s: &[u8]) { let t = &mut s[..1]; }", "`&mut` of a shared byte slice");
+    mmt_refused(&[], "pub fn f() -> u64 { let (a, b) = ([0u8; 8], 1u64); b }", "unsupported expression");
+}

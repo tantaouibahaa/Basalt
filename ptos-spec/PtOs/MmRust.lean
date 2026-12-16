@@ -47,6 +47,14 @@ them (`ptos-spec/ASSUMPTIONS.md`, "The memory system calls").
   space's frames and ASID (`Mmu.drop_refines`), and afterwards no thread's
   saved `TTBR0` names the destroyed address space (`TcbTtbrOk`), given that
   only the exiting thread had it.
+* `spawn_rollback`: `spawn`'s error paths. `Mm::new`, a run on the new
+  address space alone (`Local`: `local_map_region`,
+  `local_write_unchecked`, `local_trans`) and the drop of the never-loaded
+  address space, under whatever tables the spawning thread has loaded
+  (`KStep.destroy` accepts any but the destroyed address space's,
+  `fresh_not_loaded`), are a run of accepted steps from `σ` back to
+  `σ.destroy p` (`σ` itself if no frame was `p`'s, `destroy_unused`),
+  with `TTBR0_EL1` unchanged.
 -/
 
 import PtOs.Generated.Mm
@@ -183,12 +191,19 @@ structure Others (σ σ' : Sys) (p : Nat) : Prop where
   owner : ∀ x q, q ≠ p → (σ.owner x).belongs q = true → σ'.owner x = σ.owner x
   /-- A frame whose owner changed was free or `p`'s. -/
   chg : ∀ x, σ.owner x = σ'.owner x ∨ σ.owner x = .free ∨ (σ.owner x).belongs p = true
+  /-- … and is now free or `p`'s. -/
+  into : ∀ x, σ'.owner x = σ.owner x ∨ σ'.owner x = .free ∨ (σ'.owner x).belongs p = true
+  /-- No ASID was allocated or freed. -/
+  asid : σ'.asidUsed = σ.asidUsed
+  /-- `p` stays live, with its ASID. -/
+  pasid : ∀ P, σ.procs p = .some P → ∃ P', σ'.procs p = .some P' ∧ P'.asid = P.asid
 
 theorem others_refl (σ : Sys) (p : Nat) : Others σ σ p :=
-  ⟨rfl, fun _ _ => rfl, fun _ _ _ _ => rfl, fun _ => Or.inl rfl⟩
+  ⟨rfl, fun _ _ => rfl, fun _ _ _ _ => rfl, fun _ => Or.inl rfl, fun _ => Or.inl rfl, rfl, fun P h => ⟨P, h, rfl⟩⟩
 
 theorem others_trans {σ1 σ2 σ3 : Sys} {p : Nat} (h1 : Others σ1 σ2 p) (h2 : Others σ2 σ3 p) : Others σ1 σ3 p := by
-  refine ⟨h2.K.trans h1.K, fun q hq => (h2.procs q hq).trans (h1.procs q hq), fun x q hq hx => ?_, fun x => ?_⟩
+  refine ⟨h2.K.trans h1.K, fun q hq => (h2.procs q hq).trans (h1.procs q hq), fun x q hq hx => ?_, fun x => ?_,
+    fun x => ?_, h2.asid.trans h1.asid, fun P h => ?_⟩
   · rw [h2.owner x q hq (by rw [h1.owner x q hq hx]; exact hx), h1.owner x q hq hx]
   · rcases h1.chg x with e | e
     · rcases h2.chg x with e2 | e2
@@ -196,6 +211,15 @@ theorem others_trans {σ1 σ2 σ3 : Sys} {p : Nat} (h1 : Others σ1 σ2 p) (h2 :
       · rw [e]
         exact Or.inr e2
     · exact Or.inr e
+  · rcases h2.into x with e | e
+    · rcases h1.into x with e1 | e1
+      · exact Or.inl (e.trans e1)
+      · rw [e]
+        exact Or.inr e1
+    · exact Or.inr e
+  · obtain ⟨P1, h1p, e1⟩ := h1.pasid P h
+    obtain ⟨P2, h2p, e2⟩ := h2.pasid P1 h1p
+    exact ⟨P2, h2p, e2.trans e1⟩
 
 /-- A frame free or owned by `p` belongs to no other address space. -/
 theorem not_other {o : Owner} {p q : Nat} (h : o = .free ∨ o.belongs p = true) (hq : q ≠ p) : o.belongs q = false := by
@@ -206,9 +230,11 @@ theorem not_other {o : Owner} {p q : Nat} (h : o = .free ∨ o.belongs p = true)
     | false => rfl
     | true => exact absurd (belongs_unique hb h) hq
 
-theorem others_upd {σ : Sys} {p : Nat} {P' : Proc} {x : Nat} {o : Owner} (hx : σ.owner x = .free ∨ (σ.owner x).belongs p = true) :
+theorem others_upd {σ : Sys} {p : Nat} {P' : Proc} {x : Nat} {o : Owner} (hx : σ.owner x = .free ∨ (σ.owner x).belongs p = true)
+    (ho : o = .free ∨ o.belongs p = true) (hP : ∀ P, σ.procs p = .some P → P'.asid = P.asid) :
     Others σ { σ with procs := upd σ.procs p (.some P'), owner := upd σ.owner x o } p := by
-  refine ⟨rfl, fun q hq => upd_ne _ _ hq, fun y q hq hy => ?_, fun y => ?_⟩
+  refine ⟨rfl, fun q hq => upd_ne _ _ hq, fun y q hq hy => ?_, fun y => ?_, fun y => ?_, rfl,
+    fun P h => ⟨P', upd_eq _ _ _, hP P h⟩⟩
   · by_cases e : y = x
     · subst e
       rw [not_other hx hq] at hy
@@ -218,20 +244,37 @@ theorem others_upd {σ : Sys} {p : Nat} {P' : Proc} {x : Nat} {o : Owner} (hx : 
     · rw [e]
       exact Or.inr hx
     · exact Or.inl (upd_ne _ _ e).symm
+  · by_cases e : y = x
+    · show upd σ.owner x o y = _ ∨ upd σ.owner x o y = _ ∨ (upd σ.owner x o y).belongs p = true
+      rw [e, upd_eq]
+      exact Or.inr ho
+    · exact Or.inl (upd_ne _ _ e)
 
 theorem others_allocL3 {σ : Sys} {p : Nat} {P : Proc} {j t : Nat} (pre : AllocL3Pre σ p P j t) : Others σ (σ.allocL3 p P j t) p :=
-  others_upd (Or.inl pre.free)
+  others_upd (Or.inl pre.free) (Or.inr (belongs_self_l3 p j)) (fun P0 h0 => by
+    rw [pre.live] at h0
+    injection h0 with e
+    rw [← e]
+    rfl)
 
 theorem others_mapLeaf {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (pre : MapLeafPre σ p P j k f r) :
     Others σ (σ.mapLeaf p P j k f r) p :=
-  others_upd (Or.inl pre.free)
+  others_upd (Or.inl pre.free) (Or.inr (belongs_self_user p)) (fun P0 h0 => by
+    rw [pre.live] at h0
+    injection h0 with e
+    rw [← e]
+    rfl)
 
 theorem others_unmap {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (hi : Inv σ) (pre : UnmapPre σ p P j k f r) :
     Others σ (σ.unmap p P j k f) p := by
   have h := (hi.procs p P pre.live).page_own _ _ f r pre.mapped
-  refine others_upd (Or.inr ?_)
-  rw [h]
-  exact belongs_self_user p
+  refine others_upd (Or.inr ?_) (Or.inl rfl) (fun P0 h0 => ?_)
+  · rw [h]
+    exact belongs_self_user p
+  · rw [pre.live] at h0
+    injection h0 with e
+    rw [← e]
+    rfl
 
 /-- The instructions neither read nor write memory. -/
 theorem run_with_mem : ∀ (l : List Rust.Arm.Insn) (t : State) (x y : BitVec 64 → BitVec 8),
@@ -1464,7 +1507,8 @@ theorem exit_mm_steps {c : Sched.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} 
       · rw [hs', e2, h1]
     · exact absurd rfl hv0
   obtain ⟨hk1, hk2, hk3⟩ := hk
-  obtain ⟨hasm2, hsteps2, hrel2, hf1, hf2, hf3, hf4⟩ := Mmu.drop_refines hc hrel1 hh hk1 hd
+  obtain ⟨hasm2, hsteps2, hrel2, hf1, hf2, hf3, hf4⟩ := Mmu.drop_refines hc hrel1 hh
+    (by rw [hk1]; exact kernelTtbr_ne hrel1.good.inv hh.live) hd
   have e : El1Rust.land ins1 s st1.mem = Mmu.after ins1 s (El1Rust.mmuSt st1) := rfl
   rw [e, after_after] at hsteps2 hrel2
   refine ⟨ins1 ++ (Mmu.flushAsidIns a.asid ++ Mmu.flushAsidIns a.asid), ?_, Mmu.steps_trans hsteps1 hsteps2, hrel2, hf1, hf2, hf3,
@@ -1523,5 +1567,244 @@ theorem fresh_user_frame {σ0 σ2 : Sys} {p a l1 l2 f : Nat} (pre : CreatePre σ
     exact Or.inr (belongs_self_user p)
   · rw [← e0]
     exact e
+
+/-! ## Runs on a new address space, and dropping one that was never loaded -/
+
+/-- A run of the memory map's code from `st` (with handle `a` of `p`'s
+address space) to `st'` (with handle `a'`) that, from every state related
+to the model with `a` live, is a `Reach` run: it changes page tables only
+through steps of `p`'s address space and issues no `msr ttbr0_el1`. -/
+def Local (c : Mm.Ctx) (p : Nat) (st : Mm.St) (a : Mmu.AddressSpace) (st' : Mm.St) (a' : Mmu.AddressSpace) : Prop :=
+  ∀ (σ : Sys) (s : State) (P : Proc), Mmu.Rel c.mmu σ (mmuSt st) s → Mmu.Handle σ p P a → Reach c σ s st p a' st'
+
+theorem local_refl (c : Mm.Ctx) (p : Nat) (st : Mm.St) (a : Mmu.AddressSpace) : Local c p st a st a :=
+  fun _ _ _ hr hh => reach_refl hr hh
+
+/-- A `Reach` run followed by a `Local` one is a `Reach` run. -/
+theorem reach_local {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a a' : Mmu.AddressSpace}
+    (h : Reach c σ0 s0 st0 p a st) (hl : Local c p st a st' a') : Reach c σ0 s0 st0 p a' st' := by
+  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, ho⟩ := h
+  obtain ⟨σ', P', l', hasm', hn', hs', hr', hh', ho'⟩ := hl σ _ P hr hh
+  rw [after_after] at hs' hr'
+  refine ⟨σ', P', l ++ l', ?_, noTtbr_append l l' hn hn', Mmu.steps_trans hs hs', hr', hh', others_trans ho ho'⟩
+  rw [hasm', hasm, List.append_assoc]
+
+theorem local_trans {c : Mm.Ctx} {p : Nat} {st1 st2 st3 : Mm.St} {a1 a2 a3 : Mmu.AddressSpace}
+    (h1 : Local c p st1 a1 st2 a2) (h2 : Local c p st2 a2 st3 a3) : Local c p st1 a1 st3 a3 :=
+  fun σ s P hr hh => reach_local (h1 σ s P hr hh) h2
+
+theorem local_map_region {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {st st' : Mm.St} {p : Nat} {m m' : Mm.Mm}
+    {start end_ : UInt64} {perms : Mmu.PagePerms} {kind : Mm.VmaKind} {r : Rust.Result Unit Mm.Errno}
+    (h : Mm.Mm.map_region c m start end_ perms kind st = .ok (r, m', st')) : Local c p st m.space st' m'.space :=
+  fun _ _ _ hr hh => map_region_reach hc hr hh h
+
+/-- `write_unchecked` into `p`'s address space (an accepted step that
+writes only `p`'s frames, `write_unchecked_spec`) is a `Local` run. -/
+theorem local_write_unchecked {c : Mm.Ctx} {st st' : Mm.St} {p : Nat} {m : Mm.Mm} {va : UInt64} {data : Rust.Slice}
+    {r : Rust.Result Unit Mm.Errno} (h : Mm.Mm.write_unchecked c m va data st = .ok (r, st')) :
+    Local c p st m.space st' m.space := by
+  intro σ s P hr hh
+  obtain ⟨est, hs, hr', _, _⟩ := write_unchecked_spec hr hh h
+  have ea : st'.asm = st.asm := by rw [est]
+  have e : Mmu.after [] s (mmuSt st') = { s with mem := armMem st'.mem } := rfl
+  refine ⟨σ, P, [], by rw [ea, List.append_nil], True.intro, ?_, ?_, hh, others_refl σ p⟩
+  · rw [e]
+    exact hs
+  · rw [e]
+    exact hr'
+
+/-- Instructions without `msr ttbr0_el1` keep the core's `TTBR0_EL1`, so
+the kernel's tables or another live address space's stay loaded. -/
+theorem fresh_not_loaded {σ0 σ : Sys} {s0 : State} {p : Nat} {P : Proc} (ht : TtbrOk σ0 s0.sys.TTBR0_EL1)
+    (hfresh : σ0.procs p = .none) (hi : Inv σ) (hp : σ.procs p = .some P) (hK : σ.K = σ0.K)
+    (hq : ∀ q, q ≠ p → σ.procs q = σ0.procs q) : s0.sys.TTBR0_EL1 ≠ ttbrOf P.l1 P.asid := by
+  rcases ht with hk | ⟨q, Q, hq0, hQ⟩
+  · rw [hk, ← hK]
+    exact kernelTtbr_ne hi hp
+  · have hne : q ≠ p := fun e => by
+      rw [e, hfresh] at hq0
+      cases hq0
+    have hq1 : σ.procs q = .some Q := by rw [hq q hne]; exact hq0
+    intro e
+    rw [hQ] at e
+    have okQ := hi.procs q Q hq1
+    have okP := hi.procs p P hp
+    have ea := congrArg (fun v => fld v 48 16) e
+    have e1 : fld (ttbrOf Q.l1 Q.asid) 48 16 = Q.asid := ttbr_asid okQ.l1_lt (lt_256_lt_16 okQ.asid_lt)
+    have e2 : fld (ttbrOf P.l1 P.asid) 48 16 = P.asid := ttbr_asid okP.l1_lt (lt_256_lt_16 okP.asid_lt)
+    have e3 : Q.asid = P.asid := e1.symm.trans (ea.trans e2)
+    exact hne (hi.asid_inj q p Q P hq1 hp e3)
+
+/-- The owner of a frame after creating `p`, a run on `p` and destroying
+`p`, is its owner after destroying `p` at the start (see `spawn_rollback`). -/
+theorem rollback_owner {p : Nat} {o0 o1 o2 : Owner} (f1 : o1 = o0 ∨ (o0 = .free ∧ o1.belongs p = true))
+    (f2 : o1 = o2 ∨ o1 = .free ∨ o1.belongs p = true) (f3 : o2 = o1 ∨ o2 = .free ∨ o2.belongs p = true) :
+    (if o2.belongs p = true then Owner.free else o2) = (if o0.belongs p = true then Owner.free else o0) := by
+  cases h0 : o0.belongs p with
+  | true =>
+    show (if o2.belongs p = true then Owner.free else o2) = .free
+    cases h2 : o2.belongs p with
+    | true => rfl
+    | false =>
+      show o2 = .free
+      rcases f3 with e | e | e
+      · rcases f1 with e1 | ⟨e1, _⟩
+        · rw [e, e1] at h2
+          rw [h2] at h0
+          cases h0
+        · rw [e1] at h0
+          cases h0
+      · exact e
+      · rw [e] at h2
+        cases h2
+  | false =>
+    show (if o2.belongs p = true then Owner.free else o2) = o0
+    cases h2 : o2.belongs p with
+    | true =>
+      show Owner.free = o0
+      rcases f1 with e1 | ⟨e1, _⟩
+      · rcases f2 with e | e | e
+        · rw [← e, e1] at h2
+          rw [h2] at h0
+          cases h0
+        · rw [← e1, e]
+        · rw [e1] at e
+          rw [e] at h0
+          cases h0
+      · exact e1.symm
+    | false =>
+      show o2 = o0
+      rcases f3 with e | e | e
+      · rcases f1 with e1 | ⟨_, e1⟩
+        · rw [e, e1]
+        · rw [e, e1] at h2
+          cases h2
+      · rw [e]
+        rcases f1 with e1 | ⟨e1, _⟩
+        · rcases f2 with e2 | e2 | e2
+          · rw [← e1, e2, e]
+          · rw [← e1, e2]
+          · rw [e1] at e2
+            rw [e2] at h0
+            cases h0
+        · exact e1.symm
+      · rw [e] at h2
+        cases h2
+
+theorem sys_eq {σ σ' : Sys} (hK : σ.K = σ'.K) (hp : σ.procs = σ'.procs) (ho : σ.owner = σ'.owner)
+    (ha : σ.asidUsed = σ'.asidUsed) : σ = σ' := by
+  cases σ with
+  | mk K1 p1 o1 a1 =>
+    cases σ' with
+    | mk K2 p2 o2 a2 =>
+      have e1 : K1 = K2 := hK
+      have e2 : p1 = p2 := hp
+      have e3 : o1 = o2 := ho
+      have e4 : a1 = a2 := ha
+      subst e1
+      subst e2
+      subst e3
+      subst e4
+      rfl
+
+/-- **`spawn`'s error paths roll the model back** (`os/src/process.rs:326-335`,
+`386-391`, `416-421`): `Mm::new` creates the fresh process `p`'s address
+space (`new_spec`), a run on it alone follows (`Local`: what `elf::load`
+and `setup_stack` do, `map_region`, `write_unchecked`, ...), and then the
+`Mm` is dropped (`Drop for AddressSpace`, its drop glue) without ever
+having been loaded, while whatever `TTBR0_EL1` held at the start of
+`spawn` (the kernel's tables or the spawning process's) is still loaded.
+The whole is a run of accepted `Steps` from `σ₀` to `σ₀.destroy p`, which
+is `σ₀` if no frame was `p`'s (`destroy_unused`): every frame and the ASID
+`Mm::new` took, every page and table the run added, are free again
+(`Mmu.drop_refines`), nothing else changed, `TTBR0_EL1` is as it was, and
+`Mmu.Rel` holds. -/
+theorem spawn_rollback {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st1 st2 : Mm.St}
+    {p : Nat} {m : Mm.Mm} {a a' : Mmu.AddressSpace} {u : Unit} {m3 : Mmu.St}
+    (hr : Mmu.Rel c.mmu σ0 (mmuSt st0) s0) (hfresh : σ0.procs p = .none)
+    (hnew : Mm.Mm.new c st0 = .ok (.ok m, st1)) (hrun : Local c p st1 m.space st2 a)
+    (hd : Mmu.AddressSpace.drop c.mmu a (mmuSt st2) = .ok (u, a', m3)) :
+    ∃ ins, m3.asm = st0.asm ++ ins ∧ NoTtbr ins ∧
+      Steps σ0 s0 (σ0.destroy p) (Mmu.after ins s0 m3) ∧ Mmu.Rel c.mmu (σ0.destroy p) m3 (Mmu.after ins s0 m3) ∧
+      (Mmu.after ins s0 m3).sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 := by
+  obtain ⟨σ1, ins1, hasm1, _, hs1, hr1, hok, _⟩ := new_spec hc hr hfresh hnew
+  obtain ⟨hins1, _, a0, l1, l2, pre, eσ1, hh1⟩ := hok m rfl
+  subst eσ1
+  obtain ⟨σ2, P2, l, hasm2, hn2, hs2, hr2, hh2, ho⟩ := hrun _ _ _ hr1 hh1
+  rw [after_after] at hs2 hr2
+  have hn12 : NoTtbr (ins1 ++ l) := noTtbr_append ins1 l (by rw [hins1]; exact True.intro) hn2
+  have httbr2 : (Mmu.after (ins1 ++ l) s0 (mmuSt st2)).sys.TTBR0_EL1 = s0.sys.TTBR0_EL1 :=
+    noTtbr_ttbr0 (ins1 ++ l) s0 hn12
+  have hq : ∀ q, q ≠ p → σ2.procs q = σ0.procs q := fun q hne => by
+    rw [ho.procs q hne]
+    exact upd_ne _ _ hne
+  have hnl : (Mmu.after (ins1 ++ l) s0 (mmuSt st2)).sys.TTBR0_EL1 ≠ ttbrOf P2.l1 P2.asid := by
+    rw [httbr2]
+    exact fresh_not_loaded hr.good.ttbr hfresh hr2.good.inv hh2.live ho.K hq
+  obtain ⟨hasm3, hs3, hr3, _, _, _, _⟩ := Mmu.drop_refines hc hr2 hh2 hnl hd
+  rw [after_after] at hs3 hr3
+  obtain ⟨P2', hP2', eP2⟩ := ho.pasid (Proc.empty a0 l1 l2) (upd_eq _ _ _)
+  have eP : P2.asid = a0 := by
+    rw [hh2.live] at hP2'
+    injection hP2' with e
+    rw [e]
+    exact eP2
+  have eσ : (σ2.destroy p).freeAsid P2.asid = σ0.destroy p := by
+    refine sys_eq (σ := (σ2.destroy p).freeAsid P2.asid) (σ' := σ0.destroy p) ho.K ?_ ?_ ?_
+    · funext q
+      by_cases e : q = p
+      · show upd σ2.procs p .none q = upd σ0.procs p .none q
+        rw [e, upd_eq, upd_eq]
+      · show upd σ2.procs p .none q = upd σ0.procs p .none q
+        rw [upd_ne _ _ e, upd_ne _ _ e]
+        exact hq q e
+    · funext x
+      show (if (σ2.owner x).belongs p = true then Owner.free else σ2.owner x) =
+        (if (σ0.owner x).belongs p = true then Owner.free else σ0.owner x)
+      apply rollback_owner (o1 := (σ0.create p a0 l1 l2).owner x) _ (ho.chg x) (ho.into x)
+      show upd (upd σ0.owner l1 (.l1 p)) l2 (.l2 p) x = σ0.owner x ∨
+        (σ0.owner x = .free ∧ (upd (upd σ0.owner l1 (.l1 p)) l2 (.l2 p) x).belongs p = true)
+      by_cases e2 : x = l2
+      · rw [e2, upd_eq]
+        exact Or.inr ⟨pre.l2_free, belongs_self_l2 p⟩
+      · rw [upd_ne _ _ e2]
+        by_cases e1 : x = l1
+        · rw [e1, upd_eq]
+          exact Or.inr ⟨pre.l1_free, belongs_self_l1 p⟩
+        · rw [upd_ne _ _ e1]
+          exact Or.inl rfl
+    · funext y
+      show upd σ2.asidUsed P2.asid false y = σ0.asidUsed y
+      rw [ho.asid, eP]
+      by_cases e : y = a0
+      · rw [e, upd_eq]
+        exact pre.asid_free.symm
+      · rw [upd_ne _ _ e]
+        show upd σ0.asidUsed a0 true y = σ0.asidUsed y
+        rw [upd_ne _ _ e]
+  rw [eσ] at hs3 hr3
+  have hn3 : NoTtbr (ins1 ++ l ++ (Mmu.flushAsidIns a.asid ++ Mmu.flushAsidIns a.asid)) :=
+    noTtbr_append _ _ hn12 True.intro
+  refine ⟨ins1 ++ l ++ (Mmu.flushAsidIns a.asid ++ Mmu.flushAsidIns a.asid), ?_, hn3,
+    Mmu.steps_trans hs1 (Mmu.steps_trans hs2 hs3), hr3, noTtbr_ttbr0 _ s0 hn3⟩
+  rw [hasm3]
+  show st2.asm ++ _ = _
+  rw [hasm2, hasm1, List.append_assoc, List.append_assoc, List.append_assoc]
+
+/-- Destroying an address space id that is not live and owns no frame
+changes nothing. -/
+theorem destroy_unused {σ : Sys} {p : Nat} (hp : σ.procs p = .none) (ho : ∀ x, (σ.owner x).belongs p = false) :
+    σ.destroy p = σ := by
+  refine sys_eq (σ := σ.destroy p) (σ' := σ) rfl ?_ ?_ ?_
+  · funext q
+    by_cases e : q = p
+    · show upd σ.procs p .none q = σ.procs q
+      rw [e, upd_eq, hp]
+    · exact upd_ne _ _ e
+  · funext x
+    show (if (σ.owner x).belongs p = true then Owner.free else σ.owner x) = σ.owner x
+    rw [ho x]
+    rfl
+  · rfl
 
 end PtOs.MmRust

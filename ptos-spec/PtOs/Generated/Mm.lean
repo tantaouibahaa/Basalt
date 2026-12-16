@@ -7,14 +7,18 @@ The translation is trusted: `rust/README.md` says how and what it assumes.
 
 * `os/src/mm.rs`: SHA-256 `66804a2d24d9db2c2c9c99b06099b408e4559eda345b3bced18a361bda7bb084`
 * `os/src/errno.rs`: SHA-256 `a5cdf6cf29d2439cbd639f09ab166495904918021e3ad3ddcd0ac2c4ada1b146`
+* `os/src/elf.rs`: SHA-256 `38bdcc6d58bcd55fbe6a24ae97422beac1ac9bb736efa799194aa27eb6bdd218`
 * `src/arch/mmu.rs`: SHA-256 `4c3ecf3bdf3d8ee97268b6f3979357dc480aa4d106071757891b80fa8714676b`
 * `src/mem/frame.rs`: SHA-256 `e2698fa2b8b79218d8d90c297b6472965f331628543863c3338ee1f3b88f085b`
 
-Only these items of the files are translated (`file:item`; the first file's without a prefix): `os/src/errno.rs:Errno`, `os/src/errno.rs:Errno::EINVAL`, `os/src/errno.rs:Errno::ENOMEM`, `os/src/errno.rs:Errno::EFAULT`, `os/src/errno.rs:Errno::EAGAIN`, `os/src/errno.rs:Errno::ENOEXEC`, `os/src/errno.rs:Errno::from`, `STACK_SIZE`, `STACK_TOP`, `STACK_BOTTOM`, `HEAP_LIMIT`, `IMAGE_MIN`, `max_process_pages`, `user_frames_available`, `page_up`, `VmaKind`, `Vma`, `Mm`, `Mm::new`, `Mm::ttbr0`, `Mm::mapped_pages`, `Mm::translate`, `Mm::vma_at`, `Mm::overlaps`, `Mm::map_region`, `Mm::check`, `Mm::copy_raw`, `Mm::copy_from_user`, `Mm::write_unchecked`, `Mm::copy_to_user`, `Mm::init_heap`, `Mm::sbrk`. The rest of the files is not.
+Only these items of the files are translated (`file:item`; the first file's without a prefix): `os/src/errno.rs:Errno`, `os/src/errno.rs:Errno::EINVAL`, `os/src/errno.rs:Errno::ENOMEM`, `os/src/errno.rs:Errno::EFAULT`, `os/src/errno.rs:Errno::EAGAIN`, `os/src/errno.rs:Errno::ENOEXEC`, `os/src/errno.rs:Errno::from`, `STACK_SIZE`, `STACK_TOP`, `STACK_BOTTOM`, `HEAP_LIMIT`, `IMAGE_MIN`, `max_process_pages`, `user_frames_available`, `page_up`, `VmaKind`, `Vma`, `Mm`, `Mm::new`, `Mm::ttbr0`, `Mm::mapped_pages`, `Mm::translate`, `Mm::vma_at`, `Mm::overlaps`, `Mm::map_region`, `Mm::check`, `Mm::copy_raw`, `Mm::copy_from_user`, `Mm::write_unchecked`, `Mm::copy_to_user`, `Mm::init_heap`, `Mm::sbrk`, `os/src/elf.rs:PT_LOAD`, `os/src/elf.rs:PF_X`, `os/src/elf.rs:PF_W`, `os/src/elf.rs:EM_AARCH64`, `os/src/elf.rs:ET_EXEC`, `os/src/elf.rs:MAX_PHDRS`, `os/src/elf.rs:u16_at`, `os/src/elf.rs:u32_at`, `os/src/elf.rs:u64_at`, `os/src/elf.rs:load`, `os/src/errno.rs:Errno::ENAMETOOLONG`, `Mm::read_u64`, `Mm::read_cstr`. The rest of the files is not.
 
 Not translated, and called by translated code through a parameter of the same name:
 * `max_process_pages`: a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis
 * `user_frames_available`: compares the frame allocator's free count with a reserve (`frame_stats()`, in the core crate): a policy check; what the proofs need of it is a hypothesis
+* `u16_at`: reads two bytes of the image through `rd::<2>`, whose `const N: usize` parameter is outside the subset: what the image holds is an input anyway, and what the proofs need of the read (that it changes no page-table state) is a hypothesis
+* `u32_at`: reads four bytes of the image through `rd::<4>` (as `u16_at`)
+* `u64_at`: reads eight bytes of the image through `rd::<8>` (as `u16_at`)
 -/
 
 import Rust.Core
@@ -84,13 +88,14 @@ def IMAGE_MIN (c : Ctx) : UInt64 := ((PtOs.Mmu.USER_BASE c.mmu) + (1048576 : UIn
 /-- The state translated functions read and write: the contents of each
 `static` (accessed only under its lock), the `static`s of the units this
 one calls, raw memory, and the log of the `asm!` instructions executed, oldest
-first (`Rust.Arm.run` gives their meaning in the ARM64 model); `heap` is the kernel heap (`Rust.Heap`). -/
+first (`Rust.Arm.run` gives their meaning in the ARM64 model); `heap` is the kernel heap (`Rust.Heap`); `stack` gives the addresses of the byte arrays put on the stack (`Rust.Stack`). -/
 structure St where
   ASIDS : PtOs.Mmu.Asids
   POOL : PtOs.Frame.Pool
   mem : Rust.Mem
   asm : List Rust.Arm.Insn
   heap : Rust.Heap
+  stack : Rust.Stack
 
 /-! `os/src/mm.rs:44-46`: `max_process_pages` is not translated (a quarter of the frame allocator's total (`frame_stats()`, in the core crate): a policy limit; what the proofs need of it is a hypothesis); the functions calling it take it as
 a parameter `max_process_pages : St → Rust.Out (UInt64 × St)`. -/
@@ -470,5 +475,337 @@ let old := self.brk
       Mm.sbrk.j c self old new old_top new_top st))))
 | .err e_1 =>
   .ok (Rust.Result.err e_1, self, st))
+
+/-- `os/src/elf.rs:15`: `const PT_LOAD`. -/
+def PT_LOAD (c : Ctx) : UInt32 := (1 : UInt32)
+
+/-- `os/src/elf.rs:16`: `const PF_X`. -/
+def PF_X (c : Ctx) : UInt32 := (1 : UInt32)
+
+/-- `os/src/elf.rs:17`: `const PF_W`. -/
+def PF_W (c : Ctx) : UInt32 := (2 : UInt32)
+
+/-- `os/src/elf.rs:18`: `const EM_AARCH64`. -/
+def EM_AARCH64 (c : Ctx) : UInt16 := (183 : UInt16)
+
+/-- `os/src/elf.rs:19`: `const ET_EXEC`. -/
+def ET_EXEC (c : Ctx) : UInt16 := (2 : UInt16)
+
+/-- `os/src/elf.rs:20`: `const MAX_PHDRS`. -/
+def MAX_PHDRS (c : Ctx) : UInt64 := (16 : UInt64)
+
+/-! `os/src/elf.rs:27-29`: `u16_at` is not translated (reads two bytes of the image through `rd::<2>`, whose `const N: usize` parameter is outside the subset: what the image holds is an input anyway, and what the proofs need of the read (that it changes no page-table state) is a hypothesis); the functions calling it take it as
+a parameter `u16_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt16 Errno) × St)`. -/
+
+/-! `os/src/elf.rs:30-32`: `u32_at` is not translated (reads four bytes of the image through `rd::<4>` (as `u16_at`)); the functions calling it take it as
+a parameter `u32_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt32 Errno) × St)`. -/
+
+/-! `os/src/elf.rs:33-35`: `u64_at` is not translated (reads eight bytes of the image through `rd::<8>` (as `u16_at`)); the functions calling it take it as
+a parameter `u64_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)`. -/
+
+/-- A join point of `load`: what follows a branch. -/
+def load.j (c : Ctx) (u16_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt16 Errno) × St)) (u64_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (u32_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt32 Errno) × St)) (mm : Mm) (elf : Rust.Slice) (x_1 : Bool) (st_2 : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × Mm × St) :=
+(if x_1 = true then
+  .ok (Rust.Result.err (Errno.ENOEXEC c), mm, st_2)
+else
+  Rust.bind (u64_at elf (24 : UInt64) st_2) (fun t_10 =>
+  let st_3 := t_10.2
+  (match t_10.1 with
+  | .ok x_2 =>
+    let entry := x_2
+    Rust.bind (u64_at elf (32 : UInt64) st_3) (fun t_11 =>
+    let st_4 := t_11.2
+    (match t_11.1 with
+    | .ok x_3 =>
+      let phoff := x_3
+      Rust.bind (u16_at elf (54 : UInt64) st_4) (fun t_12 =>
+      let st_5 := t_12.2
+      (match t_12.1 with
+      | .ok x_4 =>
+        let phentsize := Rust.u16ToU64 x_4
+        Rust.bind (u16_at elf (56 : UInt64) st_5) (fun t_13 =>
+        let st_6 := t_13.2
+        (match t_13.1 with
+        | .ok x_5 =>
+          let phnum := Rust.u16ToU64 x_5
+          (if ((decide (phentsize ≠ (56 : UInt64))) || (decide ((MAX_PHDRS c) < phnum))) = true then
+            .ok (Rust.Result.err (Errno.ENOEXEC c), mm, st_6)
+          else
+            let image_end := (0 : UInt64)
+            let entry_ok := false
+            Rust.bind (@Rust.forRange (Mm × UInt64 × Bool × St) ((Rust.Result UInt64 Errno) × Mm × St) (0 : UInt64) phnum (mm, image_end, entry_ok, st_6) (fun i s =>
+            let mm_1 := s.1
+            let image_end_1 := s.2.1
+            let entry_ok_1 := s.2.2.1
+            let st_7 := s.2.2.2
+            Rust.bind (Rust.mul c.ov i phentsize) (fun t_14 =>
+            (match (Rust.okOr (Rust.checkedAdd phoff t_14) (Errno.ENOEXEC c)) with
+            | .ok x_6 =>
+              let ph := x_6
+              Rust.bind (u32_at elf ph st_7) (fun t_15 =>
+              let st_8 := t_15.2
+              (match t_15.1 with
+              | .ok x_7 =>
+                (if (decide (x_7 ≠ (PT_LOAD c))) = true then
+                  .ok (Rust.Ctl.next (mm_1, image_end_1, entry_ok_1, st_8))
+                else
+                  Rust.bind (Rust.add c.ov ph (4 : UInt64)) (fun t_16 =>
+                  Rust.bind (u32_at elf t_16 st_8) (fun t_17 =>
+                  let st_9 := t_17.2
+                  (match t_17.1 with
+                  | .ok x_8 =>
+                    let flags := x_8
+                    Rust.bind (Rust.add c.ov ph (8 : UInt64)) (fun t_18 =>
+                    Rust.bind (u64_at elf t_18 st_9) (fun t_19 =>
+                    let st_10 := t_19.2
+                    (match t_19.1 with
+                    | .ok x_9 =>
+                      let offset := x_9
+                      Rust.bind (Rust.add c.ov ph (16 : UInt64)) (fun t_20 =>
+                      Rust.bind (u64_at elf t_20 st_10) (fun t_21 =>
+                      let st_11 := t_21.2
+                      (match t_21.1 with
+                      | .ok x_10 =>
+                        let vaddr := x_10
+                        Rust.bind (Rust.add c.ov ph (32 : UInt64)) (fun t_22 =>
+                        Rust.bind (u64_at elf t_22 st_11) (fun t_23 =>
+                        let st_12 := t_23.2
+                        (match t_23.1 with
+                        | .ok x_11 =>
+                          let filesz := x_11
+                          Rust.bind (Rust.add c.ov ph (40 : UInt64)) (fun t_24 =>
+                          Rust.bind (u64_at elf t_24 st_12) (fun t_25 =>
+                          let st_13 := t_25.2
+                          (match t_25.1 with
+                          | .ok x_12 =>
+                            let memsz := x_12
+                            (if (decide (memsz = (0 : UInt64))) = true then
+                              .ok (Rust.Ctl.next (mm_1, image_end_1, entry_ok_1, st_13))
+                            else
+                              (if ((decide ((flags &&& (PF_W c)) ≠ (0 : UInt32))) && (decide ((flags &&& (PF_X c)) ≠ (0 : UInt32)))) = true then
+                                .ok (Rust.Ctl.ret (Rust.Result.err (Errno.ENOEXEC c), mm_1, st_13))
+                              else
+                                (match (Rust.okOr (Rust.checkedAdd vaddr memsz) (Errno.ENOEXEC c)) with
+                                | .ok x_13 =>
+                                  let end_ := x_13
+                                  Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) (1 : UInt64)) (fun t_26 =>
+                                  Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) (1 : UInt64)) (fun t_27 =>
+                                  (match (Rust.okOr (Rust.checkedAdd end_ t_27) (Errno.ENOEXEC c)) with
+                                  | .ok x_14 =>
+                                    Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) (1 : UInt64)) (fun t_28 =>
+                                    let t_29 := ((vaddr &&& (~~~t_26)), (x_14 &&& (~~~t_28)))
+                                    let start := t_29.1
+                                    let end_page := t_29.2
+                                    (if (((decide (start < (IMAGE_MIN c))) || (decide ((HEAP_LIMIT c) < end_page))) || (decide (memsz < filesz))) = true then
+                                      .ok (Rust.Ctl.ret (Rust.Result.err (Errno.ENOEXEC c), mm_1, st_13))
+                                    else
+                                      (match (Rust.okOr (Rust.checkedAdd offset filesz) (Errno.ENOEXEC c)) with
+                                      | .ok x_15 =>
+                                        (match (Rust.okOr (Rust.sliceGet elf offset x_15) (Errno.ENOEXEC c)) with
+                                        | .ok x_16 =>
+                                          let file := x_16
+                                          Rust.bind (Mm.overlaps c mm_1 start end_page) (fun t_30 =>
+                                          (if t_30 = true then
+                                            .ok (Rust.Ctl.ret (Rust.Result.err (Errno.ENOEXEC c), mm_1, st_13))
+                                          else
+                                            let perms := ({ write := decide ((flags &&& (PF_W c)) ≠ (0 : UInt32)), exec := decide ((flags &&& (PF_X c)) ≠ (0 : UInt32)) } : PtOs.Mmu.PagePerms)
+                                            Rust.bind (Mm.map_region c mm_1 start end_page perms VmaKind.Image st_13) (fun t_31 =>
+                                            let st_14 := t_31.2.2
+                                            let mm_2 := t_31.2.1
+                                            (match t_31.1 with
+                                            | .ok x_17 =>
+                                              Rust.bind (Mm.write_unchecked c mm_2 vaddr file st_14) (fun t_32 =>
+                                              let st_15 := t_32.2
+                                              (match t_32.1 with
+                                              | .ok x_18 =>
+                                                (if perms.exec = true then
+                                                  let va := start
+                                                  Rust.bind (@Rust.loopDec (UInt64 × St) ((Rust.Result UInt64 Errno) × Mm × St) (fun s_1 =>
+                                                  let va_1 := s_1.1
+                                                  let st_16 := s_1.2
+                                                  Rust.measureOf (Rust.bind (Rust.sub c.ov end_page (Rust.min va_1 end_page)) (fun t_33 =>
+                                                  .ok t_33))) (va, st_15) (fun s_2 =>
+                                                  let va_2 := s_2.1
+                                                  let st_17 := s_2.2
+                                                  (if (decide (va_2 < end_page)) = true then
+                                                    Rust.bind (Mm.translate c mm_2 va_2 st_17) (fun t_34 =>
+                                                    let st_18 := t_34.2
+                                                    (match (Rust.okOr t_34.1 (Errno.EFAULT c)) with
+                                                    | .ok x_19 =>
+                                                      let pa := x_19
+                                                      Rust.bind (PtOs.Mmu.sync_icache c.mmu pa (PtOs.Mmu.PAGE_SIZE c.mmu) ({ ASIDS := st_18.ASIDS, POOL := st_18.POOL, mem := st_18.mem, asm := st_18.asm } : PtOs.Mmu.St)) (fun t_35 =>
+                                                      let st_19 := { st_18 with ASIDS := t_35.2.ASIDS, POOL := t_35.2.POOL, mem := t_35.2.mem, asm := t_35.2.asm }
+                                                      Rust.bind (Rust.add c.ov va_2 (PtOs.Mmu.PAGE_SIZE c.mmu)) (fun t_36 =>
+                                                      let va_3 := t_36
+                                                      .ok (Rust.Ctl.next (va_3, st_19))))
+                                                    | .err e =>
+                                                      .ok (Rust.Ctl.ret (Rust.Result.err e, mm_2, st_18))))
+                                                  else
+                                                    .ok (Rust.Ctl.brk (va_2, st_17))))) (fun t_37 =>
+                                                  Rust.loopThen t_37 (fun s_3 =>
+                                                  let va_4 := s_3.1
+                                                  let st_20 := s_3.2
+                                                  let entry_ok_2 := (entry_ok_1 || (decide (vaddr ≤ entry) && decide (entry < end_)))
+                                                  let image_end_2 := Rust.max image_end_1 end_page
+                                                  .ok (Rust.Ctl.next (mm_2, image_end_2, entry_ok_2, st_20))) (fun r => .ok (Rust.Ctl.ret r)))
+                                                else
+                                                  let image_end_3 := Rust.max image_end_1 end_page
+                                                  .ok (Rust.Ctl.next (mm_2, image_end_3, entry_ok_1, st_15)))
+                                              | .err e_1 =>
+                                                .ok (Rust.Ctl.ret (Rust.Result.err e_1, mm_2, st_15))))
+                                            | .err e_2 =>
+                                              .ok (Rust.Ctl.ret (Rust.Result.err e_2, mm_2, st_14))))))
+                                        | .err e_3 =>
+                                          .ok (Rust.Ctl.ret (Rust.Result.err e_3, mm_1, st_13)))
+                                      | .err e_4 =>
+                                        .ok (Rust.Ctl.ret (Rust.Result.err e_4, mm_1, st_13)))))
+                                  | .err e_5 =>
+                                    .ok (Rust.Ctl.ret (Rust.Result.err e_5, mm_1, st_13)))))
+                                | .err e_6 =>
+                                  .ok (Rust.Ctl.ret (Rust.Result.err e_6, mm_1, st_13)))))
+                          | .err e_7 =>
+                            .ok (Rust.Ctl.ret (Rust.Result.err e_7, mm_1, st_13)))))
+                        | .err e_8 =>
+                          .ok (Rust.Ctl.ret (Rust.Result.err e_8, mm_1, st_12)))))
+                      | .err e_9 =>
+                        .ok (Rust.Ctl.ret (Rust.Result.err e_9, mm_1, st_11)))))
+                    | .err e_10 =>
+                      .ok (Rust.Ctl.ret (Rust.Result.err e_10, mm_1, st_10)))))
+                  | .err e_11 =>
+                    .ok (Rust.Ctl.ret (Rust.Result.err e_11, mm_1, st_9))))))
+              | .err e_12 =>
+                .ok (Rust.Ctl.ret (Rust.Result.err e_12, mm_1, st_8))))
+            | .err e_13 =>
+              .ok (Rust.Ctl.ret (Rust.Result.err e_13, mm_1, st_7)))))) (fun t_39 =>
+            Rust.loopThen t_39 (fun s_4 =>
+            let mm_3 := s_4.1
+            let image_end_4 := s_4.2.1
+            let entry_ok_3 := s_4.2.2.1
+            let st_21 := s_4.2.2.2
+            (if (!entry_ok_3) = true then
+              .ok (Rust.Result.err (Errno.ENOEXEC c), mm_3, st_21)
+            else
+              Rust.bind (Mm.init_heap c mm_3 image_end_4 st_21) (fun t_38 =>
+              let st_22 := t_38.2.2
+              let mm_4 := t_38.2.1
+              .ok (Rust.Result.ok entry, mm_4, st_22)))) (fun r => .ok r)))
+        | .err e_14 =>
+          .ok (Rust.Result.err e_14, mm, st_6)))
+      | .err e_15 =>
+        .ok (Rust.Result.err e_15, mm, st_5)))
+    | .err e_16 =>
+      .ok (Rust.Result.err e_16, mm, st_4)))
+  | .err e_17 =>
+    .ok (Rust.Result.err e_17, mm, st_3))))
+
+/-- `os/src/elf.rs:38-98`: `load` (`pub fn load(mm: &mut Mm, elf: &[u8]) -> Result<u64, Errno>`). -/
+def load (c : Ctx) (u16_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt16 Errno) × St)) (u64_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt64 Errno) × St)) (u32_at : Rust.Slice → UInt64 → St → Rust.Out ((Rust.Result UInt32 Errno) × St)) (mm : Mm) (elf : Rust.Slice) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × Mm × St) :=
+Rust.bind (if (decide (elf.len < (64 : UInt64))) = true then .ok true
+else
+Rust.bind (Rust.sliceEqBytes st.mem elf (0 : UInt64) (4 : UInt64) [(127 : UInt8), (69 : UInt8), (76 : UInt8), (70 : UInt8)]) (fun t_1 =>
+.ok (!t_1))) (fun t_2 =>
+Rust.bind (if t_2 = true then .ok true
+else
+Rust.bind (Rust.sliceIndex st.mem elf (4 : UInt64)) (fun t_4 =>
+.ok (decide (t_4 ≠ (2 : UInt8))))) (fun t_5 =>
+Rust.bind (if t_5 = true then .ok true
+else
+Rust.bind (Rust.sliceIndex st.mem elf (5 : UInt64)) (fun t_7 =>
+.ok (decide (t_7 ≠ (1 : UInt8))))) (fun t_8 =>
+(if t_8 = true then
+  .ok (Rust.Result.err (Errno.ENOEXEC c), mm, st)
+else
+  Rust.bind (u16_at elf (16 : UInt64) st) (fun t_9 =>
+  let st_1 := t_9.2
+  (match t_9.1 with
+  | .ok x =>
+    (if (decide (x ≠ (ET_EXEC c))) = true then
+      load.j c u16_at u64_at u32_at mm elf true st_1
+    else
+      Rust.bind (u16_at elf (18 : UInt64) st_1) (fun t_40 =>
+      let st_23 := t_40.2
+      (match t_40.1 with
+      | .ok x_20 =>
+        load.j c u16_at u64_at u32_at mm elf (decide (x_20 ≠ (EM_AARCH64 c))) st_23
+      | .err e_18 =>
+        .ok (Rust.Result.err e_18, mm, st_23))))
+  | .err e_19 =>
+    .ok (Rust.Result.err e_19, mm, st_1)))))))
+
+/-- `os/src/errno.rs:35`: `const Errno::ENAMETOOLONG`. -/
+def Errno.ENAMETOOLONG (c : Ctx) : Errno := ({ f0 := (36 : UInt32) } : Errno)
+
+/-- `os/src/mm.rs:211-215`: `Mm::read_u64` (`pub fn read_u64(&self, va: u64) -> Result<u64, Errno>`). -/
+def Mm.read_u64 (c : Ctx) (self : Mm) (va : UInt64) (st : St) :
+    Rust.Out ((Rust.Result UInt64 Errno) × St) :=
+Rust.bind (Rust.stackBuf st.mem st.stack (8 : UInt64)) (fun t =>
+let st_1 := { st with mem := t.2.1, stack := t.2.2 }
+let b := t.1
+Rust.bind (Mm.copy_from_user c self va b st_1) (fun t_1 =>
+let st_2 := t_1.2
+(match t_1.1 with
+| .ok x =>
+  Rust.bind (Rust.readLe64 st_2.mem b) (fun t_2 =>
+  .ok (Rust.Result.ok t_2, st_2))
+| .err e =>
+  .ok (Rust.Result.err e, st_2))))
+
+/-- `os/src/mm.rs:219-237`: `Mm::read_cstr` (`pub fn read_cstr(&self, va: u64, max: usize) -> Result<Vec<u8>, Errno>`). -/
+def Mm.read_cstr (c : Ctx) (self : Mm) (va : UInt64) (max : UInt64) (st : St) :
+    Rust.Out ((Rust.Result (List UInt8) Errno) × St) :=
+let out := []
+let cur := va
+Rust.bind (@Rust.loopDec ((List UInt8) × UInt64 × St) ((Rust.Result (List UInt8) Errno) × St) (fun s =>
+let out_1 := s.1
+let cur_1 := s.2.1
+let st_1 := s.2.2
+Rust.measureOf (Rust.bind (Rust.sub c.ov (18446744073709551615 : UInt64) cur_1) (fun t =>
+.ok t))) (out, cur, st) (fun s_1 =>
+let out_2 := s_1.1
+let cur_2 := s_1.2.1
+let st_2 := s_1.2.2
+Rust.bind (Rust.rem cur_2 (PtOs.Mmu.PAGE_SIZE c.mmu)) (fun t_1 =>
+Rust.bind (Rust.sub c.ov (PtOs.Mmu.PAGE_SIZE c.mmu) t_1) (fun t_2 =>
+let n := t_2
+Rust.bind (Rust.stackBuf st_2.mem st_2.stack (256 : UInt64)) (fun t_3 =>
+let st_3 := { st_2 with mem := t_3.2.1, stack := t_3.2.2 }
+let chunk := t_3.1
+let n_1 := Rust.min n chunk.len
+Rust.bind (Rust.subslice chunk (0 : UInt64) n_1) (fun t_4 =>
+Rust.bind (Mm.copy_from_user c self cur_2 t_4 st_3) (fun t_5 =>
+let st_4 := t_5.2
+(match t_5.1 with
+| .ok x =>
+  Rust.bind (Rust.subslice chunk (0 : UInt64) n_1) (fun t_6 =>
+  (match (Rust.slicePosition st_4.mem t_6 (fun (x_1 : UInt8) => decide (x_1 = (0 : UInt8)))) with
+  | .some z =>
+    Rust.bind (Rust.subslice chunk (0 : UInt64) z) (fun t_7 =>
+    Rust.bind (Rust.Heap.grow st_4.heap) (fun h =>
+    let st_5 := { st_4 with heap := h }
+    let out_3 := out_2 ++ Rust.sliceBytes st_4.mem t_7
+    .ok (Rust.Ctl.ret ((if (decide (max < (Rust.len out_3))) = true then (Rust.Result.err (Errno.ENAMETOOLONG c)) else (Rust.Result.ok out_3)), st_5))))
+  | _ =>
+    Rust.bind (Rust.subslice chunk (0 : UInt64) n_1) (fun t_8 =>
+    Rust.bind (Rust.Heap.grow st_4.heap) (fun h_1 =>
+    let st_6 := { st_4 with heap := h_1 }
+    let out_4 := out_2 ++ Rust.sliceBytes st_4.mem t_8
+    (if (decide (max < (Rust.len out_4))) = true then
+      .ok (Rust.Ctl.ret (Rust.Result.err (Errno.ENAMETOOLONG c), st_6))
+    else
+      (match (Rust.okOr (Rust.checkedAdd cur_2 n_1) (Errno.EFAULT c)) with
+      | .ok x_2 =>
+        let cur_3 := x_2
+        .ok (Rust.Ctl.next (out_4, cur_3, st_6))
+      | .err e =>
+        .ok (Rust.Ctl.ret (Rust.Result.err e, st_6))))))))
+| .err e_1 =>
+  .ok (Rust.Ctl.ret (Rust.Result.err e_1, st_4)))))))))) (fun t_9 =>
+Rust.loopThen t_9 (fun s_2 =>
+let out_5 := s_2.1
+let cur_4 := s_2.2.1
+let st_7 := s_2.2.2
+.ub) (fun r => .ok r))
 
 end PtOs.Mm

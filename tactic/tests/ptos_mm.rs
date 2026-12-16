@@ -5,7 +5,10 @@
 //! process's own frames (`ptos-spec/PtOs/MmRust.lean`: `map_region` and
 //! `sbrk` as runs of `map`/`unmap` steps of one address space, the user
 //! copies through the process's own tables, `Mm::new`, and the exit
-//! sequence with `drop_refines` and `TcbTtbrOk`): every module elaborates,
+//! sequence with `drop_refines` and `TcbTtbrOk`, `spawn`'s rollback
+//! through `drop_refines` under the spawning thread's tables, and the ELF
+//! loader `os/src/elf.rs` in `ptos-spec/PtOs/ElfRust.lean`, `read_u64` and
+//! `read_cstr` in `ArgsRust.lean`): every module elaborates,
 //! every declaration is kernel-checked, and the export round trips through
 //! `export::replay` and `checker2` with the standard axioms only.
 
@@ -15,9 +18,9 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 4] = ["Rust.Std", "PtOs.Generated.Mm", "PtOs.El1Rust", "PtOs.MmRust"];
+const MODULES: [&str; 6] = ["Rust.Std", "PtOs.Generated.Mm", "PtOs.El1Rust", "PtOs.MmRust", "PtOs.ElfRust", "PtOs.ArgsRust"];
 
-const THEOREMS: [&str; 18] = [
+const THEOREMS: [&str; 35] = [
     "PtOs.MmRust.reach_map",
     "PtOs.MmRust.reach_unmap",
     "PtOs.MmRust.map_region_reach",
@@ -36,6 +39,23 @@ const THEOREMS: [&str; 18] = [
     "PtOs.MmRust.exit_mm_steps",
     "PtOs.MmRust.exit_tcb",
     "PtOs.MmRust.noTtbr_ttbr0",
+    "PtOs.MmRust.local_trans",
+    "PtOs.MmRust.local_map_region",
+    "PtOs.MmRust.local_write_unchecked",
+    "PtOs.MmRust.fresh_not_loaded",
+    "PtOs.MmRust.spawn_rollback",
+    "PtOs.MmRust.destroy_unused",
+    "PtOs.destroy_of_kernel",
+    "PtOs.MmRust.sync_icache_any",
+    "PtOs.MmRust.load_reach",
+    "PtOs.MmRust.load_local",
+    "PtOs.MmRust.spawn_load",
+    "PtOs.MmRust.init_heap_spec",
+    "PtOs.MmRust.steps_kernel_owner",
+    "PtOs.MmRust.kernelBuf_of_kernel",
+    "PtOs.MmRust.reach_kernelBuf",
+    "PtOs.MmRust.read_u64_spec",
+    "PtOs.MmRust.read_cstr_spec",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

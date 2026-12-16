@@ -337,20 +337,36 @@ PR #2), which the model follows.
    model separates `destroy` (frames freed, ASID still allocated) from
    `freeAsid`; `drop_refines` proves the translation is exactly this
    sequence, with the extra `tlb_flush_asid` at the start of `Drop` as a
-   `tlbiAny` step (not needed for the proof). `destroy` requires the
-   kernel's tables to be loaded (`drop_refines`'s hypothesis;
-   `exit_process` calls `set_address_space(0)` before dropping,
-   `os/src/process.rs:474-478`, proved on the translation:
-   `MmRust.exit_mm_steps`); the proof needs only that no core has
-   the address space loaded. Two other drops of a `Mm` happen with the
-   calling thread's `TTBR0` loaded, which is another process's, not the
-   kernel's: `process::spawn` returning an error after `Mm::new()`
+   `tlbiAny` step (not needed for the proof). `destroy` requires that
+   `TTBR0_EL1` does not hold the destroyed address space's tables: it
+   may hold the kernel's or another live address space's
+   (`KStep.destroy`, `drop_refines`'s hypothesis). Its TLB entries may
+   outlive the step: they are tagged with its ASID, which stays allocated
+   (so no live address space and no loaded `TTBR0` has it, `Inv.asid_inj`)
+   until `freeAsid` invalidates it, and `TlbOk` allows them meanwhile;
+   so no condition on the TLB is needed. `destroy` used to require
+   the kernel's tables to be loaded; the new precondition accepts every
+   run the old one did (`destroy_of_kernel`: the kernel's tables have
+   ASID 0, no address space's) and more, and the isolation theorems are
+   unchanged (their statements quantify over all `Steps`, and
+   `destroy_good` proves `Good` is kept: `TtbrOk` holds afterwards,
+   `destroy_ttbrOk`). `exit_process` calls `set_address_space(0)` before
+   dropping (`os/src/process.rs:474-478`, proved on the translation:
+   `MmRust.exit_mm_steps`). The two other drops of a `Mm` happen with
+   the calling thread's `TTBR0` loaded, the kernel's or the spawning
+   process's: `process::spawn` returning an error after `Mm::new()`
    (`process.rs:326-335`, the `?`s of `elf::load` and `setup_stack`) and
-   the last `Arc<Process>` of a child that never ran dropped on its error
-   paths (`process.rs:386-391`, `416-421`). The address space dropped
-   there was never loaded on any core, so isolation is not at stake, but
-   `KStep.destroy` (kernel tables loaded) does not cover those runs; they
-   are assumed (see "The memory system calls").
+   the last `Arc<Process>` of a child that never ran dropped on its
+   error paths (`process.rs:386-391`, `416-421`). The address space
+   dropped there was never loaded, and nothing between `Mm::new` and the
+   drop writes `TTBR0_EL1`, so it is not the loaded one:
+   `MmRust.spawn_rollback` proves that `Mm::new`, any run on the new
+   address space alone (`Local`: `map_region`, `write_unchecked`, ...)
+   and the drop are accepted `Steps` back to `σ.destroy p` (which is `σ`
+   if no frame was `p`'s, `destroy_unused`), with `TTBR0_EL1` unchanged.
+   On several cores (not modelled, "Not yet proved") the condition is
+   that no core has the address space loaded; a never-loaded address
+   space satisfies it on every core.
 5. **`sbrk` and `map_region`** (`os/src/mm.rs:138-155`, `249-284`) are
    sequences of `map`/`unmap` (with rollback); they are not modelled as
    functions. That every run of them is such a sequence of `KStep`s, on
@@ -985,8 +1001,9 @@ now includes objects and atomics, items 11 and 12):
   through `Mm`'s methods (Rust's privacy and memory safety of its safe
   code; its only `unsafe` blocks are `mm.rs`'s two copies and
   `process.rs`'s two `set_address_space` calls), that the composition
-  in `process::spawn`/`elf::load`/`setup_stack`/`read_cstr` and
-  `wait_child` is as described, and that it writes the frame only as
+  in `process::spawn`/`setup_stack` and `wait_child` is as described
+  (`elf::load`, `read_u64` and `read_cstr` are translated and proved,
+  "The memory system calls"), and that it writes the frame only as
   `process_main` does (`RunArg`).
 
 Findings:
@@ -1342,6 +1359,54 @@ another, `Others`):
   (exactly its frames and its ASID are freed, `drop_refines`), the core's
   cached `TTBR0` is 0, and `TcbTtbrOk` holds for the new state: no thread
   points at the destroyed address space.
+* **`spawn_rollback`**: on `spawn`'s error paths, `Mm::new` (`new_spec`)
+  for a fresh process id `p`, any `Local` run on the new address space
+  (`map_region`, `write_unchecked`, ...: `local_map_region`,
+  `local_write_unchecked`, composed with `local_trans`), and then
+  `AddressSpace::drop` of it, from a state in `Mmu.Rel` with the kernel's
+  or any live address space's tables loaded, are a run of accepted
+  `Steps` from `σ` to `σ.destroy p` (`σ` itself when no frame was `p`'s,
+  `destroy_unused`): the frames, tables and ASID are all given back, no
+  other address space changes, `TTBR0_EL1` is unchanged and `Mmu.Rel`
+  holds. The drop happens with the spawning thread's `TTBR0` loaded,
+  which `KStep.destroy` now accepts (`fresh_not_loaded`: the loaded
+  tables are the kernel's or another live address space's, whose ASID
+  differs).
+
+* **`load_reach`, `load_local`** (`PtOs/ElfRust.lean`): `elf::load`
+  (`os/src/elf.rs:38-98`, translated as a file of the `ptos-mm` unit,
+  `PtOs.Mm.load`), from a state in `Mmu.Rel` with the memory map's handle
+  live, is a `Local` run whatever it returns (`Ok` with the entry point,
+  or `Err` at any check after any number of segments mapped and copied)
+  and whatever the image holds: its page-table changes are the
+  `map_region` steps of its own address space, its copies write only the
+  frames that address space maps (`write_unchecked_spec`), `translate`
+  changes nothing and `sync_icache` only appends instructions without
+  effect in the model (`sync_icache_any`), `init_heap` touches only the
+  `Mm` and the kernel heap. Its reads of the image `u16_at`, `u32_at`,
+  `u64_at` are parameters (their `rd::<N>` has a const generic parameter,
+  outside the subset): what they return is arbitrary, and the theorems
+  assume only that they change no page-table state (`Pure`); the header
+  checks (`elf[0..4] != *b"\x7fELF"`, `elf[4]`, `elf.get(..)`) read the
+  image's bytes in the memory.
+* **`spawn_load`**: `Mm::new` for a fresh process id, `elf::load` into
+  the new `Mm`, then any `Local` run (what `setup_stack` does: its
+  `map_region` and copies), are accepted `Steps` keeping `Mmu.Rel`, with
+  `TTBR0_EL1` unchanged and every other address space as it was, and
+  every page the new process then has was free before `Mm::new` (or
+  already its own): the image and the stack land only in the new
+  process's frames, never the kernel's, a page table or another
+  process's page.
+
+* **`read_u64_spec`, `read_cstr_spec`** (`PtOs/ArgsRust.lean`):
+  `Mm::read_u64` and `Mm::read_cstr` (`mm.rs:211-237`, translated with
+  their stack byte arrays, `rust/README.md` trusted base item 22), from a
+  state in `Mmu.Rel` with the process's handle live and the run's stack
+  buffers in kernel memory (`StackOk`), change no page table, no user
+  frame, no allocator or ASID state and no `asm!` log (`Keeps`): each run
+  that returns is an accepted step keeping `Mmu.Rel`, and it reads user
+  memory only through `copy_from_user` on the process's own `Mm`
+  (`copy_from_user_spec`: from frames that process owns).
 
 This discharges the `syscall::dispatch` assumption (item 11, "The Rust
 code of the exception paths") for these functions. Assumed:
@@ -1357,26 +1422,38 @@ code of the exception paths") for these functions. Assumed:
   process `process_main` passes) and the `sys_*` functions are not
   translated; by inspection they use only the calling process's `Mm`
   (and `procinfo` reads other processes' page counts, `with_mm`).
-* **The composition in `spawn`.** `process::spawn` (`process.rs:319-424`),
-  `elf::load` (`elf.rs:38-98`) and `Mm::setup_stack` (`mm.rs:299-324`)
-  are not translated: that they call `Mm::new`, then only `map_region`,
-  `write_unchecked`, `translate` with `sync_icache` (`MmuIcache`, no
-  effect in the model) and `init_heap` on the new `Mm`, is read off the
-  source. With `new_spec`, `map_region_reach`, `write_unchecked_spec` and
-  `fresh_user_frame` (a run changing only the new process's address space
-  gives it as pages only frames free before `Mm::new`, or already its
-  own: never the kernel's or another address space's) this means the ELF
-  is loaded only into the new process's frames; the composition through
-  `spawn` itself is not stated as one theorem on a translation. `Mm::read_cstr` (`mm.rs:219-237`, a stack chunk and a `Vec`)
-  and `read_u64` are not translated; they read user memory only through
-  `copy_from_user`.
+* **The composition in `spawn`.** `process::spawn` (`process.rs:319-424`)
+  and `Mm::setup_stack` (`mm.rs:299-324`) are not translated (`spawn`
+  holds a local `Mm`, whose drop glue the subset refuses, builds a
+  `String`, an `FdTable` and an `Arc<Process>` and locks `TABLE`;
+  `setup_stack` takes `&[&[u8]]` and copies from `Vec<u8>` buffers, whose
+  bytes the subset does not place in memory). That `spawn` calls
+  `Mm::new`, then `elf::load` (translated and proved, above), then
+  `setup_stack`, which calls only `map_region` and `write_unchecked` on
+  the new `Mm`, and on an error drops the `Mm` (`spawn_rollback`), is read
+  off the source; with that, `spawn_load` and `spawn_rollback` are the
+  composition.
 * **Drops outside `exit_process`.** The drops of a never-loaded `Mm` on
-  `spawn`'s error paths happen with another process's `TTBR0` loaded,
-  outside `KStep.destroy`'s precondition (item 4); `wait_child` drops
-  the reaped `Arc<Process>`, whose `Mm` exit already took.
+  `spawn`'s error paths are now inside `KStep.destroy`'s precondition
+  (item 4) and proved (`spawn_rollback`, above), as runs of the translated
+  `Mm::new`, a `Local` run and `Drop for AddressSpace`; that `spawn`
+  makes exactly these calls between them is read off the source (the
+  composition above). That nothing else writes `TTBR0_EL1` in between
+  is the crate's: only `process_main` and `exit_process` call
+  `set_address_space`. `wait_child` drops the reaped `Arc<Process>`,
+  whose `Mm` exit already took.
 * **Kernel buffers** (`KernelBuf`, `rust/README.md` trusted base item 18):
   the buffers the copies use (`vec!` buffers, stack arrays) are in no page
-  table and no user frame.
+  table and no user frame. This is now reduced to where they lie
+  (`ElfRust.reach_kernelBuf`): no step takes a frame from the kernel
+  (`steps_kernel_owner`), so in every state reached from boot, a buffer
+  in frames `σBoot` gives the kernel (the image `[__kernel_start,
+  __kernel_end)`, which holds the linker-reserved heap, `heap_region`,
+  and so every `vec!` block and every thread stack allocated from it, and
+  the boot stack) and not in one of the three boot tables is a
+  `KernelBuf`. What stays assumed is that layout: that the heap and the
+  stacks are inside the image and disjoint from `BOOT_L1/L2/L3` (the
+  linker script and the allocator's `SAFETY`), which is not proved.
 * **The policy functions** `max_process_pages` and
   `user_frames_available` change no page-table state (`sbrk_reach`'s
   hypotheses), and `exit_mm_steps`'s: the core's cached `TTBR0` names what
@@ -1390,8 +1467,9 @@ code of the exception paths") for these functions. Assumed:
   proved.
 
 Not proved: `dispatch`'s glue and the `sys_*` functions on their
-translation; `spawn`, `elf::load`, `setup_stack`, `read_cstr` and
-`wait_child`; that the VMAs agree with the page tables (each VMA's pages
+translation; `spawn`'s own code, `setup_stack` and `wait_child`; the bytes `map_region` writes (its page-table and
+allocator stores) as a footprint (what is proved is which page tables
+change and which frames change owner); that the VMAs agree with the page tables (each VMA's pages
 mapped with its permissions: the isolation argument rests on the
 page-table translation, not on the VMAs); the compiled code of any of
 these.
@@ -1404,8 +1482,15 @@ pages mapped. Notes: `copy_raw`'s `va + done` wraps in release builds for
 a range that wraps around the address space; `copy_from_user` and
 `copy_to_user` exclude it by `check` first, and `write_unchecked` is only
 given ELF segments and the stack, below `USER_END`. The `Mm` drops on
-`spawn`'s error paths, above, are fine for isolation (the address space
-was never loaded) but are not under the kernel's tables.
+`spawn`'s error paths, above, happen under the spawning thread's tables,
+not the kernel's; they are fine for isolation (the address space was
+never loaded), and the model now accepts them (`KStep.destroy`, item 4).
+`elf::load` (translated in this round): no bug found. Its unchecked
+additions `ph + 4` .. `ph + 40` cannot overflow, since `u32_at(elf, ph)`
+has already checked `ph + 4` against the image's length; every segment is
+page-rounded, overlap-checked against the VMAs and bounded by
+`IMAGE_MIN`/`HEAP_LIMIT` before it is mapped, and the copy of `filesz`
+bytes at `vaddr` stays within the mapped range (`filesz <= memsz`).
 
 ## Boot path (`PtOs/Boot*.lean`)
 
