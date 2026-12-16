@@ -255,6 +255,9 @@ a usability and release pass. See `ROADMAP.md`, and `PHASE1.md` and
 
 ## Documentation
 
+- `docs/tutorial.md`: a tutorial, from installing to checking proofs with
+  both kernels (its examples are checked by CI).
+- `CHANGELOG.md`: what each release contains.
 - `DESIGN.md`: every kernel decision, with soundness-relevant ones flagged.
 - `EXPORT.md`: the proof export format.
 - `ROADMAP.md`: what remains before version 1.
