@@ -131,20 +131,6 @@ def BufsLayout (b : Rust.Bufs) : Prop :=
   ∀ (i : Nat) (n : UInt64), n.toNat ≠ 0 → (b.addr i n).toNat ≠ 0 → (b.addr i n).toNat + n.toNat ≤ UInt64.size →
     InHeapRange ⟨b.addr i n, n⟩
 
-/-- The buffers the translation can use are kernel memory: `BufsOk`
-restricted to the buffers `heapBuf` and `placeBytes` accept. -/
-def BufsOkW (σ : Sys) (b : Rust.Bufs) : Prop :=
-  ∀ (i : Nat) (n : UInt64), (b.addr i n).toNat ≠ 0 → (b.addr i n).toNat + n.toNat ≤ UInt64.size → KernelBuf σ ⟨b.addr i n, n⟩
-
-/-- `BufsOk` is the stronger. -/
-theorem bufsOkW_of_bufsOk {σ : Sys} {b : Rust.Bufs} (h : BufsOk σ b) : BufsOkW σ b := fun i n _ _ => h i n
-
-/-- An empty range is a kernel buffer. -/
-theorem kernelBuf_empty (σ : Sys) {b : Rust.Slice} (h : b.len.toNat = 0) : KernelBuf σ b := by
-  intro x h1 h2
-  rw [h] at h2
-  exact absurd h2 (by omega)
-
 /-- **`BufsOkW` from the layout.** -/
 theorem bufsOkW_of_layout {s0 s : State} {σ : Sys} (hg : Good σBoot s0) (h : Steps σBoot s0 σ s) {b : Rust.Bufs}
     (hl : BufsLayout b) : BufsOkW σ b := by
@@ -152,64 +138,5 @@ theorem bufsOkW_of_layout {s0 s : State} {σ : Sys} (hg : Good σBoot s0) (h : S
   by_cases e : n.toNat = 0
   · exact kernelBuf_empty σ e
   · exact heap_kernelBuf hg h (hl i n e h0 hw)
-
-/-! ## `BufsOkW` is enough for the buffers
-
-The two places the system call proofs use `BufsOk` (`uk_heapBuf`,
-`uk_placeBytes`) hold with `BufsOkW` of the current buffers instead: the
-buffer they place is one `heapBuf`/`placeBytes` accepted. -/
-
-/-- `vec![0u8; n]` on the heap, with `BufsOkW`. -/
-theorem uk_heapBuf_w {σ : Sys} {q : Nat} {st cur : Mm.St} {len : UInt64} {t : Rust.Slice × Rust.Mem × Rust.Bufs}
-    (k : UK σ q st cur) (hB : BufsOkW σ cur.bufs) (h : Rust.heapBuf cur.mem cur.bufs len = .ok t) :
-    UK σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 := by
-  obtain ⟨b, m', k'⟩ := t
-  unfold Rust.heapBuf at h
-  by_cases hc : (cur.bufs.addr cur.bufs.n len).toNat = 0 ∨ UInt64.size < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat
-  · rw [if_pos hc] at h
-    cases h
-  · rw [if_neg hc] at h
-    cases h
-    have h0 : (cur.bufs.addr cur.bufs.n len).toNat ≠ 0 := fun e => hc (Or.inl e)
-    have hw : (cur.bufs.addr cur.bufs.n len).toNat + len.toNat ≤ UInt64.size := by
-      have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat := fun e => hc (Or.inr e)
-      omega
-    have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n len, len⟩ := hB cur.bufs.n len h0 hw
-    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
-    by_cases e : (cur.bufs.addr cur.bufs.n len).toNat ≤ x ∧ x < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat
-    · exact absurd hx (kernelBuf_not_guarded kb e.1 e.2)
-    · exact absurd (if_neg e) hne
-
-/-- A byte list borrowed as a slice, with `BufsOkW`. -/
-theorem uk_placeBytes_w {σ : Sys} {q : Nat} {st cur : Mm.St} {l : List UInt8} {t : Rust.Slice × Rust.Mem × Rust.Bufs}
-    (k : UK σ q st cur) (hB : BufsOkW σ cur.bufs) (h : Rust.placeBytes cur.mem cur.bufs l = .ok t) :
-    UK σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 := by
-  obtain ⟨b, m', k'⟩ := t
-  unfold Rust.placeBytes at h
-  by_cases hc : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat = 0 ∨ UInt64.size ≤ l.length ∨
-      UInt64.size < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length
-  · rw [if_pos hc] at h
-    cases h
-  · rw [if_neg hc] at h
-    cases h
-    have hlen : (UInt64.ofNat l.length).toNat = l.length := by
-      have : l.length < UInt64.size := by
-        have : ¬UInt64.size ≤ l.length := fun e => hc (Or.inr (Or.inl e))
-        omega
-      show l.length % UInt64.size = l.length
-      exact Nat.mod_eq_of_lt this
-    have h0 : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat ≠ 0 := fun e => hc (Or.inl e)
-    have hw : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + (UInt64.ofNat l.length).toNat ≤ UInt64.size := by
-      have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length :=
-        fun e => hc (Or.inr (Or.inr e))
-      rw [hlen]
-      omega
-    have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length), UInt64.ofNat l.length⟩ :=
-      hB cur.bufs.n _ h0 hw
-    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
-    by_cases e : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
-        x < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length
-    · exact absurd hx (kernelBuf_not_guarded kb e.1 (by rw [hlen]; exact e.2))
-    · exact absurd (if_neg e) hne
 
 end PtOs.MmRust

@@ -30,9 +30,6 @@ namespace PtOs.MmRust
 open Arm64
 open PtOs.MmuBits
 
-/-- The run is a run of accepted steps keeping `Mmu.Rel`. -/
-def Done (c : Mm.Ctx) (σ : Sys) (s : State) (st' : Mm.St) : Prop :=
-  ∃ σ' s', Steps σ s σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st') s'
 
 /-- The contract assumed of `process::spawn`. -/
 def SpawnOk (c : Mm.Ctx) (σ : Sys)
