@@ -1240,4 +1240,144 @@ theorem sbrk_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : St
   · show (Rust.Field.set st'.Process_mm p (.some m')) a = _
     rw [Rust.Field.set_other _ _ ha, sf.2.2.1]
 
+/-! ## The `spawn` arm: the new process -/
+
+/-- What `dispatch` re-establishes for the calling process (`Pre` without
+the run's buffer addresses, which the next run gives again). -/
+structure Post (c : Mm.Ctx) (σ : Sys) (s : State) (q : Nat) (p : UInt64) (st : Mm.St) : Prop where
+  rel : Mmu.Rel c.mmu σ (mmuSt st) s
+  mm : MmOk σ q p st
+  objs : Objs σ q p st
+  ttbr : TtbrQ σ q s
+  fl : FL c st
+
+theorem Pre.post {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St} (E : Pre c σ s q p st) :
+    Post c σ s q p st :=
+  ⟨E.rel, E.mm, E.objs, E.ttbr, E.fl⟩
+
+/-- The end of `spawn` from a state in `Pre`, with the address space `pn`
+fresh: `Post` again, and `LifeW` with the new process (if its thread was
+made). -/
+theorem spawn_post {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur st' : Mm.St} {pn : Nat}
+    (hb : c.mmu.BOOT_L1.toNat ≠ 0) (E : Pre c σ s q p cur) (hfresh : σ.procs pn = .none)
+    (hself : 2 ≤ cur.Process_strong p) (hmmp : ∃ m, cur.Process_mm p = .some m) (h : SpEnd c σ s cur pn st') :
+    ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p st' ∧ LifeW p cur st' new := by
+  obtain ⟨new, fr, hcase⟩ := h
+  obtain ⟨hk, hc, hg, hfz, hm⟩ := fr
+  have run : ∃ σ' s', Steps σ s σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st') s' ∧ s'.sys.TTBR0_EL1 = s.sys.TTBR0_EL1 ∧
+      Grow σ σ' pn ∧ (c.mmu.BOOT_L1.toNat ≠ 0 → FL c cur → FL c st') ∧
+      (∀ a m, new = .some a → st'.Process_mm a = .some m → ∃ P, Mmu.Handle σ' pn P m.space) := by
+    rcases hcase with ⟨en, σ', s', hs, hr, ht, hgr, hf⟩ | ⟨a, m, en, hma, hl⟩
+    · exact ⟨σ', s', hs, hr, ht, hgr, hf, fun a m e => by rw [en] at e; cases e⟩
+    · obtain ⟨σ', s', P, hs, hr, ht, hgr, hf, hh⟩ := live_doneH hl
+      refine ⟨σ', s', hs, hr, ht, hgr, hf, fun a' m' e hm' => ?_⟩
+      rw [en] at e
+      injection e with e
+      subst e
+      rw [hma] at hm'
+      injection hm' with e2
+      subst e2
+      exact ⟨P, hh⟩
+  obtain ⟨σ', s', hs, hr, ht, hgr, hf, hnew⟩ := run
+  obtain ⟨mp, hmp⟩ := hmmp
+  obtain ⟨Pq, hq⟩ := E.mm mp hmp
+  have hqpn : q ≠ pn := fun e => by
+    have := hq.live
+    rw [e, hfresh] at this
+    cases this
+  have hnp : new ≠ .some p := fun e => by
+    have := hfz p e
+    rw [this] at hself
+    exact absurd hself (by decide)
+  -- An old object's handle (in `σ`, of a live address space) stays valid.
+  have hold : ∀ r P a, Mmu.Handle σ r P a → Mmu.Handle σ' r P a := fun r P a h => by
+    have hr' : r ≠ pn := fun e => by
+      have := h.live
+      rw [e, hfresh] at this
+      cases this
+    exact ⟨by rw [hgr.procs r hr']; exact h.live, h.l1, h.asid, h.pages⟩
+  have hstrong : ∀ b, cur.Process_strong b ≤ st'.Process_strong b ∨ new = .some b := by
+    intro b
+    by_cases e : new = .some b
+    · exact Or.inr e
+    · have h1 := hc b
+      have h2 := hg b
+      rw [if_neg e] at h1
+      exact Or.inl (by omega)
+  have hmold : ∀ b mb, new ≠ .some b → st'.Process_mm b = .some mb → cur.Process_mm b = .some mb := by
+    intro b mb hb e
+    rcases hm b hb with e1 | ⟨e1, _⟩
+    · rw [← e1]
+      exact e
+    · rw [e1] at e
+      cases e
+  have hpm : st'.Process_mm p = cur.Process_mm p := by
+    rcases hm p hnp with e1 | ⟨_, e2⟩
+    · exact e1
+    · rcases hstrong p with e3 | e3
+      · rw [e2] at e3
+        exact absurd (Nat.le_trans hself e3) (by decide)
+      · exact absurd e3 hnp
+  -- Every object's memory map: an old one's handle, or the new one's (`pn`).
+  have hany : ∀ b mb, st'.Process_mm b = .some mb → (∃ r P, r ≠ pn ∧ Mmu.Handle σ r P mb.space ∧ cur.Process_mm b = .some mb) ∨
+      (new = .some b ∧ ∃ P, Mmu.Handle σ' pn P mb.space) := by
+    intro b mb e
+    by_cases eb : new = .some b
+    · exact Or.inr ⟨eb, hnew b mb eb e⟩
+    · have e' := hmold b mb eb e
+      by_cases bp : b = p
+      · subst bp
+        rw [hmp] at e'
+        injection e' with e2
+        subst e2
+        exact Or.inl ⟨q, Pq, hqpn, hq, hmp⟩
+      · obtain ⟨r, P, _, hh⟩ := E.objs.other b mb bp e'
+        have hr' : r ≠ pn := fun e3 => by
+          have := hh.live
+          rw [e3, hfresh] at this
+          cases this
+        exact Or.inl ⟨r, P, hr', hh, e'⟩
+  refine ⟨σ', s', new, hs, ⟨hr, fun m hm' => ?_, ⟨fun a ma ha hma => ?_, fun a b ma mb r P R hab ha hb h1 h2 => ?_⟩, ?_,
+    hf hb E.fl⟩, ⟨hk, hc, fun a e => ?_, hfz, fun a ha hn => hm a hn, fun _ => ⟨mp, by rw [hpm]; exact hmp⟩⟩⟩
+  · rw [hpm, hmp] at hm'
+    injection hm' with e
+    subst e
+    exact ⟨Pq, hold q Pq _ hq⟩
+  · rcases hany a ma hma with ⟨r, P, _, hh, e⟩ | ⟨_, P, hh⟩
+    · obtain ⟨r', P', hr', hh'⟩ := E.objs.other a ma ha e
+      exact ⟨r', P', hr', hold r' P' _ hh'⟩
+    · exact ⟨pn, P, Ne.symm hqpn, hh⟩
+  · rcases hany a ma ha with ⟨ra, Pa, _, hha, ea⟩ | ⟨ena, Pa, hha⟩ <;>
+      rcases hany b mb hb with ⟨rb, Pb, _, hhb, eb⟩ | ⟨enb, Pb, hhb⟩
+    · have e1 : r = ra := handle_uniq hr h1 (hold ra Pa _ hha)
+      have e2 : r = rb := handle_uniq hr h2 (hold rb Pb _ hhb)
+      have e3 : rb = ra := e2.symm.trans e1
+      rw [e3] at hhb
+      exact E.objs.inj a b ma mb ra Pa Pb hab ea eb hha hhb
+    · have e1 : r = ra := handle_uniq hr h1 (hold ra Pa _ hha)
+      have e2 : r = pn := handle_uniq hr h2 hhb
+      have hra : ra ≠ pn := fun e3 => by
+        have := hha.live
+        rw [e3, hfresh] at this
+        cases this
+      exact hra (e1.symm.trans e2)
+    · have e1 : r = pn := handle_uniq hr h1 hha
+      have e2 : r = rb := handle_uniq hr h2 (hold rb Pb _ hhb)
+      have hrb : rb ≠ pn := fun e3 => by
+        have := hhb.live
+        rw [e3, hfresh] at this
+        cases this
+      exact hrb (e2.symm.trans e1)
+    · rw [ena] at enb
+      injection enb with e
+      exact hab e
+  · unfold TtbrQ
+    rw [ht]
+    rcases E.ttbr with hk' | ⟨Q, hQ, hQt⟩
+    · exact Or.inl (by rw [hk', hgr.K])
+    · have hq' : q ≠ pn := hqpn
+      exact Or.inr ⟨Q, by rw [hgr.procs q hq']; exact hQ, hQt⟩
+  · have := hg a
+    omega
+
 end PtOs.MmRust
