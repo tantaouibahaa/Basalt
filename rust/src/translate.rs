@@ -7007,7 +7007,7 @@ impl<'a> Fcx<'a> {
         let mut conds = Vec::new();
         for arm in first {
             let (p, guard) = match &arm.pat {
-                Pat::Guard(pg) => (&*pg.pat, Some(&*pg.guard)),
+                Pat::Guard(pg) if self.os() => (&*pg.pat, Some(&*pg.guard)),
                 p => (p, None),
             };
             let c = self.int_pat(p, &s)?;

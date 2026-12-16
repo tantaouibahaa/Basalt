@@ -2,7 +2,7 @@
 //! subset, and that it refuses what is outside it.
 
 use basalt_rust::translate::{
-    DEVICE_MEASURE, Dep, ExternOpaque, LoopHint, Object, Opaque, Prim, SysReg, Unit, UnitFile, translate_files,
+    DEVICE_MEASURE, Dep, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, SysReg, Unit, UnitFile, translate_files,
     translate_source,
 };
 
@@ -938,4 +938,79 @@ fn stack_byte_arrays() {
     mmt_refused(&[], "pub fn f() -> u8 { let a = [1u8; 4]; 0 }", "unsupported expression");
     mmt_refused(&[], "pub fn f(s: &[u8]) { let t = &mut s[..1]; }", "`&mut` of a shared byte slice");
     mmt_refused(&[], "pub fn f() -> u64 { let (a, b) = ([0u8; 8], 1u64); b }", "unsupported expression");
+}
+
+/// `MMT` with a `Mutex` type (the `os` crate's constructs), an object `P`
+/// whose `mm` field is a `Mutex<Option<M>>`, a type `F` with an opaque drop
+/// and two opaque functions of another module.
+const OST: Unit = Unit {
+    mutex_type: "lib::sync::Mutex",
+    objects: &[Object { name: "P", fields: &["mm"] }],
+    opaque_drops: &[OpaqueDrop { name: "F", reason: "a test" }],
+    extern_opaque: &[
+        ExternOpaque { path: "crate::v::open", sig: "fn open(p: &str) -> Result<Arc<F>, Code>", reason: "a test" },
+        ExternOpaque { path: "crate::v::write", sig: "fn write(d: &[u8]) -> usize", reason: "a test" },
+    ],
+    ..MMT
+};
+const OST_H: &str = "use lib::sync::Mutex;\nuse alloc::sync::Arc;\nuse alloc::string::String;\nuse crate::v;\npub struct P { pub mm: Mutex<Option<M>> }\npub struct F;\n";
+
+fn ost(src: &str) -> Result<String, String> {
+    let only: Vec<&'static str> = CODE.iter().copied().chain(["K", "R", "M", "f"]).collect();
+    let u = Unit { only: Box::leak(only.into_boxed_slice()), ..OST };
+    translate_files(&u, &format!("{MMT_H}{OST_H}{src}"), &[(&E_FILE, E_SRC.to_string())], &[], &[(&MM_DEPS[0], SP_SRC.to_string())])
+}
+
+fn ost_refused(src: &str, msg: &str) {
+    match ost(src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
+
+#[test]
+fn the_system_call_layers_constructs() {
+    // Strings are their bytes; `vec![0u8; n]` is a heap buffer; a byte list
+    // borrowed as a slice is placed in the memory; an `Arc` with an opaque
+    // drop is dropped through `drop_F`; a guarded arm and the arm of the same
+    // constructor after it are one arm; `matches!`; `to_le_bytes`.
+    let t = ost(
+        "pub fn f(p: &P, s: &str, n: usize) -> Result<usize, Code> { \
+         let last = s.rsplit('/').next().unwrap_or(\"\"); if last == \"..\" || s.ends_with('/') { return Err(Code::A); } \
+         let file = v::open(s)?; let b = vec![0u8; n]; let w = v::write(&b); \
+         let x = w.to_le_bytes(); let y = v::write(&x); \
+         match Ok::<usize, Code>(y) { Ok(z) => Ok(z), Err(e) if w == 0 => Err(e), Err(_) => Ok(0) } }",
+    );
+    let t = t.unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.contains("Rust.strAfterLast s (47 : UInt8)") && t.contains("Rust.strEq last ([(46 : UInt8), (46 : UInt8)] : List UInt8)"), "{t}");
+    assert!(t.contains("Rust.heapBuf") && t.contains("Rust.placeBytes") && t.contains("Rust.leBytes64"), "{t}");
+    assert!(t.contains("drop_F file") && t.contains("  bufs : Rust.Bufs"), "{t}");
+    // Refused.
+    ost_refused("pub fn f(n: usize) -> usize { let b = vec![1u8; n]; n }", "other than `vec![0u8; n]`");
+    ost_refused(
+        "pub fn f(r: Result<usize, Code>, w: usize) -> usize { match r { Err(_) if w == 0 => 1, Ok(x) => x, Err(_) => 2 } }",
+        "followed by an arm of the same constructor",
+    );
+    ost_refused("pub fn f(s: &str) -> bool { s.ends_with('é') }", "an ASCII character literal");
+    ost_refused("pub fn f(o: Option<u64>) -> bool { matches!(o, Some(x)) }", "binds a name");
+    ost_refused(
+        "pub fn f(r: Result<(usize, usize), Code>) -> Result<usize, Code> { r.and_then(|(a, _)| Ok(a)) }",
+        "a closure parameter must be a name or `_`",
+    );
+    ost_refused("pub fn f(a: Arc<R>) {}", "an `Arc` of something other than an object");
+    // Without a `Mutex` type, a match guard is not translated.
+    mmt_refused(&[], "pub fn f(r: Result<u64, Code>) -> u64 { match r { Ok(x) if x == 0 => 1, Ok(x) => x, Err(_) => 0 } }", "unsupported pattern");
+}
+
+#[test]
+fn opaque_functions_have_distinct_names() {
+    let u = Unit {
+        extern_opaque: &[
+            ExternOpaque { path: "crate::a::stats", sig: "fn stats() -> usize", reason: "a test" },
+            ExternOpaque { path: "crate::b::stats", sig: "fn stats() -> usize", reason: "a test" },
+        ],
+        ..OST
+    };
+    let e = translate_files(&u, &format!("{MMT_H}{OST_H}pub fn f() {{}}"), &[(&E_FILE, E_SRC.to_string())], &[], &[(&MM_DEPS[0], SP_SRC.to_string())]);
+    assert!(e.is_err_and(|e| e.contains("two opaque functions named `stats`")));
 }
