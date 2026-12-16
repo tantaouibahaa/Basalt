@@ -1,7 +1,47 @@
 /-!
 # The process lifecycle on the translation, and pt-os's v1 isolation theorem
 
-PLACEHOLDER_DOC
+This file composes the system call layer's proofs into one theorem about
+the whole of pt-os's process lifecycle on the translation (pt-os 057160f),
+replacing the hypotheses `dispatch_done` took about the calling process
+(`Objs`, `TtbrQ`, `hself`, `hkeys`) by an invariant of every reachable state.
+
+* `Ops`, `OpsOk`: the untranslated functions `process_main` calls (through
+  `dispatch` and itself), and the contracts `dispatch_life` takes of them;
+  `MainOk`: those of `process_main`'s and `exit_process`'s own calls
+  (`run_user` writes only frames of the process's address space;
+  `set_address_space` loads the tables it is given, `SetAsOk`; the rest
+  `KOnly`).
+* `W`, `Inv`: a configuration (model `σ`, machine `s`, Rust state `st`,
+  each process object's thread's phase `ph`, the process thread on the
+  core) and its invariant: `Mmu.Rel` and the free list (so `Mmu.RelF`),
+  every memory map the handle of a live address space and no two the same
+  (`ObjOk`), the table's keys distinct and each its process's pid, every
+  strong count the table's references plus its thread's, a process whose
+  thread lives has its memory map and is in the table, and `TTBR0_EL1` the
+  kernel's tables or those of the process on the core.
+* The steps, each proved to keep `Inv`: `pre_life` (`process_main`'s
+  prologue), `iter_life` and `inv_life` (one iteration of its run loop: the
+  user code, then `dispatch` through `dispatch_life`, or a fault or an
+  interrupt), `post_life` (`exit_process`: the kernel's tables loaded, the
+  address space destroyed with `Mmu.drop_refines`, the children orphaned,
+  the exited orphans reaped, then the thread's reference dropped),
+  `spawnK_life` and `waitK_life` (the kernel's own `spawn` and `wait`,
+  `os/src/main.rs`), `inv_kernel` (other kernel code: interrupts, the
+  scheduler, kernel threads, which write no protected or free frame and no
+  `TTBR0_EL1`), `inv_switch` (a switch to a kernel thread or a process's).
+* `Reach`, `reach_inv`: the invariant holds in every reachable state;
+  `reach_pre`: so `dispatch_done`'s hypotheses hold whenever a process
+  thread is on the core.
+* **`ptos_v1_isolation`**: from reset, through boot and the Rust boot path
+  (`KernelFree.reset_to_relF`), every reachable state is `Mmu.RelF`-related
+  to a state of the isolation model reached by accepted `Steps`, so
+  satisfies `Good`.
+
+Each step is one atomic step of the model: a whole system call, a whole
+iteration, a whole `spawn`. Preemption inside them is covered only by the
+contracts' reading of the untranslated functions (`OK`: "as the calling
+thread sees it").
 -/
 
 import PtOs.SyscallLife
@@ -526,10 +566,6 @@ theorem lifeW_post {p : UInt64} {st st1 st2 : Mm.St} {new : Option UInt64} (h : 
   rw [← hm] at h5 h6 h9
   rw [← hp] at h7 h8
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
-
-theorem life_uk' {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} (E : Pre c σ s q p st)
-    (k : UK σ q st st') : ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p st' ∧ LifeW p st st' new :=
-  life_uk E k
 
 /-- **One iteration of `process_main`'s run loop** (`process.rs:439-470`):
 the kill check, the user code until it traps (`run_user`), and the trap's
@@ -1783,6 +1819,19 @@ theorem reach_inv {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L
     obtain ⟨σ, s, hs, hI⟩ := ih
     obtain ⟨s', hs', hI'⟩ := inv_switch (w := ⟨σ, s, st, ph, cur⟩) hI hx
     exact ⟨σ, s', Mmu.steps_trans hs hs', hI'⟩
+
+/-- **`dispatch_done`'s hypotheses hold in every reachable state**: for
+the process thread on the core, `Pre` (with `Objs` and `TtbrQ`), `hself`
+and `hkeys`, in a system reached from `σBoot` by accepted `Steps`. -/
+theorem reach_pre {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mmu.BOOT_L1.toNat ≠ 0) {o : Ops} {sB : State}
+    {st0 : Mm.St} (hg : Good Boot.σBoot sB) (hI0 : Inv c ⟨Boot.σBoot, sB, st0, fun _ => .none, .none⟩)
+    {st : Mm.St} {ph : UInt64 → Ph} {cur : Option UInt64} {p : UInt64} (h : Reach c o st0 st ph cur)
+    (hcur : cur = .some p) (hph : ph p ≠ .none) (hst : StackLayout st.stack) (hbf : BufsLayout st.bufs) :
+    ∃ σ s q, Steps Boot.σBoot sB σ s ∧ Pre c σ s q p st ∧ 2 ≤ st.Process_strong p ∧ KeysNodup st.TABLE := by
+  obtain ⟨σ, s, hs, hI⟩ := reach_inv hc hb hg hI0 h
+  obtain ⟨q, _, _, _, _, E, hself⟩ := pre_of_inv (w := ⟨σ, s, st, ph, cur⟩) hI hcur hph (stackOk_of_layout hg hs hst)
+    (bufsK_of_layout hg hs hbf)
+  exact ⟨σ, s, q, hs, E, hself, hI.keys⟩
 
 /-- The invariant at `kernel_main`: no process yet, `RelF`, the kernel's
 tables loaded. -/
