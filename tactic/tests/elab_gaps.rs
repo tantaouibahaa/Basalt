@@ -613,9 +613,8 @@ fn omega_on_non_arithmetic_goals() {
 /// structure, each through a lemma: the source of each update is
 /// elaborated once and bound (Lean's `have __src := s`), so elaboration
 /// and the kernel's check are linear in `n` (it was exponential: 19 s at
-/// `n = 8`). The export round trip is checked on a short chain: `checker2`
-/// does not cache under binders, so it is exponential on these terms in
-/// any form.
+/// `n = 8`), and so is `checker2`'s, which caches terms under binders
+/// (it was exponential too: 16 s at `n = 9`).
 fn nested_updates(n: usize) -> String {
     let mut t = String::from("s");
     let mut p = String::from("h");
@@ -642,18 +641,10 @@ fn nested_structure_updates_are_linear() {
         let msgs = fe.process_source(&src);
         let errs = common::render_errors(&src, &msgs);
         assert!(errs.is_empty(), "{}", errs.join("\n"));
-        let v = export::replay(&export::write(&fe.decls, Some(&fe.env)));
-        assert!(v.is_accept(), "{v:?}");
+        common::round_trip(&fe, "nested updates");
     });
     let t = start.elapsed();
     assert!(t < std::time::Duration::from_secs(20), "60 nested updates took {t:?}");
-    let src = nested_updates(5);
-    big_stack(move || {
-        let mut fe = with_prelude();
-        let msgs = fe.process_source(&src);
-        assert!(common::render_errors(&src, &msgs).is_empty());
-        common::round_trip(&fe, "nested updates");
-    });
 }
 
 /// An update of a small non-atomic source is still the plain constructor

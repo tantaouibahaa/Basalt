@@ -240,12 +240,6 @@ not run in CI.
   functions at once (no split into components, and each function needs a
   measure: its `termination_by`, else its first `Nat` argument; Lean's
   `GuessLex` search over argument combinations is not implemented).
-- **Nested structure updates in `checker2`.** `{ { s with a := 1 } with
-  b := 2 }` with a non-atomic source binds the source once (`let`, as Lean's
-  `have __src := …`), so elaboration and the kernel are linear in the
-  nesting. `checker2` does not cache terms under binders, so it is
-  exponential in the nesting depth of such updates inside a theorem (about
-  2 s at depth 8); `basalt-replay` is not.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.

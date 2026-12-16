@@ -1522,50 +1522,130 @@ fn shortcut_depth_wrong() -> String {
 /// `tw n x` and `tw' n x` build the same binary tree of depth `n` over an
 /// opaque `h` (`tw'` through `h' a b := h a b`). Without a cache of proven
 /// equalities, comparing the two visits all `2^n` leaves at small depth.
-fn shortcut_work_base(b: &mut Builder) {
+/// With `distinct`, the leaves are distinct (opaque `l` and `r` record the
+/// path to each), so the comparison visits them all even with that cache.
+fn shortcut_work_base(b: &mut Builder, distinct: bool) {
     shortcut_base(b);
     b.ax("h", &[], "(-> Nat Nat Nat)");
     b.def("h'", &[], "(-> Nat Nat Nat)", "(fun ((a Nat) (c Nat)) (h a c))");
+    if distinct {
+        b.ax("l", &[], "(-> Nat Nat)");
+        b.ax("r", &[], "(-> Nat Nat)");
+    }
     for (n, f) in [("tw", "h"), ("tw'", "h'")] {
-        b.def(
-            n,
-            &[],
-            "(-> Nat Nat Nat)",
-            &format!(
+        let body = if distinct {
+            format!(
+                "(fun ((n Nat)) (Nat.rec.{{1}} (fun ((_ Nat)) (-> Nat Nat)) (fun ((x Nat)) x) \
+                   (fun ((_ Nat) (ih (-> Nat Nat)) (x Nat)) ({f} (ih (l x)) (ih (r x)))) n))"
+            )
+        } else {
+            format!(
                 "(fun ((n Nat) (x Nat)) (Nat.rec.{{1}} (fun ((_ Nat)) Nat) x (fun ((_ Nat) (ih Nat)) ({f} ih ih)) n))"
-            ),
-        );
+            )
+        };
+        b.def(n, &[], "(-> Nat Nat Nat)", &body);
     }
 }
 
 /// `(P.mk (tw 64 0) 1).b = (P.mk (tw' 64 0) 1).b`: the shortcut's argument
-/// comparison is true but far beyond the work budget, while unfolding
-/// `P.b` gives `1 = 1`. A shortcut that runs out of its share of the work
-/// budget must fall back to unfolding (the shape of
-/// `(is5 f y).core.rX 8 = ((is4 f y).core.wX 8 v).rX 8`).
-fn shortcut_work() -> String {
+/// comparison is true, and takes ~3M steps without a cache of proven
+/// equalities (with it, ~3k), while unfolding `P.b` gives `1 = 1`.
+fn shortcut_work_with(distinct: bool, name: &str, rhs: &str) -> Builder {
     let mut b = Builder::new();
-    shortcut_work_base(&mut b);
+    shortcut_work_base(&mut b, distinct);
     b.thm(
-        "discarded",
+        name,
         &[],
-        "(Eq.{1} Nat (P.b (P.mk (tw 64 0) 1)) (P.b (P.mk (tw' 64 0) 1)))",
+        &format!("(Eq.{{1}} Nat (P.b (P.mk (tw 64 0) 1)) (P.b (P.mk (tw' 64 0) {rhs})))"),
         "(Eq.refl.{1} Nat (P.b (P.mk (tw 64 0) 1)))",
     );
-    accept(b)
+    b
 }
 
-/// Its false twin: after the shortcut is abandoned, unfolding gives `1 = 2`.
+fn shortcut_work() -> String {
+    accept(shortcut_work_with(false, "discarded", "1"))
+}
+
+/// Its false twin: unfolding gives `1 = 2`.
 fn shortcut_work_wrong() -> String {
-    let mut b = Builder::new();
-    shortcut_work_base(&mut b);
+    reject_at(shortcut_work_with(false, "discarded_wrong", "2"), "discarded_wrong")
+}
+
+// ------------------------------------------------------------ nested structure updates
+
+/// A structure `P` of seven `Nat`s with its projection functions,
+/// `Q x := x.a = x.a`, and `step x n : Q x → Q { x with d := n }`.
+fn updates_base(b: &mut Builder) {
+    nat(b);
+    eq(b);
+    b.ind(&[], 0, &[("P", "Type", &[("P.mk", "(-> Nat Nat Nat Nat Nat Nat Nat P)")])]);
+    for (i, f) in ["a", "b", "c", "d", "e", "f", "g"].iter().enumerate() {
+        b.def(&format!("P.{f}"), &[], "(-> P Nat)", &format!("(fun ((p P)) (proj P {i} p))"));
+    }
+    b.def("Q", &[], "(-> P Prop)", "(fun ((x P)) (Eq.{1} Nat (P.a x) (P.a x)))");
     b.thm(
-        "discarded_wrong",
+        "step",
         &[],
-        "(Eq.{1} Nat (P.b (P.mk (tw 64 0) 1)) (P.b (P.mk (tw' 64 0) 2)))",
-        "(Eq.refl.{1} Nat (P.b (P.mk (tw 64 0) 1)))",
+        "(pi ((x P) (n Nat) (h (Q x))) (Q (P.mk (P.a x) (P.b x) (P.c x) n (P.e x) (P.f x) (P.g x))))",
+        "(fun ((x P) (n Nat) (h (Q x))) (Eq.refl.{1} Nat (P.a x)))",
     );
-    reject_at(b, "discarded_wrong")
+}
+
+/// `{ { s with d := 0 } with d := 1 } …` (`n` updates of the term `$s`) as
+/// nested constructor applications (`inline`), or with each source bound by
+/// a `let` as the elaborator does (`let src := …; P.mk src.a …`). Each
+/// update uses its source six times, so the inline form is small as a graph
+/// (the file shares it) and exponential as a tree.
+fn updates(b: &mut Builder, s: usize, n: usize, inline: bool) -> usize {
+    let mk = |x: &str, i: usize| format!("(P.mk (P.a {x}) (P.b {x}) (P.c {x}) {i} (P.e {x}) (P.f {x}) (P.g {x}))");
+    (0..n).fold(s, |x, i| {
+        if inline { b.term(&mk(&format!("${x}"), i)) } else { b.term(&format!("(let src P ${x} {})", mk("src", i))) }
+    })
+}
+
+/// `n` nested updates under binders, as in `tactic/tests/elab_gaps.rs`:
+/// `chain s h : Q (s updated n times)` by `n` `step`s, and
+/// `field s : (s updated n times).d = d` by `rfl`. The declared types use
+/// the `let` form and the proofs the inline form (`field` with
+/// `inline_field`), so checking compares the two. Each update's terms have
+/// the loose variable `s`, so this needs caches of open terms and
+/// sharing-preserving substitution and equality to be linear in `n`;
+/// without them it is exponential (DESIGN.md §7a).
+fn nested_updates_with(n: usize, d: usize, inline_field: bool) -> Builder {
+    let mut b = Builder::new();
+    updates_base(&mut b);
+    // Under `s h`, `s` is `#1`.
+    let s = b.bvar(1);
+    let lets = updates(&mut b, s, n, false);
+    let h = b.bvar(0);
+    let proof = (0..n).fold(h, |p, i| {
+        let x = updates(&mut b, s, i, true);
+        b.term(&format!("(step ${x} {i} ${p})"))
+    });
+    b.thm("chain", &[], &format!("(pi ((s P) (h (Q s))) (Q ${lets}))"), &format!("(fun ((s P) (h (Q s))) ${proof})"));
+    // Under `s`, `s` is `#0`.
+    let s = b.bvar(0);
+    let (lets, inline) = (updates(&mut b, s, n, false), updates(&mut b, s, n, true));
+    let x = if inline_field { inline } else { lets };
+    b.thm(
+        "field",
+        &[],
+        &format!("(pi ((s P)) (Eq.{{1}} Nat (P.d ${lets}) {d}))"),
+        &format!("(fun ((s P)) (Eq.refl.{{1}} Nat (P.d ${x})))"),
+    );
+    b
+}
+
+/// Few updates, because the main kernel replays the case files and their
+/// mutants in difftest, and prints the inline form in its messages as a
+/// tree; `nested_updates_are_linear` checks 200.
+fn nested_updates() -> String {
+    accept(nested_updates_with(7, 6, true))
+}
+
+/// Its false twin: the last update sets `d` to 6, not 7.
+fn nested_updates_wrong() -> String {
+    reject_at(nested_updates_with(7, 7, false), "field")
 }
 
 // ------------------------------------------------------------ nested inductive types (DESIGN.md §10)
@@ -2509,6 +2589,8 @@ const CASES: &[Case] = &[
     ("shortcut_depth_wrong", shortcut_depth_wrong),
     ("shortcut_work", shortcut_work),
     ("shortcut_work_wrong", shortcut_work_wrong),
+    ("nested_updates", nested_updates),
+    ("nested_updates_wrong", nested_updates_wrong),
 ];
 
 #[test]
@@ -2577,6 +2659,48 @@ fn every_case_file_gets_its_verdict() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// `shortcut_work` with distinct leaves: the argument comparison is far
+/// beyond the work budget, cache or not. A shortcut that runs out of its
+/// share of the work budget must fall back to unfolding (the shape of
+/// `(is5 f y).core.rX 8 = ((is4 f y).core.wX 8 v).rX 8`), and the fallback
+/// adds no way to accept: in the false twin, unfolding gives `1 = 2`. Not a
+/// case file, because the main kernel, which has no work budget, runs out of
+/// memory on it (`RESOURCE`), slowly enough to matter in difftest.
+#[test]
+fn shortcut_falls_back_after_its_work_allowance() {
+    let b = shortcut_work_with(true, "discarded", "1");
+    assert_eq!(checker2::check_export_report(&accept(b)).verdict, Verdict::Accept);
+    let b = shortcut_work_with(true, "discarded_wrong", "2");
+    let line = b.line_of("discarded_wrong");
+    let v = checker2::check_export_report(&reject_at(b, "discarded_wrong")).verdict;
+    assert!(matches!(v, Verdict::Reject { line: l, .. } if l == line), "{v}");
+}
+
+/// 200 nested updates (see `nested_updates_with`) are checked in time
+/// linear in the nesting, and so are the false twins, whose rejection
+/// message is cut short (`expr::SHOW_LIMIT`) where it shows the inline form:
+/// this took 2 s at 8 and 16 s at 9 before open terms were cached.
+#[test]
+fn nested_updates_are_linear() {
+    for (d, inline, expect) in [(199, true, "ACCEPT"), (200, true, "REJECT"), (200, false, "REJECT")] {
+        let b = nested_updates_with(200, d, inline);
+        let line = b.line_of("field");
+        let text = b.finish(expect);
+        let start = std::time::Instant::now();
+        let v = checker2::check_export_report(&text).verdict;
+        let t = start.elapsed();
+        match (expect, &v) {
+            ("ACCEPT", Verdict::Accept) => {}
+            ("REJECT", Verdict::Reject { line: l, reason, .. }) => {
+                assert_eq!(*l, line, "{v}");
+                assert!(reason.len() < 1 << 17, "{} bytes", reason.len());
+            }
+            _ => panic!("expected {expect}, got {v}"),
+        }
+        assert!(t < std::time::Duration::from_secs(5), "{expect}: {t:?}");
+    }
 }
 
 #[test]
