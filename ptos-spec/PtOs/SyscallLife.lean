@@ -14,13 +14,17 @@ counts and the memory maps of the process objects. This file proves it:
   (`cnt`: one more for the new process `new`, whose object was free),
   only entries of objects without a memory map leave the table (`gone`),
   and every memory map but the caller's and the new one is unchanged or
-  dropped with its object's last reference (`mm`); the caller keeps one.
+  dropped with its object's last reference (`mm`); the caller keeps one;
+  referenced objects keep their pids (`pid`), every entry was there or is
+  the new process's at its pid (`tab`), and the new process is in the
+  table with a memory map (`newin`).
 * `FrP`: the walks of `sys_kill`, `sys_setfg` and `sys_procinfo` (they take
   references with `find`/`list` and drop them again: the counts come back).
 * **`dispatch_life`** (end of the file): every run of `dispatch` that
   returns, from `Pre` (which now carries the free list), is a run of
-  accepted `Steps` to a state where `Pre` holds again for the calling
-  process (so `Mmu.RelF`: the free list is intact) and `LifeW` holds.
+  accepted `Steps` to a state where the calling process's invariants hold
+  again (`Post`: `Mmu.Rel`, the free list, so `Mmu.RelF`; `TtbrQ`; `Objs`)
+  and `LifeW` holds.
 -/
 
 import PtOs.SyscallDispatch
