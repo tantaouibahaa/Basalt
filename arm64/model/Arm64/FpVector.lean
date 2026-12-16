@@ -1,14 +1,16 @@
 /-!
 # The test-vector evaluator for the SIMD&FP pair extension
 
-`runFpVector` evaluates a vector of the `fppair` class (`arm64/VECTORS.md`
-version 1.1, recorded under QEMU) against the extension of `FpExt.lean`:
-`STP`/`LDP Dt1, Dt2` and `Qt1, Qt2` with a signed offset. A vector is the
+`runFpVector` evaluates a vector of the `fppair` class and of the SIMD&FP
+classes `simdq`, `simddup`, `fppost` and `fppre` (`arm64/VECTORS.md`
+version 1.1, recorded under QEMU) against the extensions of `FpExt.lean`:
+`STP`/`LDP Dt1, Dt2` and `Qt1, Qt2` with a signed offset, and
+`decodeSimd`'s forms. A vector is the
 core `Vector` of `Vector.lean` plus its `Q<n>` items.
 
 The words are executed by `xexec`, which is `xstep` after the fetch
-(`xstep_of_fetch_ok`): an `FpPair` word runs `execFpPair`, every other word
-the core model's `execWord`. The core state is compared with `checkState`
+(`xstep_of_fetch_ok`): an `FpPair` word runs `execFpPair`, a `SimdOp` word
+`execSimd`, every other word the core model's `execWord`. The core state is compared with `checkState`
 (the core evaluator's comparison), and the vector registers with
 `checkQs`: every `Q<n>` the vector lists in PRE or POST must hold its
 expected value. Unlisted vector registers are unspecified (0 in the
@@ -37,7 +39,14 @@ def fpPreState (v : FpVector) : XState :=
 /-- One fetched word, as `xstep` executes it. -/
 def xexec (tr : Translator) (w : BitVec 32) (x : XState) : XStepResult :=
   match decodeFpPair w with
-  | .none => XStepResult.ofCore (execWord false tr w x.core) x.V
+  | .none =>
+    (match decodeSimd w with
+    | .none => XStepResult.ofCore (execWord false tr w x.core) x.V
+    | .some j =>
+      if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
+      else match execSimd tr j x with
+        | .ok x' => .normal x'
+        | .exc e => .exception e ⟨takeException x.core e, x.V⟩)
   | .some i =>
     if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
     else match execFpPair tr i x with

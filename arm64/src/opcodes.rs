@@ -10,7 +10,8 @@
 //! `UNDEFINED`.
 //!
 //! [`classify`] maps a word to its opcode and to the decoder constructor
-//! (`Arm64.Instr.*`, or `FpPair` for the SIMD&FP pair extension) the model
+//! (`Arm64.Instr.*`, `FpPair` for the SIMD&FP pair extension, or
+//! `SimdOp.*` for the second SIMD&FP extension, `decodeSimd`) the model
 //! must decode it to. It is written from the A64 encoding tables, mirroring
 //! the decoder's case split; `arm64/validate` checks it against the Lean
 //! decoder (evaluated) on every word it runs, so a disagreement between the
@@ -21,7 +22,8 @@
 pub struct Opcode {
     /// The Arm ARM instruction (page) name.
     pub name: &'static str,
-    /// The model's decoder constructor: `Arm64.Instr.<ctor>`, or `FpPair`.
+    /// The model's decoder constructor: `Arm64.Instr.<ctor>`, `FpPair`, or
+    /// `SimdOp.<ctor>`.
     pub ctor: &'static str,
 }
 
@@ -181,6 +183,11 @@ pub const ALL: &[Opcode] = &[
     op("UNDEFINED", "UNDEFINED"),
     op("STP (SIMD&FP)", "FpPair"),
     op("LDP (SIMD&FP)", "FpPair"),
+    op("STP (SIMD&FP, pre/post-index)", "SimdOp.dpairWb"),
+    op("LDP (SIMD&FP, pre/post-index)", "SimdOp.dpairWb"),
+    op("LDR (immediate, SIMD&FP)", "SimdOp.ldstQ"),
+    op("STR (immediate, SIMD&FP)", "SimdOp.ldstQ"),
+    op("DUP (element)", "SimdOp.dupD"),
 ];
 
 /// The opcode with this name.
@@ -226,10 +233,27 @@ pub fn classify(w: u32) -> Opcode {
 }
 
 fn classify_fp(w: u32) -> Option<&'static str> {
+    // LDP/STP (SIMD&FP): signed offset, D and Q (`decodeFpPair`); D with
+    // post- and pre-index (`decodeSimd`), opcodes of their own since the
+    // decoder constructor differs.
     match w >> 23 {
-        0x0da | 0x15a => Some(if bit(w, 22) { "LDP (SIMD&FP)" } else { "STP (SIMD&FP)" }),
-        _ => None,
+        0x0da | 0x15a => return Some(if bit(w, 22) { "LDP (SIMD&FP)" } else { "STP (SIMD&FP)" }),
+        0x0d9 | 0x0db => {
+            return Some(if bit(w, 22) { "LDP (SIMD&FP, pre/post-index)" } else { "STP (SIMD&FP, pre/post-index)" });
+        }
+        _ => {}
     }
+    // LDR/STR (immediate, SIMD&FP), 128-bit, unsigned offset.
+    match w >> 22 {
+        0x0f7 => return Some("LDR (immediate, SIMD&FP)"),
+        0x0f6 => return Some("STR (immediate, SIMD&FP)"),
+        _ => {}
+    }
+    // DUP (element), scalar, 64-bit element.
+    if w >> 21 == 0x2f0 && bits(w, 10, 6) == 1 && bits(w, 16, 4) == 8 {
+        return Some("DUP (element)");
+    }
+    None
 }
 
 fn classify_core(w: u32) -> &'static str {
@@ -665,6 +689,15 @@ mod tests {
             (0x00000000, "UNDEFINED"),
             (0xad3f07e0, "STP (SIMD&FP)"),
             (0x6d5fa408, "LDP (SIMD&FP)"),
+            (0x6c841963, "STP (SIMD&FP, pre/post-index)"),
+            (0x6dff0440, "LDP (SIMD&FP, pre/post-index)"),
+            (0x3dc017e0, "LDR (immediate, SIMD&FP)"),
+            (0x3d8017e0, "STR (immediate, SIMD&FP)"),
+            (0x5e180404, "DUP (element)"),
+            (0x5e080404, "DUP (element)"),
+            (0x5e040404, "UNDEFINED"),
+            (0x6cc41963, "LDP (SIMD&FP, pre/post-index)"),
+            (0xacc41963, "UNDEFINED"),
             (0x14000001, "B"),
             (0x94000001, "BL"),
             (0x54000020, "B.cond"),

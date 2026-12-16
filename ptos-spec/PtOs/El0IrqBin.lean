@@ -147,6 +147,7 @@ theorem gx2_mem : (gx2 y).core.mem = y.core.mem := rfl
 theorem gx2_sys : (gx2 y).core.sys = y.core.sys := rfl
 theorem gx2_sp : (gx2 y).core.SP_EL1 = y.core.rX 19 := rfl
 theorem gm2_mem : (gm2 y).core.mem = y.core.mem := rfl
+theorem gm2_sys : (gm2 y).core.sys = y.core.sys := rfl
 
 theorem gm2_x30 (h : AtPre r W y irqLo ptEl0IrqCode 44) : (gm2 y).core.rX 30 = BitVec.ofNat 64 (irqLo + 4 * 46) := by
   rw [gm2_core, rX_pc, rX_wX_same _ _ _ (by decide)]
@@ -1111,7 +1112,8 @@ theorem el0_irq_enter_ctx {r : State} {W : Nat → Prop} {C : Nat} {k : Kctx} {x
     ∃ z, xrun 47 x = .normal z ∧ Ctx r W z.core ∧ TrapAt z.core.mem k.frame.toNat (savedFrame x) ∧
       KctxAt z.core.mem C k ∧ z.core.PC = BitVec.ofNat 64 (irqStackTop + 4 * 0) ∧
       z.core.rX 30 = BitVec.ofNat 64 (irqLo + 4 * 44) ∧ z.core.rX 20 = k.frame ∧ z.core.rX 19 = BitVec.ofNat 64 C ∧
-      z.core.rX 0 = x.core.sys.TPIDR_EL1 ∧ z.core.SP_EL1 = BitVec.ofNat 64 C ∧ z.core.PSTATE = x.core.PSTATE := by
+      z.core.rX 0 = x.core.sys.TPIDR_EL1 ∧ z.core.SP_EL1 = BitVec.ofNat 64 C ∧ z.core.PSTATE = x.core.PSTATE ∧
+      z.core.sys.TPIDR_EL1 = x.core.sys.TPIDR_EL1 := by
   have hv := trapped_vec hu ht
   have hs := irq_save hu ht
   have hi : ICallPre r W (sa40 (vi3 x k.frame) irqLo ptEl0IrqCode (x.core.rX 0) (x.core.rX 1)) :=
@@ -1124,7 +1126,7 @@ theorem el0_irq_enter_ctx {r : State} {W : Nat → Prop} {C : Nat} {k : Kctx} {x
     exact congrArg (BitVec.ofNat 64) (by omega)
   refine ⟨ic4 (sa40 (vi3 x k.frame) irqLo ptEl0IrqCode (x.core.rX 0) (x.core.rX 1)),
     xrun_comp (xrun_comp (vi_run hv) (sa_run hs)) (ic_run hi), icC4 hi, ?_, ?_, icP4 hi,
-    pc_add4 _ irqLo 43 44 rfl (icP3 hi), rfl, hC, rfl, hC, rfl⟩
+    pc_add4 _ irqLo 43 44 rfl (icP3 hi), rfl, hC, rfl, hC, rfl, rfl⟩
   · exact trapAt_congr (saF34 hs) (userFrame_saved_irq x k.frame) (fun _ _ => rfl)
   · exact kctx_after hu ht (saA34 hs) (viA1 hv)
 
@@ -1168,14 +1170,16 @@ theorem el0_irq_round_trip_bin {r : State} {W : Nat → Prop} {C : Nat} {k : Kct
     (hp : (savedFrame x).spsr = spsrOf (userPState p)) :
     ∃ z3, xrun (47 + 8 + 2) x = .normal z3 ∧ El0Call C k (savedFrame x) z3 irqDispatch (irqLo + 4 * 46) ∧
       z3.core.SP_EL1 = BitVec.ofNat 64 (irqStacksAddr + 16384 * (readLE r.mem (BitVec.ofNat 64 P) 8 + 1)) ∧
+      z3.core.sys.TPIDR_EL1 = BitVec.ofNat 64 P ∧ Agree z3.core.mem r.mem W ∧
     ∀ (n2 : Nat) (z4 : XState), xrun n2 z3 = .normal z4 → Returns0 z3 z4 C k (savedFrame x) P Q →
     ∃ z5, xrun 2 z4 = .normal z5 ∧ El0Call C k (savedFrame x) z5 irqExit (irqLo + 4 * 48) ∧
+      z5.core.sys = z4.core.sys ∧ z5.core.mem = z4.core.mem ∧
       (kxByte z5 = 0 → ∃ w, El0Done x C k p (47 + 8 + 2 + n2 + 2 + 4) w) ∧
       (kxByte z5 ≠ 0 → (kr5 z5).core.PC = BitVec.ofNat 64 (scheduleImplAddr + 4 * 0) ∧ (kr5 z5).core.rX 0 = 1 ∧
         ∀ (n3 : Nat) (z6 : XState), xrun n3 (kr5 z5) = .normal z6 → Returns0 (kr5 z5) z6 C k (savedFrame x) P Q →
           ∃ w, El0Done x C k p (47 + 8 + 2 + n2 + 2 + 5 + n3) w) := by
   have hPlt : P < 2 ^ 64 := by have := hl.p_lt; omega
-  obtain ⟨z, hz, hc, hfr, hkc, hpc, h30, h20, h19, h0, _, hps⟩ := el0_irq_enter_ctx hu ht
+  obtain ⟨z, hz, hc, hfr, hkc, hpc, h30, h20, h19, h0, _, hps, htpz⟩ := el0_irq_enter_ctx hu ht
   have hx0 : z.core.rX 0 = BitVec.ofNat 64 P := h0.trans htp
   have hist1 : IstPre r W z := by
     refine ⟨⟨hc, hpc, hist, ?_, ?_, ?_⟩, ?_, ?_⟩
@@ -1208,7 +1212,13 @@ theorem el0_irq_round_trip_bin {r : State} {W : Nat → Prop} {C : Nat} {k : Kct
     · rw [gm2_pstate]; exact ho1.spsel.trans hspsel
     · rw [gm2_mem, ho1.mem]; exact hfr
     · rw [gm2_mem, ho1.mem]; exact hkc
-  refine ⟨_, xrun_comp (xrun_comp hz hr1) (gm_run h44), hcall3, ?_, fun n2 z4 hz4 hr4 => ?_⟩
+  have htp3 : (gm2 (is8 (istFlags (BitVec.ofNat 64 3) z) z)).core.sys.TPIDR_EL1 = BitVec.ofNat 64 P := by
+    rw [gm2_sys, ho1.sys, htpz]
+    exact htp
+  have hag3 : Agree (gm2 (is8 (istFlags (BitVec.ofNat 64 3) z) z)).core.mem r.mem W := by
+    rw [gm2_mem, ho1.mem]
+    exact hc.mem
+  refine ⟨_, xrun_comp (xrun_comp hz hr1) (gm_run h44), hcall3, ?_, htp3, hag3, fun n2 z4 hz4 hr4 => ?_⟩
   · rw [gm2_sp, hx1, hid1]
   obtain ⟨r', W', hc4, hcode4⟩ := hr4.ctx
   have h46 : AtPre r' W' z4 irqLo ptEl0IrqCode 46 := ⟨hc4, hr4.pc.trans hcall3.x30, hcode4.irq, hr4.il, hr4.el, hr4.spsel⟩
@@ -1223,7 +1233,7 @@ theorem el0_irq_round_trip_bin {r : State} {W : Nat → Prop} {C : Nat} {k : Kct
     · rw [gx2_pstate]; exact hr4.spsel
     · rw [gx2_mem]; exact hr4.frame
     · rw [gx2_mem]; exact hr4.kctx
-  refine ⟨gx2 z4, gx_run h46, hcall5, ?_⟩
+  refine ⟨gx2 z4, gx_run h46, hcall5, gx2_sys, gx2_mem, ?_⟩
   have hsp5 : (gx2 z4).core.SP_EL1 = BitVec.ofNat 64 C := by rw [gx2_sp]; exact h19'
   have hc5 : Ctx r' W' (gx2 z4).core :=
     ctx_step hc4 (by rw [gx2_sys]) (by rw [gx2_sys]) (by rw [gx2_sys]) (by rw [gx2_sys]) (by rw [gx2_pstate])

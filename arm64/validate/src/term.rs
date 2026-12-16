@@ -141,3 +141,16 @@ pub fn decode_term(w: u32) -> Expr {
 pub fn decode_fp_term(w: u32) -> Expr {
     Expr::app(c("Arm64.decodeFpPair"), bv(32, w as u128))
 }
+
+/// `Arm64.decodeSimd (BitVec.ofNat 32 w)`.
+pub fn decode_simd_ctor_term(w: u32) -> Expr {
+    Expr::app(c("Arm64.decodeSimd"), bv(32, w as u128))
+}
+
+/// `Option.getD (Arm64.decodeSimd (BitVec.ofNat 32 w)) (Arm64.SimdOp.dupD 0 0 0)`:
+/// the instruction, for a word `decodeSimd` accepts.
+pub fn simd_op_term(w: u32) -> Expr {
+    let op = c("Arm64.SimdOp");
+    let dflt = Expr::apps(c("Arm64.SimdOp.dupD"), [nat(0), nat(0), nat(0)]);
+    Expr::apps(Expr::cnst(Name::from("Option.getD"), vec![Level::zero()]), [op, decode_simd_ctor_term(w), dflt])
+}

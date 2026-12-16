@@ -116,6 +116,51 @@ theorem execFpPair_frame0 {tr : Translator} {F : Nat → Prop} (htr : WritesTo t
       rw [← h5]
       exact frame0_next (frame0_refl _)
 
+/-- The second extension: loads change no memory, stores only bytes in
+`F`; the write-back of a pair's base writes `Xn` or, at EL0, `SP_EL0`. -/
+theorem execSimd_frame0 {tr : Translator} {F : Nat → Prop} (htr : WritesTo tr F) {j : SimdOp} {x x' : XState}
+    (hel : x.core.PSTATE.EL = .EL0) (h : execSimd tr j x = .ok x') : Frame0 (fun v => F (v.toNat / 4096)) x.core x'.core := by
+  cases j with
+  | ldstQ load t n off =>
+    cases load
+    · have h2 : ((memWrite tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false).bind fun s1 =>
+          Res.ok ({ core := s1.next, V := x.V } : XState)) = .ok x' := h
+      obtain ⟨s1, e1, h3⟩ := bind_ok_inv h2
+      injection h3 with h5
+      rw [← h5]
+      exact frame0_next (memWrite_frame0 htr (k := 256) (by decide) (by decide) e1)
+    · have h2 : ((memRead tr x.core (x.core.rXSP n + off) 16 false).bind fun v =>
+          Res.ok ({ core := x.core.next, V := (x.wQ t (BitVec.ofNat 128 v)).V } : XState)) = .ok x' := h
+      obtain ⟨v, _, h3⟩ := bind_ok_inv h2
+      injection h3 with h5
+      rw [← h5]
+      exact frame0_next (frame0_refl _)
+  | dupD d n idx =>
+    injection h with h5
+    rw [← h5]
+    exact frame0_next (frame0_refl _)
+  | dpairWb load t t2 n off post =>
+    cases load
+    · have h2 : ((memWrite tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false).bind
+          fun s1 => (memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false).bind fun s2 =>
+              Res.ok ({ core := (s2.wXSP n (x.core.rXSP n + off)).next, V := x.V } : XState)) = .ok x' := h
+      obtain ⟨s1, e1, h3⟩ := bind_ok_inv h2
+      obtain ⟨s2, e2, h4⟩ := bind_ok_inv h3
+      injection h4 with h5
+      rw [← h5]
+      exact frame0_next (frame0_wXSP hel (frame0_trans (memWrite_frame0 htr (k := 512) (by decide) (by decide) e1)
+        (memWrite_frame0 htr (k := 512) (by decide) (by decide) e2)))
+    · have h2 : ((memRead tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 false).bind fun v1 =>
+          (memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8 false).bind
+            fun v2 => Res.ok ({ core := (x.core.wXSP n (x.core.rXSP n + off)).next,
+              V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = .ok x' := h
+      obtain ⟨v1, _, h3⟩ := bind_ok_inv h2
+      obtain ⟨v2, _, h4⟩ := bind_ok_inv h3
+      injection h4 with h5
+      rw [← h5]
+      exact frame0_next (frame0_wXSP hel (frame0_refl _))
+
 theorem xstep_fp_eq (x : XState) (w : BitVec 32) (i : FpPair) (hf : fetch (translate x.core) x.core = .ok w)
     (hd : decodeFpPair w = .some i) :
     xstep x = if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
@@ -125,7 +170,7 @@ theorem xstep_fp_eq (x : XState) (w : BitVec 32) (i : FpPair) (hf : fetch (trans
   unfold xstep
   rw [hf]
   show (match decodeFpPair w with
-    | .none => XStepResult.ofCore (execWord false (translate x.core) w x.core) x.V
+    | .none => xstepSimd x w
     | .some i =>
       if x.core.PSTATE.IL then .exception .ILLEGAL_STATE ⟨takeException x.core .ILLEGAL_STATE, x.V⟩
       else match execFpPair (translate x.core) i x with
@@ -146,17 +191,33 @@ theorem xstep_el0 {σ : Sys} {p : Nat} {P : Proc} (x : XState) (hg : Good σ x.c
   rcases res_cases' (fetch (translate x.core) x.core) with ⟨w, hf⟩ | ⟨e, hf⟩
   · cases hd : decodeFpPair w with
     | none =>
-      rw [xstep_of_core x w hf hd]
-      rcases el0_step_confined (fail := false) hg hel hp ht (translate_allowed x.core) with
-        ⟨s', h1, _, hF, _⟩ | ⟨e, h1, _, _⟩
-      · have h2 : XStepResult.ofCore (step x.core) x.V = .normal ⟨s', x.V⟩ := by
-          unfold step
-          rw [h1] <;> rfl
-        exact Or.inl ⟨⟨s', x.V⟩, h2, hF⟩
-      · have h2 : XStepResult.ofCore (step x.core) x.V = .exception e ⟨takeException x.core e, x.V⟩ := by
-          unfold step
-          rw [h1] <;> rfl
-        exact Or.inr ⟨e, h2⟩
+      cases hs : decodeSimd w with
+      | some j =>
+        rw [xstep_simd_word x w j hf hd hs]
+        by_cases hil : x.core.PSTATE.IL = true
+        · rw [if_pos hil]
+          exact Or.inr ⟨.ILLEGAL_STATE, rfl⟩
+        · rw [if_neg hil]
+          rcases res_cases' (execSimd (translate x.core) j x) with ⟨x', hx⟩ | ⟨e, hx⟩
+          · rw [hx]
+            exact Or.inl ⟨x', rfl, execSimd_frame0 hw hel hx⟩
+          · rw [hx]
+            exact Or.inr ⟨e, rfl⟩
+      | none =>
+        have hcw : coreWord w = true := by
+          unfold coreWord
+          rw [hd, hs]
+        rw [xstep_of_core x w hf hcw]
+        rcases el0_step_confined (fail := false) hg hel hp ht (translate_allowed x.core) with
+          ⟨s', h1, _, hF, _⟩ | ⟨e, h1, _, _⟩
+        · have h2 : XStepResult.ofCore (step x.core) x.V = .normal ⟨s', x.V⟩ := by
+            unfold step
+            rw [h1] <;> rfl
+          exact Or.inl ⟨⟨s', x.V⟩, h2, hF⟩
+        · have h2 : XStepResult.ofCore (step x.core) x.V = .exception e ⟨takeException x.core e, x.V⟩ := by
+            unfold step
+            rw [h1] <;> rfl
+          exact Or.inr ⟨e, h2⟩
     | some i =>
       rw [xstep_fp_eq x w i hf hd]
       by_cases hil : x.core.PSTATE.IL = true

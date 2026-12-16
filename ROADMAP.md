@@ -76,10 +76,13 @@ explicit, justified assumption.
      `os` crate's start-up after `kernel_main` remain;
    - the scheduler's compiled code: `schedule_impl`'s and
      `irq_dispatch`'s calling-convention discipline is proved on their
-     bytes (their `Returns`, for the runs that return, under A1, A2 and
-     their callees' contracts); their callees' bytes, the vectorized copy
-     the model does not decode, and a functional simulation against the
-     translation remain;
+     bytes, `TPIDR_EL1` and `PerCpu::current` included, and composed into
+     both IRQ round trips (`el1_irq_round_trip_disc`,
+     `el0_irq_round_trip_disc`, for the runs that return, under A1 at 78
+     listed stores, A2 and their callees' contracts), with the SIMD&FP
+     forms of `irq_dispatch`'s vectorized copy modelled (a conservative
+     extension validated against QEMU); their callees' bytes and a
+     functional simulation against the translation remain;
    - freedom from panics where isolation depends on it: proved for the
      frame allocator (its free list stays intact in every reachable
      state, from boot), `map`, `unmap`, `AddressSpace::new` and `Drop`,
@@ -89,8 +92,9 @@ explicit, justified assumption.
      for the runs that return) remain;
    - the glue words of the EL0 interrupt entry: done (words 44–48 of
      `__pt_el0_irq` and `el0_irq_leave` on the bytes,
-     `el0_irq_round_trip_bin`); `irq_dispatch`'s and `schedule_impl`'s
-     compiled code (their `Returns`) remain, as above.
+     `el0_irq_round_trip_bin`, and with `irq_dispatch`'s and
+     `schedule_impl`'s `Returns0` derived from their bytes,
+     `el0_irq_round_trip_disc`).
 2. **Self-verification closed.**
    - Subject reduction, and the injectivity it needs, for the full
      judgment, including function eta, structure eta and proof

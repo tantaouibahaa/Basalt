@@ -5,8 +5,9 @@
 //! deterministic sample of the recorded test vectors (`arm64/vectors/*.vec`,
 //! format `arm64/VECTORS.md`) is turned into
 //! `example : runVector ⟨…⟩ = true := by decide` and checked (for the
-//! SIMD&FP pairs of the `fppair` class, `runFpVector` of
-//! `Arm64/FpVector.lean`, the evaluator of the `FpExt` extension).
+//! SIMD&FP pairs of the `fppair` class and the SIMD&FP classes `simdq`,
+//! `simddup`, `fppost` and `fppre`, `runFpVector` of `Arm64/FpVector.lean`,
+//! the evaluator of the `FpExt` extensions).
 //!
 //! `ARM64_VECTORS=all` runs every vector instead of the sample (use a
 //! release build: `cargo test --release -p basalt-tactic --test arm64_model
@@ -182,7 +183,7 @@ fn lean_vector(v: &Vector, reserved: &[String], class: &str) -> String {
         post.join(", "),
         unchecked.join(", ")
     );
-    if class == "fppair" {
+    if class == "fppair" || basalt_arm64::simd::CLASSES.contains(&class) {
         let _ = writeln!(
             s,
             "example : runFpVector {{ base := {base}, preQ := [{}], postQ := [{}] }} = true := by decide",
@@ -238,7 +239,8 @@ fn vectors() {
             let mut src = String::from("import Arm64.Vector\nimport Arm64.FpVector\nopen Arm64\n\n");
             let tc = std::time::Instant::now();
             let bar = basalt_arm64::extra::CLASSES.contains(&f.class.as_str())
-                || basalt_arm64::probe::CLASSES.contains(&f.class.as_str());
+                || basalt_arm64::probe::CLASSES.contains(&f.class.as_str())
+                || basalt_arm64::simd::CLASSES.contains(&f.class.as_str());
             let picked = sample(f.vectors.len(), if bar { per_bar_class } else { per_class });
             for &i in &picked {
                 let one = lean_vector(&f.vectors[i], &f.reserved, &f.class);

@@ -56,7 +56,10 @@ fn refsim_agrees_with_checked_in_vectors() {
         // registers of the classes it was written for; the classes added
         // for the validation bar are checked against the model itself
         // (`arm64/validate`).
-        if basalt_arm64::extra::CLASSES.contains(&name.as_str()) || probe::CLASSES.contains(&name.as_str()) {
+        if basalt_arm64::extra::CLASSES.contains(&name.as_str())
+            || probe::CLASSES.contains(&name.as_str())
+            || basalt_arm64::simd::CLASSES.contains(&name.as_str())
+        {
             continue;
         }
         let strict = name != "mmu" && name != fppair::CLASS;
@@ -143,7 +146,11 @@ fn qemu_replays_every_vector_and_regenerates_system_vectors() {
         // comparison.
         let r = oracle::check_replay(&f, Runner::Qemu).unwrap();
         assert!(r.ok(), "{name}: {} mismatches, e.g. {:?}", r.failures.len(), &r.failures[..r.failures.len().min(5)]);
-        if sys::all_classes().contains(&name.as_str()) || name == fppair::CLASS || probe::CLASSES.contains(&name.as_str()) {
+        if sys::all_classes().contains(&name.as_str())
+            || name == fppair::CLASS
+            || basalt_arm64::simd::CLASSES.contains(&name.as_str())
+            || probe::CLASSES.contains(&name.as_str())
+        {
             let g = oracle::generate(&name, f.seed.unwrap(), f.vectors.len(), Runner::Qemu).unwrap();
             same_vectors(&g, &f);
         }

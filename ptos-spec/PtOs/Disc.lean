@@ -12,7 +12,15 @@ through pointers it did not derive from `SP`.
 The abstract state at an instruction (`AS`) records the stack depth `d`
 (`SP = SP₀ - d`, `SP₀` the entry `SP`), which registers hold which entry
 register's value (`regs`), and which 8-byte stack slots (`SP₀ - o`) hold
-which entry register's value (`slots`: the saved callee-saved registers).
+which entry register's value (`slots`: the saved callee-saved registers),
+whether `PerCpu::current` (8 bytes at `TPIDR_EL1 + 8`) still holds its entry
+value (`cur`; registers may also hold `TPIDR_EL1` or that value, the
+pseudo-registers `kTp` and `kCur`), and which registers may hold a value
+derived from `SP` (`sp`, checked by `taintOk`, not used by the soundness
+proof). Stores at `SP + imm` and at `TPIDR_EL1 + imm` into the `PerCpu`
+are proved exactly; A1 is assumed only of the other stores the
+certificate lists. The SIMD&FP instructions of the model's two extensions
+are handled too (`tfP`, `tfS`).
 `tf` is the transfer of one decoded instruction; `Sound` (this file) says
 that every normal step of the model from a state the abstract state
 describes (`Gam`) reaches a state the successor's abstract state
@@ -632,12 +640,18 @@ def slotsAbove : List (Nat × Nat) → Nat → List (Nat × Nat)
   | p :: l, d => if Nat.ble p.1 d then p :: slotsAbove l d else slotsAbove l d
 
 /-- The abstract state at an instruction: `SP = SP₀ - d`; register `j`
-holds the entry value of `x_k` for `(j, k) ∈ regs`; the 8 bytes at
-`SP₀ - o` hold the entry value of `x_k` for `(o, k) ∈ slots`. -/
+holds the entry value of `x_k` for `(j, k) ∈ regs` (`k = kCur`: the entry
+value of `PerCpu::current`; `k = kTp`: `TPIDR_EL1`); the 8 bytes at
+`SP₀ - o` hold the entry value of `x_k` for `(o, k) ∈ slots`; `cur`:
+`PerCpu::current` (8 bytes at `TPIDR_EL1 + 8`) holds its entry value;
+`sp`: the registers that may hold a value derived from `SP` (checked by
+`taintOk`, not used by the soundness proof). -/
 structure AS where
   d : Nat
   regs : List (Nat × Nat)
   slots : List (Nat × Nat)
+  cur : Bool
+  sp : List Nat
 
 theorem band_true {a b : Bool} (h : (a && b) = true) : a = true ∧ b = true := by
   cases a
@@ -781,12 +795,38 @@ theorem look_above {sl : List (Nat × Nat)} {d o k : Nat} (h : look (slotsAbove 
 
 /-! ## What an abstract state says of a machine state -/
 
+/-- The pseudo-register of `Env.x` holding the entry value of
+`PerCpu::current`. -/
+def kCur : Nat := 32
+
+/-- The pseudo-register of `Env.x` holding `TPIDR_EL1` (this core's
+`PerCpu`). -/
+def kTp : Nat := 33
+
+/-- The `MRS`/`MSR` key of `TPIDR_EL1`. -/
+def tpKey : Nat := sreg 3 0 13 0 4
+
+/-- The size of `PerCpu` (rustc's layout: `PERCPU`, 4 of them, is `0x3e0`
+bytes). -/
+def pcpuSize : Nat := 0xf8
+
 /-- The parameters of a run: the entry `SP` (`S0`), the stack bound (`SP`
-stays above `S0 - D`), the entry registers. -/
+stays above `S0 - D`), the entry registers (and, at `kCur` and `kTp`, the
+entry value of `PerCpu::current` and `TPIDR_EL1`). -/
 structure Env where
   S0 : Nat
   D : Nat
   x : Nat → BitVec 64
+
+/-- This core's `PerCpu` (`TPIDR_EL1` at the entry). -/
+def Env.P (e : Env) : Nat := (e.x kTp).toNat
+
+/-- `PerCpu::current`: 8 bytes at offset 8 of the `PerCpu`. -/
+def InCell (e : Env) (a : Nat) : Prop := e.P + 8 ≤ a ∧ a < e.P + 16
+
+/-- `acc` at `va` translates to itself in every context `G` allows. -/
+def IdAtAll (G : State → (Nat → Prop) → Prop) (acc : AccType) (va : Nat) : Prop :=
+  ∀ r W, G r W → IdAt r W acc (BitVec.ofNat 64 va)
 
 /-- The translation context the code needs (`G r W`, as `Ctx r W s`
 says of the current state): its code fetched through the identity map,
@@ -799,6 +839,9 @@ structure GOk (e : Env) (prot : Nat → Prop) (G : State → (Nat → Prop) → 
   wr : ∀ r W, G r W → ∀ a, e.S0 - e.D ≤ a → a < e.S0 → IdAt r W .WRITE (BitVec.ofNat 64 a)
   wst : ∀ r W, G r W → ∀ a, e.S0 - e.D ≤ a → a < e.S0 → W a
   wnp : ∀ r W, G r W → ∀ a, ¬ prot a → W a
+  cw : ∀ r W, G r W → ∀ a, InCell e a → W a
+  crd : IdAtAll G .READ (e.P + 8)
+  pwr : ∀ r W, G r W → ∀ a, e.P ≤ a → a < e.P + pcpuSize → IdAt r W .WRITE (BitVec.ofNat 64 a)
 
 /-- **The abstract state `a` describes `s`**, relative to the entry: `SP`,
 the registers and slots `a` records, EL1h and no illegal state, the
@@ -814,9 +857,13 @@ structure Gam (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → 
   il : s.PSTATE.IL = false
   good : ∃ r W, Ctx r W s ∧ G r W
   keep : ∀ v : BitVec 64, keep v.toNat → s.mem v = m0 v
+  tp : s.sys.TPIDR_EL1 = e.x kTp
+  cur : a.cur = true → readLE s.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat
 
-/-- The facts about the protected set a run relies on: the stack and the
-kept bytes are protected (stores not through `SP` avoid them). -/
+/-- The facts about the protected set a run relies on: the stack, the
+kept bytes and `PerCpu::current` are protected (the stores A1 is assumed
+of avoid them); the rest of the `PerCpu` is not, and `PerCpu::current` is
+neither on the stack nor kept. -/
 structure Prot (e : Env) (prot keep : Nat → Prop) : Prop where
   stk : ∀ a, e.S0 - e.D ≤ a → a < e.S0 → prot a
   kp : ∀ a, keep a → prot a
@@ -824,6 +871,12 @@ structure Prot (e : Env) (prot keep : Nat → Prop) : Prop where
   dle : e.D ≤ e.S0
   lt : e.S0 < 2 ^ 64
   al : e.S0 % 8 = 0
+  cell : ∀ a, InCell e a → prot a
+  pout : ∀ a, e.P ≤ a → a < e.P + pcpuSize → ¬ InCell e a → ¬ prot a
+  cstk : ∀ a, InCell e a → ¬ (e.S0 - e.D ≤ a ∧ a < e.S0)
+  ckp : ∀ a, InCell e a → ¬ keep a
+  pal : e.P % 8 = 0
+  plt : e.P + pcpuSize ≤ 2 ^ 64
 
 theorem readLE_same_on {m m' : BitVec 64 → BitVec 8} (A n : Nat) (hA : A + n ≤ 2 ^ 64)
     (h : ∀ v : BitVec 64, A ≤ v.toNat → v.toNat < A + n → m' v = m v) :
@@ -837,7 +890,8 @@ theorem gam_regEff {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot 
     {B : Nat} {ws : List (BitVec 32)} (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a a' : AS} {s s' : State}
     {wr : Nat → Prop} {M : (BitVec 64 → BitVec 8) → Prop} (hg : Gam e G keep m0 a s) (h : RegEff wr M s s')
     (hm : ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat) (hd : a'.d = a.d)
-    (hr : ∀ j k, look a'.regs j = .some k → ¬ wr j ∧ look a.regs j = .some k) (hs : a'.slots = a.slots) :
+    (hr : ∀ j k, look a'.regs j = .some k → ¬ wr j ∧ look a.regs j = .some k) (hs : a'.slots = a.slots)
+    (hcu : a'.cur = true → a.cur = true) :
     Gam e G keep m0 a' s' := by
   have hsame : ∀ v : BitVec 64, prot v.toNat → s'.mem v = s.mem v := by
     intro v hv
@@ -845,7 +899,13 @@ theorem gam_regEff {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot 
     · exact hc
     · exact absurd hv (hm v hc)
   have hP := h.pre
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  have hcur : a'.cur = true → readLE s'.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat := by
+    intro hc
+    have hpl := hp.plt
+    rw [readLE_same_on (e.P + 8) 8 (by unfold pcpuSize at hpl; omega) (fun v hv1 hv2 =>
+      hsame v (hp.cell _ ⟨hv1, by omega⟩))]
+    exact hg.cur (hcu hc)
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hP.tpidr.trans hg.tp, hcur⟩
   · show s'.SP_EL1 = _
     rw [hd]
     exact hP.sp.trans hg.sp
@@ -925,7 +985,7 @@ def tfO (D pc : Nat) (i : Instr) (a : AS) : TF :=
         (if a.d + imm.toNat ≤ D then .next { a with d := a.d + imm.toNat } else .bad)
       else
         (if imm.toNat ≤ a.d then
-          .next { d := a.d - imm.toNat, regs := a.regs, slots := slotsAbove a.slots (a.d - imm.toNat) }
+          .next { a with d := a.d - imm.toNat, slots := slotsAbove a.slots (a.d - imm.toNat) }
          else .bad)
     else .bad
   | .LDST op size sg rs t n am ord =>
@@ -965,27 +1025,94 @@ def tfO (D pc : Nat) (i : Instr) (a : AS) : TF :=
   | .UNDEFINED => .stop
   | _ => .bad
 
-/-- The transfer of one instruction. -/
-def tfI (D pc : Nat) (i : Instr) (a : AS) : TF :=
+/-- `MRS Xt, TPIDR_EL1`: `x_t` holds `TPIDR_EL1`. -/
+def mrsTp (i : Instr) (r : List (Nat × Nat)) : List (Nat × Nat) :=
+  match i with
+  | .MRS t key => if key = tpKey ∧ t < 31 then (t, kTp) :: r else r
+  | _ => r
+
+/-- `LDR Xt, [Xn, #8]` with `x_n` holding `TPIDR_EL1` and
+`PerCpu::current` its entry value: `x_t` holds that value. -/
+def cellLoad (a : AS) (i : Instr) (r : List (Nat × Nat)) : List (Nat × Nat) :=
+  match i with
+  | .LDST op size sg rs t n am ord =>
+    (match op, am with
+    | .LOAD, .imm off wb post =>
+      if size = 3 ∧ sg = false ∧ rs = 64 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ t < 31 ∧ n ≠ t ∧
+          look a.regs n = .some kTp ∧ off.toNat = 8 ∧ a.cur = true then (t, kCur) :: r
+      else r
+    | _, _ => r)
+  | _ => r
+
+/-- `cur` after a store of `len` bytes at offset `o` of the `PerCpu`:
+unchanged if the store misses `PerCpu::current` (offsets 8 to 15), its
+entry value again if `exact` (8 bytes at offset 8 of a register holding
+that value), unknown otherwise. -/
+def curAfter (a : AS) (o len : Nat) (exact : Bool) : Bool :=
+  if o + len ≤ 8 ∨ 16 ≤ o then a.cur else exact
+
+/-- The abstract state after a store of `x_t` (`2 ^ size` bytes) at
+`TPIDR_EL1 + o`. -/
+def tpNext (a : AS) (size o t : Nat) : AS :=
+  { a with cur := curAfter a o (2 ^ size) (decide (size = 3 ∧ o = 8 ∧ t < 31 ∧ look a.regs t = .some kCur)) }
+
+/-- **A store at `TPIDR_EL1 + off`** (`STR`/`STRH`/`STRB Rt, [Xn, #off]`,
+`x_n` holding `TPIDR_EL1`), aligned and inside the `PerCpu`: handled
+exactly, without A1. -/
+def tpStore (i : Instr) (a : AS) : TF :=
+  match i with
+  | .LDST op size _ _ t n am ord =>
+    (match op, am with
+    | .STORE, .imm off wb post =>
+      if size < 4 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ look a.regs n = .some kTp ∧
+          off.toNat % 2 ^ size = 0 ∧ off.toNat + 2 ^ size ≤ pcpuSize then
+        .next (tpNext a size off.toNat t)
+      else .bad
+    | _, _ => .bad)
+  | _ => .bad
+
+/-- The transfer of one instruction (`a1`: A1 is assumed of the store at
+this instruction, if it is one; otherwise a store not through `SP` must
+be a `tpStore`). -/
+def tfI (D pc : Nat) (a1 : Bool) (i : Instr) (a : AS) : TF :=
   match simpleDst i with
-  | .some d => .next { a with regs := del a.regs d }
+  | .some d => .next { a with regs := mrsTp i (del a.regs d) }
   | .none =>
     match memDst i with
-    | .some ws => .next { a with regs := delAll a.regs ws }
+    | .some ws =>
+      if isStore i then (if a1 then .next { a with regs := delAll a.regs ws } else tpStore i a)
+      else .next { a with regs := cellLoad a i (delAll a.regs ws) }
     | .none => tfO D pc i a
 
-/-- The transfer of a word: the SIMD&FP pairs of the extension are not
-handled. -/
-def tfW (D pc : Nat) (w : BitVec 32) (a : AS) : TF :=
+/-- The transfer of an instruction of the second SIMD&FP extension
+(`decodeSimd`): a load or `DUP` changes only vector registers (and, for a
+pair, the base on write-back); a store is one A1 covers. -/
+def tfS (a1 : Bool) (j : SimdOp) (a : AS) : TF :=
+  match j with
+  | .ldstQ load _ n _ => if load = true then .next a else if a1 = true ∧ n < 31 then .next a else .bad
+  | .dupD _ _ _ => .next a
+  | .dpairWb load _ _ n _ _ =>
+    if n < 31 ∧ (load = true ∨ a1 = true) then .next { a with regs := del a.regs n } else .bad
+
+/-- The transfer of a SIMD&FP pair of the first extension (`decodeFpPair`):
+a load changes only vector registers; a store is one A1 covers. -/
+def tfP (a1 : Bool) (i : FpPair) (a : AS) : TF :=
+  if i.load = true then .next a else if a1 = true ∧ i.n < 31 then .next a else .bad
+
+/-- The transfer of a word. -/
+def tfW (D pc : Nat) (a1 : Bool) (w : BitVec 32) (a : AS) : TF :=
   match decodeFpPair w with
-  | .some _ => .bad
-  | .none => tfI D pc (decode w) a
+  | .some i => tfP a1 i a
+  | .none =>
+    match decodeSimd w with
+    | .some j => tfS a1 j a
+    | .none => tfI D pc a1 (decode w) a
 
 /-! ## Soundness of the transfer -/
 
 /-- A normal step of a core word is the model's `exec` of it. -/
 theorem xstep_core_ok {x x' : XState} {w : BitVec 32} (hf : fetch (translate x.core) x.core = .ok w)
-    (hfp : decodeFpPair w = .none) (hil : x.core.PSTATE.IL = false) (h : xstep x = .normal x') :
+    (hfp : coreWord w = true) (hil : x.core.PSTATE.IL = false) (h : xstep x = .normal x') :
     exec false (translate x.core) (decode w) x.core = .ok x'.core := by
   rw [xstep_core_word x w hf hfp] at h
   unfold execWord at h
@@ -999,17 +1126,10 @@ theorem xstep_core_ok {x x' : XState} {w : BitVec 32} (hf : fetch (translate x.c
     rw [he] at h
     cases h
 
-/-- A store through a register other than `SP` (its bytes are outside
-the protected set, by assumption). -/
-def nonSpStore (i : Instr) : Bool :=
-  match memDst i with
-  | .some _ => isStore i
-  | .none => false
-
-/-- **Assumption A1** on one step: a store through a register other than
-`SP` changes no protected byte. -/
-def StoreSafe (prot : Nat → Prop) (i : Instr) (s s' : State) : Prop :=
-  nonSpStore i = true → ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat
+/-- **Assumption A1** on one step (of the stores the certificate lists):
+it changes no protected byte. -/
+def StoreSafe (prot : Nat → Prop) (s s' : State) : Prop :=
+  ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat
 
 /-- **Assumption A2** on one step: an `MSR TTBR0_EL1` keeps the
 translation context the code needs (the new table maps the kernel as the
@@ -1021,20 +1141,258 @@ section
 variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → Prop} {m0 : BitVec 64 → BitVec 8}
   {B : Nat} {ws : List (BitVec 32)}
 
+/-- A fact about one more register. -/
+theorem gam_addReg {a : AS} {s : State} (hg : Gam e G keep m0 a s) {t k : Nat} (h : s.rX t = e.x k) :
+    Gam e G keep m0 { a with regs := (t, k) :: a.regs } s := by
+  refine ⟨hg.sp, hg.dle, fun j k' hk => ?_, hg.slots, hg.el, hg.spsel, hg.il, hg.good, hg.keep, hg.tp, hg.cur⟩
+  have hk' : (if t == j then Option.some k else look a.regs j) = Option.some k' := hk
+  by_cases htj : (t == j) = true
+  · rw [if_pos htj] at hk'
+    cases hk'
+    rw [← Nat.eq_of_beq_eq_true _ _ htj]
+    exact h
+  · rw [if_neg htj] at hk'
+    exact hg.regs j k' hk'
+
+theorem mrsTp_cases (i : Instr) (r : List (Nat × Nat)) :
+    mrsTp i r = r ∨ ∃ t, i = .MRS t tpKey ∧ t < 31 ∧ mrsTp i r = (t, kTp) :: r := by
+  cases i with
+  | MRS t key =>
+    by_cases hk : key = tpKey ∧ t < 31
+    · refine Or.inr ⟨t, by rw [hk.1], hk.2, ?_⟩
+      show (if key = tpKey ∧ t < 31 then (t, kTp) :: r else r) = _
+      rw [if_pos hk]
+    · refine Or.inl ?_
+      show (if key = tpKey ∧ t < 31 then (t, kTp) :: r else r) = _
+      rw [if_neg hk]
+  | _ => exact Or.inl rfl
+
 theorem sound_simple (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Translator} {a : AS} {s s' : State}
     {i : Instr} {d : Nat} (hd : simpleDst i = .some d) (hx : exec false tr i s = .ok s') (hg : Gam e G keep m0 a s) :
-    Gam e G keep m0 { a with regs := del a.regs d } s' ∧ s'.PC = s.PC + 4 := by
+    Gam e G keep m0 { a with regs := mrsTp i (del a.regs d) } s' ∧ s'.PC = s.PC + 4 := by
   have h := exec_simple (tr := tr) hg.el i d hd
   rw [hx] at h
   have hP := h.pre
-  refine ⟨gam_regEff (a' := { a with regs := del a.regs d }) hG hp hg h (fun v hv => absurd (congrFun hP.mem v) hv) rfl
-    (fun j k hk => ?_) rfl, h.pc⟩
-  obtain ⟨h1, h2⟩ := look_del hk
-  exact ⟨h1, h2⟩
+  have g := gam_regEff (a' := { a with regs := del a.regs d }) hG hp hg h (fun v hv => absurd (congrFun hP.mem v) hv)
+    rfl (fun j k hk => look_del hk) rfl (fun h => h)
+  refine ⟨?_, h.pc⟩
+  rcases mrsTp_cases i (del a.regs d) with e1 | ⟨t, e1, ht, e2⟩
+  · rw [e1]
+    exact g
+  · rw [e2]
+    apply gam_addReg g
+    rw [e1, Arm64.exec_mrs tr s t tpKey s.sys.TPIDR_EL1 hg.el rfl] at hx
+    cases hx
+    show (s.wX t s.sys.TPIDR_EL1).rX t = _
+    rw [rX_wX_same _ _ _ ht]
+    exact hg.tp
+
+theorem cellLoad_cases (a : AS) (i : Instr) (r : List (Nat × Nat)) :
+    cellLoad a i r = r ∨ ∃ t n off, i = .LDST .LOAD 3 false 64 t n (.imm off false false) false ∧ n < 31 ∧ t < 31 ∧
+      n ≠ t ∧ look a.regs n = .some kTp ∧ off.toNat = 8 ∧ a.cur = true ∧ cellLoad a i r = (t, kCur) :: r := by
+  cases i with
+  | LDST op size sg rs t n am ord =>
+    cases op with
+    | STORE => exact Or.inl rfl
+    | LOAD =>
+      cases am with
+      | reg m ex sh => exact Or.inl rfl
+      | imm off wb post =>
+        have ecl : cellLoad a (.LDST .LOAD size sg rs t n (.imm off wb post) ord) r =
+            if size = 3 ∧ sg = false ∧ rs = 64 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ t < 31 ∧ n ≠ t ∧
+              look a.regs n = .some kTp ∧ off.toNat = 8 ∧ a.cur = true then (t, kCur) :: r else r := rfl
+        rw [ecl]
+        by_cases hc : size = 3 ∧ sg = false ∧ rs = 64 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ t < 31 ∧
+            n ≠ t ∧ look a.regs n = .some kTp ∧ off.toNat = 8 ∧ a.cur = true
+        · rw [if_pos hc]
+          obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := hc
+          subst h1 h2 h3 h4 h5 h6
+          exact Or.inr ⟨t, n, off, rfl, h7, h8, h9, h10, h11, h12, rfl⟩
+        · rw [if_neg hc]
+          exact Or.inl rfl
+  | _ => exact Or.inl rfl
+
+/-- `TPIDR_EL1 + off` as an address. -/
+theorem tp_addr {a : AS} {s : State} (hg : Gam e G keep m0 a s) {n : Nat} (hn : n < 31)
+    (hl : look a.regs n = .some kTp) (off : BitVec 64) (hlt : e.P + off.toNat < 2 ^ 64) :
+    s.rXSP n + off = BitVec.ofNat 64 (e.P + off.toNat) := by
+  rw [rXSP_lt s n hn, hg.regs n kTp hl]
+  show e.x kTp + off = BitVec.ofNat 64 ((e.x kTp).toNat + off.toNat)
+  rw [← ofNat_add_ofNat, BitVec.ofNat_toNat, BitVec.ofNat_toNat]
+
+theorem sound_cellLoad (hp : Prot e prot keep) {tr : Translator} {a : AS} {s s' : State} {t n : Nat} {off : BitVec 64}
+    (hx : exec false tr (.LDST .LOAD 3 false 64 t n (.imm off false false) false) s = .ok s') (hg : Gam e G keep m0 a s)
+    (hn : n < 31) (ht : t < 31) (hnt : n ≠ t) (hl : look a.regs n = .some kTp) (ho : off.toNat = 8) (hc : a.cur = true)
+    (htr : ∃ d, tr .READ (BitVec.ofNat 64 (e.P + 8)) = .ok (BitVec.ofNat 64 (e.P + 8)) d) : s'.rX t = e.x kCur := by
+  have hpl := hp.plt
+  have hpa := hp.pal
+  unfold pcpuSize at hpl
+  have ha := tp_addr hg hn hl off (by omega)
+  rw [ho] at ha
+  have hb : (n == t && n != 31) = false := by
+    have : (n == t) = false := by
+      cases e1 : (n == t)
+      · rfl
+      · exact absurd (Nat.eq_of_beq_eq_true _ _ e1) hnt
+    rw [this]
+    rfl
+  rw [exec_ldr tr s t n off _ hb ha (by rw [toNat_ofNat_lt (by omega)]; omega) htr] at hx
+  cases hx
+  show (s.wX t _).rX t = _
+  rw [rX_wX_same _ _ _ ht, loadExt_8', hg.cur hc, BitVec.ofNat_toNat]
+
+/-- `STR`/`STRH`/`STRB Rt, [Xn|SP, #off]` (no write-back). -/
+theorem exec_strN (tr : Translator) (s : State) (size : Nat) (sg : Bool) (rs t n : Nat) (off A : BitVec 64) (ha : s.rXSP n + off = A)
+    (hal : A.toNat % 2 ^ size = 0) (ht : ∃ d, tr .WRITE A = .ok A d) :
+    exec false tr (.LDST .STORE size sg rs t n (.imm off false false) false) s =
+      .ok { s with mem := writeLE s.mem A (storeVal s t (2 ^ size)) (2 ^ size), PC := s.PC + 4 } := by
+  show ((memWrite tr s (s.rXSP n + off) (2 ^ size) (storeVal s t (2 ^ size)) false).bind fun s1 =>
+    Res.ok (State.next s1)) = _
+  rw [ha, memWrite_id tr s A _ _ hal ht]
+  rfl
+
+theorem pow_le8 {size : Nat} (h : size < 4) : 2 ^ size ≤ 8 ∧ 8 % 2 ^ size = 0 ∧ 1 ≤ 2 ^ size := by
+  have e : size = 0 ∨ size = 1 ∨ size = 2 ∨ size = 3 := by omega
+  rcases e with e | e | e | e <;> subst e <;> exact ⟨by decide, by decide, by decide⟩
+
+/-- **A store at `TPIDR_EL1 + off`** inside the `PerCpu`: only its bytes
+change; `PerCpu::current` as `curAfter` says. -/
+theorem sound_tp (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Translator} {a a' : AS} {s s' : State}
+    {i : Instr} (ht : tpStore i a = .next a') (hx : exec false tr i s = .ok s') (hg : Gam e G keep m0 a s)
+    (htr : ∀ x, e.P ≤ x → x < e.P + pcpuSize → ∃ d, tr .WRITE (BitVec.ofNat 64 x) = .ok (BitVec.ofNat 64 x) d) :
+    Gam e G keep m0 a' s' ∧ s'.PC = s.PC + 4 := by
+  cases i with
+  | LDST op size sg rs t n am ord =>
+    cases op with
+    | LOAD => cases ht
+    | STORE =>
+      cases am with
+      | reg m ex sh => cases ht
+      | imm off wb post =>
+        have etp : tpStore (.LDST .STORE size sg rs t n (.imm off wb post) ord) a =
+            if size < 4 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ look a.regs n = .some kTp ∧
+              off.toNat % 2 ^ size = 0 ∧ off.toNat + 2 ^ size ≤ pcpuSize then .next (tpNext a size off.toNat t)
+            else .bad := rfl
+        rw [etp] at ht
+        by_cases hc : size < 4 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ look a.regs n = .some kTp ∧
+            off.toNat % 2 ^ size = 0 ∧ off.toNat + 2 ^ size ≤ pcpuSize
+        · rw [if_pos hc] at ht
+          cases ht
+          obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := hc
+          subst h2 h3 h4
+          have hpl := hp.plt
+          have hpa := hp.pal
+          have hdS := hp.dle
+          have hSl := hp.lt
+          have hdD := hg.dle
+          obtain ⟨hp8, hp8m, hpw⟩ := pow_le8 h1
+          unfold pcpuSize at hpl h8
+          have ha := tp_addr hg h5 h6 off (by omega)
+          have hA : (BitVec.ofNat 64 (e.P + off.toNat)).toNat = e.P + off.toNat := toNat_ofNat_lt (by omega)
+          have hal : (BitVec.ofNat 64 (e.P + off.toNat)).toNat % 2 ^ size = 0 := by
+            rw [hA, Nat.add_mod, h7, Nat.add_zero]
+            have : e.P % 2 ^ size = 0 := by
+              have e8 : e.P = 8 * (e.P / 8) := by omega
+              rw [e8, Nat.mul_mod, hp8m, Nat.zero_mul, Nat.zero_mod]
+            rw [this]
+            exact Nat.zero_mod _
+          rw [exec_strN tr s size sg rs t n off _ ha hal (htr _ (by omega) (by unfold pcpuSize; omega))] at hx
+          cases hx
+          -- The bytes the store changes: `[P + off, P + off + 2 ^ size)`, in the `PerCpu`.
+          have hout : ∀ v : BitVec 64, ¬ (e.P + off.toNat ≤ v.toNat ∧ v.toNat < e.P + off.toNat + 2 ^ size) →
+              writeLE s.mem (BitVec.ofNat 64 (e.P + off.toNat)) (storeVal s t (2 ^ size)) (2 ^ size) v = s.mem v := by
+            intro v hv
+            apply writeLE_out _ _ _ _ v (by omega)
+            by_cases h9 : v.toNat < e.P + off.toNat
+            · exact Or.inl h9
+            · exact Or.inr (by omega)
+          have hin : ∀ v : BitVec 64, ¬ writeLE s.mem (BitVec.ofNat 64 (e.P + off.toNat)) (storeVal s t (2 ^ size))
+              (2 ^ size) v = s.mem v → e.P ≤ v.toNat ∧ v.toNat < e.P + pcpuSize := by
+            intro v hv
+            by_cases hr : e.P + off.toNat ≤ v.toNat ∧ v.toNat < e.P + off.toNat + 2 ^ size
+            · unfold pcpuSize
+              omega
+            · exact absurd (hout v hr) hv
+          have hnot : ∀ v : BitVec 64, ¬ writeLE s.mem (BitVec.ofNat 64 (e.P + off.toNat)) (storeVal s t (2 ^ size))
+              (2 ^ size) v = s.mem v → (¬ (e.S0 - e.D ≤ v.toNat ∧ v.toNat < e.S0)) ∧ ¬ keep v.toNat := by
+            intro v hv
+            obtain ⟨g1, g2⟩ := hin v hv
+            by_cases hcl : InCell e v.toNat
+            · exact ⟨hp.cstk _ hcl, hp.ckp _ hcl⟩
+            · have hnp := hp.pout _ g1 g2 hcl
+              exact ⟨fun h => hnp (hp.stk _ h.1 h.2), fun h => hnp (hp.kp _ h)⟩
+          refine ⟨⟨hg.sp, hg.dle, hg.regs, fun o k hk => ?_, hg.el, hg.spsel, hg.il, ?_, fun v hv => ?_, hg.tp, ?_⟩, rfl⟩
+          · obtain ⟨g1, g2, g3⟩ := hg.slots o k hk
+            refine ⟨g1, g2, ?_⟩
+            show readLE (writeLE s.mem _ _ _) _ 8 = _
+            rw [readLE_same_on (m := s.mem) (e.S0 - o) 8 (by omega) (fun v hv1 hv2 => by
+              by_cases hc : writeLE s.mem (BitVec.ofNat 64 (e.P + off.toNat)) (storeVal s t (2 ^ size)) (2 ^ size) v =
+                  s.mem v
+              · exact hc
+              · exact absurd ⟨by omega, by omega⟩ (hnot v hc).1)]
+            exact g3
+          · obtain ⟨r, W, hc, hgw⟩ := hg.good
+            refine ⟨r, W, ctx_step hc rfl rfl rfl rfl rfl (V := fun x => e.P ≤ x ∧ x < e.P + pcpuSize ∧
+              (InCell e x ∨ ¬ prot x)) (fun v hv => ?_) (fun x hx => ?_), hgw⟩
+            · by_cases hc2 : writeLE s.mem (BitVec.ofNat 64 (e.P + off.toNat)) (storeVal s t (2 ^ size)) (2 ^ size) v =
+                  s.mem v
+              · exact hc2
+              · obtain ⟨g1, g2⟩ := hin v hc2
+                by_cases hcl : InCell e v.toNat
+                · exact absurd ⟨g1, g2, Or.inl hcl⟩ hv
+                · exact absurd ⟨g1, g2, Or.inr (hp.pout _ g1 g2 hcl)⟩ hv
+            · rcases hx.2.2 with h9 | h9
+              · exact hG.cw r W hgw x h9
+              · exact hG.wnp r W hgw x h9
+          · by_cases hc2 : writeLE s.mem (BitVec.ofNat 64 (e.P + off.toNat)) (storeVal s t (2 ^ size)) (2 ^ size) v =
+                s.mem v
+            · exact hc2.trans (hg.keep v hv)
+            · exact absurd hv (hnot v hc2).2
+          · intro hcu
+            show readLE (writeLE s.mem _ _ _) _ 8 = _
+            have hca : (tpNext a size off.toNat t).cur = curAfter a off.toNat (2 ^ size)
+                (decide (size = 3 ∧ off.toNat = 8 ∧ t < 31 ∧ look a.regs t = .some kCur)) := rfl
+            rw [hca] at hcu
+            unfold curAfter at hcu
+            by_cases hmiss : off.toNat + 2 ^ size ≤ 8 ∨ 16 ≤ off.toNat
+            · rw [if_pos hmiss] at hcu
+              rw [readLE_writeLE_disj _ _ _ _ _ _ (by omega) (by omega) (by omega)]
+              exact hg.cur hcu
+            · rw [if_neg hmiss] at hcu
+              obtain ⟨g1, g2, g3, g4⟩ := of_decide_eq_true hcu
+              subst g1
+              rw [g2, readLE_writeLE_same _ _ _ _ (by decide)]
+              show (s.rX t).toNat % 2 ^ (8 * 8) % 2 ^ (8 * 8) = _
+              rw [Nat.mod_mod, BitVec.toNat_mod, hg.regs t kCur g4]
+        · rw [if_neg hc] at ht
+          cases ht
+  | _ => cases ht
+
+theorem tpStore_cases (i : Instr) (a : AS) : (∃ a', tpStore i a = .next a') ∨ tpStore i a = .bad := by
+  cases i with
+  | LDST op size sg rs t n am ord =>
+    cases op with
+    | LOAD => exact Or.inr rfl
+    | STORE =>
+      cases am with
+      | reg m ex sh => exact Or.inr rfl
+      | imm off wb post =>
+        have etp : tpStore (.LDST .STORE size sg rs t n (.imm off wb post) ord) a =
+            if size < 4 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ look a.regs n = .some kTp ∧
+              off.toNat % 2 ^ size = 0 ∧ off.toNat + 2 ^ size ≤ pcpuSize then .next (tpNext a size off.toNat t)
+            else .bad := rfl
+        rw [etp]
+        by_cases hc : size < 4 ∧ ord = false ∧ wb = false ∧ post = false ∧ n < 31 ∧ look a.regs n = .some kTp ∧
+            off.toNat % 2 ^ size = 0 ∧ off.toNat + 2 ^ size ≤ pcpuSize
+        · rw [if_pos hc]
+          exact Or.inl ⟨_, rfl⟩
+        · rw [if_neg hc]
+          exact Or.inr rfl
+  | _ => exact Or.inr rfl
 
 theorem sound_mem (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Translator} {a : AS} {s s' : State}
     {i : Instr} {l : List Nat} (hd : memDst i = .some l) (hx : exec false tr i s = .ok s') (hg : Gam e G keep m0 a s)
-    (hsafe : StoreSafe prot i s s') :
+    (hsafe : isStore i = true → StoreSafe prot s s') :
     Gam e G keep m0 { a with regs := delAll a.regs l } s' ∧ s'.PC = s.PC + 4 := by
   have h := exec_mem (tr := tr) (s := s) i l hd
   rw [hx] at h
@@ -1042,16 +1400,13 @@ theorem sound_mem (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Transla
   have hm : ∀ v : BitVec 64, ¬ s'.mem v = s.mem v → ¬ prot v.toNat := by
     intro v hv
     by_cases hst : isStore i = true
-    · have hns : nonSpStore i = true := by
-        show (match memDst i with | .some _ => isStore i | .none => false) = true
-        rw [hd]
-        exact hst
-      exact hsafe hns v hv
+    · exact hsafe hst v hv
     · have hM : MemOf i s s'.mem := hP.mem
       unfold MemOf at hM
       rw [if_neg hst] at hM
       exact absurd (congrFun hM v) hv
-  refine ⟨gam_regEff (a' := { a with regs := delAll a.regs l }) hG hp hg h hm rfl (fun j k hk => ?_) rfl, h.pc⟩
+  refine ⟨gam_regEff (a' := { a with regs := delAll a.regs l }) hG hp hg h hm rfl (fun j k hk => ?_) rfl (fun h => h),
+    h.pc⟩
   obtain ⟨h1, h2⟩ := look_delAll hk
   exact ⟨fun h3 => by rw [h1] at h3; cases h3, h2⟩
 
@@ -1148,7 +1503,14 @@ theorem gam_spStore (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {s
     · by_cases h2 : e.S0 - q + 8 ≤ v.toNat
       · exact Or.inr h2
       · exact absurd (hin v.toNat (by omega) (by omega)) hv
-  refine ⟨hsp.trans hg.sp, hg.dle, fun j k hk => (hx j).trans (hg.regs j k hk), fun o k hk => ?_, ?_, ?_, ?_, ?_, ?_⟩
+  have hcur : (spStore a q t).cur = true → readLE s'.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat := by
+    intro hc
+    have hpl := hp.plt
+    unfold pcpuSize at hpl
+    rw [readLE_same_on (m := s.mem) (e.P + 8) 8 (by omega) (fun v hv1 hv2 => hout v (hp.cstk _ ⟨hv1, by omega⟩))]
+    exact hg.cur hc
+  refine ⟨hsp.trans hg.sp, hg.dle, fun j k hk => (hx j).trans (hg.regs j k hk), fun o k hk => ?_, ?_, ?_, ?_, ?_, ?_,
+    by rw [hsys]; exact hg.tp, hcur⟩
   · rw [hm]
     have hk' : look (newSlot a q t ++ killSlots a.slots q 8) o = .some k := hk
     rw [look_app] at hk'
@@ -1200,7 +1562,8 @@ theorem gam_spLoad (hp : Prot e prot keep) {a : AS} {s s' : State} (hg : Gam e G
     (ht : t < 31 → s'.rX t = BitVec.ofNat 64 (readLE s.mem (BitVec.ofNat 64 (e.S0 - q)) 8))
     (hx : ∀ j, j ≠ t → s'.rX j = s.rX j) :
     Gam e G keep m0 (spLoad a q t) s' := by
-  refine ⟨hsp.trans hg.sp, hg.dle, fun j k hk => ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨hsp.trans hg.sp, hg.dle, fun j k hk => ?_, ?_, ?_, ?_, ?_, ?_, ?_, by rw [hsys]; exact hg.tp,
+    fun hc => by rw [hm]; exact hg.cur hc⟩
   · have hk' : look ((match look a.slots q with
         | .some k => if t < 31 then [(t, k)] else []
         | .none => []) ++ del a.regs t) j = .some k := hk
@@ -1282,15 +1645,15 @@ variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → 
 theorem gam_pc {a : AS} {s : State} (hg : Gam e G keep m0 a s) (p : BitVec 64) : Gam e G keep m0 a { s with PC := p } := by
   obtain ⟨r, W, hc, hgw⟩ := hg.good
   exact ⟨hg.sp, hg.dle, hg.regs, hg.slots, hg.el, hg.spsel, hg.il, ⟨r, W, ⟨hc.sctlr, hc.tcr, hc.ttbr0, hc.mair, hc.el, hc.mem⟩, hgw⟩,
-    hg.keep⟩
+    hg.keep, hg.tp, hg.cur⟩
 
 /-- `SP` moved to `SP₀ - d'`. -/
 theorem gam_sp {a : AS} {s : State} (hg : Gam e G keep m0 a s) (d' : Nat) (sl : List (Nat × Nat)) (hd : d' ≤ e.D)
     (hsl : ∀ o k, look sl o = .some k → o ≤ d' ∧ look a.slots o = .some k) (p : BitVec 64) :
-    Gam e G keep m0 { d := d', regs := a.regs, slots := sl } { s with SP_EL1 := BitVec.ofNat 64 (e.S0 - d'), PC := p } := by
+    Gam e G keep m0 { a with d := d', slots := sl } { s with SP_EL1 := BitVec.ofNat 64 (e.S0 - d'), PC := p } := by
   obtain ⟨r, W, hc, hgw⟩ := hg.good
   refine ⟨rfl, hd, hg.regs, fun o k hk => ?_, hg.el, hg.spsel, hg.il,
-    ⟨r, W, ⟨hc.sctlr, hc.tcr, hc.ttbr0, hc.mair, hc.el, hc.mem⟩, hgw⟩, hg.keep⟩
+    ⟨r, W, ⟨hc.sctlr, hc.tcr, hc.ttbr0, hc.mair, hc.el, hc.mem⟩, hgw⟩, hg.keep, hg.tp, hg.cur⟩
   obtain ⟨h1, h2⟩ := hsl o k hk
   obtain ⟨h3, _, h5⟩ := hg.slots o k h2
   exact ⟨h3, h1, h5⟩
@@ -1318,7 +1681,7 @@ theorem sound_O (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Translato
     show NextS e G keep m0 pc a s s' (if sf = true ∧ S = false ∧ d = 31 ∧ n = 31 then
       (if sub = true then (if a.d + imm.toNat ≤ e.D then .next { a with d := a.d + imm.toNat } else .bad)
        else (if imm.toNat ≤ a.d then
-          .next { d := a.d - imm.toNat, regs := a.regs, slots := slotsAbove a.slots (a.d - imm.toNat) } else .bad))
+          .next { a with d := a.d - imm.toNat, slots := slotsAbove a.slots (a.d - imm.toNat) } else .bad))
       else .bad)
     by_cases hc : sf = true ∧ S = false ∧ d = 31 ∧ n = 31
     · rw [if_pos hc]
@@ -1595,7 +1958,7 @@ theorem sound_O (hG : GOk e prot G B ws) (hp : Prot e prot keep) {tr : Translato
         rw [hg.el]
       rw [hx'] at hx
       cases hx
-      exact ⟨pc_four _ pc hpc, ⟨hg.sp, hg.dle, hg.regs, hg.slots, hg.el, hg.spsel, hg.il, hA2 t rfl, hg.keep⟩⟩
+      exact ⟨pc_four _ pc hpc, ⟨hg.sp, hg.dle, hg.regs, hg.slots, hg.el, hg.spsel, hg.il, hA2 t rfl, hg.keep, hg.tp, hg.cur⟩⟩
     · rw [if_neg hk]
       exact True.intro
   | MSR_IMM => exact True.intro
@@ -1608,38 +1971,357 @@ section
 variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → Prop} {m0 : BitVec 64 → BitVec 8}
   {B : Nat} {ws : List (BitVec 32)}
 
+theorem execSimd_ok {tr : Translator} {j : SimdOp} {x x' : XState} (h : execSimd tr j x = .ok x') :
+    match j with
+    | .ldstQ load _ _ _ => if load = true then x'.core = x.core.next else ∃ s1 : State, s1 = { x.core with mem := s1.mem } ∧
+        x'.core = s1.next
+    | .dupD _ _ _ => x'.core = x.core.next
+    | .dpairWb load _ _ n off _ => if load = true then x'.core = (x.core.wXSP n (x.core.rXSP n + off)).next else
+        ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = (s2.wXSP n (x.core.rXSP n + off)).next := by
+  cases j with
+  | ldstQ load t n off =>
+    cases load
+    · have h2 : ((memWrite tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false).bind fun s1 =>
+          Res.ok ({ core := s1.next, V := x.V } : XState)) = .ok x' := h
+      cases e1 : memWrite tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok s1 =>
+        rw [e1] at h2
+        injection h2 with h3
+        have hs := memWrite_shape tr x.core (x.core.rXSP n + off) 16 (x.rQ t).toNat false
+        rw [e1] at hs
+        exact ⟨s1, hs, by rw [← h3]⟩
+    · have h2 : ((memRead tr x.core (x.core.rXSP n + off) 16 false).bind fun v =>
+          Res.ok ({ core := x.core.next, V := (x.wQ t (BitVec.ofNat 128 v)).V } : XState)) = .ok x' := h
+      cases e1 : memRead tr x.core (x.core.rXSP n + off) 16 false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok v =>
+        rw [e1] at h2
+        injection h2 with h3
+        show x'.core = x.core.next
+        rw [← h3]
+  | dupD d n idx =>
+    injection h with h3
+    show x'.core = x.core.next
+    rw [← h3]
+  | dpairWb load t t2 n off post =>
+    cases load
+    · have h2 : ((memWrite tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false).bind
+          fun s1 => (memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false).bind fun s2 =>
+              Res.ok ({ core := (s2.wXSP n (x.core.rXSP n + off)).next, V := x.V } : XState)) = .ok x' := h
+      cases e1 : memWrite tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok s1 =>
+        rw [e1] at h2
+        have h2b : (memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false).bind (fun s2 =>
+              Res.ok ({ core := (s2.wXSP n (x.core.rXSP n + off)).next, V := x.V } : XState)) = .ok x' := h2
+        have hs1 := memWrite_shape tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 (x.rD t).toNat false
+        rw [e1] at hs1
+        cases e2 : memWrite tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            (x.rD t2).toNat false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok s2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          have hs2 := memWrite_shape tr s1 ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8)
+            8 (x.rD t2).toNat false
+          rw [e2] at hs2
+          have hs1' : s1 = { x.core with mem := s1.mem } := hs1
+          have hs2' : s2 = { s1 with mem := s2.mem } := hs2
+          refine ⟨s2, ?_, by rw [← h3]⟩
+          rw [hs2', hs1']
+    · have h2 : ((memRead tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 false).bind fun v1 =>
+          (memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8 false).bind
+            fun v2 => Res.ok ({ core := (x.core.wXSP n (x.core.rXSP n + off)).next,
+              V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = .ok x' := h
+      cases e1 : memRead tr x.core (if post then x.core.rXSP n else x.core.rXSP n + off) 8 false with
+      | exc e => rw [e1] at h2; cases h2
+      | ok v1 =>
+        rw [e1] at h2
+        have h2b : (memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            false).bind (fun v2 => Res.ok ({ core := (x.core.wXSP n (x.core.rXSP n + off)).next,
+              V := ((x.wD t (BitVec.ofNat 64 v1)).wD t2 (BitVec.ofNat 64 v2)).V } : XState)) = .ok x' := h2
+        cases e2 : memRead tr x.core ((if post then x.core.rXSP n else x.core.rXSP n + off) + BitVec.ofNat 64 8) 8
+            false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok v2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          show x'.core = (x.core.wXSP n (x.core.rXSP n + off)).next
+          rw [← h3]
+
+/-- **An instruction of the second SIMD&FP extension** keeps every fact
+of the abstract state but those about the written-back base, given A1 for
+a store. -/
+theorem sound_simd (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {x x' : XState} {pc : Nat}
+    {a1 : Bool} {w : BitVec 32} {j : SimdOp} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
+    (hf : fetch (translate x.core) x.core = .ok w) (hfp : decodeFpPair w = .none) (hsd : decodeSimd w = .some j)
+    (hx : xstep x = .normal x') (hsafe : a1 = true → StoreSafe prot x.core x'.core) :
+    NextS e G keep m0 pc a x.core x'.core (tfS a1 j a) := by
+  rw [xstep_simd_word x w j hf hfp hsd, hg.il] at hx
+  have hx' : (match execSimd (translate x.core) j x with
+    | .ok x' => XStepResult.normal x'
+    | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = .normal x' := hx
+  cases he : execSimd (translate x.core) j x with
+  | exc e1 => rw [he] at hx'; cases hx'
+  | ok x1 =>
+    rw [he] at hx'
+    injection hx' with hx1
+    subst hx1
+    have hok := execSimd_ok he
+    have r0 := pre_refl (wr := fun _ => False) x.core
+    cases j with
+    | ldstQ load t n off =>
+      cases load
+      · show NextS e G keep m0 pc a x.core x1.core (if false = true then .next a else
+          if a1 = true ∧ n < 31 then .next a else .bad)
+        rw [if_neg Bool.false_ne_true]
+        by_cases hc : a1 = true ∧ n < 31
+        · rw [if_pos hc]
+          have hok' : ∃ s1 : State, s1 = { x.core with mem := s1.mem } ∧ x1.core = s1.next := hok
+          obtain ⟨s1, hs1, hc1⟩ := hok'
+          have hre : RegEff (fun _ => False) (fun _ => True) x.core x1.core := by
+            rw [hc1]
+            refine regEff_next ?_
+            rw [hs1]
+            exact pre_mem (pre_any x.core) True.intro
+          exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre (hsafe hc.1) rfl
+            (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+        · rw [if_neg hc]
+          exact True.intro
+      · show NextS e G keep m0 pc a x.core x1.core (if true = true then .next a else _)
+        rw [if_pos rfl]
+        have hok' : x1.core = x.core.next := hok
+        have hre : RegEff (fun _ => False) (Same x.core) x.core x1.core := by
+          rw [hok']
+          exact regEff_next r0
+        exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre
+          (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+    | dupD d n idx =>
+      show NextS e G keep m0 pc a x.core x1.core (.next a)
+      have hok' : x1.core = x.core.next := hok
+      have hre : RegEff (fun _ => False) (Same x.core) x.core x1.core := by
+        rw [hok']
+        exact regEff_next r0
+      exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre
+        (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+    | dpairWb load t t2 n off post =>
+      show NextS e G keep m0 pc a x.core x1.core
+        (if n < 31 ∧ (load = true ∨ a1 = true) then .next { a with regs := del a.regs n } else .bad)
+      by_cases hc : n < 31 ∧ (load = true ∨ a1 = true)
+      · rw [if_pos hc]
+        have hreg : ∀ j k, look (del a.regs n) j = .some k → ¬ (j = n) ∧ look a.regs j = .some k :=
+          fun j k hk => look_del hk
+        cases load
+        · have hok' : ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧
+              x1.core = (s2.wXSP n (x.core.rXSP n + off)).next := hok
+          obtain ⟨s2, hs2, hc2⟩ := hok'
+          have ha1 : a1 = true := by
+            rcases hc.2 with h | h
+            · cases h
+            · exact h
+          have hre : RegEff (fun j => j = n) (fun _ => True) x.core x1.core := by
+            rw [hc2]
+            refine regEff_next (pre_wXSP ?_ rfl hc.1)
+            rw [hs2]
+            exact pre_mem (pre_any x.core) True.intro
+          exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff (a' := { a with regs := del a.regs n }) hG hp hg hre
+            (hsafe ha1) rfl hreg rfl (fun h => h)⟩
+        · have hok' : x1.core = (x.core.wXSP n (x.core.rXSP n + off)).next := hok
+          have hre : RegEff (fun j => j = n) (Same x.core) x.core x1.core := by
+            rw [hok']
+            exact regEff_next (pre_wXSP (pre_refl _) rfl hc.1)
+          exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff (a' := { a with regs := del a.regs n }) hG hp hg hre
+            (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl hreg rfl (fun h => h)⟩
+      · rw [if_neg hc]
+        exact True.intro
+
+theorem execFpPair_ok {tr : Translator} {i : FpPair} {x x' : XState} (h : execFpPair tr i x = .ok x') :
+    if i.load = true then x'.core = x.core.next else
+      ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = s2.next := by
+  have gen : ∀ (b : Nat) (v1 v2 : Nat) (f : Nat → Nat → XState),
+      (if i.load = true then
+        (memRead tr x.core (x.core.rXSP i.n + i.off) b false).bind fun u1 =>
+        (memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false).bind fun u2 =>
+          Res.ok ({ core := x.core.next, V := (f u1 u2).V } : XState)
+      else
+        (memWrite tr x.core (x.core.rXSP i.n + i.off) b v1 false).bind fun s1 =>
+        (memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false).bind fun s2 =>
+          Res.ok ({ core := s2.next, V := x.V } : XState)) = .ok x' →
+      if i.load = true then x'.core = x.core.next else
+        ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = s2.next := by
+    intro b v1 v2 f hh
+    cases hl : i.load
+    · rw [hl] at hh
+      have hh' : ((memWrite tr x.core (x.core.rXSP i.n + i.off) b v1 false).bind fun s1 =>
+          (memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false).bind fun s2 =>
+            Res.ok ({ core := s2.next, V := x.V } : XState)) = .ok x' := hh
+      cases e1 : memWrite tr x.core (x.core.rXSP i.n + i.off) b v1 false with
+      | exc e => rw [e1] at hh'; cases hh'
+      | ok s1 =>
+        rw [e1] at hh'
+        have h2b : (memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false).bind (fun s2 =>
+            Res.ok ({ core := s2.next, V := x.V } : XState)) = .ok x' := hh'
+        have hs1 := memWrite_shape tr x.core (x.core.rXSP i.n + i.off) b v1 false
+        rw [e1] at hs1
+        cases e2 : memWrite tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok s2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          have hs2 := memWrite_shape tr s1 (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b v2 false
+          rw [e2] at hs2
+          have hs1' : s1 = { x.core with mem := s1.mem } := hs1
+          have hs2' : s2 = { s1 with mem := s2.mem } := hs2
+          show ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x'.core = s2.next
+          refine ⟨s2, ?_, by rw [← h3]⟩
+          rw [hs2', hs1']
+    · rw [hl] at hh
+      have hh' : ((memRead tr x.core (x.core.rXSP i.n + i.off) b false).bind fun u1 =>
+          (memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false).bind fun u2 =>
+            Res.ok ({ core := x.core.next, V := (f u1 u2).V } : XState)) = .ok x' := hh
+      cases e1 : memRead tr x.core (x.core.rXSP i.n + i.off) b false with
+      | exc e => rw [e1] at hh'; cases hh'
+      | ok u1 =>
+        rw [e1] at hh'
+        have h2b : (memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false).bind (fun u2 =>
+            Res.ok ({ core := x.core.next, V := (f u1 u2).V } : XState)) = .ok x' := hh'
+        cases e2 : memRead tr x.core (x.core.rXSP i.n + i.off + BitVec.ofNat 64 b) b false with
+        | exc e => rw [e2] at h2b; cases h2b
+        | ok u2 =>
+          rw [e2] at h2b
+          injection h2b with h3
+          show x'.core = x.core.next
+          rw [← h3]
+  unfold execFpPair at h
+  cases hq : i.q
+  · rw [hq] at h
+    have h1 : execDPair tr i x = .ok x' := h
+    unfold execDPair at h1
+    exact gen 8 (x.rD i.t).toNat (x.rD i.t2).toNat
+      (fun u1 u2 => (x.wD i.t (BitVec.ofNat 64 u1)).wD i.t2 (BitVec.ofNat 64 u2)) h1
+  · rw [hq] at h
+    have h1 : execQPair tr i x = .ok x' := h
+    unfold execQPair at h1
+    exact gen 16 (x.rQ i.t).toNat (x.rQ i.t2).toNat
+      (fun u1 u2 => (x.wQ i.t (BitVec.ofNat 128 u1)).wQ i.t2 (BitVec.ofNat 128 u2)) h1
+
+/-- **A SIMD&FP pair of the first extension** keeps every fact of the
+abstract state, given A1 for a store. -/
+theorem sound_fp (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {x x' : XState} {pc : Nat}
+    {a1 : Bool} {w : BitVec 32} {i : FpPair} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
+    (hf : fetch (translate x.core) x.core = .ok w) (hfp : decodeFpPair w = .some i)
+    (hx : xstep x = .normal x') (hsafe : a1 = true → StoreSafe prot x.core x'.core) :
+    NextS e G keep m0 pc a x.core x'.core (tfP a1 i a) := by
+  rw [xstep_fp_word x w i hf hfp, hg.il] at hx
+  have hx' : (match execFpPair (translate x.core) i x with
+    | .ok x' => XStepResult.normal x'
+    | .exc e => .exception e ⟨takeException x.core e, x.V⟩) = .normal x' := hx
+  cases he : execFpPair (translate x.core) i x with
+  | exc e1 => rw [he] at hx'; cases hx'
+  | ok x1 =>
+    rw [he] at hx'
+    injection hx' with hx1
+    subst hx1
+    have hok := execFpPair_ok he
+    unfold tfP
+    cases hl : i.load
+    · rw [hl] at hok
+      rw [if_neg Bool.false_ne_true]
+      by_cases hc : a1 = true ∧ i.n < 31
+      · rw [if_pos hc]
+        have hok' : ∃ s2 : State, s2 = { x.core with mem := s2.mem } ∧ x1.core = s2.next := hok
+        obtain ⟨s2, hs2, hc2⟩ := hok'
+        have hre : RegEff (fun _ => False) (fun _ => True) x.core x1.core := by
+          rw [hc2]
+          refine regEff_next ?_
+          rw [hs2]
+          exact pre_mem (pre_any x.core) True.intro
+        exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre (hsafe hc.1) rfl
+          (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+      · rw [if_neg hc]
+        exact True.intro
+    · rw [hl] at hok
+      rw [if_pos rfl]
+      have hok' : x1.core = x.core.next := hok
+      have hre : RegEff (fun _ => False) (Same x.core) x.core x1.core := by
+        rw [hok']
+        exact regEff_next (pre_refl _)
+      exact ⟨by rw [hre.pc]; exact pc_four _ pc hpc, gam_regEff hG hp hg hre
+        (fun v hv => absurd (congrFun hre.pre.mem v) hv) rfl (fun _ _ hk => ⟨fun h => h, hk⟩) rfl (fun h => h)⟩
+
 /-- **Soundness of the transfer**: a normal step of the model from a state
 the abstract state `a` describes, at `pc`, executing the word `w`,
 satisfies what `tfW` says (given A1 for the step). -/
 theorem tf_sound (hG : GOk e prot G B ws) (hp : Prot e prot keep) {a : AS} {x x' : XState} {pc : Nat}
-    {w : BitVec 32} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
+    {a1 : Bool} {w : BitVec 32} (hg : Gam e G keep m0 a x.core) (hpc : x.core.PC = BitVec.ofNat 64 pc)
     (hf : fetch (translate x.core) x.core = .ok w) (hx : xstep x = .normal x')
-    (hsafe : StoreSafe prot (decode w) x.core x'.core) (hA2 : TtbrSafe G (decode w) x'.core) :
-    NextS e G keep m0 pc a x.core x'.core (tfW e.D pc w a) := by
+    (hsafe : a1 = true → StoreSafe prot x.core x'.core) (hA2 : TtbrSafe G (decode w) x'.core) :
+    NextS e G keep m0 pc a x.core x'.core (tfW e.D pc a1 w a) := by
   unfold tfW
   cases hfp : decodeFpPair w with
-  | some _ => exact True.intro
+  | some i =>
+    show NextS e G keep m0 pc a x.core x'.core (tfP a1 i a)
+    exact sound_fp hG hp hg hpc hf hfp hx hsafe
   | none =>
-    have hex := xstep_core_ok hf hfp hg.il hx
-    obtain ⟨r, W, hc, hgw⟩ := hg.good
-    have hgrd : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
-        ∃ d, translate x.core .READ (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
-      fun a h1 h2 => ctx_tr hc (hG.rd r W hgw a h1 h2)
-    have hgwr : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
-        ∃ d, translate x.core .WRITE (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
-      fun a h1 h2 => ctx_tr hc (hG.wr r W hgw a h1 h2)
-    show NextS e G keep m0 pc a x.core x'.core (tfI e.D pc (decode w) a)
-    unfold tfI
-    cases hs : simpleDst (decode w) with
-    | some d =>
-      obtain ⟨h1, h2⟩ := sound_simple hG hp hs hex hg
-      exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
+    cases hsd : decodeSimd w with
+    | some j =>
+      show NextS e G keep m0 pc a x.core x'.core (tfS a1 j a)
+      exact sound_simd hG hp hg hpc hf hfp hsd hx hsafe
     | none =>
-      cases hm : memDst (decode w) with
-      | some l =>
-        obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg hsafe
+      have hcw : coreWord w = true := by
+        unfold coreWord
+        rw [hfp, hsd]
+      have hex := xstep_core_ok hf hcw hg.il hx
+      obtain ⟨r, W, hc, hgw⟩ := hg.good
+      have hgrd : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
+          ∃ d, translate x.core .READ (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
+        fun a h1 h2 => ctx_tr hc (hG.rd r W hgw a h1 h2)
+      have hgwr : ∀ a, e.S0 - e.D ≤ a → a < e.S0 →
+          ∃ d, translate x.core .WRITE (BitVec.ofNat 64 a) = .ok (BitVec.ofNat 64 a) d :=
+        fun a h1 h2 => ctx_tr hc (hG.wr r W hgw a h1 h2)
+      have hpwr : ∀ v, e.P ≤ v → v < e.P + pcpuSize →
+          ∃ d, translate x.core .WRITE (BitVec.ofNat 64 v) = .ok (BitVec.ofNat 64 v) d :=
+        fun v h1 h2 => ctx_tr hc (hG.pwr r W hgw v h1 h2)
+      show NextS e G keep m0 pc a x.core x'.core (tfI e.D pc a1 (decode w) a)
+      unfold tfI
+      cases hs : simpleDst (decode w) with
+      | some d =>
+        obtain ⟨h1, h2⟩ := sound_simple hG hp hs hex hg
         exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
-      | none => exact sound_O hG hp (decode w) hex hg hpc hA2 hgrd hgwr
+      | none =>
+        cases hm : memDst (decode w) with
+        | some l =>
+          show NextS e G keep m0 pc a x.core x'.core (if isStore (decode w) = true then
+            (if a1 = true then .next { a with regs := delAll a.regs l } else tpStore (decode w) a)
+            else .next { a with regs := cellLoad a (decode w) (delAll a.regs l) })
+          by_cases hst : isStore (decode w) = true
+          · rw [if_pos hst]
+            cases ha1 : a1 with
+            | true =>
+              obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg (fun _ => hsafe ha1)
+              exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
+            | false =>
+              show NextS e G keep m0 pc a x.core x'.core (tpStore (decode w) a)
+              rcases tpStore_cases (decode w) a with ⟨a', ht⟩ | ht
+              · rw [ht]
+                obtain ⟨h1, h2⟩ := sound_tp hG hp ht hex hg hpwr
+                exact ⟨by rw [h2]; exact pc_four _ pc hpc, h1⟩
+              · rw [ht]
+                exact True.intro
+          · rw [if_neg hst]
+            obtain ⟨h1, h2⟩ := sound_mem hG hp hm hex hg (fun h => absurd h hst)
+            refine ⟨by rw [h2]; exact pc_four _ pc hpc, ?_⟩
+            rcases cellLoad_cases a (decode w) (delAll a.regs l) with e1 | ⟨t, n, off, ei, hn, ht, hnt, hl, ho, hcu, e2⟩
+            · rw [e1]
+              exact h1
+            · rw [e2]
+              apply gam_addReg h1
+              rw [ei] at hex
+              exact sound_cellLoad hp hex hg hn ht hnt hl ho hcu (ctx_tr hc (hG.crd r W hgw))
+        | none => exact sound_O hG hp (decode w) hex hg hpc hA2 hgrd hgwr
 
 end
 
@@ -1654,8 +2336,27 @@ def allL {α : Type} (p : α → Bool) : List α → Bool
 def subL (l1 l2 : List (Nat × Nat)) : Bool :=
   allL (fun (p : Nat × Nat) => match look l2 p.1 with | .some k => k == p.2 | .none => false) l1
 
+/-- Every element of `l1` is one of `l2`. -/
+def subN (l1 l2 : List Nat) : Bool := allL (fun j => inl l2 j) l1
+
+/-- The list is empty. -/
+def emptyL : List Nat → Bool
+  | [] => true
+  | _ :: _ => false
+
+/-- `l` without `j`. -/
+def rmL : List Nat → Nat → List Nat
+  | [], _ => []
+  | k :: l, j => if k == j then rmL l j else k :: rmL l j
+
+/-- `l` without the elements of `js`. -/
+def rmAll (l : List Nat) : List Nat → List Nat
+  | [] => l
+  | j :: js => rmAll (rmL l j) js
+
 /-- `b` says less than `a`. -/
-def weaker (b a : AS) : Bool := b.d == a.d && subL b.regs a.regs && subL b.slots a.slots
+def weaker (b a : AS) : Bool :=
+  b.d == a.d && subL b.regs a.regs && subL b.slots a.slots && (!b.cur || a.cur) && subN a.sp b.sp
 
 /-- The abstract state of a certificate at `pc`. -/
 def lookAS : List (Nat × AS) → Nat → Option AS
@@ -1668,38 +2369,121 @@ def leIn (cert : List (Nat × AS)) (pc : Nat) (a : AS) : Bool :=
   | .some b => weaker b a
   | .none => false
 
-/-- What a call keeps: `SP`, the slots, `x19`–`x29`. -/
-def afterCall (a : AS) : AS := { a with regs := keepCS a.regs }
+/-- What a call keeps: `SP`, the slots, `x19`–`x29`, and
+`PerCpu::current` (`sw`: a call of the context switch, which returns with
+`PerCpu::current` back at its entry value). -/
+def afterCall (a : AS) (sw : Bool) : AS := { a with regs := keepCS a.regs, cur := a.cur || sw }
 
 /-- The registers that must hold their entry values at the return: `x19`–`x30`. -/
 def csRegs : List Nat := [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
 
-/-- The state at `RET`: `SP` back at `SP₀`, `x19`–`x30` as at the entry. -/
-def exitOK (a : AS) : Bool := a.d == 0 && allL (fun (j : Nat) => match look a.regs j with | .some k => k == j | .none => false) csRegs
+/-- The state at `RET`: `SP` back at `SP₀`, `x19`–`x30` as at the entry,
+`PerCpu::current` at its entry value, no register derived from `SP`. -/
+def exitOK (a : AS) : Bool :=
+  a.d == 0 && allL (fun (j : Nat) => match look a.regs j with | .some k => k == j | .none => false) csRegs && a.cur &&
+    emptyL a.sp
+
+/-! ### Provenance: values derived from `SP`
+
+`AS.sp` over-approximates the registers that may hold a value computed
+from `SP` (`ADD Xd, SP, …`, `MOV Xd, SP`, and conservatively every
+register written by data processing while some register is so derived).
+The check requires that no load or store goes through such a register
+(other than `SP` itself), that no such register is stored, and that none
+is live at a call that returns, at a tail call or at `RET`: a pointer into
+the function's own frame never escapes it, and every store through a
+register is through a pointer the function did not derive from its `SP`.
+This is a property of the code that the check establishes; the model has
+no provenance, so it is not used by the soundness proof (`Gam` says
+nothing about `sp`). -/
+
+/-- The instruction reads `SP`. -/
+def readsSP : Instr → Bool
+  | .ADD_SUB_IMM _ _ _ _ n _ => n == 31
+  | .ADD_SUB_EXT _ _ _ _ n _ _ _ => n == 31
+  | _ => false
+
+/-- The registers a load writes with a loaded value. -/
+def loadedRegs : Instr → List Nat
+  | .LDST .LOAD _ _ _ t _ _ _ => [t]
+  | .LDST_PAIR .LOAD _ _ t t2 _ _ _ _ => [t, t2]
+  | .LDXR _ t _ => [t]
+  | _ => []
+
+/-- The registers a store stores. -/
+def storedRegs : Instr → List Nat
+  | .LDST .STORE _ _ _ t _ _ _ => [t]
+  | .LDST_PAIR .STORE _ _ t t2 _ _ _ _ => [t, t2]
+  | .STXR _ _ t _ => [t]
+  | _ => []
+
+/-- The base register of a load or store. -/
+def baseReg : Instr → Option Nat
+  | .LDST _ _ _ _ _ n _ _ => .some n
+  | .LDST_PAIR _ _ _ _ _ n _ _ _ => .some n
+  | .LDXR _ _ n => .some n
+  | .STXR _ _ _ n => .some n
+  | _ => .none
+
+/-- The registers that may hold a value derived from `SP` after the word. -/
+def taintNext (w : BitVec 32) (a : AS) : List Nat :=
+  match decodeFpPair w with
+  | .some _ => a.sp
+  | .none =>
+    match simpleDst (decode w) with
+    | .some d => if d < 31 && (readsSP (decode w) || !emptyL a.sp) then d :: rmL a.sp d else rmL a.sp d
+    | .none => rmAll a.sp (loadedRegs (decode w))
+
+/-- The base register of a load or store of the second extension. -/
+def simdBase : SimdOp → Nat
+  | .ldstQ _ _ n _ => n
+  | .dupD _ _ _ => 31
+  | .dpairWb _ _ _ n _ _ => n
+
+/-- No access through, and no store of, a register that may hold a value
+derived from `SP`. -/
+def taintOk (w : BitVec 32) (a : AS) : Bool :=
+  match decodeFpPair w with
+  | .some i => !(i.n < 31 && inl a.sp i.n)
+  | .none =>
+    match decodeSimd w with
+    | .some j => !(simdBase j < 31 && inl a.sp (simdBase j))
+    | .none =>
+      match simpleDst (decode w) with
+      | .some _ => true
+      | .none =>
+        (match baseReg (decode w) with
+          | .some n => !(n < 31 && inl a.sp n)
+          | .none => true) && allL (fun t => !inl a.sp t) (storedRegs (decode w))
 
 /-- The word of `ws` (at `B`) at `pc`, if `pc` is one of its words. -/
 def wordIn (B : Nat) (ws : List (BitVec 32)) (pc : Nat) : Option (BitVec 32) :=
   if B ≤ pc && pc < B + 4 * ws.length && (pc - B) % 4 == 0 then .some (wordAt ws ((pc - B) / 4)) else .none
 
+/-- The outcome of the transfer, checked against the certificate. -/
+def checkTF (D B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets sw : Option Nat → Bool) (pc : Nat)
+    (w : BitVec 32) (a : AS) : TF → Bool
+  | .next a' => leIn cert (pc + 4) { a' with sp := taintNext w a }
+  | .br t => leIn cert t a || (exitOK a && rets (.some t) && !(wordIn B ws t).isSome)
+  | .cbr t => leIn cert t a && leIn cert (pc + 4) a
+  | .call t => if rets t then emptyL a.sp && leIn cert (pc + 4) (afterCall a (sw t)) else true
+  | .ret => exitOK a
+  | .stop => true
+  | .bad => false
+
 /-- **The check of one instruction**: its transfer leads to states the
-certificate covers (`rets t`: the call of `t` returns). -/
-def checkOne (D B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets : Option Nat → Bool) (pc : Nat) (a : AS) : Bool :=
+certificate covers (`rets t`: the call of `t` returns; `sw t`: `t` is the
+context switch; `a1`: the stores A1 is assumed of). -/
+def checkOne (D B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets sw : Option Nat → Bool) (a1 : List Nat)
+    (pc : Nat) (a : AS) : Bool :=
   match wordIn B ws pc with
   | .none => false
-  | .some w =>
-    match tfW D pc w a with
-    | .next a' => leIn cert (pc + 4) a'
-    | .br t => leIn cert t a || (exitOK a && rets (.some t) && !(wordIn B ws t).isSome)
-    | .cbr t => leIn cert t a && leIn cert (pc + 4) a
-    | .call t => if rets t then leIn cert (pc + 4) (afterCall a) else true
-    | .ret => exitOK a
-    | .stop => true
-    | .bad => false
+  | .some w => taintOk w a && checkTF D B ws cert rets sw pc w a (tfW D pc (inl a1 pc) w a)
 
 /-- The check of a list of certificate entries. -/
-def checkList (D B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets : Option Nat → Bool) (l : List (Nat × AS)) :
-    Bool :=
-  allL (fun (p : Nat × AS) => checkOne D B ws cert rets p.1 p.2) l
+def checkList (D B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets sw : Option Nat → Bool) (a1 : List Nat)
+    (l : List (Nat × AS)) : Bool :=
+  allL (fun (p : Nat × AS) => checkOne D B ws cert rets sw a1 p.1 p.2) l
 
 theorem allL_append {α : Type} (p : α → Bool) (l1 l2 : List α) (h1 : allL p l1 = true) (h2 : allL p l2 = true) :
     allL p (l1 ++ l2) = true := by
@@ -1753,13 +2537,21 @@ variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → 
 
 /-- A weaker abstract state still describes the state. -/
 theorem gam_weaker {a b : AS} {s : State} (hg : Gam e G keep m0 a s) (h : weaker b a = true) : Gam e G keep m0 b s := by
-  obtain ⟨h12, h3⟩ := band_true h
+  obtain ⟨h1234, _⟩ := band_true h
+  obtain ⟨h123, h4⟩ := band_true h1234
+  obtain ⟨h12, h3⟩ := band_true h123
   obtain ⟨h1, h2⟩ := band_true h12
   have hd : b.d = a.d := Nat.eq_of_beq_eq_true _ _ h1
   refine ⟨by rw [hd]; exact hg.sp, by rw [hd]; exact hg.dle, fun j k hk => hg.regs j k (look_subL h2 hk),
-    fun o k hk => ?_, hg.el, hg.spsel, hg.il, hg.good, hg.keep⟩
-  obtain ⟨g1, g2, g3⟩ := hg.slots o k (look_subL h3 hk)
-  exact ⟨g1, by rw [hd]; exact g2, g3⟩
+    fun o k hk => ?_, hg.el, hg.spsel, hg.il, hg.good, hg.keep, hg.tp, fun hc => hg.cur ?_⟩
+  · obtain ⟨g1, g2, g3⟩ := hg.slots o k (look_subL h3 hk)
+    exact ⟨g1, by rw [hd]; exact g2, g3⟩
+  · rw [hc] at h4
+    exact h4
+
+/-- `Gam` says nothing about `sp`. -/
+theorem gam_sp' {a : AS} {s : State} (hg : Gam e G keep m0 a s) (l : List Nat) : Gam e G keep m0 { a with sp := l } s :=
+  ⟨hg.sp, hg.dle, hg.regs, hg.slots, hg.el, hg.spsel, hg.il, hg.good, hg.keep, hg.tp, hg.cur⟩
 
 theorem gam_leIn {cert : List (Nat × AS)} {pc : Nat} {a : AS} {s : State} (hg : Gam e G keep m0 a s)
     (h : leIn cert pc a = true) : ∃ b, lookAS cert pc = .some b ∧ Gam e G keep m0 b s := by
@@ -1776,8 +2568,10 @@ end
 
 /-- The state `y` where a call entered in `c` returns: AAPCS64 (`PC = x30`,
 `SP` and `x19`–`x29` as at the entry), EL1h, the translation context, the
-kept bytes and the caller's frame (`[SP, SP₀)`) unchanged. -/
-structure PostC (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (c y : State) : Prop where
+kept bytes, the caller's frame (`[SP, SP₀)`) and `TPIDR_EL1` unchanged,
+and `PerCpu::current` unchanged, or (`sw`: the context switch, which
+returns when this thread runs again) back at the root's entry value. -/
+structure PostC (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (sw : Bool) (c y : State) : Prop where
   pc : y.PC = c.rX 30
   sp : y.SP_EL1 = c.SP_EL1
   cs : ∀ j, 19 ≤ j → j ≤ 29 → y.rX j = c.rX j
@@ -1787,20 +2581,23 @@ structure PostC (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat �
   good : ∃ r W, Ctx r W y ∧ G r W
   keep : ∀ v : BitVec 64, keep v.toNat → y.mem v = c.mem v
   stk : ∀ v : BitVec 64, c.SP_EL1.toNat ≤ v.toNat → v.toNat < e.S0 → y.mem v = c.mem v
+  tp : y.sys.TPIDR_EL1 = c.sys.TPIDR_EL1
+  cellk : sw = false → readLE y.mem (BitVec.ofNat 64 (e.P + 8)) 8 = readLE c.mem (BitVec.ofNat 64 (e.P + 8)) 8
+  cells : sw = true → readLE y.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat
 
 /-- **The contract of a call** entered in `c`, as an invariant `I` of the
 states it runs through until it returns: if it returns (`PC = x30`) it
 returns as `PostC` says, and only if `rets` (a sink never returns); before
 that it never reaches `R` (the root's return address). -/
-structure CalleeI (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (R : BitVec 64) (rets : Bool)
+structure CalleeI (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (R : BitVec 64) (rets sw : Bool)
     (c : XState) (I : XState → Prop) : Prop where
   start : I c
   step : ∀ y y', I y → y.core.PC ≠ c.core.rX 30 → xstep y = .normal y' → I y'
-  done : ∀ y, I y → y.core.PC = c.core.rX 30 → rets = true ∧ PostC e G keep c.core y.core
+  done : ∀ y, I y → y.core.PC = c.core.rX 30 → rets = true ∧ PostC e G keep sw c.core y.core
   away : ∀ y, I y → y.core.PC ≠ c.core.rX 30 → y.core.PC ≠ R
 
 /-- Where the checked function returns: at `R` with `SP` and `x19`–`x29`
-restored. -/
+restored, `TPIDR_EL1` and `PerCpu::current` as at the entry. -/
 structure RootPost (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (m0 : BitVec 64 → BitVec 8)
     (R : BitVec 64) (y : State) : Prop where
   pc : y.PC = R
@@ -1811,24 +2608,28 @@ structure RootPost (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat
   il : y.PSTATE.IL = false
   good : ∃ r W, Ctx r W y ∧ G r W
   keep : ∀ v : BitVec 64, keep v.toNat → y.mem v = m0 v
+  tp : y.sys.TPIDR_EL1 = e.x kTp
+  cell : readLE y.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat
 
 /-- The call made from `c0` (at `pc`, abstract state `a`) entered `c`. -/
 structure CallAt (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (m0 : BitVec 64 → BitVec 8)
-    (B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (pc : Nat) (a : AS) (t : Option Nat) (c0 c : XState) : Prop where
+    (B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (a1 : List Nat) (pc : Nat) (a : AS) (t : Option Nat)
+    (c0 c : XState) : Prop where
   look : lookAS cert pc = .some a
   gam : Gam e G keep m0 a c0.core
   pc0 : c0.core.PC = BitVec.ofNat 64 pc
-  word : ∃ w, wordIn B ws pc = .some w ∧ tfW e.D pc w a = .call t
+  word : ∃ w, wordIn B ws pc = .some w ∧ tfW e.D pc (inl a1 pc) w a = .call t
   nxt : NextS e G keep m0 pc a c0.core c.core (.call t)
 
 /-- The tail call made from `c0` (at `pc`, abstract state `a`, `SP` and the
 callee-saved registers as at the entry) entered `c`, at `t`. -/
 structure TailAt (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (m0 : BitVec 64 → BitVec 8)
-    (B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (pc : Nat) (a : AS) (t : Nat) (c0 c : XState) : Prop where
+    (B : Nat) (ws : List (BitVec 32)) (cert : List (Nat × AS)) (a1 : List Nat) (pc : Nat) (a : AS) (t : Nat)
+    (c0 c : XState) : Prop where
   look : lookAS cert pc = .some a
   gam : Gam e G keep m0 a c0.core
   pc0 : c0.core.PC = BitVec.ofNat 64 pc
-  word : ∃ w, wordIn B ws pc = .some w ∧ tfW e.D pc w a = .br t
+  word : ∃ w, wordIn B ws pc = .some w ∧ tfW e.D pc (inl a1 pc) w a = .br t
   ex : exitOK a = true
   pc1 : c.core.PC = BitVec.ofNat 64 t
   gam1 : Gam e G keep m0 a c.core
@@ -1838,28 +2639,33 @@ instructions with the certificate's abstract state, inside a call it made
 (under the callee's invariant), inside a function it tail-called, or
 returned. -/
 def Inv (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (m0 : BitVec 64 → BitVec 8) (B : Nat)
-    (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets : Option Nat → Bool) (R : BitVec 64) (x : XState) : Prop :=
+    (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets sw : Option Nat → Bool) (a1 : List Nat) (R : BitVec 64)
+    (x : XState) : Prop :=
   (∃ pc a, lookAS cert pc = .some a ∧ x.core.PC = BitVec.ofNat 64 pc ∧ Gam e G keep m0 a x.core) ∨
-  (∃ pc a t c0 c I, CallAt e G keep m0 B ws cert pc a t c0 c ∧ CalleeI e G keep R (rets t) c I ∧ I x ∧
+  (∃ pc a t c0 c I, CallAt e G keep m0 B ws cert a1 pc a t c0 c ∧ CalleeI e G keep R (rets t) (sw t) c I ∧ I x ∧
     x.core.PC ≠ c.core.rX 30) ∨
-  (∃ pc a t c0 c I, TailAt e G keep m0 B ws cert pc a t c0 c ∧ CalleeI e G keep R (rets (.some t)) c I ∧ I x ∧
-    x.core.PC ≠ c.core.rX 30) ∨
+  (∃ pc a t c0 c I, TailAt e G keep m0 B ws cert a1 pc a t c0 c ∧ CalleeI e G keep R (rets (.some t)) (sw (.some t)) c I ∧
+    I x ∧ x.core.PC ≠ c.core.rX 30) ∨
   RootPost e G keep m0 R x.core
 
 /-- **Assumption: the calls and tail calls the function makes satisfy
 their contracts.** -/
 def Contracts (e : Env) (G : State → (Nat → Prop) → Prop) (keep : Nat → Prop) (m0 : BitVec 64 → BitVec 8) (B : Nat)
-    (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets : Option Nat → Bool) (R : BitVec 64) : Prop :=
-  (∀ pc a t c0 c, CallAt e G keep m0 B ws cert pc a t c0 c → ∃ I, CalleeI e G keep R (rets t) c I) ∧
-  (∀ pc a t c0 c, TailAt e G keep m0 B ws cert pc a t c0 c → ∃ I, CalleeI e G keep R (rets (.some t)) c I)
+    (ws : List (BitVec 32)) (cert : List (Nat × AS)) (rets sw : Option Nat → Bool) (a1 : List Nat) (R : BitVec 64) :
+    Prop :=
+  (∀ pc a t c0 c, CallAt e G keep m0 B ws cert a1 pc a t c0 c → ∃ I, CalleeI e G keep R (rets t) (sw t) c I) ∧
+  (∀ pc a t c0 c, TailAt e G keep m0 B ws cert a1 pc a t c0 c →
+    ∃ I, CalleeI e G keep R (rets (.some t)) (sw (.some t)) c I)
 
 /-- **Assumptions A1 and A2 on a step of the function itself**: a store it
-makes through a register other than `SP` changes no protected byte, and a
-`TTBR0_EL1` it writes keeps the translation context. -/
-def BodySafe (G : State → (Nat → Prop) → Prop) (prot : Nat → Prop) (B : Nat) (ws : List (BitVec 32)) (x x' : XState) :
-    Prop :=
+makes at one of the instructions `a1` (the stores through a register
+other than `SP` that are not `TPIDR_EL1 + imm` stores into the `PerCpu`)
+changes no protected byte, and a `TTBR0_EL1` it writes keeps the
+translation context. -/
+def BodySafe (G : State → (Nat → Prop) → Prop) (prot : Nat → Prop) (B : Nat) (ws : List (BitVec 32)) (a1 : List Nat)
+    (x x' : XState) : Prop :=
   ∀ pc w, x.core.PC = BitVec.ofNat 64 pc → wordIn B ws pc = .some w →
-    StoreSafe prot (decode w) x.core x'.core ∧ TtbrSafe G (decode w) x'.core
+    (inl a1 pc = true → StoreSafe prot x.core x'.core) ∧ TtbrSafe G (decode w) x'.core
 
 /-- The predicate along every step of a run of `n` steps. -/
 def Along (P : XState → XState → Prop) : Nat → XState → Prop
@@ -1883,7 +2689,8 @@ theorem wordIn_some {B : Nat} {ws : List (BitVec 32)} {pc : Nat} {w : BitVec 32}
 
 section
 variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → Prop} {m0 : BitVec 64 → BitVec 8}
-  {B : Nat} {ws : List (BitVec 32)} {cert : List (Nat × AS)} {rets : Option Nat → Bool} {R : BitVec 64}
+  {B : Nat} {ws : List (BitVec 32)} {cert : List (Nat × AS)} {rets sw : Option Nat → Bool} {a1 : List Nat}
+  {R : BitVec 64}
 
 theorem fetch_body (hG : GOk e prot G B ws) {a : AS} {s : State} (hg : Gam e G keep m0 a s) {pc : Nat} {w : BitVec 32}
     (hpc : s.PC = BitVec.ofNat 64 pc) (hw : wordIn B ws pc = .some w) : fetch (translate s) s = .ok w := by
@@ -1894,14 +2701,25 @@ theorem fetch_body (hG : GOk e prot G B ws) {a : AS} {s : State} (hg : Gam e G k
 
 /-- The state where a call returned, in the caller's terms. -/
 theorem gam_after {pc : Nat} {t : Option Nat} {a : AS} {c0 c : XState} {y : State} (hp : Prot e prot keep)
-    (hc : CallAt e G keep m0 B ws cert pc a t c0 c) (hy : PostC e G keep c.core y) :
-    Gam e G keep m0 (afterCall a) y := by
+    (hc : CallAt e G keep m0 B ws cert a1 pc a t c0 c) (hy : PostC e G keep (sw t) c.core y) :
+    Gam e G keep m0 (afterCall a (sw t)) y := by
   have hg := hc.gam
-  obtain ⟨_, _, hsp, hx, hm, hps, _⟩ := hc.nxt
+  obtain ⟨_, _, hsp, hx, hm, hps, hsys⟩ := hc.nxt
   have hdD := hg.dle
   have hDS := hp.dle
   have hlt := hp.lt
-  refine ⟨?_, hg.dle, fun j k hk => ?_, fun o k hk => ?_, hy.el, hy.spsel, hy.il, hy.good, fun v hv => ?_⟩
+  have hcur : (afterCall a (sw t)).cur = true → readLE y.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat := by
+    intro hcu
+    cases hs : sw t with
+    | true => exact hy.cells hs
+    | false =>
+      have hcu' : (a.cur || sw t) = true := hcu
+      rw [hs] at hcu'
+      have hac : a.cur = true := by cases ha : a.cur; rw [ha] at hcu'; cases hcu'; rfl
+      rw [hy.cellk hs, hm]
+      exact hg.cur hac
+  refine ⟨?_, hg.dle, fun j k hk => ?_, fun o k hk => ?_, hy.el, hy.spsel, hy.il, hy.good, fun v hv => ?_,
+    by rw [hy.tp, hsys]; exact hg.tp, hcur⟩
   · exact hy.sp.trans (hsp.trans hg.sp)
   · obtain ⟨h1, h2, h3⟩ := look_keepCS hk
     rw [hy.cs j h1 h2, hx j (by omega)]
@@ -1959,11 +2777,14 @@ theorem allL_cs {p : Nat → Bool} (h : allL p csRegs = true) : ∀ j, 19 ≤ j 
 
 section
 variable {e : Env} {G : State → (Nat → Prop) → Prop} {keep prot : Nat → Prop} {m0 : BitVec 64 → BitVec 8}
-  {B : Nat} {ws : List (BitVec 32)} {cert : List (Nat × AS)} {rets : Option Nat → Bool} {R : BitVec 64}
+  {B : Nat} {ws : List (BitVec 32)} {cert : List (Nat × AS)} {rets sw : Option Nat → Bool} {a1 : List Nat}
+  {R : BitVec 64}
 
 theorem exit_regs {a : AS} {s : State} (hg : Gam e G keep m0 a s) (h : exitOK a = true) :
     s.SP_EL1 = BitVec.ofNat 64 e.S0 ∧ ∀ j, 19 ≤ j → j ≤ 30 → s.rX j = e.x j := by
-  obtain ⟨h1, h2⟩ := band_true h
+  obtain ⟨h0, _⟩ := band_true h
+  obtain ⟨h0, _⟩ := band_true h0
+  obtain ⟨h1, h2⟩ := band_true h0
   have hd : a.d = 0 := Nat.eq_of_beq_eq_true _ _ h1
   refine ⟨by rw [hg.sp, hd, Nat.sub_zero], fun j hj1 hj2 => ?_⟩
   have hj : (match look a.regs j with | .some k => k == j | .none => false) = true := allL_cs h2 j hj1 hj2
@@ -1974,62 +2795,65 @@ theorem exit_regs {a : AS} {s : State} (hg : Gam e G keep m0 a s) (h : exitOK a 
     have hk : k = j := Nat.eq_of_beq_eq_true _ _ hj
     rw [hg.regs j k hl, hk]
 
-/-- What the check says of the call at `pc` when it returns. -/
-theorem check_call (hchk : checkList e.D B ws cert rets cert = true) {pc : Nat} {t : Option Nat} {a : AS} {w : BitVec 32}
-    (hl : lookAS cert pc = .some a) (hw : wordIn B ws pc = .some w) (ht : tfW e.D pc w a = .call t)
-    (hr : rets t = true) : leIn cert (pc + 4) (afterCall a) = true := by
-  have h1 : checkOne e.D B ws cert rets pc a = true := lookAS_allL hchk hl
+theorem exit_cur {a : AS} (h : exitOK a = true) : a.cur = true := by
+  obtain ⟨h0, _⟩ := band_true h
+  exact (band_true h0).2
+
+/-- The check of the instruction at `pc`, by its outcome. -/
+theorem check_at (hchk : checkList e.D B ws cert rets sw a1 cert = true) {pc : Nat} {a : AS} {w : BitVec 32}
+    (hl : lookAS cert pc = .some a) (hw : wordIn B ws pc = .some w) :
+    checkTF e.D B ws cert rets sw pc w a (tfW e.D pc (inl a1 pc) w a) = true := by
+  have h1 : checkOne e.D B ws cert rets sw a1 pc a = true := lookAS_allL hchk hl
   unfold checkOne at h1
   rw [hw] at h1
-  have h2 : (match tfW e.D pc w a with
-    | .next a' => leIn cert (pc + 4) a'
-    | .br t => leIn cert t a || (exitOK a && rets (.some t) && !(wordIn B ws t).isSome)
-    | .cbr t => leIn cert t a && leIn cert (pc + 4) a
-    | .call t => if rets t then leIn cert (pc + 4) (afterCall a) else true
-    | .ret => exitOK a
-    | .stop => true
-    | .bad => false) = true := h1
+  exact (band_true h1).2
+
+/-- What the check says of the call at `pc` when it returns. -/
+theorem check_call (hchk : checkList e.D B ws cert rets sw a1 cert = true) {pc : Nat} {t : Option Nat} {a : AS}
+    {w : BitVec 32} (hl : lookAS cert pc = .some a) (hw : wordIn B ws pc = .some w)
+    (ht : tfW e.D pc (inl a1 pc) w a = .call t) (hr : rets t = true) :
+    leIn cert (pc + 4) (afterCall a (sw t)) = true := by
+  have h2 := check_at hchk hl hw
   rw [ht] at h2
-  have h3 : (if rets t = true then leIn cert (pc + 4) (afterCall a) else true) = true := h2
+  have h3 : (if rets t = true then emptyL a.sp && leIn cert (pc + 4) (afterCall a (sw t)) else true) = true := h2
   rw [if_pos hr] at h3
-  exact h3
+  exact (band_true h3).2
 
 /-- A tail call that returned: the function returned. -/
-theorem root_of_tail {pc t : Nat} {a : AS} {c0 c : XState} {y : State} (hR : R = e.x 30)
-    (ht : TailAt e G keep m0 B ws cert pc a t c0 c) (hy : PostC e G keep c.core y) : RootPost e G keep m0 R y := by
+theorem root_of_tail {pc t : Nat} {a : AS} {c0 c : XState} {y : State} {swt : Bool} (hR : R = e.x 30)
+    (ht : TailAt e G keep m0 B ws cert a1 pc a t c0 c) (hy : PostC e G keep swt c.core y) : RootPost e G keep m0 R y := by
   obtain ⟨hsp, hcs⟩ := exit_regs ht.gam1 ht.ex
+  have hcell : readLE y.mem (BitVec.ofNat 64 (e.P + 8)) 8 = (e.x kCur).toNat := by
+    cases hs : swt with
+    | true => exact hy.cells hs
+    | false =>
+      rw [hy.cellk hs]
+      exact ht.gam1.cur (exit_cur ht.ex)
   refine ⟨?_, hy.sp.trans hsp, fun j h1 h2 => (hy.cs j h1 h2).trans (hcs j h1 (by omega)), hy.el, hy.spsel, hy.il,
-    hy.good, fun v hv => (hy.keep v hv).trans (ht.gam1.keep v hv)⟩
+    hy.good, fun v hv => (hy.keep v hv).trans (ht.gam1.keep v hv), hy.tp.trans ht.gam1.tp, hcell⟩
   rw [hy.pc, hcs 30 (by decide) (by decide), hR]
 
 /-- **One step keeps the invariant.** -/
-theorem inv_step (hG : GOk e prot G B ws) (hp : Prot e prot keep) (hchk : checkList e.D B ws cert rets cert = true)
-    (hcon : Contracts e G keep m0 B ws cert rets R) (hR : R = e.x 30) {x x' : XState}
-    (hi : Inv e G keep m0 B ws cert rets R x) (hxR : x.core.PC ≠ R) (hx : xstep x = .normal x')
-    (hs : BodySafe G prot B ws x x') : Inv e G keep m0 B ws cert rets R x' := by
+theorem inv_step (hG : GOk e prot G B ws) (hp : Prot e prot keep)
+    (hchk : checkList e.D B ws cert rets sw a1 cert = true) (hcon : Contracts e G keep m0 B ws cert rets sw a1 R)
+    (hR : R = e.x 30) {x x' : XState}
+    (hi : Inv e G keep m0 B ws cert rets sw a1 R x) (hxR : x.core.PC ≠ R) (hx : xstep x = .normal x')
+    (hs : BodySafe G prot B ws a1 x x') : Inv e G keep m0 B ws cert rets sw a1 R x' := by
   rcases hi with ⟨pc, a, hl, hpc, hg⟩ | ⟨pc, a, t, c0, c, I, hc, hI, hIx, hne⟩ |
     ⟨pc, a, t, c0, c, I, hc, hI, hIx, hne⟩ | hr
-  · have h1 : checkOne e.D B ws cert rets pc a = true := lookAS_allL hchk hl
+  · have h1 : checkOne e.D B ws cert rets sw a1 pc a = true := lookAS_allL hchk hl
     unfold checkOne at h1
     cases hw : wordIn B ws pc with
     | none => rw [hw] at h1; cases h1
     | some w =>
-      rw [hw] at h1
       have hf := fetch_body hG hg hpc hw
-      have hn := tf_sound hG hp hg hpc hf hx (hs pc w hpc hw).1 (hs pc w hpc hw).2
-      have h2 : (match tfW e.D pc w a with
-        | .next a' => leIn cert (pc + 4) a'
-        | .br t => leIn cert t a || (exitOK a && rets (.some t) && !(wordIn B ws t).isSome)
-        | .cbr t => leIn cert t a && leIn cert (pc + 4) a
-        | .call t => if rets t then leIn cert (pc + 4) (afterCall a) else true
-        | .ret => exitOK a
-        | .stop => true
-        | .bad => false) = true := h1
-      cases ht : tfW e.D pc w a with
+      have hn := tf_sound (a1 := inl a1 pc) hG hp hg hpc hf hx (hs pc w hpc hw).1 (hs pc w hpc hw).2
+      have h2 := check_at hchk hl hw
+      cases ht : tfW e.D pc (inl a1 pc) w a with
       | next a' =>
         rw [ht] at h2 hn
         obtain ⟨hpc', hg'⟩ := hn
-        obtain ⟨b, hb, hgb⟩ := gam_leIn hg' h2
+        obtain ⟨b, hb, hgb⟩ := gam_leIn (gam_sp' hg' (taintNext w a)) h2
         exact Or.inl ⟨pc + 4, b, hb, hpc', hgb⟩
       | br t =>
         rw [ht] at h2 hn
@@ -2039,7 +2863,7 @@ theorem inv_step (hG : GOk e prot G B ws) (hp : Prot e prot keep) (hchk : checkL
           exact Or.inl ⟨t, b, hb, hpc', hgb⟩
         · obtain ⟨h45, _⟩ := band_true h3
           obtain ⟨h4, _⟩ := band_true h45
-          have htl : TailAt e G keep m0 B ws cert pc a t x x' := ⟨hl, hg, hpc, ⟨w, hw, ht⟩, h4, hpc', hg'⟩
+          have htl : TailAt e G keep m0 B ws cert a1 pc a t x x' := ⟨hl, hg, hpc, ⟨w, hw, ht⟩, h4, hpc', hg'⟩
           obtain ⟨I, hI⟩ := hcon.2 pc a t x x' htl
           by_cases hret : x'.core.PC = x'.core.rX 30
           · exact Or.inr (Or.inr (Or.inr (root_of_tail hR htl (hI.done x' hI.start hret).2)))
@@ -2055,7 +2879,7 @@ theorem inv_step (hG : GOk e prot G B ws) (hp : Prot e prot keep) (hchk : checkL
           exact Or.inl ⟨pc + 4, b, hb, hp2, hgb⟩
       | call t =>
         rw [ht] at hn
-        have hcall : CallAt e G keep m0 B ws cert pc a t x x' := ⟨hl, hg, hpc, ⟨w, hw, ht⟩, hn⟩
+        have hcall : CallAt e G keep m0 B ws cert a1 pc a t x x' := ⟨hl, hg, hpc, ⟨w, hw, ht⟩, hn⟩
         obtain ⟨I, hI⟩ := hcon.1 pc a t x x' hcall
         by_cases hret : x'.core.PC = x'.core.rX 30
         · obtain ⟨hrt, hpost⟩ := hI.done x' hI.start hret
@@ -2068,7 +2892,7 @@ theorem inv_step (hG : GOk e prot G B ws) (hp : Prot e prot keep) (hchk : checkL
         obtain ⟨hsp, hcs⟩ := exit_regs hg' h2
         obtain ⟨_, hcs0⟩ := exit_regs hg h2
         refine Or.inr (Or.inr (Or.inr ⟨?_, hsp, fun j h1 h2 => hcs j h1 (by omega), hg'.el, hg'.spsel, hg'.il, hg'.good,
-          hg'.keep⟩))
+          hg'.keep, hg'.tp, hg'.cur (exit_cur h2)⟩))
         rw [hpc', hcs0 30 (by decide) (by decide), hR]
       | stop =>
         rw [ht] at hn
@@ -2091,10 +2915,12 @@ theorem inv_step (hG : GOk e prot G B ws) (hp : Prot e prot keep) (hchk : checkL
 
 /-- **The invariant holds along every run** that has not returned yet and
 whose steps of the function itself satisfy A1. -/
-theorem inv_run (hG : GOk e prot G B ws) (hp : Prot e prot keep) (hchk : checkList e.D B ws cert rets cert = true)
-    (hcon : Contracts e G keep m0 B ws cert rets R) (hR : R = e.x 30) :
-    ∀ (n : Nat) (x y : XState), Inv e G keep m0 B ws cert rets R x → xrun n x = .normal y →
-      Along (fun x x' => x.core.PC ≠ R ∧ BodySafe G prot B ws x x') n x → Inv e G keep m0 B ws cert rets R y := by
+theorem inv_run (hG : GOk e prot G B ws) (hp : Prot e prot keep)
+    (hchk : checkList e.D B ws cert rets sw a1 cert = true) (hcon : Contracts e G keep m0 B ws cert rets sw a1 R)
+    (hR : R = e.x 30) :
+    ∀ (n : Nat) (x y : XState), Inv e G keep m0 B ws cert rets sw a1 R x → xrun n x = .normal y →
+      Along (fun x x' => x.core.PC ≠ R ∧ BodySafe G prot B ws a1 x x') n x →
+      Inv e G keep m0 B ws cert rets sw a1 R y := by
   intro n
   induction n with
   | zero =>
@@ -2125,11 +2951,11 @@ reaches `R` — the first time, with A1 for the function's own stores and its
 calls under their contracts — comes back with `SP`, `x19`–`x29` as at the
 entry, EL1h, the translation context, and the kept bytes unchanged. -/
 theorem disc_returns (hG : GOk e prot G B ws) (hp : Prot e prot keep)
-    (hchk : checkList e.D B ws cert rets cert = true) (hcon : Contracts e G keep m0 B ws cert rets R)
+    (hchk : checkList e.D B ws cert rets sw a1 cert = true) (hcon : Contracts e G keep m0 B ws cert rets sw a1 R)
     (hR : R = e.x 30) (hRB : ∀ pc a, lookAS cert pc = .some a → BitVec.ofNat 64 pc ≠ R) {z : XState} {a0 : AS}
     (h0 : lookAS cert B = .some a0) (hz : z.core.PC = BitVec.ofNat 64 B) (hg0 : Gam e G keep m0 a0 z.core) :
     ∀ (n : Nat) (y : XState), xrun n z = .normal y →
-      Along (fun x x' => x.core.PC ≠ R ∧ BodySafe G prot B ws x x') n z → y.core.PC = R →
+      Along (fun x x' => x.core.PC ≠ R ∧ BodySafe G prot B ws a1 x x') n z → y.core.PC = R →
       RootPost e G keep m0 R y.core := by
   intro n y hr hal hyR
   rcases inv_run hG hp hchk hcon hR n z y (Or.inl ⟨B, a0, h0, hz, hg0⟩) hr hal with

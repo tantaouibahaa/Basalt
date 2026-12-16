@@ -38,6 +38,7 @@ fn main() -> ExitCode {
             println!("integer (native or --qemu): {}", cases::INT_CLASSES.join(" "));
             println!("system (--qemu only): {}", sys::all_classes().join(" "));
             println!("SIMD&FP pairs (--qemu only): {}", fppair::CLASS);
+            println!("SIMD&FP loads, stores and moves (--qemu only): {}", basalt_arm64::simd::CLASSES.join(" "));
             println!("probes (--qemu only): {}", basalt_arm64::probe::CLASSES.join(" "));
             ExitCode::SUCCESS
         }
