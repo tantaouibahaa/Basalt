@@ -34,15 +34,21 @@ open PtOs.MmuBits
 
 /-! ## Contracts relative to the related system -/
 
-/-- An opaque function whose every run is `OK` in the system its state is
+/-- A run `OK` in `σ` that also leaves the process objects' pids (an
+immutable field of `Process`, `pid: Pid`). -/
+structure OKR (σ : Sys) (st st' : Mm.St) : Prop where
+  ok : OK σ st st'
+  pid : st'.Process_pid = st.Process_pid
+
+/-- An opaque function whose every run is `OKR` in the system its state is
 related to. -/
 def KOnlyR {α : Type} (c : Mm.Ctx) (f : Mm.St → Rust.Out (α × Mm.St)) : Prop :=
-  ∀ σ s st r, Mmu.Rel c.mmu σ (mmuSt st) s → f st = .ok r → OK σ st r.2
+  ∀ σ s st r, Mmu.Rel c.mmu σ (mmuSt st) s → f st = .ok r → OKR σ st r.2
 
 /-- `KOnlyR` of an opaque `&mut self` method (the receiver's new value
 second). -/
 def KOnlyRM {α β : Type} (c : Mm.Ctx) (f : Mm.St → Rust.Out (α × β × Mm.St)) : Prop :=
-  ∀ σ s st r, Mmu.Rel c.mmu σ (mmuSt st) s → f st = .ok r → OK σ st r.2.2
+  ∀ σ s st r, Mmu.Rel c.mmu σ (mmuSt st) s → f st = .ok r → OKR σ st r.2.2
 
 /-- A read of the image that changes nothing (`rd::<N>` reads the image's
 bytes). -/
