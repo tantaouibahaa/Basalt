@@ -1952,14 +1952,14 @@ impl<'a> Fcx<'a> {
         if l.label.is_some() {
             return err(l.span(), f, "labelled loop");
         }
-        if self.thread.is_some() {
-            return err(l.span(), f, "a second run loop in a thread's function");
-        }
         if !env.loops.is_empty()
             || env.in_closure
             || env.vars.iter().any(|v| matches!(v.ty, Ty::Guard(_) | Ty::SGuard(_) | Ty::FGuard(..)))
         {
             return err(l.span(), f, "a thread's run loop inside a loop, a closure or a lock");
+        }
+        if self.thread.is_some() || self.in_thread_loop {
+            return err(l.span(), f, "a second run loop in a thread's function");
         }
         if env.st.is_none() {
             return Err(NEEDS_STATE.to_string());
@@ -1987,6 +1987,7 @@ impl<'a> Fcx<'a> {
             let v = env.vars.remove(i);
             k(fx, env, Val { t: v.lean, ty: bt.clone() })
         });
+        self.in_thread_loop = true;
         let p = self.loop_parts(
             &l.body,
             None,
@@ -1998,7 +1999,9 @@ impl<'a> Fcx<'a> {
                 Ok(String::new())
             },
             kk,
-        )?;
+        );
+        self.in_thread_loop = false;
+        let p = p?;
         let Some((sty, rty, init, lam)) = cell.borrow_mut().take() else { return err(l.span(), f, "the run loop's body") };
         let Some((s, body)) = lam.strip_prefix("(fun ").and_then(|r| r.strip_suffix(')')).and_then(|r| r.split_once(" =>\n")) else {
             return err(l.span(), f, "the run loop's body");
@@ -2070,6 +2073,9 @@ impl<'s> Cx<'s> {
                 _ if depth > 0 => cur.push(ch),
                 _ => {}
             }
+        }
+        if binders.iter().any(|(n, _)| ["s0", "s1", "s2", "r0", "r"].contains(&n.as_str())) {
+            return err(span, f, "a parameter named `s0`, `s1`, `s2`, `r0` or `r` (the composition's names)");
         }
         let all: String = binders.iter().map(|(n, ty)| format!(" ({n} : {ty})")).collect();
         let no_st: Vec<&(String, String)> = binders.iter().filter(|(n, _)| n != "st").collect();

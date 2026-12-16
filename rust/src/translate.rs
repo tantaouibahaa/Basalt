@@ -3831,6 +3831,8 @@ struct Fcx<'a> {
     thread_loop: bool,
     /// That loop, translated in parts.
     thread: Option<ThreadParts>,
+    /// Translating it (its body and what follows it).
+    in_thread_loop: bool,
     /// The Lean names of the function's parameters.
     fn_params: Vec<String>,
     /// Functions an `extern` block of the function declares: their names
@@ -3904,6 +3906,7 @@ impl<'a> Fcx<'a> {
             dev_loop: false,
             thread_loop: false,
             thread: None,
+            in_thread_loop: false,
             fn_params: Vec::new(),
             foreign: Vec::new(),
             recv_var: "self".into(),
