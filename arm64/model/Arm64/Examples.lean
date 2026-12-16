@@ -69,7 +69,8 @@ example : decode 0xd69f03e0 = .ERET := rfl
 -- barriers, hints and cache maintenance are no-ops
 example : decode 0xd5033f9f = .NOP := rfl
 example : decode 0xd5033fdf = .NOP := rfl
-example : decode 0xd503207f = .NOP := rfl
+example : decode 0xd503207f = .WFX false := rfl
+example : decode 0xd503205f = .WFX true := rfl
 example : decode 0xd508751f = .NOP := rfl
 example : decode 0xd50b7b20 = .NOP := rfl
 -- UDF, HVC (no EL2), SIMD (`fadd d0, d1, d2`) are UNDEFINED

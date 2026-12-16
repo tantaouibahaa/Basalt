@@ -60,7 +60,9 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 * PSTATE.PAN, UAO, SS, DIT, SSBS are not modelled (PAN treated as 0).
 * No SP alignment checking (`SCTLR_EL1.SA`/`SA0`), no FP access traps
   (`CPACR_EL1.FPEN`), no `SCTLR_EL1.UCI`/`UCT` traps for EL0 cache
-  maintenance (`DC`/`IC` are no-ops at any EL).
+  maintenance (`DC`/`IC` are no-ops at any EL). `DC CVAP` (Armv8.2) is
+  UNDEFINED.
+* The event register is not modelled (see `WFE` above).
 * System registers store RES0/RES1 bits as written. CNTPCT_EL0 is a value
   in the state that the model never advances (the timer is an oracle);
   TVAL/ISTATUS are derived from it. GIC (`ICC_*`) registers are UNDEFINED.
@@ -82,16 +84,26 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 * An illegal exception return sets `PSTATE.IL`, keeps EL and SP, restores
   NZCV/DAIF, and the next instruction takes the Illegal Execution State
   exception.
-* `WFI`/`WFE` and all hints are NOPs. Interrupts are taken only through
-  `takeInterrupt` (their arrival is an oracle).
+* Hints are NOPs. `WFI` is a NOP at EL1 and traps to EL1 at EL0 when
+  `SCTLR_EL1.nTWI = 0` (EC 0x01), as on the Cortex-A53; `WFE` completes as
+  when the event register is set (the event register is not modelled, so
+  the trap that WFE takes at EL0 with the register clear and `nTWE = 0` is
+  not modelled either). Interrupts are taken only through `takeInterrupt`
+  (their arrival is an oracle).
 
 ## Validation
 
 `tactic/tests/arm64_model.rs` turns vectors from `arm64/vectors/*.vec`
-into `example : runVector ⟨…⟩ = true := by decide` (50 per class by
-default, all 22,000 with `ARM64_VECTORS=all`; the `fppair` class, which
+into `example : runVector ⟨…⟩ = true := by decide` (50 per class, 10 per validation-bar class, by
+default, all 28,000 with `ARM64_VECTORS=all`; the `fppair` class, which
 checks the SIMD&FP pair extension against QEMU, through `runFpVector`). Evaluator conventions
 beyond VECTORS.md are listed in `Arm64/Vector.lean` (unspecified items are
 0; after a final taken branch under translation the fetch at the target
 is performed, which is how the recorded `mmu` runs observe instruction
 aborts).
+
+The validation bar of milestone 2.1 (10^5 QEMU executions per opcode) is
+run by `arm64/validate` (`arm64-validate full`), which evaluates the same
+`runVector` with the kernel-rule evaluator of `eval/` and cross-checks a
+sample with the kernel; see `arm64/VECTORS.md` §10 for the design, the
+trust argument and the results.

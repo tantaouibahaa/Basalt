@@ -18,7 +18,7 @@ pub const SANDBOX: u64 = 0x0000_0008_0000_0000;
 pub const F_X: usize = 0; // X0..X30
 pub const F_NZCV: usize = 248; // NZCV as read by `mrs` (bits 31:28)
 pub const F_MEM: usize = 256; // sandbox bytes
-pub const F_MODE: usize = 320; // 0: run at EL1 (QEMU) / EL0 (native); 1: eret to EL0 first (QEMU)
+pub const F_MODE: usize = 320; // 0: run at EL1 (QEMU) / EL0 (native); 1: eret to EL0 first (QEMU); 2: probe (QEMU)
 pub const F_DAIF: usize = 328; // DAIF as read by `mrs` (bits 9:6)
 pub const F_TPIDR: usize = 336;
 pub const F_ELR: usize = 344;
@@ -56,6 +56,9 @@ pub const F_Q1: usize = 880;
 pub const F_Q2: usize = 896;
 pub const P_Q1: usize = 912;
 pub const P_Q2: usize = 928;
+/// Probe cases (`F_MODE` 2, QEMU only): the instruction word the harness
+/// places at `qemu::PROBE_PC` before running there.
+pub const F_PROBE: usize = 944;
 // Scratch used by the exception handler.
 pub const S_X0: usize = 800;
 pub const S_X1: usize = 808;

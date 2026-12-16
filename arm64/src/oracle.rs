@@ -58,11 +58,16 @@ pub fn gen_int(class: &str, seed: u64, count: usize, runner: Runner) -> Result<V
 pub fn generate(class: &str, seed: u64, count: usize, runner: Runner) -> Result<VecFile, String> {
     if cases::INT_CLASSES.contains(&class) {
         gen_int(class, seed, count, runner)
-    } else if crate::sys::CLASSES.contains(&class) {
+    } else if crate::sys::all_classes().contains(&class) {
         if runner != Runner::Qemu {
             return Err(format!("class `{class}` runs at EL1 and needs --qemu"));
         }
         crate::sys::generate(class, seed, count)
+    } else if crate::probe::CLASSES.contains(&class) {
+        if runner != Runner::Qemu {
+            return Err(format!("class `{class}` runs at EL1 and needs --qemu"));
+        }
+        crate::probe::generate(class, seed, count)
     } else if class == crate::fppair::CLASS {
         if runner != Runner::Qemu {
             return Err(format!("class `{class}` runs at EL1 and needs --qemu"));
@@ -113,11 +118,17 @@ pub fn check_refsim(f: &VecFile, strict: bool) -> Report {
 
 /// Replay a vector file on a runner and compare with the recorded results.
 pub fn check_replay(f: &VecFile, runner: Runner) -> Result<Report, String> {
-    if crate::sys::CLASSES.contains(&f.class.as_str()) {
+    if crate::sys::all_classes().contains(&f.class.as_str()) {
         if runner != Runner::Qemu {
             return Err(format!("class `{}` replays only under QEMU", f.class));
         }
         return crate::sys::replay(f);
+    }
+    if crate::probe::CLASSES.contains(&f.class.as_str()) {
+        if runner != Runner::Qemu {
+            return Err(format!("class `{}` replays only under QEMU", f.class));
+        }
+        return crate::probe::replay(f);
     }
     if f.class == crate::fppair::CLASS {
         if runner != Runner::Qemu {

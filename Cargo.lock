@@ -17,6 +17,20 @@ name = "basalt-arm64"
 version = "0.0.1"
 
 [[package]]
+name = "basalt-arm64-validate"
+version = "0.0.1"
+dependencies = [
+ "basalt-arm64",
+ "basalt-elab",
+ "basalt-eval",
+ "basalt-kernel",
+ "basalt-syntax",
+ "basalt-tactic",
+ "num-bigint",
+ "num-traits",
+]
+
+[[package]]
 name = "basalt-checker2"
 version = "0.0.1"
 dependencies = [
@@ -43,6 +57,16 @@ dependencies = [
  "basalt-kernel",
  "basalt-sexp",
  "basalt-syntax",
+ "num-bigint",
+ "num-traits",
+ "rustc-hash",
+]
+
+[[package]]
+name = "basalt-eval"
+version = "0.0.1"
+dependencies = [
+ "basalt-kernel",
  "num-bigint",
  "num-traits",
  "rustc-hash",

@@ -91,10 +91,17 @@ fn every_bitfield_alias_matches_llvm_mc() {
 fn system_class_instructions_match_llvm_mc() {
     let mut all = vec![];
     let mut rng = Rng::new(3);
-    for class in basalt_arm64::sys::CLASSES {
+    for class in basalt_arm64::sys::all_classes() {
         for _ in 0..1500 {
             all.extend(basalt_arm64::sys::gen_case(class, &mut rng).case.insns);
         }
     }
+    for class in basalt_arm64::probe::CLASSES {
+        for _ in 0..3000 {
+            all.extend(basalt_arm64::probe::gen_case(class, &mut rng).case.insns);
+        }
+    }
+    // `.inst` words (the `undef` class) are their own text.
+    all.retain(|i| !i.text().starts_with(".inst"));
     check(&all);
 }
