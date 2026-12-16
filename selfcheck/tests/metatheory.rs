@@ -1,8 +1,11 @@
 //! The metatheory of the formalized judgment (`selfcheck/Selfcheck/Subst.lean`,
 //! `Weakening.lean`, `Substitution.lean`, `CtxConv.lean`, `Inversion.lean`,
 //! `Metatheory.lean`, `Closed.lean`, `ParRed.lean`, `Confluence.lean`,
-//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`) elaborates and
-//! round trips through both kernels with standard axioms only.
+//! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, and the
+//! consequences of injectivity: `InstSeq.lean`, `Congr.lean`, `Walk.lean`,
+//! `Obstruction.lean`, `Unique.lean`, `ProjIota.lean`, `CtorShape.lean`,
+//! `InjReplay.lean`) elaborates and round trips through both kernels with
+//! standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
 //! reference checker (`Selfcheck.NestedSound`) for the corpus: the
@@ -34,9 +37,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.SubjectReduction\n";
+    let src = "import Selfcheck.InjReplay\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.SubjectReduction:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.InjReplay:\n{}", errs.join("\n"));
     fe
 }
 
@@ -100,6 +103,20 @@ fn metatheory_round_trip() {
                 "Selfcheck.Replays.church_rosser",
                 "Selfcheck.Replays.defEqU_pi_inj",
                 "Selfcheck.Replays.defEqU_sort_inj",
+                "Selfcheck.IsDefEq.instSeq_congr",
+                "Selfcheck.instParams_seq",
+                "Selfcheck.projWalk_seq",
+                "Selfcheck.isDefEq_not_pconv",
+                "Selfcheck.HasType.unique",
+                "Selfcheck.HasType.beta_sr_inj",
+                "Selfcheck.HasType.projIota_sr",
+                "Selfcheck.Replays.structShape",
+                "Selfcheck.DefEqU.spine_ne_pi",
+                "Selfcheck.HasType.inv_spine",
+                "Selfcheck.Replays.structCtor",
+                "Selfcheck.Replays.unique",
+                "Selfcheck.Replays.beta_sr",
+                "Selfcheck.Replays.projIota_sr",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }

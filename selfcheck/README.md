@@ -54,9 +54,20 @@ inductive types (fourth). It contains:
   `Selfcheck/Injectivity.lean` (the untyped fragment of `IsDefEq` is the
   convertibility of parallel reduction; `PiInj` refuted in ill-formed
   contexts), `Selfcheck/Ortho.lean` (replayed environments are
-  orthogonal, so confluence holds in them unconditionally) and
+  orthogonal, so confluence holds in them unconditionally),
   `Selfcheck/SubjectReduction.lean` (subject reduction for delta;
-  injectivity of inductive-type and constructor spines).
+  injectivity of inductive-type and constructor spines), and the
+  consequences of injectivity of the full judgment (see "Injectivity of
+  the full judgment"): `Selfcheck/InstSeq.lean` (the hypothesis `InjWF`
+  and the definitions), `Selfcheck/Congr.lean` (instantiation respects
+  definitional equality), `Selfcheck/Walk.lean` (walking a constructor's
+  type is an instantiation), `Selfcheck/Obstruction.lean` (why
+  confluence of untyped reduction cannot give injectivity),
+  `Selfcheck/Unique.lean` (uniqueness of types),
+  `Selfcheck/ProjIota.lean` (subject reduction for projection reduction),
+  `Selfcheck/CtorShape.lean` (the shape of structures in replayed
+  environments) and `Selfcheck/InjReplay.lean` (the results in replayed
+  environments).
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
@@ -333,7 +344,9 @@ theorem HasType.delta_sr_replay (hr : Replays .nil ds env) (hf : Env.find env c 
   sort is `≤` the structure's level), but deriving it needs sort
   injectivity (`sort l ≡ sort l'` implies `l ≈ l'`) of the full
   conversion, proof irrelevance included, which confluence does not give
-  (see "Confluence" below). A formulation of the premise that is stable under
+  (see "Confluence" below), and in every context, not only well-formed
+  ones, since `ProjInstOK` quantifies over all of them ("Injectivity of
+  the full judgment"). A formulation of the premise that is stable under
   instantiation (for example, "unless `l` is never zero, each needed field
   has a sort `≤ l`") would remove the hypothesis, but it changes the rule,
   so it is not done here.
@@ -341,7 +354,8 @@ theorem HasType.delta_sr_replay (hr : Replays .nil ds env) (hf : Env.find env c 
   `B ≡ B'`, in every context. As stated it is too strong:
   `piInj_sortInj_false` (below) shows it fails in an ill-formed context
   unless sort injectivity does. `PiInjWF` asks for it in well-formed
-  contexts only (`CtxWF`), which is all `HasType.beta_sr_wf` needs.
+  contexts only (`CtxWF`), which is all `HasType.beta_sr_wf` needs;
+  `InjWF` (below) contains it.
 
 ### Confluence
 
@@ -512,35 +526,10 @@ the proposition `x` (their sorts `imax 1 0` and `imax 2 0` are
 equivalent to `0`, and `Prop ≡ x` by zeta-delta), so proof
 irrelevance equates them and `PiInj` would equate `Prop` and `Type`
 (`piInj_sortInj_false`). Subject reduction only needs the well-formed
-case (`PiInjWF`, `HasType.beta_sr_wf`). Proving it needs step 4 above:
-showing that proof irrelevance, eta and structure eta never relate two
-Π-types or sorts with different components, which needs typing
-(uniqueness of types up to conversion, and that a Π-type or sort is
-never a proof) and so injectivity again — the circularity lean4lean
-also stops at. Consequently `PiInj`/`PiInjWF` are not discharged in
-beta subject reduction, and `ProjInstOK` is not discharged for replayed
-environments (it needs sort injectivity of the typed conversion between
-a structure's type and its sort). The confluence work found no
-counterexample to the instantiation lemma in replayed environments: the
-instability of `Level.alwaysZero` under instantiation is only a failure
-of the proof method until typed sort injectivity is available.
-
-*An idea for the full system (not attempted).* Proof irrelevance is the
-only rule that can relate two Π-types, or two sorts, with different
-components (eta and structure eta relate a term to an expansion of the
-same term), and it does so only when they are proofs, as in the
-ill-formed context of `piInj_sortInj_false`. So the three statements
-"`IsDefEq` is Π- and sort-injective", "`sort ≢ pi`" and "in a
-well-formed context no sort and no Π-type is a proof" could be proved
-together by induction on the height of the mutual `HasType`/`IsDefEq`
-derivation: a `proofIrrel` step's typing premises are strict
-subderivations, and a sort or Π-type typed by `p : Prop` gives, by
-inversion of those subderivations, a conversion `sort (succ l) ≡ p`
-(or `sort (imax u v) ≡ p`) of smaller height. What is missing to close
-the step is uniqueness of types for the smaller derivations (to compare
-`p`'s type `Prop` with the type of `sort (succ l)`), which is where
-lean4lean stops too; a height-indexed uniqueness lemma proved in the
-same induction is the part to try.
+case (`PiInjWF`, `HasType.beta_sr_wf`). What follows from injectivity in
+well-formed contexts, why the confluence above cannot give it, and the
+routes that were evaluated are in "Injectivity of the full judgment"
+below.
 
 **Subject reduction for delta** is proved (`HasType.delta_sr`, under
 "Metatheory" above): replay checks each value against its constant's
@@ -585,15 +574,198 @@ fields)` to the rule's reduct) still needs, in a well-formed context:
    left-hand side differ in `ps`/`idx` only up to conversion).
 
 Projection reduction (`proj S i (c ps fields)` to `fields[i]`) needs 1,
-2 and 5 the same way (the field's type in the `proj` rule is the
-constructor's field type with earlier fields replaced by projections,
-which `projIota` relates to the fields). 3, 4 and substitution are
-available; 1, 2 and 5 hold for `DefEqU` (Π-injectivity and spine
-injectivity are proved; uniqueness would follow for a typing judgment
-whose conversion is `DefEqU`), but not for `IsDefEq`, whose proof
-irrelevance, eta and structure eta are not reductions. A typing judgment
-with `DefEqU` conversion would need its own copy of the substitution and
-instantiation metatheory, so it is not done here.
+2 and 5 the same way; it is now proved given injectivity
+(`HasType.projIota_sr`, below). For iota, 1, 2 and 5 are available given
+`InjWF` (`HasType.inv_spine` inverts an application spine against a
+constant's telescope, `HasType.unique`), and 4 and substitution are
+proved; what is not done is the bookkeeping: a replay invariant that
+every recursor's rules have `GenOK`'s typing in the final environment
+(through nested restoration), substitution along the rule's telescope,
+and 3 (`ProjInstOK`, see below).
+
+### Injectivity of the full judgment
+
+Π-injectivity, sort injectivity, `sort ≢ pi` and injectivity of inert
+spines for full `IsDefEq` (proof irrelevance, function eta and structure
+eta included) are **not proved**. What is proved is everything this
+development needs from them, with injectivity as one hypothesis, and a
+formal reason why the confluence proved above cannot give it.
+
+```lean
+-- InstSeq.lean: the hypothesis. DefEqU has all five fields
+-- (DefEqU.pi_inj, sort_inj, sort_ne_pi, spine_inj, spine_ne_pi); IsDefEq is open.
+structure InjWF (env : Env) (U : Nat) : Prop where
+  pi : ∀ Γ, CtxWF env U Γ → ∀ A B A' B', IsDefEq env U Γ (.pi A B) (.pi A' B') →
+    IsDefEq env U Γ A A' ∧ IsDefEq env U (LocalDecl.mk A .none :: Γ) B B'
+  sort : ∀ Γ, CtxWF env U Γ → ∀ l l', IsDefEq env U Γ (.sort l) (.sort l') → Level.Equiv l l'
+  sortPi : ∀ Γ, CtxWF env U Γ → ∀ l A B, IsDefEq env U Γ (.sort l) (.pi A B) → False
+  spine : ∀ Γ, CtxWF env U Γ → ∀ c c' ls ls' xs ys, Inert env c → Inert env c' →
+    IsDefEq env U Γ (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys) →
+    c = c' ∧ Level.Equivs ls ls' ∧ IsDefEqs env U Γ xs ys
+  spinePi : ∀ Γ, CtxWF env U Γ → ∀ c ls xs A B, Inert env c →
+    IsDefEq env U Γ (Expr.apps (.const c ls) xs) (.pi A B) → False
+
+-- Unique.lean: uniqueness of types, and beta.
+theorem HasType.unique (hc : Env.Closed env) (hI : InjWF env U) (hsh : Env.StructShape env)
+    (hΓ : CtxWF env U Γ) (h : HasType env U Γ e T) (h' : HasType env U Γ e T') : IsDefEq env U Γ T T'
+theorem HasType.beta_sr_inj (hc : Env.Closed env) (hI : InjWF env U) (hΓ : CtxWF env U Γ)
+    (h : HasType env U Γ (.app (.lam A b) a) T) : HasType env U Γ (Expr.inst b a) T
+
+-- ProjIota.lean: inverting an application spine against a constant's telescope
+-- (its end an inert spine), and subject reduction for projection reduction.
+theorem HasType.inv_spine (hc) (hI : InjWF env U) (hsh : Env.StructShape env) (hΓ : CtxWF env U Γ)
+    (hf : Env.find env c = .some ci) (hZ : TeleEnd env ci.type)
+    (h : HasType env U Γ (Expr.apps (.const c ls) args) T) :
+    List.length ls = ci.lparams ∧
+    IsDefEq env U Γ (Expr.instSeqAt 0 args (Expr.instL ls (Expr.telDrop (List.length args) ci.type))) T ∧
+    ∀ k x, List.get? args k = .some x → ∃ A B, Expr.telDrop k ci.type = .pi A B ∧
+      HasType env U Γ x (Expr.instSeqAt 0 (ltake k args) (Expr.instL ls A))
+theorem HasType.projIota_sr (hc) (hI : InjWF env U) (hsh : Env.StructShape env) (hsc : Env.StructCtor env)
+    (hΓ : CtxWF env U Γ) (hco : Env.ctorOf env c = .some (S, (np, nf))) (hlen : List.length args = np + nf)
+    (ha : List.get? args (np + i) = .some a)
+    (h : HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) : HasType env U Γ a T
+
+-- Congr.lean: instantiating with definitionally equal terms and equivalent levels.
+theorem IsDefEq.instSeq_congr (hc : Env.Closed env) (hl : Level.Equivs ls ls') (ha : IsDefEqs env U Γ as as') :
+    ∀ X Δ, IsDefEq env U (Δ ++ Γ) (Expr.instSeqAt |Δ| as (Expr.instL ls X)) (Expr.instSeqAt |Δ| as' (Expr.instL ls' X))
+
+-- Obstruction.lean: in a closed, orthogonal environment shaped like `Or`.
+theorem isDefEq_not_pconv : ∃ a b, IsDefEq orEnv 0 .nil a b ∧ ¬ PConv orEnv .nil a b ∧
+    PRedStar orEnv .nil a (.sort .zero) ∧ PRedStar orEnv .nil b (.sort (.succ .zero))
+
+-- CtorShape.lean, InjReplay.lean: replay gives the side conditions.
+theorem Replays.structShape (hr : Replays .nil ds env) : Env.StructShape env
+theorem Replays.structCtor (hr : Replays .nil ds env) : Env.StructCtor env
+theorem Replays.unique (hr : Replays .nil ds env) (hI : InjWF env U) (hΓ : CtxWF env U Γ)
+    (h : HasType env U Γ e T) (h' : HasType env U Γ e T') : IsDefEq env U Γ T T'
+theorem Replays.beta_sr (hr) (hI : InjWF env U) (hΓ : CtxWF env U Γ)
+    (h : HasType env U Γ (.app (.lam A b) a) T) : HasType env U Γ (Expr.inst b a) T
+theorem Replays.projIota_sr (hr) (hI : InjWF env U) (hΓ : CtxWF env U Γ) ... -- as projIota_sr
+theorem DefEqU.spine_ne_pi (hc) (ho) (hi : Inert env c)
+    (h : DefEqU env L (Expr.apps (.const c ls) xs) (.pi A B)) : False
+```
+
+**Uniqueness** goes by induction on the first derivation, inverting the
+second (`HasType.gen`). Application uses Π-injectivity and substitution,
+`pi` sort injectivity, `let` substitution for a `let`-bound local. The
+projection case is the only delicate one: both derivations give the
+structure's spine, `e : S.{ls} ps` and `e : S.{ls'} ps'`, so spine
+injectivity gives `ls ≈ ls'` and `ps ≡ ps'`, and the field types are
+then compared by congruence, not by Π-injectivity. Walking the
+constructor's type (`instParams`, then `projWalk`) instantiates one fixed
+part of it, the field's domain, with the parameters and the projections
+of the earlier fields (`instParams_seq`, `projWalk_seq`), as long as the
+telescope does not end in a variable (`Env.StructShape`), and
+instantiation respects definitional equality and level equivalence
+(`IsDefEq.instSeq_congr`, by induction on a size in which a `let`-bound
+variable weighs its value, so that the `let` case can go through
+`zeta`, since `IsDefEq` has no `let` congruence). Walking with
+Π-injectivity instead does not work: the field types of a proposition
+may depend on data fields whose projections are untyped, so substitution
+does not apply to them.
+
+**Projection reduction.** `proj S i (c ps fields) : T` inverts to `c ps
+fields : S.{ls} ps'`, and the field type `T₀ ≡ T` is the walk of the
+constructor's type with `ps'` and the projections `proj S j (c ps
+fields)` for `j < i`. Inverting the spine `c ps fields` against the
+constructor's telescope (`HasType.inv_spine`: Π-injectivity and
+uniqueness at each argument, `spine ≢ pi` at the end) types `fields[i]`
+by the same domain instantiated with `ps` and the earlier fields, and
+gives `S.{lv[ls₀]} ps ≡ S.{ls} ps'`, so spine injectivity relates the
+levels and parameters. The two instantiations then agree by
+`IsDefEq.instSeq_congr` once each projection is replaced by its field:
+if the field type mentions field `j`, the walk needs `j` (its `needs`
+contain everything later fields depend on), so `proj S j (c ps fields)`
+is typed and `IsDefEq.projIota` applies even for a proposition; if it
+does not, the two instantiations are syntactically equal. The side
+conditions on the environment (`Env.StructShape`: structures are inert
+and their constructors' telescopes do not end in a variable;
+`Env.StructCtor`: a structure's only constructor has type `Π params,
+Π fields, S.{lv} params`) are proved for every replayed environment,
+nested blocks included (`Replays.structShape`, `Replays.structCtor`,
+through replay invariants in the style of `Env.OrthoInv`).
+
+**The routes to injectivity, and where each stops.**
+
+1. *Induction on derivation height* (the idea recorded in the previous
+   version of this file: Π-injectivity, sort injectivity, `sort ≢ pi`
+   and "no sort or Π-type is a proof" together, since `proofIrrel`'s
+   typing premises are strict subderivations). It handles a `proofIrrel`
+   step between two Π-types or sorts. But `pi A B ≡ pi A' B'` is a chain
+   through arbitrary terms (`trans`), and its `proofIrrel` steps relate
+   proofs that are only *convertible* to Π-types or sorts. To use the
+   induction on them one needs "a proof that reduces to a sort makes a
+   sort a proof", which is subject reduction for the steps of the chain,
+   and subject reduction does not respect height: `(fun x => b) a : T`
+   gives `b[a] : T` by substitution (`HasType.subst`), which copies the
+   derivation of `a` at every occurrence of `x`. Uniqueness has the same
+   defect (its application case builds `B[a] ≡ B'[a]` by substitution).
+   So the measure does not decrease where the induction needs it, and a
+   height-indexed uniqueness lemma does not close the step; a measure
+   that bounds substitution is what normalization proofs provide.
+2. *Church–Rosser modulo proof irrelevance and eta on the parallel
+   reduction proved above* (lean4lean's route): refuted by
+   `isDefEq_not_pconv`. With `P : Prop` with constructors `k1`, `k2`
+   (like `Or`), `P.rec M Prop Type k1` and `P.rec M Prop Type k2` are
+   definitionally equal (`k1 ≡ k2` by proof irrelevance, and congruence
+   is untyped), while parallel reduction, whose iota is untyped, takes
+   them to `Prop` and `Type`; so no relation generated by `⇛` and
+   preserving sorts contains `IsDefEq`. The reduction has to leave out
+   iota and projection reduction on propositions (as `IsDefEq` does
+   unless the redex is typed), and they join proof irrelevance, eta and
+   structure eta as typed steps. Confluence of the smaller reduction is
+   engineering (the proofs above with a flag); commuting the typed steps
+   with it is not: from `h ≡ h'` by proof irrelevance and `h ⇛ h₁` one
+   needs `h₁` to be a proof of the same proposition, which is subject
+   reduction, which needs Π- and spine injectivity (`beta_sr_inj`,
+   `projIota_sr` take them as hypotheses). The circle closes only with
+   an induction that both the confluence and the subject reduction
+   respect, which is the open part.
+3. *Erasure* (proofs to one irrelevant constant, β/δ/ι/ζ plus η on the
+   erased terms): erasure is defined by typing, the middle terms of a
+   `trans` chain are untyped, and "the erasure of a redex reduces to the
+   erasure of its reduct" is subject reduction again. Iota for
+   propositions with large elimination (`Eq.rec`, `Acc.rec`, `And.rec`)
+   also needs erased rules that recover the constructor's fields from the
+   indices, which is spine injectivity. Same circle, moved.
+4. *A logical relation or model.* A semantic model (sets and levels;
+   Phase 3 here) gives consistency, not injectivity: injectivity is about
+   derivable equalities of syntax, so a model would have to recover
+   syntax up to `IsDefEq`, which is a term model, that is route 3. A
+   Kripke logical relation over typed terms (as for Martin-Löf type
+   theory with typed conversion) proves injectivity through
+   normalization; for this theory (impredicative `Prop` with proof
+   irrelevance, large elimination of subsingletons, structure eta,
+   quotients) that is a normalization proof, which no formalization of
+   Lean's theory has (lean4lean leaves the same theorems as `sorry`;
+   MetaCoq's PCUIC has neither proof irrelevance nor definitional
+   structure eta).
+
+**Chosen route.** Prove everything downstream of injectivity, with
+injectivity as the single hypothesis `InjWF`, so that the open problem is
+exactly `InjWF` and the rest of subject reduction does not wait for it;
+and record the obstruction formally. `InjWF` is stated for well-formed
+contexts, which is all its uses need.
+
+**Findings about the rules.** No proof here needs a rule change, and none
+is made.
+
+- `IsDefEq.lam` and `IsDefEq.pi` compare bodies under the left-hand
+  binder type, which nothing requires to be a type, so the subderivations
+  of an `IsDefEq` derivation need not have well-formed contexts (those of
+  `HasType` do). An inductive proof of injectivity therefore has to run
+  over contexts whose `let` values have their types but whose binder
+  types are arbitrary; every rule preserves that class, and no
+  counterexample to injectivity is known in it (variables without values
+  do not reduce, so they cannot make a sort a proof). A typing premise on
+  binder congruence would make `CtxWF` itself an invariant; nothing here
+  needed it.
+- `ProjInstOK` quantifies over every context (universe instantiation goes
+  through the same binder congruences), so `InjWF` does not discharge it:
+  that needs injectivity in the class of contexts above, plus inverting
+  the structure's spine against its constructor's type, for which
+  `HasType.unique` and the spine inversion of `ProjIota.lean` are the
+  pieces.
 
 ## The rules
 
@@ -1018,12 +1190,17 @@ own, so it is far slower than `checker2`.
   reduction rule in every replayed environment (`Env.Ortho` is proved
   for them, `Replays.ortho_nil`), so the untyped fragment of `IsDefEq` is
   Π-, sort- and spine-injective there ("Confluence" above). Not proved:
-  Π- and sort injectivity of `IsDefEq` with eta, proof irrelevance and
-  structure eta (open, as in lean4lean; and `PiInj` needs well-formed
-  contexts), so `ProjInstOK` and `PiInj` stay hypotheses; subject
-  reduction for iota and projection reduction (what they need is listed
-  under "Confluence"; zeta is proved, beta given Π-injectivity, delta
-  given `ProjInstOK`); uniqueness of types; and that restoration
+  Π-, sort and spine injectivity of `IsDefEq` with eta, proof
+  irrelevance and structure eta (`InjWF`; open, as in lean4lean, and
+  `PiInj` needs well-formed contexts; see "Injectivity of the full
+  judgment" for why confluence of untyped reduction cannot give it,
+  `isDefEq_not_pconv`). Given `InjWF`, uniqueness of types and subject
+  reduction for beta and projection reduction are proved
+  (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`); zeta is
+  proved outright and delta given `ProjInstOK`. Still open: subject
+  reduction for iota (the pieces are listed under "Iota and projection
+  reduction"), discharging `ProjInstOK` (it quantifies over every
+  context, so `InjWF` alone does not give it), and that restoration
   preserves typing.
 - **Completeness** of the reference checker (for nested blocks: at most
   32 auxiliary types, the converter's `AUX_RECS`).
