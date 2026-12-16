@@ -1015,4 +1015,115 @@ theorem lifeW_wres {p : UInt64} {st st' : Mm.St} (h : WRes st st') (hp : ∃ m, 
       · rw [if_neg (fun h => ea (Option.some.inj h).symm)] at hoa
         omega
 
+/-! ## `sbrk`: only the caller's memory map -/
+
+/-- What `Mm::sbrk` leaves alone besides the page-table code's state. -/
+def SF (st x : Mm.St) : Prop :=
+  x.TABLE = st.TABLE ∧ x.Process_strong = st.Process_strong ∧ x.Process_mm = st.Process_mm ∧
+    x.stack.addr = st.stack.addr ∧ x.bufs.addr = st.bufs.addr
+
+theorem sbrk_j_sf {c : Mm.Ctx} {self : Mm.Mm} {old new ot nt : UInt64} {st0 st : Mm.St}
+    {r : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St} (h0 : SF st0 st)
+    (h : Mm.Mm.sbrk.j c self old new ot nt st = .ok r) : SF st0 r.2.2 := by
+  unfold Mm.Mm.sbrk.j at h
+  obtain ⟨t14, h14, h⟩ := Rust.bind_eq_ok h
+  have c14 : CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => SF st0 x.2.2)
+      (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => SF st0 x.2.2) t14 := by
+    refine loopDec_ok h14 h0 ?_
+    intro x q hx hq
+    rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
+    · obtain ⟨t4, _, hq⟩ := Rust.bind_eq_ok hq
+      rcases res_ok hq with ⟨y, _, hq⟩ | ⟨e, _, hq⟩
+      · obtain ⟨t9, _, hq⟩ := Rust.bind_eq_ok hq
+        cases hq
+        exact hx
+      · obtain ⟨t8, h8, hq⟩ := Rust.bind_eq_ok hq
+        have c8 : CtlOk (fun z : Mm.Mm × UInt64 × Mm.St => SF st0 z.2.2)
+            (fun z : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => SF st0 z.2.2) t8 := by
+          refine loopDec_ok h8 hx ?_
+          intro z w hz hw
+          rcases ite_ok hw with ⟨_, hw⟩ | ⟨_, hw⟩
+          · obtain ⟨t5, _, hw⟩ := Rust.bind_eq_ok hw
+            obtain ⟨t6, _, hw⟩ := Rust.bind_eq_ok hw
+            cases hw
+            exact hz
+          · cases hw
+            exact hz
+        refine loopThen_ok (P := fun w : Rust.Ctl (Mm.Mm × UInt64 × Mm.St) (Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St) =>
+          CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => SF st0 x.2.2)
+            (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => SF st0 x.2.2) w) hq c8 ?_ ?_
+        · intro z w hz hw
+          obtain ⟨t7, _, hw⟩ := Rust.bind_eq_ok hw
+          cases hw
+          exact hz
+        · intro z w hz hw
+          cases hw
+          exact hz
+    · cases hq
+      exact hx
+  refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => SF st0 x.2.2) h c14 ?_ ?_
+  · intro z w hz hw
+    obtain ⟨t13, h13, hw⟩ := Rust.bind_eq_ok hw
+    have c13 : CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => SF st0 x.2.2)
+        (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => SF st0 x.2.2) t13 := by
+      refine loopDec_ok h13 hz ?_
+      intro x q hx hq
+      rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
+      · obtain ⟨t11, _, hq⟩ := Rust.bind_eq_ok hq
+        obtain ⟨t12, _, hq⟩ := Rust.bind_eq_ok hq
+        cases hq
+        exact hx
+      · cases hq
+        exact hx
+    refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => SF st0 x.2.2) hw c13 ?_ ?_
+    · intro y v hy hv
+      cases hv
+      exact hy
+    · intro y v hy hv
+      cases hv
+      exact hy
+  · intro z w hz hw
+    cases hw
+    exact hz
+
+/-- **`Mm::sbrk`** changes no process object and no buffer address, given
+policy functions that keep them. -/
+theorem sbrk_sf {c : Mm.Ctx} {σ : Sys} {mpp : Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {ufa : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)} (hmpp : KOnly σ mpp) (hufa : ∀ n, KOnly σ (ufa n)) {m : Mm.Mm}
+    {incr : UInt64} {st : Mm.St} {r : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St}
+    (h : Mm.Mm.sbrk c mpp ufa m incr st = .ok r) : SF st r.2.2 := by
+  have s0 : SF st st := ⟨rfl, rfl, rfl, rfl, rfl⟩
+  unfold Mm.Mm.sbrk at h
+  rcases res_ok h with ⟨nw, _, h⟩ | ⟨e, _, h⟩
+  · rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+    · cases h
+      exact s0
+    obtain ⟨t, _, h⟩ := Rust.bind_eq_ok h
+    obtain ⟨t1, _, h⟩ := Rust.bind_eq_ok h
+    rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+    · obtain ⟨t15, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t16, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t17, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t18, _, h⟩ := Rust.bind_eq_ok h
+      obtain ⟨t19, h19, h⟩ := Rust.bind_eq_ok h
+      have o19 := hmpp _ _ h19
+      have s19 : SF st t19.2 := ⟨o19.table, o19.strong, o19.mm, o19.stack, o19.bufs⟩
+      obtain ⟨t21, h21, h⟩ := Rust.bind_eq_ok h
+      have s21 : SF st t21.2 := by
+        rcases ite_ok h21 with ⟨_, h21⟩ | ⟨_, h21⟩
+        · cases h21
+          exact s19
+        · obtain ⟨t20, h20, h21⟩ := Rust.bind_eq_ok h21
+          cases h21
+          have o20 := hufa _ _ _ h20
+          exact ⟨o20.table.trans s19.1, o20.strong.trans s19.2.1, o20.mm.trans s19.2.2.1, o20.stack.trans s19.2.2.2.1,
+            o20.bufs.trans s19.2.2.2.2⟩
+      rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+      · cases h
+        exact s21
+      · exact sbrk_j_sf s21 h
+    · exact sbrk_j_sf s0 h
+  · cases h
+    exact s0
+
 end PtOs.MmRust
