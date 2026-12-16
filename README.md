@@ -206,28 +206,18 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
 
 ## Roadmap
 
-- **Done:** the kernel, the second checker, the export format, the parser,
-  the elaborator, tactics, the language server, the machine-integer
-  library, the ARM64 model and its oracle, pt-os address-space isolation,
-  and pt-os's context switch (`__pt_switch`), its exception vectors (all
-  16 entries, the EL0 entry and exit, `run_user` and the syscall path,
-  the EL1 IRQ path and the fatal handlers) and the chain from entering
-  user mode through any number of user instructions back to the kernel,
-  verified on the actual bytes of the compiled kernel, so those proofs do
-  not depend on trusting rustc or LLVM.
-- **Next:**
-  - a translation of safe Rust into the logic for the scheduler's data
-    structures;
-  - multicore behaviour against the Armv8 memory model;
-  - self-verification: Basalt's type theory formalized in Basalt, with a
-    reference checker proved sound.
-
-See `PHASE1.md` and `PHASE2.md` for the detailed plans.
+Version 1 needs the rest of pt-os on one core proved (interrupt dispatch,
+the memory-changing system calls, the Rust boot code and the scheduler's
+compiled code), self-verification closed (subject reduction for the full
+judgment and an extracted, proved-sound checker run on real exports), and
+a usability and release pass. See `ROADMAP.md`, and `PHASE1.md` and
+`PHASE2.md` for the detailed record.
 
 ## Documentation
 
 - `DESIGN.md`: every kernel decision, with soundness-relevant ones flagged.
 - `EXPORT.md`: the proof export format.
+- `ROADMAP.md`: what remains before version 1.
 - `PHASE1.md`, `PHASE2.md`: plans and status.
 - `ptos-spec/ASSUMPTIONS.md`: what the pt-os proofs assume.
 - `rust/README.md`: the Rust subset `basalt-rust` translates, and its
