@@ -69,7 +69,12 @@ explicit, justified assumption.
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
      heap's `init` and the idle thread (assumed by a contract) and the
      `os` crate's start-up after `kernel_main` remain;
-   - the scheduler's compiled code;
+   - the scheduler's compiled code: `schedule_impl`'s and
+     `irq_dispatch`'s calling-convention discipline is proved on their
+     bytes (their `Returns`, for the runs that return, under A1, A2 and
+     their callees' contracts); their callees' bytes, the vectorized copy
+     the model does not decode, and a functional simulation against the
+     translation remain;
    - freedom from panics where isolation depends on it: proved for the
      frame allocator (its free list stays intact in every reachable
      state, from boot), `map`, `unmap`, `AddressSpace::new` and `Drop`,
