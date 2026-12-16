@@ -35,6 +35,10 @@ open PtOs.MmuBits
 
 theorem done_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} (E : Pre c σ s q p st)
     (k : UK σ q st st') : Done c σ s st' :=
+  ⟨σ, _, (uk_steps E.rel k.w).1, (uk_steps E.rel k.w).2⟩
+
+theorem done_ukw {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} (E : Pre c σ s q p st)
+    (k : UKW σ q st st') : Done c σ s st' :=
   ⟨σ, _, (uk_steps E.rel k).1, (uk_steps E.rel k).2⟩
 
 /-- `StatusOk` gives the opaque functions' contract. -/
@@ -278,7 +282,7 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
-    exact done_uk E (sys_wait_uk E hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid ht)
+    exact done_ukw E (sys_wait_uk E hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid ht)
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h

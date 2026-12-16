@@ -170,7 +170,7 @@ theorem done_ran {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur
 
 /-- `Pre` after a `UK` run (the memory written back). -/
 theorem pre_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
-    (k : UK σ q st cur) : Pre c σ { s with mem := armMem cur.mem } q p cur := by
+    (k : UKW σ q st cur) : Pre c σ { s with mem := armMem cur.mem } q p cur := by
   have hb : BufsK σ cur.bufs := by
     intro i n
     rw [k.bufs]
@@ -183,16 +183,47 @@ theorem pre_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cu
 
 /-- A `UK` run (relative to the system the run reached) extends it. -/
 theorem ran_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur cur' : Mm.St} (h : Ran c σ s q p cur)
-    (k : ∀ σ' s', Sub σ' σ q → Pre c σ' s' q p cur → UK σ' q cur cur') : Ran c σ s q p cur' := by
+    (k : ∀ σ' s', Sub σ' σ q → Pre c σ' s' q p cur → UKW σ' q cur cur') : Ran c σ s q p cur' := by
   obtain ⟨σ', s', hs, E, hsub⟩ := h
   have k' := k σ' s' hsub E
   exact ⟨σ', _, Mmu.steps_trans hs (uk_steps E.rel k').1, pre_uk E k', hsub⟩
 
 /-- A run that changes nothing `UK` constrains. -/
-theorem uk_of_eq {σ : Sys} {q : Nat} {st cur : Mm.St} (ha : cur.ASIDS = st.ASIDS) (hp : cur.POOL = st.POOL)
+theorem ukw_of_eq {σ : Sys} {q : Nat} {st cur : Mm.St} (ha : cur.ASIDS = st.ASIDS) (hp : cur.POOL = st.POOL)
     (hs : cur.asm = st.asm) (hk : cur.stack.addr = st.stack.addr) (hb : cur.bufs.addr = st.bufs.addr)
-    (hm : cur.Process_mm = st.Process_mm) (hme : cur.mem = st.mem) : UK σ q st cur :=
-  uk_same (uk_refl σ q st) ha hp hs hk hb hm hme
+    (hm : cur.Process_mm = st.Process_mm) (hme : cur.mem = st.mem) : UKW σ q st cur :=
+  ukw_same (ukw_refl σ q st) ha hp hs hk hb hm hme
+
+/-! ## `UKW` runs: `UK` but for the references they take and drop -/
+
+theorem ukw_grow {σ : Sys} {q : Nat} {st cur : Mm.St} {g : Rust.Heap} (k : UKW σ q st cur) :
+    UKW σ q st { cur with heap := g } :=
+  ukw_same k rfl rfl rfl rfl rfl rfl rfl
+
+theorem ukw_placeBytes {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {l : List UInt8}
+    {t : Rust.Slice × Rust.Mem × Rust.Bufs} (E : Pre c σ s q p st) (k : UKW σ q st cur)
+    (h : Rust.placeBytes cur.mem cur.bufs l = .ok t) :
+    UKW σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 :=
+  let r := uk_placeBytes_w (uk_refl σ q cur) (pre_bufs E k) h
+  ⟨ukw_trans k r.1.w, r.2⟩
+
+theorem ukw_copyOut {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {va : UInt64}
+    {data : Rust.Slice} {r : Rust.Result Unit Mm.Errno × Mm.St} (E : Pre c σ s q p st) (k : UKW σ q st cur)
+    (h : Mm.copy_out c p va data cur = .ok r) : UKW σ q st r.2 ∧ r.2.Process_strong = cur.Process_strong :=
+  let u := copy_out_uk (pre_uk E k) (uk_refl σ q cur) h
+  ⟨ukw_trans k u.w, u.strong⟩
+
+theorem ukw_stackBuf {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {len : UInt64}
+    {t : Rust.Slice × Rust.Mem × Rust.Stack} (E : Pre c σ s q p st) (k : UKW σ q st cur) (hl : len.toNat ≤ 256)
+    (h : Rust.stackBuf cur.mem cur.stack len = .ok t) :
+    UKW σ q st { cur with mem := t.2.1, stack := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 :=
+  let r := uk_stackBuf (pre_uk E k) (uk_refl σ q cur) hl h
+  ⟨ukw_trans k r.1.w, r.2⟩
+
+theorem ukw_copyFromList {σ : Sys} {q : Nat} {st cur : Mm.St} {d : Rust.Slice} {l : List UInt8} {m' : Rust.Mem}
+    (k : UKW σ q st cur) (hb : KernelBuf σ d) (h : Rust.copyFromList cur.mem d l = .ok m') :
+    UKW σ q st { cur with mem := m' } :=
+  ukw_trans k (uk_copyFromList (uk_refl σ q cur) hb h).w
 
 /-! ## `Process.dropArc` -/
 
@@ -325,10 +356,10 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
         rw [← hm, field_set_self]
       rw [eq] at h1'
       have o := hfd (st.Process_files a) st r1 h1'
-      have k : UK σ q st (freed r1.2 a) :=
-        uk_step (uk_refl σ q st) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
+      have k : UKW σ q st (freed r1.2 a) :=
+        ukw_step (ukw_refl σ q st) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
       refine ⟨ran_uk (ran_refl E) (fun σ' s' hsub E' => ?_), ?_, o.table⟩
-      · exact uk_trans (uk_refl σ' q st) (uk_step (uk_refl σ' q st) o.asids o.pool o.asm o.stack o.bufs o.mm
+      · exact ukw_trans (ukw_refl σ' q st) (ukw_step (ukw_refl σ' q st) o.asids o.pool o.asm o.stack o.bufs o.mm
           (fun x hx hne' => absurd (o.mem x (guarded_sub hsub hx)) hne'))
       · show (if p = a then 0 else r1.2.Process_strong p) = _
         rw [if_neg (Ne.symm hne), o.strong, hcnt]
@@ -336,8 +367,8 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
       rw [hm] at h0'
       obtain ⟨σ1, s1, hs1, E1, hsub1, hstr, hfi, htab, _⟩ := mmDrop_ran hc E hne hm h0'
       have o := kOnly_sub hsub1 (hfd (st.Process_files a)) r0.2 r1 (by rw [hfi] at h1'; exact h1')
-      have k1 : UK σ1 q r0.2 (freed r1.2 a) :=
-        uk_step (uk_refl σ1 q r0.2) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
+      have k1 : UKW σ1 q r0.2 (freed r1.2 a) :=
+        ukw_step (ukw_refl σ1 q r0.2) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
       refine ⟨⟨σ1, _, Mmu.steps_trans hs1 (uk_steps E1.rel k1).1, pre_uk E1 k1, hsub1⟩, ?_, ?_⟩
       · show (if p = a then 0 else r1.2.Process_strong p) = _
         rw [if_neg (Ne.symm hne), o.strong, hstr, hcnt]
@@ -345,7 +376,7 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
         rw [o.table, htab]
   · rw [if_neg h1] at h
     cases h
-    refine ⟨ran_uk (ran_refl E) (fun σ' s' _ _ => uk_of_eq rfl rfl rfl rfl rfl rfl rfl), ?_, rfl⟩
+    refine ⟨ran_uk (ran_refl E) (fun σ' s' _ _ => ukw_of_eq rfl rfl rfl rfl rfl rfl rfl), ?_, rfl⟩
     show (if p = a then st.Process_strong a - 1 else st.Process_strong p) = _
     by_cases e : a = p
     · rw [if_pos e.symm, if_pos e, e]

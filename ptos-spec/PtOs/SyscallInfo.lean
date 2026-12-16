@@ -18,7 +18,7 @@ open PtOs.MmuBits
 /-- A collection grows: only the heap changes. -/
 theorem uk_grow {σ : Sys} {q : Nat} {st cur : Mm.St} {g : Rust.Heap} (k : UK σ q st cur) :
     UK σ q st { cur with heap := g } :=
-  uk_same k rfl rfl rfl rfl rfl rfl rfl
+  uk_same k rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem uk_check {σ : Sys} {q : Nat} {st cur : Mm.St} {c : Mm.Ctx} {p va len : UInt64} {write : Bool}
     {r : Rust.Result Unit Mm.Errno × Mm.St} (k : UK σ q st cur) (h : Mm.check c p va len write cur = .ok r) :

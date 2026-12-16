@@ -26,7 +26,7 @@ theorem sys_getcwd_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64}
   · cases h
     exact uk_refl σ q st
   · obtain ⟨hp, _, h⟩ := Rust.bind_eq_ok h
-    have k1 : UK σ q st { st with heap := hp } := uk_same (uk_refl σ q st) rfl rfl rfl rfl rfl rfl rfl
+    have k1 : UK σ q st { st with heap := hp } := uk_same (uk_refl σ q st) rfl rfl rfl rfl rfl rfl rfl rfl rfl
     obtain ⟨t1, h1, h⟩ := Rust.bind_eq_ok h
     obtain ⟨k2, _, _⟩ := uk_placeBytes E k1 h1
     obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
@@ -57,7 +57,7 @@ theorem sys_chdir_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} 
   · cases h
     exact k4
   · cases h
-    exact uk_same k4 rfl rfl rfl rfl rfl rfl rfl
+    exact uk_same k4 rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 /-- `sys_stat` (`syscall.rs:582-590`): a 16-byte stack buffer filled from
 the VFS and copied out. -/
@@ -253,7 +253,7 @@ theorem sys_readdir_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64
       obtain ⟨t3, _, h⟩ := Rust.bind_eq_ok h
       obtain ⟨hp, _, h⟩ := Rust.bind_eq_ok h
       obtain ⟨hp1, _, h⟩ := Rust.bind_eq_ok h
-      have k3 : UK σ q st { t2.2 with heap := hp1 } := uk_same k2 rfl rfl rfl rfl rfl rfl rfl
+      have k3 : UK σ q st { t2.2 with heap := hp1 } := uk_same k2 rfl rfl rfl rfl rfl rfl rfl rfl rfl
       rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
       · obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok h
         cases h
