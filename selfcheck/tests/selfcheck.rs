@@ -506,3 +506,21 @@ fn string_literals() {
         round_trip(&fe, "string literals");
     });
 }
+
+/// The judgment is inconsistent (`Collapse.lean`: replay accepts
+/// `theorem bad : ∀ p : Prop, p := Prop`), but the reference checker
+/// rejects `bad`: its `whnf` only contracts the redexes it meets, and it
+/// never meets the ill-typed ones the collapse needs.
+#[test]
+fn reference_checker_rejects_bad() {
+    big_stack(|| {
+        let mut fe = selfcheck_frontend();
+        let src = format!(
+            "theorem Selfcheck.bad_rejected : Selfcheck.accepts {FUEL} .nil \
+             [Selfcheck.Decl.thm 0 0 (.pi (.sort .zero) (.bvar 0)) (.sort .zero)] = false := by decide\n"
+        );
+        let errs = errors(&src, &fe.process_source(&src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        round_trip(&fe, "bad rejected");
+    });
+}
