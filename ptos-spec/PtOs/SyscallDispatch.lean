@@ -24,32 +24,23 @@ memory map (`MmRust.sbrk_reach`), and the conversion of the result.
 import PtOs.SyscallFs
 import PtOs.SyscallInfo
 import PtOs.SyscallSpawn
+import PtOs.SyscallProc
+import PtOs.WaitRust
 
 namespace PtOs.MmRust
 
 open Arm64
 open PtOs.MmuBits
 
-/-- The run is a run of accepted steps keeping `Mmu.Rel`. -/
-def Done (c : Mm.Ctx) (σ : Sys) (s : State) (st' : Mm.St) : Prop :=
-  ∃ σ' s', Steps σ s σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st') s'
-
-/-- The contract assumed of `process::spawn`. -/
-def SpawnOk (c : Mm.Ctx) (σ : Sys)
-    (spawn : Mm.Image → List Rust.Slice → Mm.SpawnOptions → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)) : Prop :=
-  ∀ s cur img args opts t, Mmu.Rel c.mmu σ (mmuSt cur) s → AllKB σ args → spawn img args opts cur = .ok t → Done c σ s t.2
 
 theorem done_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} (E : Pre c σ s q p st)
     (k : UK σ q st st') : Done c σ s st' :=
   ⟨σ, _, (uk_steps E.rel k).1, (uk_steps E.rel k).2⟩
 
-theorem done_spawn {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St}
-    {spawn : Mm.Image → List Rust.Slice → Mm.SpawnOptions → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    {img : Mm.Image} {args : List Rust.Slice} {opts : Mm.SpawnOptions} {t : Rust.Result UInt32 Mm.Errno × Mm.St}
-    (E : Pre c σ s q p st) (hsp : SpawnOk c σ spawn) (k : UK σ q st cur) (ha : AllKB σ args)
-    (h : spawn img args opts cur = .ok t) : Done c σ s t.2 := by
-  obtain ⟨σ', s', hs, hr⟩ := hsp _ cur img args opts t (uk_steps E.rel k).2 ha h
-  exact ⟨σ', s', Mmu.steps_trans (uk_steps E.rel k).1 hs, hr⟩
+/-- `StatusOk` gives the opaque functions' contract. -/
+theorem kOnly_of_statusOk {σ : Sys} {status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)} (h : StatusOk σ status)
+    (a : UInt64) : KOnly σ (status a) :=
+  fun st r e => (h a st r e).1
 
 /-- `dispatch`'s join point (the result as `Action::Return`) keeps the state. -/
 theorem dispatch_j_st {c : Mm.Ctx} {x : Rust.Result UInt64 Mm.Errno} {st1 : Mm.St} {r : Mm.Action × Mm.St}
@@ -105,12 +96,29 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     {Process_sid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
     {user_frames_available : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
     {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
-    {spawn : Mm.Image → (List Rust.Slice) → Mm.SpawnOptions → Mm.St → Rust.Out ((Rust.Result UInt32 Mm.Errno) × Mm.St)}
-    {wait_child : UInt32 → (Option UInt32) → Bool → Bool → Mm.St → Rust.Out ((Rust.Result (Option (UInt32 × UInt32)) Mm.Errno) × Mm.St)}
-    {find : UInt32 → Mm.St → Rust.Out ((Option UInt64) × Mm.St)}
+    {drop_SpawnOptions : Mm.SpawnOptions → Mm.St → Rust.Out (Unit × Mm.St)}
     {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
-    {drop_Process : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {alloc_pid : (List (UInt32 × UInt64)) → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {Process_killed : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
     {Process_status : UInt64 → Mm.St → Rust.Out ((Option UInt32) × Mm.St)}
+    {FdTable_clear : Mm.FdTable → Mm.St → Rust.Out ((List UInt64) × Mm.FdTable × Mm.St)}
+    {builder_stack_size : Nat → UInt64 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_name : Nat → (List UInt8) → Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_new : Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_cpu : Nat → UInt64 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {Builder_spawn_process_main : Nat → UInt64 → Mm.TrapFrame → Mm.St → Rust.Out ((Rust.Result Nat Unit) × Mm.St)}
+    {join_handle_thread : Nat → Mm.St → Rust.Out (Nat × Mm.St)}
+    {set_session : UInt32 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {Output_file : Mm.Output → Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {File_console : Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {resolve_program : (List UInt8) → (List UInt8) → Mm.St → Rust.Out ((Rust.Result ((List UInt8) × UInt64) Mm.Errno) × Mm.St)}
+    {Inode_with_data : UInt64 → Mm.St → Rust.Out ((Rust.Result Rust.Slice Mm.Errno) × Mm.St)}
+    {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out ((Rust.Result UInt16 Mm.Errno) × Mm.St)}
+    {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out ((Rust.Result UInt64 Mm.Errno) × Mm.St)}
+    {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out ((Rust.Result UInt32 Mm.Errno) × Mm.St)}
+    {EXITED_block : Mm.St → Rust.Out (Unit × Mm.St)}
+    {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)}
+    {find : UInt32 → Mm.St → Rust.Out ((Option UInt64) × Mm.St)}
     {kill : UInt32 → Mm.St → Rust.Out ((Rust.Result Unit Mm.Errno) × Mm.St)}
     {checked_add : UInt64 → Nat → Mm.St → Rust.Out ((Option UInt64) × Mm.St)}
     {now : Mm.St → Rust.Out (UInt64 × Mm.St)}
@@ -142,7 +150,7 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     {set_raw_as : Bool → UInt32 → Mm.St → Rust.Out ((Rust.Result Unit Mm.Errno) × Mm.St)}
     {File_available : UInt64 → Mm.St → Rust.Out ((Rust.Result UInt64 Mm.Errno) × Mm.St)}
     {boot_info : Mm.St → Rust.Out (Mm.BootInfo × Mm.St)}
-    (E : Pre c σ s q p st)
+    (E : Pre c σ s q p st) (hself : 2 ≤ st.Process_strong p) (hkeys : KeysNodup st.TABLE)
     (hProcess_fd : ∀ a0 a1, KOnly σ (Process_fd a0 a1))
     (hFile_write : ∀ a0 a1, KOnly σ (File_write a0 a1))
     (hdrop_File : ∀ a0, KOnly σ (drop_File a0))
@@ -168,12 +176,24 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     (huser_frames_available' : ∀ n x q, user_frames_available n x = .ok q → mmuSt q.2 = mmuSt x)
     (huser_frames_available : ∀ a0, KOnly σ (user_frames_available a0))
     (hProcess_pid : ∀ a0, KOnly σ (Process_pid a0))
-    (hspawn : SpawnOk c σ spawn)
-    (hwait_child : ∀ a0 a1 a2 a3, KOnly σ (wait_child a0 a1 a2 a3))
-    (hfind : ∀ a0, KOnly σ (find a0))
     (hProcess_parent : ∀ a0, KOnly σ (Process_parent a0))
-    (hdrop_Process : ∀ a0, KOnly σ (drop_Process a0))
-    (hProcess_status : ∀ a0, KOnly σ (Process_status a0))
+    (hProcess_status : StatusOk σ Process_status)
+    (hdrop_SpawnOptions : ∀ a, KOnlyR c (drop_SpawnOptions a)) (hclone_FdTableR : ∀ a, KOnlyR c (clone_FdTable a))
+    (hdrop_FdTableR : ∀ a, KOnlyR c (drop_FdTable a)) (hProcess_parentR : ∀ a, KOnlyR c (Process_parent a))
+    (halloc_pid : AllocOkR c alloc_pid) (hProcess_killed : ∀ a, KOnlyR c (Process_killed a))
+    (hProcess_pgidR : ∀ a, KOnlyR c (Process_pgid a)) (hProcess_statusR : ∀ a, KOnlyR c (Process_status a))
+    (hFdTable_clear : ∀ a, KOnlyRM c (FdTable_clear a)) (hdrop_FileR : ∀ a, KOnlyR c (drop_File a))
+    (hbuilder_stack_size : ∀ a b, KOnlyR c (builder_stack_size a b)) (hbuilder_name : ∀ a b, KOnlyR c (builder_name a b))
+    (hbuilder_new : KOnlyR c builder_new) (hbuilder_cpu : ∀ a b, KOnlyR c (builder_cpu a b))
+    (hBuilder_spawn_process_main : ∀ a b d, KOnlyR c (Builder_spawn_process_main a b d))
+    (hjoin_handle_thread : ∀ a, KOnlyR c (join_handle_thread a)) (hset_session : ∀ a, KOnlyR c (set_session a))
+    (hFdTable_newR : KOnlyR c FdTable_new) (hOutput_file : ∀ a, KOnlyR c (Output_file a))
+    (hFdTable_setR : ∀ a b d, KOnlyRM c (FdTable_set a b d)) (hFile_console : KOnlyR c File_console)
+    (hresolve_program : ∀ a b, KOnlyR c (resolve_program a b)) (hInode_with_data : ∀ a, KOnlyR c (Inode_with_data a))
+    (hdrop_InodeR : ∀ a, KOnlyR c (drop_Inode a)) (hu16_at : PureB u16_at) (hu64_at : PureB u64_at)
+    (hu32_at : PureB u32_at)
+    (hEXITED_block : KOnly σ EXITED_block) (hEXITED_interrupted : KOnly σ EXITED_interrupted)
+    (hfind : FindOk σ find)
     (hkill : ∀ a0, KOnly σ (kill a0))
     (hchecked_add : ∀ a0 a1, KOnly σ (checked_add a0 a1))
     (hnow : KOnly σ (now))
@@ -182,7 +202,7 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     (hmax_process_pages : ∀ x q, max_process_pages x = .ok q → mmuSt q.2 = mmuSt x)
     (hpipe : KOnly σ (pipe))
     (huptime : KOnly σ (uptime))
-    (hlist : KOnly σ (list))
+    (hlist : ListOk σ list)
     (hProcess_state : ∀ a0, KOnly σ (Process_state a0))
     (hProcess_cpu : ∀ a0, KOnly σ (Process_cpu a0))
     (hProcess_cpus_ran : ∀ a0, KOnly σ (Process_cpus_ran a0))
@@ -206,7 +226,7 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     (hFile_available : ∀ a0, KOnly σ (File_available a0))
     (hboot_info : KOnly σ (boot_info))
     {f : UInt64} {r : Mm.Action × Mm.St}
-    (h : Mm.dispatch c Process_fd File_write drop_File File_read_as Process_pgid normalize lookup Inode_kind drop_Inode is_read_only «open» FdTable_insert FdTable_remove File_readdir_peek File_readdir_advance clone_FdTable drop_FdTable FdTable_new FdTable_get FdTable_set group_in_session Process_sid user_frames_available Process_pid spawn wait_child find Process_parent drop_Process Process_status kill checked_add now sleep_interruptible yield_now max_process_pages pipe uptime list Process_state Process_cpu Process_cpus_ran Process_syscall Process_cpu_time Process_open_fds Process_name current_cpu session foreground foreground_setter set_foreground_by stats os_stats KernelStats_cpus_online unlink mkdir Inode_size File_kind set_raw_as File_available boot_info p f st = .ok r) : Done c σ s r.2 := by
+    (h : Mm.dispatch c Process_fd File_write drop_File File_read_as Process_pgid normalize lookup Inode_kind drop_Inode is_read_only «open» FdTable_insert FdTable_remove File_readdir_peek File_readdir_advance clone_FdTable drop_FdTable FdTable_new FdTable_get FdTable_set group_in_session Process_sid user_frames_available Process_pid drop_SpawnOptions Process_parent alloc_pid Process_killed Process_status FdTable_clear builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main join_handle_thread set_session Output_file File_console resolve_program Inode_with_data u16_at u64_at u32_at EXITED_block EXITED_interrupted find kill checked_add now sleep_interruptible yield_now max_process_pages pipe uptime list Process_state Process_cpu Process_cpus_ran Process_syscall Process_cpu_time Process_open_fds Process_name current_cpu session foreground foreground_setter set_foreground_by stats os_stats KernelStats_cpus_online unlink mkdir Inode_size File_kind set_raw_as File_available boot_info p f st = .ok r) : Done c σ s r.2 := by
   unfold Mm.dispatch at h
   obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
@@ -251,22 +271,19 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
-    rcases sys_spawn_split E (hclone_FdTable := hclone_FdTable) (hdrop_FdTable := hdrop_FdTable) (hFdTable_new := hFdTable_new) (hFdTable_get := hFdTable_get) (hFdTable_set := hFdTable_set) (hdrop_File := hdrop_File) (hProcess_pgid := hProcess_pgid) (hgroup_in_session := hgroup_in_session) (hProcess_sid := hProcess_sid) (huser_frames_available := huser_frames_available) (hProcess_pid := hProcess_pid) ht with k | ⟨cur, img, args, opts, t1, k, ha, hs, e⟩
-    · exact done_uk E k
-    · rw [e]
-      exact done_spawn E hspawn k ha hs
+    exact sys_spawn_done hc E (hclone_FdTable := hclone_FdTable) (hdrop_FdTable := hdrop_FdTable) (hFdTable_new := hFdTable_new) (hFdTable_get := hFdTable_get) (hFdTable_set := hFdTable_set) (hdrop_File := hdrop_File) (hProcess_pgid := hProcess_pgid) (hgroup_in_session := hgroup_in_session) (hProcess_sid := hProcess_sid) (huser_frames_available := huser_frames_available) (hProcess_pid := hProcess_pid) (hdrop_SpawnOptions := hdrop_SpawnOptions) (hclone_FdTableR := hclone_FdTableR) (hdrop_FdTableR := hdrop_FdTableR) (hProcess_parent := hProcess_parentR) (halloc_pid := halloc_pid) (hProcess_killed := hProcess_killed) (hProcess_pgidR := hProcess_pgidR) (hProcess_status := hProcess_statusR) (hFdTable_clear := hFdTable_clear) (hdrop_FileR := hdrop_FileR) (hbuilder_stack_size := hbuilder_stack_size) (hbuilder_name := hbuilder_name) (hbuilder_new := hbuilder_new) (hbuilder_cpu := hbuilder_cpu) (hBuilder_spawn_process_main := hBuilder_spawn_process_main) (hjoin_handle_thread := hjoin_handle_thread) (hset_session := hset_session) (hFdTable_newR := hFdTable_newR) (hOutput_file := hOutput_file) (hFdTable_setR := hFdTable_setR) (hFile_console := hFile_console) (hresolve_program := hresolve_program) (hInode_with_data := hInode_with_data) (hdrop_Inode := hdrop_InodeR) (hu16_at := hu16_at) (hu64_at := hu64_at) (hu32_at := hu32_at) ht
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
-    exact done_uk E (sys_wait_uk E (hwait_child := hwait_child) (hProcess_pid := hProcess_pid) ht)
+    exact done_uk E (sys_wait_uk E hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid ht)
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
-    exact done_uk E (sys_kill_uk E (hfind := hfind) (hProcess_pid := hProcess_pid) (hProcess_parent := hProcess_parent) (hdrop_Process := hdrop_Process) (hProcess_status := hProcess_status) (hkill := hkill) ht)
+    exact done_ran (sys_kill_ran hc E hself hfind hProcess_pid hProcess_parent hdrop_FdTable (fun a => kOnly_of_statusOk hProcess_status a) hkill ht)
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
@@ -316,7 +333,7 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
     obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
-    exact done_uk E (sys_procinfo_uk E (hlist := hlist) (hProcess_pid := hProcess_pid) (hProcess_parent := hProcess_parent) (hProcess_pgid := hProcess_pgid) (hProcess_state := hProcess_state) (hProcess_cpu := hProcess_cpu) (hProcess_cpus_ran := hProcess_cpus_ran) (hProcess_syscall := hProcess_syscall) (hProcess_cpu_time := hProcess_cpu_time) (hProcess_open_fds := hProcess_open_fds) (hProcess_name := hProcess_name) (hdrop_Process := hdrop_Process) ht)
+    exact done_ran (sys_procinfo_ran hc E hself (hlist := hlist) (hProcess_pid := hProcess_pid) (hProcess_parent := hProcess_parent) (hProcess_pgid := hProcess_pgid) (hProcess_state := hProcess_state) (hProcess_cpu := hProcess_cpu) (hProcess_cpus_ran := hProcess_cpus_ran) (hProcess_syscall := hProcess_syscall) (hProcess_cpu_time := hProcess_cpu_time) (hProcess_open_fds := hProcess_open_fds) (hProcess_name := hProcess_name) (hdrop_FdTable := hdrop_FdTable) ht)
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
@@ -325,7 +342,7 @@ theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
   · obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     rw [dispatch_j_st h]
-    exact done_uk E (sys_setfg_uk E (hsession := hsession) (hProcess_sid := hProcess_sid) (hProcess_pid := hProcess_pid) (hforeground := hforeground) (hProcess_pgid := hProcess_pgid) (hforeground_setter := hforeground_setter) (hset_foreground_by := hset_foreground_by) (hgroup_in_session := hgroup_in_session) (hfind := hfind) (hProcess_parent := hProcess_parent) (hdrop_Process := hdrop_Process) ht)
+    exact done_ran (sys_setfg_ran hc E hself (hsession := hsession) (hProcess_sid := hProcess_sid) (hProcess_pid := hProcess_pid) (hforeground := hforeground) (hProcess_pgid := hProcess_pgid) (hforeground_setter := hforeground_setter) (hset_foreground_by := hset_foreground_by) (hgroup_in_session := hgroup_in_session) (hfind := hfind) (hProcess_parent := hProcess_parent) (hdrop_FdTable := hdrop_FdTable) ht)
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨_, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h

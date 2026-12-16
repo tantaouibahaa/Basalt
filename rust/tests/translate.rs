@@ -1014,3 +1014,227 @@ fn opaque_functions_have_distinct_names() {
     let e = translate_files(&u, &format!("{MMT_H}{OST_H}pub fn f() {{}}"), &[(&E_FILE, E_SRC.to_string())], &[], &[(&MM_DEPS[0], SP_SRC.to_string())]);
     assert!(e.is_err_and(|e| e.contains("two opaque functions named `stats`")));
 }
+
+/// `OST` for process creation and reaping: a counted object `P` (its `mm` a
+/// `Mutex<Option<M>>`, `M` holding the dependency's `Space`, which has
+/// `Drop`: drop glue), a `static TABLE` of a `BTreeMap` of `Arc<P>`s, a wait
+/// queue, the opaque drop `F`, the opaque functions `v::open`, `v::write`
+/// and `P::kind`, and the record `G` (`G::zero()` a `const fn`).
+const PCT: Unit = Unit {
+    objects: &[Object { name: "P", fields: &["mm", "id", "files"] }],
+    arcs: &["P"],
+    opaque: &[
+        Opaque { name: "P::kind", reason: "a test" },
+        Opaque { name: "N::with", reason: "a test" },
+        Opaque { name: "pick", reason: "a test" },
+    ],
+    opaque_drops: &[
+        OpaqueDrop { name: "F", reason: "a test" },
+        OpaqueDrop { name: "N", reason: "a test" },
+        OpaqueDrop { name: "T2", reason: "a test" },
+        OpaqueDrop { name: "O", reason: "a test" },
+    ],
+    records: &[basalt_rust::translate::Record { name: "G", fields: &["x", "a"] }],
+    extern_opaque: &[
+        ExternOpaque { path: "crate::v::open", sig: "fn open(p: &str) -> Result<Arc<F>, Code>", reason: "a test" },
+        ExternOpaque { path: "crate::v::write", sig: "fn write(d: &[u8]) -> usize", reason: "a test" },
+        ExternOpaque { path: "crate::v::table", sig: "fn table() -> Result<Option<Arc<F>>, Code>", reason: "a test" },
+        ExternOpaque { path: "preemptive_threads::Builder::new", sig: "fn builder_new() -> Builder", reason: "a test" },
+        ExternOpaque { path: "preemptive_threads::Builder::name", sig: "fn builder_name(b: Builder, n: String) -> Builder", reason: "a test" },
+    ],
+    type_hints: &[basalt_rust::translate::TypeHint { func: "f", var: "out", ty: "Option<u32>" }],
+    ..OST
+};
+const PCT_H: &str = "use lib::sync::Mutex;\nuse alloc::sync::Arc;\nuse alloc::string::String;\nuse alloc::collections::BTreeMap;\n\
+    use crate::sync::IrqSpinLock;\nuse preemptive_threads::sync::WaitQueue;\nuse preemptive_threads::Builder;\nuse crate::v;\n\
+    pub struct F;\npub struct N;\npub struct T2 { pub n: u64 }\n\
+    pub struct P { pub id: u32, pub mm: Mutex<Option<M>>, pub files: Mutex<T2>, pub n: u64 }\n\
+    impl P { pub fn kind(&self) -> u32 { 0 } }\n\
+    impl N { pub fn with<Q>(&self, f: impl FnOnce(&[u8]) -> Q) -> Result<Q, Code> { Err(Code::A) } }\n\
+    pub fn pick(t: &BTreeMap<u32, Arc<P>>) -> u32 { 0 }\n\
+    pub struct G { pub x: [u64; 4], pub a: u64, pub b: u64 }\n\
+    impl G { pub const fn zero() -> Self { Self { x: [0; 4], a: 0, b: 0 } } }\n\
+    impl M { pub fn mk() -> Result<M, Code> { Ok(M { sp: Space::new()?, rs: Vec::new() }) }\n\
+      pub fn grow(&mut self, k: u64) -> Result<u64, Code> { Ok(self.sp.grow(k)?) } }\n\
+    pub fn load(m: &mut M, d: &[u8]) -> Result<u64, Code> { let w = v::write(d); m.grow(w as u64) }\n\
+    pub struct O { pub f: Option<T2>, pub k: u64 }\n\
+    pub fn run(p: Arc<P>, g: G) {}\n\
+    static TABLE: IrqSpinLock<BTreeMap<u32, Arc<P>>> = IrqSpinLock::new(BTreeMap::new());\n\
+    static Q: WaitQueue = WaitQueue::new();\n";
+
+fn pct(extra: &[&'static str], src: &str) -> Result<String, String> {
+    let only: Vec<&'static str> = CODE
+        .iter()
+        .copied()
+        .chain(["TABLE", "Q", "K", "R", "M", "T2", "O", "P::kind", "N::with", "pick"])
+        .chain(extra.iter().copied())
+        .chain(["f"])
+        .collect();
+    let u = Unit { only: Box::leak(only.into_boxed_slice()), ..PCT };
+    translate_files(&u, &format!("{MMT_H}{PCT_H}{src}"), &[(&E_FILE, E_SRC.to_string())], &[], &[(&MM_DEPS[0], SP_SRC.to_string())])
+}
+
+fn pct_ok(extra: &[&'static str], src: &str) -> String {
+    pct(extra, src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+fn pct_refused(extra: &[&'static str], src: &str, msg: &str) {
+    match pct(extra, src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
+
+#[test]
+fn process_creation_lists_and_buffers() {
+    // `l.iter().map(f).sum()`: `Rust.sumMapM` with `+` that overflows as the
+    // build says.
+    let t = pct_ok(&[], "pub fn f(a: &[&[u8]]) -> usize { a.iter().map(|x| x.len() + 1).sum() }");
+    assert!(t.contains("Rust.sumMapM c.ov (fun (x : Rust.Slice)") && t.contains("Rust.add c.ov x.len (1 : UInt64)"), "{t}");
+    // `Vec::with_capacity(n)` typed by a later `push`; `for x in &v`.
+    let t = pct_ok(&[], "pub fn f(n: u64) -> u64 { let mut v = Vec::with_capacity(4); v.push(n); let mut s = 0u64; for x in &v { s += *x; } s }");
+    assert!(t.contains("let v := ([] : (List UInt64))") && t.contains("let v_1 := v ++ [n]") && t.contains("@Rust.forList (UInt64 × St) (UInt64 × St) UInt64 v_1"), "{t}");
+    // `&[a, ..]` where a byte slice is expected: placed in the memory;
+    // `v.resize(n, x)`: `Rust.resize`, which may allocate.
+    let t = pct_ok(&[], "pub fn f(n: usize) { let w = v::write(&[0, 1]); let mut b = Vec::new(); b.extend_from_slice(&n.to_le_bytes()); b.resize(16, 0); let w2 = v::write(&b); }");
+    assert!(t.contains("Rust.placeBytes st.mem st.bufs ([(0 : UInt8), (1 : UInt8)] : List UInt8)"), "{t}");
+    assert!(t.contains("Rust.resize b_1 (16 : UInt64) (0 : UInt8)") && t.contains("Rust.Heap.grow st_3.heap"), "{t}");
+    // Refused: `sum` of a closure that is not a `usize`, a list of `Arc`s.
+    pct_refused(&[], "pub fn f(a: &[&[u8]]) -> usize { a.iter().map(|x| x.len() == 0).sum() }", "`sum` of `usize`s only");
+    pct_refused(&[], "pub fn f() { let mut b: Vec<u64> = Vec::new(); b.resize(2, true); }", "an element of the list's type");
+    // A field of an owned struct that owns a value is only borrowed.
+    pct_refused(&[], "pub fn f(o: O) -> Option<T2> { let x = o.f; x }", "a field that owns a value moved out of a struct");
+    let t = pct_ok(&[], "pub fn f(o: O) -> u64 { o.k }");
+    assert!(t.contains("o.k") && t.contains("drop_O o"), "{t}");
+}
+
+#[test]
+fn process_creation_maps_and_counted_objects() {
+    // A `BTreeMap` in a locked `static` is a list of pairs in the state
+    // (`St.TABLE`), read and written there while it is locked, so functions
+    // called meanwhile see it.
+    let t = pct_ok(&[], "pub fn f() -> usize { TABLE.lock().len() }");
+    assert!(t.contains("TABLE : (List (UInt32 × UInt64))") && t.contains(".ok (Rust.len st.TABLE, st)"), "{t}");
+    assert!(t.contains("def TABLE.init (c : Ctx) : (List (UInt32 × UInt64)) := ([] : (List (UInt32 × UInt64)))"), "{t}");
+    // `get(&k).cloned()`: a new reference (counted).
+    let t = pct_ok(&[], "pub fn f(k: u32) -> Option<Arc<P>> { TABLE.lock().get(&k).cloned() }");
+    assert!(t.contains("Rust.Arc.cloneOpt st.P_strong (Rust.mapGet k st.TABLE)"), "{t}");
+    // `insert`, `remove` (their old values dropped through `P.dropArc`),
+    // `values().filter(f).count()`, `values().any(f)`, a stateful call (an
+    // opaque function given `&t`) while the guard is held.
+    let t = pct_ok(&[], "pub fn f(k: u32, p: Arc<P>) -> bool { let mut t = TABLE.lock(); let n = pick(&t); let old = t.insert(n, p); drop(old); let r = t.remove(&k); let c = t.values().filter(|q| q.kind() == k).count(); let a = t.values().any(|q| q.id == k); drop(r); c > 0 && a }");
+    assert!(t.contains("pick st.TABLE st") && t.contains("Rust.mapInsert (fun (a b : UInt32) => decide (a < b)) n p st_1.TABLE"), "{t}");
+    assert!(t.contains("Rust.dropOptM (P.dropArc c drop_T2) old st_2") && t.contains("Rust.mapRemove k st_3.TABLE"), "{t}");
+    assert!(t.contains("Rust.filterCountM") && t.contains("@Rust.anyM UInt64 St") && t.contains("st_8.P_id x_1"), "{t}");
+    // `for (k, v) in t.iter()` over the pairs.
+    let t = pct_ok(&[], "pub fn f(k: u32) -> u32 { let t = TABLE.lock(); let mut s = 0u32; for (i, q) in t.iter() { if q.kind() == k { s = *i; break; } } s }");
+    assert!(t.contains("@Rust.forList (UInt32 × St) (UInt32 × St) (UInt32 × UInt64) st.TABLE"), "{t}");
+    // The drop of an `Arc<P>`: `P.dropArc`, which at the last reference drops
+    // the fields with drops (the memory map's glue `M.drop`, the opaque
+    // `drop_T2`), leaving an `Option` field `None`.
+    assert!(t.contains("def M.drop (c : Ctx) (self : M) (st : St)") && t.contains("SP.Space.drop c.sp self.sp"), "{t}");
+    assert!(t.contains("def P.dropArc (c : Ctx) (drop_T2 : T2 → St → Rust.Out (Unit × St)) (a : UInt64) (st : St)"), "{t}");
+    assert!(t.contains("{ st_0 with P_mm := Rust.Field.set st_0.P_mm a Option.none }") && t.contains("drop_T2 (st_v.P_files a) st_0"), "{t}");
+    // `Arc::new(P { .. })`: an allocation at the run's next address, the
+    // modelled fields set there (a lock's `new(e)` gives `e`).
+    let t = pct_ok(&["M::mk"], "pub fn f(k: u32) -> Result<Arc<P>, Code> { let m = M::mk()?; let t = T2 { n: 0 }; Ok(Arc::new(P { id: k, mm: Mutex::new(Some(m)), files: Mutex::new(t), n: 0 })) }");
+    assert!(t.contains("Rust.Arc.new st.P_strong st.objs") && t.contains("P_mm := Rust.Field.set st.P_mm a.1 (Option.some m)"), "{t}");
+    assert!(t.contains("  objs : Rust.Objs"), "{t}");
+    // Refused.
+    pct_refused(&[], "pub fn f() -> Arc<T2> { Arc::new(T2 { n: 0 }) }", "not a counted object");
+    pct_refused(
+        &[],
+        "pub fn f(k: u32) -> Arc<P> { Arc::new(P { id: k, mm: Mutex::new(None), files: Mutex::new(T2 { n: 0 }), n: v::write(&[1]) as u64 }) }",
+        "must have no effect",
+    );
+    pct_refused(
+        &[],
+        "pub fn f(k: u32, f: Arc<F>) -> Arc<P> { Arc::new(P { id: k, mm: Mutex::new(None), files: Mutex::new(T2 { n: 0 }), n: f }) }",
+        "takes a value that owns something",
+    );
+    pct_refused(&[], "pub fn f(k: u32) -> Arc<P> { Arc::new(P { id: k, mm: Mutex::new(None), n: 0 }) }", "is not given");
+    pct_refused(&[], "pub fn f(k: u32) -> bool { TABLE.lock().get(&k).is_some() }", "unsupported method `get` of a map");
+    pct_refused(&[], "pub fn f() { let mut t = TABLE.lock(); *t = BTreeMap::new(); }", "a value that owns something");
+    pct_refused(&[], "pub fn f() { let t = TABLE.lock(); let u = TABLE.lock(); }", "locked twice");
+}
+
+#[test]
+fn process_creation_options_and_matches() {
+    // `o.clone()`, `o.unwrap_or_else(|| e)` (in place), `o.map_or(d, f)` of an
+    // object reference with `f` reading its fields.
+    let t = pct_ok(&[], "pub fn f(o: Option<String>, q: Option<Arc<P>>) -> u32 { let s = o.clone().unwrap_or_else(|| String::from(\"/\")); q.as_ref().map_or(0, |x| x.id) }");
+    assert!(t.contains("(match o with") && t.contains("([(47 : UInt8)] : List UInt8)") && t.contains("Rust.mapOrM (0 : UInt32)"), "{t}");
+    pct_refused(&[], "pub fn f(o: Option<u32>) -> u32 { o.unwrap_or_else(|| { return 1; }) }", "`return`, `?` or a closure");
+    // A tuple match: nested `match`es and `if`s, column by column.
+    let t = pct_ok(&[], "pub fn f(a: Option<u32>, b: Option<Arc<P>>, d: u32) -> u32 { match (a, &b) { (Some(0), _) | (None, None) => d, (Some(g), _) => g, (None, Some(q)) => q.kind() } }");
+    assert!(t.contains("(if v = (0 : UInt32) then") && t.contains("(match b with") && t.contains("P_kind v_1 st"), "{t}");
+    pct_refused(&[], "pub fn f(a: Option<u32>, b: Option<u32>) -> u32 { match (a, b) { (Some(x), _) if x > 1 => x, _ => 0 } }", "a tuple match with guards");
+    pct_refused(&[], "pub fn f(a: Option<u32>, b: u32) -> u32 { match (a, b) { (Some(x), 1..) => x, _ => 0 } }", "a tuple pattern");
+    // `None if g => a` followed by `None => b`.
+    let t = pct_ok(&[], "pub fn f(a: Option<u32>, w: bool) -> u32 { match a { Some(x) => x, None if w => 1, None => 2 } }");
+    assert!(t.contains("| .none =>") && t.contains("(if w = true then"), "{t}");
+    pct_refused(&[], "pub fn f(a: Option<u32>, w: bool) -> u32 { match a { None if w => 1, Some(x) => x, None => 2 } }", "followed by an arm of the same constructor");
+    // `format!` of integers.
+    let t = pct_ok(&[], "pub fn f(k: u32) -> String { format!(\"pid{}x\", k) }");
+    assert!(t.contains("(Rust.decimal k.toNat) ++ ([(120 : UInt8)] : List UInt8)"), "{t}");
+    pct_refused(&[], "pub fn f(s: String) -> String { format!(\"{}\", s) }", "`format!` of integers only");
+    pct_refused(&[], "pub fn f(k: u32) -> String { format!(\"{:x}\", k) }", "only placeholders are `{}`");
+}
+
+#[test]
+fn process_creation_memory_maps() {
+    // A local struct with drop glue (`M`, holding a `Space`): dropped through
+    // `M.drop` at an early return; `f(&mut m, ..)` passes it as state; a
+    // closure method (`N::with`) runs its closure's body in place, `??`.
+    let t = pct_ok(
+        &["M::mk", "M::grow", "load"],
+        "pub fn f(d: &[u8], n: Arc<N>) -> Result<u64, Code> { let mut m = M::mk()?; let a = n.with(|x| load(&mut m, x))??; let b = load(&mut m, d)?; Ok(a + b) }",
+    );
+    assert!(t.contains("Rust.bind (N_with n st)") && t.contains("load c write m x_1 st_1") && t.contains("let m_1 := t_2.2.1"), "{t}");
+    assert!(t.contains("M.drop c m_2 st_5") && t.contains("M.drop c m st_1"), "{t}");
+    assert!(t.contains("`N::with` is not translated (a test); it calls its closure at most once"), "{t}");
+    // A local holding glue rebound on two branches: one join point taking it.
+    let t = pct_ok(
+        &["M::mk", "M::grow", "load"],
+        "pub fn f(d: &[u8], e: &[u8], w: bool) -> Result<u64, Code> { let mut m = M::mk()?; if w { load(&mut m, d)?; } else { load(&mut m, e)?; } let x = load(&mut m, d)?; let y = load(&mut m, e)?; Ok(x + y) }",
+    );
+    assert!(t.contains("def f.j"), "{t}");
+    // Refused.
+    pct_refused(&["M::mk", "M::grow", "load"], "pub fn f(n: Arc<N>) -> Result<u64, Code> { let mut m = M::mk()?; let a = n.with(|x| load(&mut m, x)?)?; Ok(a) }", "`return`, `?` or a closure");
+    pct_refused(&["M::mk", "M::grow", "load"], "pub fn f(d: &[u8]) -> Result<u64, Code> { load(&mut M::mk()?, d) }", "`x` a local");
+}
+
+#[test]
+fn process_creation_threads_and_waits() {
+    // A record built by a `const fn` (`G::zero()`), its fields assigned; a
+    // thread spawned with `move || run(p, g)` (`Builder_spawn_run`), the
+    // moved `Arc` dropped on `Err`.
+    let t = pct_ok(&[], "pub fn f(p: Arc<P>, k: u32) -> bool { let mut g = G::zero(); g.a = 3; g.x[1] = 2; let b = Builder::new().name(format!(\"p{}\", k)); match b.spawn(move || run(p, g)) { Ok(_) => true, Err(_) => false } }");
+    assert!(t.contains("({ x := (Rust.Arr.repeat (0 : UInt64)), a := (0 : UInt64) } : G)") && t.contains("Builder_spawn_run b p g_2 st_2"), "{t}");
+    assert!(t.contains("P.dropArc c drop_T2 p st_3") && t.contains("(Builder_spawn_run : Nat → UInt64 → G → St → Rust.Out ((Rust.Result Nat Unit) × St))"), "{t}");
+    pct_refused(&[], "pub fn f(p: Arc<P>, g: G) -> bool { let b = Builder::new(); b.spawn(|| run(p, g)).is_ok() }", "a `move ||` closure");
+    pct_refused(&[], "pub fn f(p: Arc<P>, g: G) -> bool { let b = Builder::new(); b.spawn(move || run(p.clone(), g)).is_ok() }", "must be locals");
+    // A wait queue and a local closure: `Rust.waitUntil` (the closure's
+    // assigned variables passed along), `Rust.waitUntilI`.
+    let t = pct_ok(&[], "pub fn f(k: u32) -> Option<u32> { let mut out = None; let mut check = || { let t = TABLE.lock(); if t.len() > 0 { out = Some(k); true } else { false } }; Q.wait_until(&mut check); out }");
+    assert!(t.contains("Rust.waitUntil Q_block (fun (s : (Option UInt32)) (st_1 : St) =>") && t.contains("st.waits out st"), "{t}");
+    assert!(t.contains("  waits : Nat") && t.contains("`static Q` is a wait queue"), "{t}");
+    let t = pct_ok(&[], "pub fn f(k: u32) -> Result<Option<u32>, Code> { let mut out = None; let mut check = || { out = Some(k); true }; Q.wait_until_interruptible(&mut check).map_err(|_| Code::A)?; Ok(out) }");
+    assert!(t.contains("Rust.waitUntilI Q_interrupted Q_block"), "{t}");
+    pct_refused(&[], "pub fn f(k: u32) -> bool { let mut c = |x: u32| x == k; Q.wait_until(&mut c); true }", "`&mut f` of a local closure");
+    pct_refused(&[], "pub fn f(k: u32) -> Option<u32> { let mut out = None; let mut c = || { if k == 0 { return true; } out = Some(k); true }; Q.wait_until(&mut c); out }", "`return` or `?` in a local closure");
+    pct_refused(&[], "pub fn f() -> bool { let mut c = || true; Q.wait(&mut c); true }", "`wait_until` or `wait_until_interruptible`");
+}
+
+#[test]
+fn process_creation_drops() {
+    // `let _ = e` of a temporary holding `Arc`s: dropped at once, through the
+    // nested drops; `Arc::clone` of a type with an opaque drop: the same
+    // address, each reference dropped through `drop_F`.
+    let t = pct_ok(&[], "pub fn f() -> Result<usize, Code> { let _ = v::table(); let f = v::open(\"/\")?; let g = f.clone(); Ok(0) }");
+    assert!(t.contains("(Rust.dropResM (Rust.dropOptM drop_F)) x_1 st_1") && t.contains("let g := f") && t.contains("drop_F g st_3"), "{t}");
+    // A `let _ = x` of a variable holding an `Arc` stays refused.
+    pct_refused(&[], "pub fn f(p: Arc<P>) { let _ = p; }", "a pattern that drops an `Arc`");
+    // A `let _ = e` of a tuple holding an `Arc` (whose drop is not followed).
+    pct_refused(&[], "pub fn f() -> Result<usize, Code> { let _ = (v::open(\"/\")?, 1u64); Ok(0) }", "a `_` pattern on a value holding an `Arc`");
+}

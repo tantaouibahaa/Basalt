@@ -600,8 +600,10 @@ PR #2), which the model follows.
   contract (`PtOs/SchedRust.lean`), and `irq_dispatch`, given the UART's
   handler (`PtOs/IrqRust.lean`). Not translated: `console::uart_irq`,
   `fatal_exception`; `syscall::dispatch` is translated and proved (section
-  "The system call layer"), with the VFS, pipes, the console, the process
-  table and `process::spawn` as parameters under a stated contract.
+  "The system call layer"), with the VFS, pipes, the console and the
+  process table's accessors as parameters under stated contracts
+  (`process::spawn`, `setup_stack` and `wait_child` translated too:
+  "Process creation and reaping").
   `irq_stack_top`, `kernel::irq_exit` and `arch::user::el0_irq_leave` are
   also proved on their compiled bytes and tied to their translation
   (`PtOs/RustCalls.lean`, `PtOs/El0IrqBin.lean`, below), and so are the
@@ -1149,7 +1151,7 @@ steps the isolation theorem accepts. The call graph from the vectors:
 | both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated; `schedule_impl` translated separately (next section) |
 | `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
 | `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
-| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | translated (unit `ptos-mm`: `os/src/syscall.rs` and `os/src/mm.rs`; `PtOs/Syscall*.lean`, `PtOs/MmRust.lean`); the VFS, pipes, console, process table and `process::spawn` are parameters (`KOnly`, `SpawnOk`) |
+| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | translated (unit `ptos-mm`: `os/src/syscall.rs` and `os/src/mm.rs`; `PtOs/Syscall*.lean`, `PtOs/MmRust.lean`); `process::spawn`, `setup_stack`, `wait_child` and the drop of an `Arc<Process>` are translated too (`PtOs/ProcDrop.lean`, `WaitRust.lean`, `SpawnRust.lean`); the VFS, pipes, console and the rest of the process table are parameters (`KOnly` and the process table's contracts) |
 | `process_main` | `set_address_space` (`sched/mod.rs`) | `load_ttbr0`, `mmu::kernel_ttbr0`, `mmu::set_ttbr0` | translated |
 
 What the proofs say (`σ` the abstract state, `s` the ARM64 state):
@@ -1234,9 +1236,10 @@ now includes objects and atomics, items 11 and 12):
   through `Mm`'s methods (Rust's privacy and memory safety of its safe
   code; its only `unsafe` blocks are `mm.rs`'s two copies and
   `process.rs`'s two `set_address_space` calls), that the composition
-  in `process::spawn`/`setup_stack` and `wait_child` is as described
-  (`elf::load`, `read_u64` and `read_cstr` are translated and proved,
-  "The memory system calls"), and that it writes the frame only as
+  in `process_main`/`exit_process` around them is as described (`spawn`,
+  `setup_stack`, `wait_child`, `elf::load`, `read_u64` and `read_cstr`
+  are translated and proved, "The memory system calls" and "Process
+  creation and reaping"), and that it writes the frame only as
   `process_main` does (`RunArg`).
 
 Findings:
@@ -1656,39 +1659,46 @@ code of the exception paths") for these functions. Assumed:
   `dispatch`'s own code and the `sys_*` functions are no longer read off
   the source: they are translated and proved (section "The system call
   layer" below); what remains assumed of them is the contract of the
-  functions they call that are not translated (`KOnly`, `SpawnOk`).
-* **The composition in `spawn`.** `process::spawn` (`process.rs:319-424`)
-  and `Mm::setup_stack` (`mm.rs:299-324`) are not translated (`spawn`
-  holds a local `Mm`, whose drop glue the subset refuses, builds a
-  `String`, an `FdTable` and an `Arc<Process>` and locks `TABLE`;
-  `setup_stack` takes `&[&[u8]]` and copies from `Vec<u8>` buffers, whose
-  bytes the subset does not place in memory). That `spawn` calls
-  `Mm::new`, then `elf::load` (translated and proved, above), then
-  `setup_stack`, which calls only `map_region` and `write_unchecked` on
-  the new `Mm`, and on an error drops the `Mm` (`spawn_rollback`), is read
-  off the source; with that, `spawn_load` and `spawn_rollback` are the
-  composition.
+  functions they call that are not translated (`KOnly` and the process
+  table's contracts, section "Process creation and reaping").
+* **The composition in `spawn`**: no longer read off the source.
+  `process::spawn` and `Mm::setup_stack` are translated and proved
+  (section "Process creation and reaping"): its `Mm::new`, `elf::load`,
+  `setup_stack`, the drops of its local `Mm` on the early error paths and
+  the drops of its `Arc<Process>` on the late ones are the translation's.
 * **Drops outside `exit_process`.** The drops of a never-loaded `Mm` on
-  `spawn`'s error paths are now inside `KStep.destroy`'s precondition
-  (item 4) and proved (`spawn_rollback`, above), as runs of the translated
-  `Mm::new`, a `Local` run and `Drop for AddressSpace`; that `spawn`
-  makes exactly these calls between them is read off the source (the
-  composition above). That nothing else writes `TTBR0_EL1` in between
-  is the crate's: only `process_main` and `exit_process` call
-  `set_address_space`. `wait_child` drops the reaped `Arc<Process>`,
-  whose `Mm` exit already took.
+  `spawn`'s error paths are inside `KStep.destroy`'s precondition (item 4)
+  and proved, now on the translated `spawn` (`SpawnRust.live_drop`,
+  `si_dropArc`). That nothing else writes `TTBR0_EL1` in between is the
+  crate's: only `process_main` and `exit_process` call
+  `set_address_space`. The drops of an `Arc<Process>` are translated
+  (`Process.dropArc`, with the process's drop glue) and proved
+  (`ProcDrop.dropArc_ran`); what they rely on is in "Process creation and
+  reaping".
 * **Kernel buffers** (`KernelBuf`, `rust/README.md` trusted base item 18):
   the buffers the copies use (`vec!` buffers, stack arrays) are in no page
-  table and no user frame. This is now reduced to where they lie
-  (`ElfRust.reach_kernelBuf`): no step takes a frame from the kernel
-  (`steps_kernel_owner`), so in every state reached from boot, a buffer
-  in frames `σBoot` gives the kernel (the image `[__kernel_start,
-  __kernel_end)`, which holds the linker-reserved heap, `heap_region`,
-  and so every `vec!` block and every thread stack allocated from it, and
-  the boot stack) and not in one of the three boot tables is a
-  `KernelBuf`. What stays assumed is that layout: that the heap and the
-  stacks are inside the image and disjoint from `BOOT_L1/L2/L3` (the
-  linker script and the allocator's `SAFETY`), which is not proved.
+  table and no user frame. **Proved from the layout** (`PtOs/BufLayout.lean`):
+  in every state reached by `Steps` from `σBoot`, a byte range in the
+  kernel's memory after its three tables, `[0x4011b000, __kernel_end)`, is
+  a `KernelBuf` (`kdata_kernelBuf`, `heap_kernelBuf`,
+  `bootStacks_kernelBuf`, from the pinned ELF's symbols and
+  `reach_kernelBuf`); it holds the heap `[__heap_start, __heap_end) =
+  [0x40171000, 0x44171000)` and the boot stacks `[__boot_stacks_top -
+  4·BOOT_STACK_SIZE, __boot_stacks_top) = [0x40131000, 0x40171000)`. So a
+  run whose 256-byte stack arrays lie in the heap or the boot stacks
+  (`StackLayout`) has `StackOk` (`stackOk_of_layout`), and a run whose
+  nonempty heap buffers lie in the heap (`BufsLayout`) has `BufsK`, its
+  buffers in frames the kernel owns, none a table's (`bufsK_of_layout`),
+  hence `BufsOkW` (every buffer `heapBuf`/`placeBytes` accepts is a
+  `KernelBuf`). `Pre` now asks for `BufsK` (`setup_stack` places bytes
+  while the new address space takes free frames, so "not a user frame"
+  alone would not last). What stays assumed is the placement: the kernel
+  allocator (`linked_list_allocator` on `__heap_start..__heap_end`)
+  returns blocks inside its heap (thread stacks are such blocks,
+  `src/mem/stack.rs:106`), and rustc keeps a stack array on the running
+  thread's stack, a heap block or a boot stack. `__boot_stacks_bottom` is
+  computed from `__boot_stacks_top` and `BOOT_STACK_SIZE` as `boot.rs:317`
+  does, not read from the ELF.
 * **The policy functions** `max_process_pages` and
   `user_frames_available` change no page-table state (`sbrk_reach`'s
   hypotheses), and `exit_mm_steps`'s: the core's cached `TTBR0` names what
@@ -1708,7 +1718,7 @@ code of the exception paths") for these functions. Assumed:
   functions of `mm.rs` and the user copies are still proved only for the
   runs that return.
 
-Not proved: `spawn`'s own code, `setup_stack` and `wait_child`; the bytes `map_region` writes (its page-table and
+Not proved: the bytes `map_region` writes (its page-table and
 allocator stores) as a footprint (what is proved is which page tables
 change and which frames change owner); that the VMAs agree with the page tables (each VMA's pages
 mapped with its permissions: the isolation argument rests on the
@@ -1748,33 +1758,47 @@ parameter (`rust/README.md`, trusted base item 24): the VFS (`normalize`,
 `lookup`, `open`, `unlink`, `mkdir`, `pipe`, `is_read_only`, `Inode::kind`,
 `Inode::size`, `File::write`, `read_as`, `readdir_peek`, `readdir_advance`,
 `kind`, `available`), the fd table's methods, the process table (`find`,
-`list`, `kill`, `group_in_session`, `wait_child`, `spawn`), the `Process`
+`list`, `kill`, `group_in_session`, `alloc_pid`, `resolve_program`), the `Process`
 accessors, the console, the scheduler (`yield_now`, `sleep_interruptible`,
 `current_cpu`), the clock and the statistics, and the drops of
-`Arc<File>`, `Arc<Inode>`, `Arc<Process>`, `FdTable`, `SpawnOptions`.
+`Arc<File>`, `Arc<Inode>`, `FdTable`, `SpawnOptions`. `process::spawn`,
+`Mm::setup_stack`, `wait_child` and the drop of an `Arc<Process>` are
+translated (section "Process creation and reaping").
 
 Proved (`σ` fixed for the opaque calls, `q` the calling process, `p` its
 object, `Pre`: `Mmu.Rel`, `p`'s memory map the handle of `q`'s live address
-space, the stack arrays and buffers in kernel memory):
+space, the stack arrays in kernel memory and the buffers in frames the
+kernel owns (`BufsK`), every other process object's memory map the handle
+of a live address space other than `q`'s, no two sharing one (`Objs`), and
+`TTBR0_EL1` the kernel's tables or `q`'s (`TtbrQ`)):
 
 * `copy_in_uk`, `copy_out_uk`, `check_uk`, `read_cstr_uk`: the wrappers
   read and write user memory only through `Mm::copy_from_user`/`copy_to_user`/
   `read_cstr` of the memory map in `p.mm`, the calling process's (its own
   frames, `copy_from_user_spec`, `copy_to_user_spec`).
-* **`sys_*_uk`** (every `sys_*` but `spawn`, and `sys_close_uk`): a run that
+* **`sys_*_uk`** (every `sys_*` but `spawn`, `kill`, `setfg` and
+  `procinfo`, and `sys_close_uk`; `sys_wait_uk` in `WaitRust.lean`): a run that
   returns is `UK σ q st st'`: no page table, allocator, ASID, `asm!` log,
   buffer address or memory map changes, and every byte of a page table or a
   user frame that changes is in a frame of `q` (written by `copy_to_user`);
   `uk_steps`: such a run is a `KStep.other` keeping `Mmu.Rel`.
-* **`sys_spawn_split`**: `sys_spawn` is `UK` up to its call of
-  `process::spawn`, whose argument slices are kernel memory (`AllKB`), and
-  that call's state is the result's.
-* **`dispatch_done`**: every run of `dispatch` that returns, from `Pre`, is
-  a run of accepted `Steps` keeping `Mmu.Rel` (`Done`), given the opaque
-  functions' contract (`KOnly`, `KOnlyM`), `process::spawn`'s (`SpawnOk`) and
-  `sbrk`'s policy functions' (`max_process_pages`, `user_frames_available`
-  change no page-table state); the `sbrk` arm is `MmRust.sbrk_reach` (only
-  `q`'s address space changes).
+* **`sys_kill_ran`, `sys_setfg_ran`, `sys_procinfo_ran`**
+  (`SyscallProc.lean`): they drop the references `find` and `list` gave
+  (`Process.dropArc`), which may be the last reference to another process
+  and destroy its address space; a run that returns is `Ran`: accepted
+  `Steps` to a state where `Pre` holds again, only address spaces other
+  than `q`'s destroyed (`Sub`).
+* **`sys_spawn_split`, `sys_spawn_done`** (`SyscallSpawn.lean`):
+  `sys_spawn` is `UK` up to its call of the translated `process::spawn`,
+  and the whole run is `Done`.
+* **`dispatch_done`**: every run of `dispatch` that returns, from `Pre`,
+  with the calling process's object referenced twice besides (`hself`:
+  its thread and the process table) and the table's keys distinct
+  (`hkeys`), is a run of accepted `Steps` keeping `Mmu.Rel` (`Done`), given
+  the opaque functions' contracts (below) and `sbrk`'s policy functions'
+  (`max_process_pages`, `user_frames_available` change no page-table
+  state); the `sbrk` arm is `MmRust.sbrk_reach` (only `q`'s address space
+  changes).
 
 This discharges the "by inspection" assumption about `dispatch`'s glue and
 the `sys_*` functions (item 11, "The Rust code of the exception paths";
@@ -1782,22 +1806,31 @@ the `sys_*` functions (item 11, "The Rust code of the exception paths";
 
 * **`KOnly`**: the opaque functions of the system call layer change no
   page table, no user frame, nothing of the frame allocator or the ASIDs,
-  no `asm!` log, no buffer address and no process's memory map, as the
+  no `asm!` log, no buffer address and no process's memory map, and (new)
+  no strong count of a process object and not the process table, as the
   calling thread sees them (what other threads do while it blocks in a
-  pipe, the console, `wait_child` or `sleep` is their own steps, as
+  pipe, the console, a wait queue or `sleep` is their own steps, as
   `SwitchOk`); they may change the fd tables and working directories and
-  kernel memory. The drop of an `Arc<Process>` is among them: the last
-  reference to a process is dropped only after `exit_process` took its
-  `Mm` (`wait_child`, `procinfo`'s list, `kill`'s target).
-* **`SpawnOk`**: `process::spawn` (not translated: its `String`,
-  `BTreeMap`, `FdTable`, `Arc<Process>` and `Builder` code; the composition
-  with `spawn_load`/`spawn_rollback` and `setup_stack` is read off the
-  source, as in "The memory system calls") is a run of accepted `Steps`
-  keeping `Mmu.Rel` from a state in `Mmu.Rel` whose argument slices are
-  kernel memory.
-* The buffers: `vec!` buffers and byte lists borrowed as slices are at
-  addresses the run gives (`BufsOk`: kernel memory, `KernelBuf`), as stack
-  arrays (`StackOk`, trusted base item 22).
+  kernel memory. The drop of an `Arc<Process>` is no longer among them:
+  it is translated (`Process.dropArc`), and the part of `KOnly` that said
+  it never drops a live `Mm` is gone; it was **not true** (finding, in
+  "Process creation and reaping").
+* `find` and `list` return new references (`FindOk`, `ListOk`: `KOnly`
+  but for the strong counts of the objects they return, one more each);
+  `Process::status` (`StatusOk`): a process with an exit status has no
+  memory map (`exit_process` takes it, `process.rs:478`, before it sets the
+  status, `:491`, and nothing gives one back).
+* `process::spawn`'s opaque functions (the VFS, the fd table, the thread
+  builder, `alloc_pid`, the `Process` accessors) are `KOnlyR`/`KOnlyRM`
+  (`KOnly` relative to the system of the state they run in, and they keep
+  `Process::pid`), `alloc_pid` returns a pid that is not a key of the
+  table it is given (`AllocOkR`), and the image reads keep the buffers
+  (`PureB`). The functions both `sys_spawn` and `spawn` call carry both
+  contracts.
+* The state invariants `dispatch_done` takes (`Objs`, `TtbrQ`, `hself`,
+  `hkeys`) are the process lifecycle's (`ProcLife.lean` proves its own
+  version of them on a model of the protocol, read off `process.rs`); that
+  every reachable state satisfies them is not proved on the translation.
 
 Findings: no isolation bug in `syscall.rs`. Every user pointer goes
 through `copy_in`/`copy_out`/`check`/`read_cstr` on the caller's own
@@ -1808,12 +1841,96 @@ in the `os` crate. In the units translated before, the one list changed in
 a loop (`RunQueue::pop_highest`'s `remove`) returns in the same iteration,
 so their translations are unchanged and right.
 
-Not proved: `process::spawn`'s own code, `Mm::setup_stack` and
-`wait_child` (a parameter here, `KOnly`: it drops the reaped
-`Arc<Process>` after `exit_process` took its `Mm`); the opaque functions'
-contract (the VFS, pipes, fd tables, process table, console, scheduler);
-that the kernel's buffers lie in the kernel image (`BufsOk`, `StackOk`);
+Not proved: the opaque functions' contracts (the VFS, pipes, fd tables,
+process table, console, scheduler); that the kernel's buffers lie in the
+heap or the boot stacks (the allocator's and rustc's placement, section
+"The memory system calls"); that `dispatch`'s state invariants hold in
+every reachable state; that `dispatch` keeps `RelF` (`KOnly` does not say
+that the opaque functions write no free frame);
 the compiled code of any of this.
+
+## Process creation and reaping (`PtOs/ProcDrop.lean`, `WaitRust.lean`, `StackRust.lean`, `SpawnRust.lean`, `ProcLife.lean`)
+
+`process::spawn` (`process.rs:319-424`), `Mm::setup_stack`
+(`mm.rs:299-324`), `wait_child` (`process.rs:508-544`) and `count` are
+translated as files of the `ptos-mm` unit (`rust/README.md`, "Process
+creation and reaping"): the process table `TABLE` as a list of (pid,
+object) pairs, keys ascending; `Arc<Process>` counted (`St.Process_strong`,
+`Unit::arcs`), its last drop running the process's drop glue
+(`Process.dropArc`: the memory map's `AddressSpace` dropped, the fd table
+dropped by `drop_FdTable`, the object freed); the local `Mm` with its drop
+glue (`Mm.drop`); `Arc::new` at an address the run gives (`St.objs`, `ub`
+unless free); `with_data` as the file's bytes then its closure; the wait
+queue `EXITED` as `Rust.waitUntil`/`waitUntilI` with the blocking an opaque
+step (`EXITED_block`, `EXITED_interrupted`) and a bound `St.waits`;
+`Builder::spawn(move || process_main(theirs, frame))` an opaque function
+that, on `Err`, has dropped what the closure held. What they call outside
+is a parameter under a contract (section "The system call layer").
+
+Proved:
+
+* **`dropArc_ran`** (`ProcDrop.lean`): from `Pre`, dropping a reference to
+  any process object is a run of accepted `Steps` back to `Pre`, if the
+  object is not the calling process's or that has two more references.
+  At the last reference to another process with a memory map, its address
+  space is destroyed (`drop_refines`): it is not loaded (`TtbrQ`, `Objs`:
+  another live address space, a different ASID).
+* **`wait_child_uk`, `sys_wait_uk`** (`WaitRust.lean`): `wait_child` changes
+  no page table and no user frame (`UK`): the process it reaps has an exit
+  status, hence no memory map (`StatusOk`), so its drop, last or not,
+  destroys nothing. Needs the table's keys distinct (`KeysNodup`, as a
+  `BTreeMap`'s are; `remove` keeps it).
+* **`setup_stack_reach`** (`StackRust.lean`): `Mm::setup_stack` is a run on
+  its memory map's address space alone (`map_region`, `write_unchecked`),
+  its argument bytes placed in kernel buffers (`BufsK`); with `Mm::new` and
+  `elf::load` (`load_reachB`), a run on the new process's address space
+  (`Live`), and with `Mm.drop` on an error path, `σ.destroy pn`
+  (`live_drop`).
+* **`spawn_done`** (`SpawnRust.lean`): every run of the translated
+  `process::spawn` that returns, from a state in `Mmu.Rel` with a free
+  process id and kernel-owned buffers, is a run of accepted `Steps`
+  keeping `Mmu.Rel` (`Done`), on every path: the error returns before and
+  after the table is locked, the doomed child (`EINTR`), `Builder::spawn`
+  failing (`ENOMEM`), and success. The parent's reference is a clone of a
+  table entry, so its drop is never the last; every other drop of an
+  `Arc<Process>` is of the new process, whose address space was never
+  loaded. `free_pn`: a system in the invariant has a free process id
+  (ASIDs below 256 and injective).
+* **`sys_spawn_done`** (`SyscallSpawn.lean`): `sys_spawn` is `Done`; this
+  discharges `SpawnOk`, which is gone.
+* **The drop discipline** (`ProcLife.lean`), on a model of the protocol
+  read off `process.rs` (one object: its count, its holders: `spawn`'s
+  locals, its thread, other threads, the table; and its `mm`, `status`,
+  `started`, `loaded`), with an event per code site: `inv_reach`, the
+  count is the number of holders, a running process with a memory map is
+  held by the table and its thread, a process with a status has no memory
+  map, a loaded one started; **`last_drop`**: the last drop of a process
+  with a memory map is of one whose thread never started, so its tables
+  were never loaded; `drop_live`: no drop happens at count 0.
+
+Finding (not an isolation bug): the claim "the last drop of a `Process`
+happens only after `exit_process` took its `Mm`", which `KOnly` stated for
+the drops of `Arc<Process>`, is **false**. `ProcLife.race` exhibits the
+run: `spawn` inserts the child in the table and releases the lock
+(`process.rs:392`), another process's `procinfo` (`list`) or `kill`/`setfg`
+(`find`) takes a reference, `Builder::spawn` fails (`ENOMEM`: no stack, or
+the pinned core offline), `spawn` removes the child and drops its own
+references; the other process's drop is then the last, with the child's
+`Mm` still there, and it destroys the child's address space under its own
+tables. That address space was never loaded and no thread points at it,
+so the model accepts the destroy (`KStep.destroy`) and `dropArc_ran`
+proves it accepted; the system calls' proofs now cover it.
+
+Assumed, beyond the contracts of "The system call layer": the
+translation's trusted base (`rust/README.md`, items 25-29: the wait queue
+model, `Arc::new`'s addresses, the drop glue of counted objects, the
+closure-method model, `Builder::spawn`, the core crate's thread values as
+opaque values); `spawn`'s `TrapFrame` is a record of the fields it sets;
+the correspondence of `ProcLife`'s events with the code sites (read off
+`process.rs`; `process_main` and `exit_process` are not translated) and
+that `dispatch`'s invariants (`Objs`, `TtbrQ`, `hself`, `hkeys`) hold in
+every reachable state, which the model's invariants justify but which is
+not proved on the translation.
 
 ## Boot path (`PtOs/Boot*.lean`)
 

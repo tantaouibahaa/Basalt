@@ -76,6 +76,23 @@ impl<'a> Fcx<'a> {
                     k(fx, env, Val { t: format!("UInt64.toNat {}", v.p()), ty: Ty::Ext("Duration") })
                 }),
             )),
+            // `T::f()` for a record `T` and a `const fn` of it whose body is a
+            // struct expression (`TrapFrame::zeroed()`): its listed fields.
+            (_, []) if let Some(r) = self.record_ctor(c, full, env.clone(), k.clone()) => Some(r),
+            // `Arc::new(T { .. })` of a counted object.
+            ("alloc::sync::Arc::new" | "Arc::new", _) => Some(self.arc_new(c, args, env, k)),
+            // `String::from(s)` of a string: its bytes (a copy).
+            ("alloc::string::String::from" | "String::from", [a]) => Some(self.expr(
+                a,
+                env,
+                Some(Ty::Str),
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                    if fx.deref(&v.ty) != Ty::Str {
+                        return err(c.span(), fx.file(), "`String::from` of a string only");
+                    }
+                    k(fx, env, Val { t: v.t.clone(), ty: Ty::Str })
+                }),
+            )),
             // `usize::try_from(x)` of a `u64`: always `Ok` (64-bit).
             ("usize::try_from", [a]) => Some(self.expr(
                 a,
@@ -118,6 +135,7 @@ impl<'a> Fcx<'a> {
             "preemptive_threads::Duration::from_nanos" => Some(Ty::Ext("Duration")),
             "u32::try_from" => Some(Ty::Result(Box::new(Ty::U32), Box::new(Ty::Unit))),
             "u32::from_le_bytes" => Some(Ty::U32),
+            "alloc::string::String::from" | "String::from" => Some(Ty::Str),
             // An opaque function of another module: its result type.
             _ => {
                 let o = self.cx.unit.extern_opaque.iter().find(|o| o.path == full)?;
@@ -135,6 +153,9 @@ impl<'a> Fcx<'a> {
     pub(super) fn os_value_method(&mut self, m: &'a syn::ExprMethodCall, r: Val, env: Env, k: K<'a>) -> Option<R<String>> {
         if !self.os() {
             return None;
+        }
+        if let Some(res) = self.proc_value_method(m, r.clone(), env.clone(), k.clone()) {
+            return Some(res);
         }
         let f = self.file();
         let method = m.method.to_string();
@@ -342,6 +363,9 @@ impl<'s> Cx<'s> {
         if self.unit.mutex_type.is_empty() {
             return err(sig.span(), &f, "an opaque method outside the `os` crate");
         }
+        if let Some(r) = self.closure_method(o, tname, sig, block, out) {
+            return r;
+        }
         if !sig.generics.params.is_empty() || sig.asyncness.is_some() || sig.variadic.is_some() {
             return err(sig.span(), &f, "unsupported signature for an opaque method");
         }
@@ -349,7 +373,8 @@ impl<'s> Cx<'s> {
             Ty::Adt(tname.to_string())
         } else if self.objects.contains_key(tname) {
             Ty::Obj(tname.to_string())
-        } else if self.opaque_drop(tname) && self.structs.contains_key(tname) {
+        } else if self.opaque_drop(tname) && (self.structs.contains_key(tname) || self.enums.contains_key(tname)) {
+            // A struct or an enum of the unit (`Output`): its value.
             Ty::Owned(tname.to_string())
         } else if self.opaque_drop(tname) {
             Ty::Obj(tname.to_string())
@@ -456,6 +481,18 @@ impl<'a> Fcx<'a> {
         }
         let f = self.file();
         let method = m.method.to_string();
+        if let Some(r) = self.map_method(m, env.clone(), k.clone()) {
+            return Some(r);
+        }
+        if let Some(r) = self.closure_method_call(m, env.clone(), k.clone()) {
+            return Some(r);
+        }
+        if let Some(r) = self.builder_spawn(m, env.clone(), k.clone()) {
+            return Some(r);
+        }
+        if let Some(r) = self.wait_call(m, env.clone(), k.clone()) {
+            return Some(r);
+        }
         if let Some(r) = self.lock_temp_method(m, env.clone(), k.clone()) {
             return Some(r);
         }
@@ -652,6 +689,38 @@ impl<'a> Fcx<'a> {
         if !self.os() {
             return None;
         }
+        // `&[a, b, ..]` where a `&[u8]` is expected: the bytes placed in the
+        // memory, as a byte list borrowed as a slice is.
+        if let Expr::Array(_) = &*r.expr
+            && matches!(exp, Some(Ty::Slice(false)))
+            && r.mutability.is_none()
+        {
+            return Some(self.os_list_expr(
+                &r.expr,
+                env,
+                Some(Ty::Vec(Box::new(Ty::U8))),
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                    if v.ty != Ty::Vec(Box::new(Ty::U8)) {
+                        return err(r.span(), fx.file(), "an array of bytes where a byte slice is expected");
+                    }
+                    fx.place_bytes(v, env, k.clone())
+                }),
+            ));
+        }
+        // `&g` for the guard of a locked `static` (`alloc_pid(&t)`): its
+        // contents, borrowed.
+        if let Expr::Path(_) = &*r.expr
+            && r.mutability.is_none()
+            && let Some(i) = env.find(&path_string(&r.expr).unwrap_or_default())
+            && let Ty::SGuard(sn) = &env.vars[i].ty
+        {
+            let ty = self.deref(&env.vars[i].ty);
+            let sn = sn.clone();
+            return Some((|| {
+                let st = self.st(&env)?;
+                k(self, env, Val { t: format!("{st}.{sn}"), ty })
+            })());
+        }
         let t = self.ty_of(&r.expr, &env)?;
         if !ref_value(&self.deref(&t)) {
             return None;
@@ -751,7 +820,11 @@ impl<'a> Fcx<'a> {
             let r = self.fresh("r");
             let mut denv = env2;
             denv.st = Some(format!("{r}.2"));
-            match self.opaque_drop_val(&x, t, denv) {
+            let d = match self.glue_drop_val(&x, t, denv.clone()) {
+                Some(d) => Some(d),
+                None => self.opaque_drop_val(&x, t, denv),
+            };
+            match d {
                 Some(d) => {
                     let (pre, denv, post) = d?;
                     let st2 = denv.st.clone().expect("state");
@@ -834,6 +907,15 @@ impl<'a> Fcx<'a> {
     }
 }
 
+/// `None`.
+fn is_none_pat(p: &Pat) -> bool {
+    match p {
+        Pat::Ident(pi) => pi.ident == "None" && pi.subpat.is_none() && pi.by_ref.is_none(),
+        Pat::Path(pp) => pp.path.is_ident("None"),
+        _ => false,
+    }
+}
+
 /// `Ok(p)`, `Err(p)` or `Some(p)` with `p` a name or `_`: the constructor
 /// and `p`.
 fn ctor_pat(p: &Pat) -> Option<(String, &Pat)> {
@@ -881,6 +963,32 @@ impl<'a> Fcx<'a> {
                 i += 1;
                 continue;
             };
+            // `None if g => a` followed by `None => b`: one arm `.none => if g
+            // then a else b` (process creation's `wait_child`).
+            if is_none_pat(&pg.pat) && matches!(s.ty, Ty::Option(_)) {
+                let Some(next) = arms.get(i + 1).filter(|a| is_none_pat(&a.pat)) else {
+                    return err(arm.span(), f, "a guarded arm must be followed by an arm of the same constructor");
+                };
+                let mut genv = env.clone();
+                for x in genv.vars.iter_mut().skip(mark) {
+                    x.owned = false;
+                }
+                let Some(gv) = self.pure(&pg.guard, &genv, Some(Ty::Bool)) else {
+                    return err(pg.guard.span(), f, "a match guard must be pure");
+                };
+                if gv.ty != Ty::Bool {
+                    return err(pg.guard.span(), f, "a `bool` guard");
+                }
+                let a = self.expr(&arm.body, env.clone(), exp.clone(), arm_k(k.clone()))?;
+                let b = self.expr(&next.body, env.clone(), exp.clone(), arm_k(k.clone()))?;
+                let _ = write!(
+                    out,
+                    "\n| .none =>\n{}",
+                    indent(&format!("(if {} = true then\n{}\nelse\n{})", paren(&gv.t), indent(&a), indent(&b)))
+                );
+                i += 2;
+                continue;
+            }
             let Some((c, p1)) = ctor_pat(&pg.pat) else {
                 return err(arm.pat.span(), f, "a guarded arm `Ok(x)`, `Err(x)` or `Some(x)` (`x` a name or `_`)");
             };
@@ -986,30 +1094,28 @@ impl<'a> Fcx<'a> {
         if !matches!(t, Some(Ty::Str)) && t != Some(Ty::Vec(Box::new(Ty::U8))) {
             return None;
         }
-        Some(self.expr(
-            e,
-            env.clone(),
-            None,
-            Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
-                let st = fx.st(&env)?;
-                let op = format!("Rust.placeBytes {st}.mem {st}.bufs {}", v.p());
+        Some(self.expr(e, env.clone(), None, Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| fx.place_bytes(v, env, k.clone()))))
+    }
+
+    /// The byte list `v` placed in the memory at the address the run gives
+    /// the next buffer (`Rust.placeBytes`), as a byte slice.
+    fn place_bytes(&mut self, v: Val, env: Env, k: K<'a>) -> R<String> {
+        let st = self.st(&env)?;
+        let op = format!("Rust.placeBytes {st}.mem {st}.bufs {}", v.p());
+        self.bind(
+            op,
+            Ty::Infer,
+            env,
+            Rc::new(move |fx: &mut Fcx<'a>, env: Env, t: Val| {
                 let k = k.clone();
-                fx.bind(
-                    op,
-                    Ty::Infer,
-                    env,
-                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, t: Val| {
-                        let k = k.clone();
-                        let st = fx.st(&env)?;
-                        fx.let_("st", &format!("{{ {st} with mem := {}.2.1, bufs := {}.2.2 }}", t.t, t.t), move |fx, st2| {
-                            let mut env = env;
-                            env.st = Some(st2);
-                            k(fx, env, Val { t: format!("{}.1", t.t), ty: Ty::Slice(false) })
-                        })
-                    }),
-                )
+                let st = fx.st(&env)?;
+                fx.let_("st", &format!("{{ {st} with mem := {}.2.1, bufs := {}.2.2 }}", t.t, t.t), move |fx, st2| {
+                    let mut env = env;
+                    env.st = Some(st2);
+                    k(fx, env, Val { t: format!("{}.1", t.t), ty: Ty::Slice(false) })
+                })
             }),
-        ))
+        )
     }
 
     /// Casts of the system call layer: between the integer types, of a
@@ -1231,7 +1337,7 @@ impl<'a> Fcx<'a> {
         if let Expr::Path(_) = left
             && let Some(i) = env.find(&path_string(left).unwrap_or_default())
             && owns(&env.vars[i].ty)
-            && self.drops_opaquely(&env.vars[i].ty)
+            && (self.drops_opaquely(&env.vars[i].ty) || self.drops_with_glue(&env.vars[i].ty))
         {
             let ty = env.vars[i].ty.clone();
             return Some(self.expr(
@@ -1265,6 +1371,32 @@ impl<'a> Fcx<'a> {
         let Expr::Unary(u) = left else { return None };
         if !matches!(u.op, UnOp::Deref(_)) {
             return None;
+        }
+        // `*g = v` for the guard `g` of an object field's lock or a
+        // `static`'s: the guarded value set (the old one owns nothing).
+        if let Expr::Path(_) = &*u.expr
+            && let Some(i) = env.find(&path_string(&u.expr).unwrap_or_default())
+            && matches!(env.vars[i].ty, Ty::FGuard(..) | Ty::SGuard(_))
+        {
+            let inner = self.deref(&env.vars[i].ty);
+            return Some((|| {
+                if has_arc(&inner) || self.drops_opaquely(&inner) {
+                    return err(left.span(), self.file(), "an assignment through a lock guard of a value that owns something");
+                }
+                let inner2 = inner.clone();
+                self.expr(
+                    right,
+                    env,
+                    Some(inner.clone()),
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                        if fx.deref(&v.ty) != inner2 {
+                            return err(right.span(), fx.file(), "a value of another type");
+                        }
+                        let place = Place { var: i, steps: vec![], ty: inner2.clone() };
+                        fx.write_place(&place, v.t.clone(), env, k.clone())
+                    }),
+                )
+            })());
         }
         let (base, field, inner) = self.lock_temp(&u.expr, &env)?;
         Some((|| {
@@ -1594,9 +1726,9 @@ impl<'a> Fcx<'a> {
         ))
     }
 
-    /// `for x in v.iter()` and `for x in v.iter().take(n)` for a list `v`
-    /// (borrowed: each element by reference, an `Arc` as its address); `for
-    /// i in lo..=hi` for `usize` (`Rust.forRangeIncl`).
+    /// `for x in v.iter()`, `for x in &v` and `for x in v.iter().take(n)`
+    /// for a list `v` (borrowed: each element by reference, an `Arc` as its
+    /// address); `for i in lo..=hi` for `usize` (`Rust.forRangeIncl`).
     pub(super) fn os_for(&mut self, fl: &'a syn::ExprForLoop, env: Env, k: K<'a>) -> Option<R<String>> {
         if !self.os() {
             return None;
@@ -1667,16 +1799,44 @@ impl<'a> Fcx<'a> {
                 }),
             ));
         }
-        // `v.iter()`, `v.iter().take(n)`.
-        let (it, take): (&'a syn::ExprMethodCall, Option<&'a Expr>) = match &*fl.expr {
+        // `m.iter()` for a map held by a locked `static`: its pairs, keys
+        // ascending, borrowed (an `Arc` value as its object's address).
+        if let Expr::MethodCall(it) = &*fl.expr
+            && it.method == "iter"
+            && it.args.is_empty()
+            && let Some((sname, kt, vt)) = self.map_static(&it.receiver, &env)
+        {
+            let elem = Ty::Tuple(vec![kt, borrowed(&vt)]);
+            let body = &fl.body;
+            let pat: &'a Pat = &fl.pat;
+            return Some((|| {
+                let st = self.st(&env)?;
+                let list = format!("{st}.{sname}");
+                let ety = self.cx.lean_ty(&elem);
+                self.loop_common(
+                    body,
+                    None,
+                    env,
+                    None,
+                    Some((pat, elem)),
+                    move |_fx, sty, rty, init, lam| {
+                        Ok(format!("@Rust.forList {} {} {ety} {} {} {lam}", paren(&sty), paren(&rty), paren(&list), paren(&init)))
+                    },
+                    k,
+                )
+            })());
+        }
+        // `v.iter()`, `v.iter().take(n)`, `&v` (the same as `v.iter()`).
+        let (recv, take): (&'a Expr, Option<&'a Expr>) = match &*fl.expr {
             Expr::MethodCall(t) if t.method == "take" && t.args.len() == 1 => match &*t.receiver {
-                Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => (it, Some(&t.args[0])),
+                Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => (&it.receiver, Some(&t.args[0])),
                 _ => return None,
             },
-            Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => (it, None),
+            Expr::MethodCall(it) if it.method == "iter" && it.args.is_empty() => (&it.receiver, None),
+            Expr::Reference(r) if r.mutability.is_none() && matches!(&*r.expr, Expr::Path(_)) => (&r.expr, None),
             _ => return None,
         };
-        let Some(Ty::Vec(elem)) = self.ty_of(&it.receiver, &env).map(|t| self.deref(&t)) else { return None };
+        let Some(Ty::Vec(elem)) = self.ty_of(recv, &env).map(|t| self.deref(&t)) else { return None };
         let elem = match *elem {
             Ty::Arc(o) => Ty::Obj(o),
             t if !has_arc(&t) => t,
@@ -1685,7 +1845,7 @@ impl<'a> Fcx<'a> {
         let body = &fl.body;
         let pat: &'a Pat = &fl.pat;
         Some(self.borrow(
-            &it.receiver,
+            recv,
             env,
             None,
             Rc::new(move |fx: &mut Fcx<'a>, env: Env, l: Val| {
@@ -1900,8 +2060,8 @@ impl<'a> Fcx<'a> {
 
 impl<'a> Fcx<'a> {
     /// The type of `let x = e;` without one (in the `os` crate): a
-    /// `Unit::type_hints` entry for the function, or for `Vec::new()` the
-    /// type of a later `x.push(v)`'s `v`.
+    /// `Unit::type_hints` entry for the function, or for `Vec::new()` and
+    /// `Vec::with_capacity(n)` the type of a later `x.push(v)`'s `v`.
     pub(super) fn os_let_ty(&self, x: &str, e: &Expr, env: &Env) -> Option<Ty> {
         if !self.os() {
             return None;
@@ -1910,7 +2070,12 @@ impl<'a> Fcx<'a> {
             return self.cx.parse_ty_str(h.ty).ok();
         }
         let Expr::Call(c) = e else { return None };
-        if !c.args.is_empty() || path_string(&c.func).as_deref() != Some("Vec::new") {
+        let ctor_ok = match path_string(&c.func).as_deref() {
+            Some("Vec::new") => c.args.is_empty(),
+            Some("Vec::with_capacity") => c.args.len() == 1,
+            _ => false,
+        };
+        if !ctor_ok {
             return None;
         }
         struct V<'v, 'b> {

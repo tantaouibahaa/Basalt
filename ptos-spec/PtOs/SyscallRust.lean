@@ -90,7 +90,10 @@ theorem uk_steps {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {st cur : Mm.St} 
 /-! ## The opaque functions -/
 
 /-- A run of an opaque function: nothing `UK` constrains changes but kernel
-memory (no guarded byte). -/
+memory (no guarded byte), and no strong count of a process object and not
+the process table changes (as the calling thread sees it: references other
+threads take and drop are theirs; the functions that return new references,
+`find` and `list`, have their own contracts, `FindOk` and `ListOk`). -/
 structure OK (σ : Sys) (st st' : Mm.St) : Prop where
   asids : st'.ASIDS = st.ASIDS
   pool : st'.POOL = st.POOL
@@ -99,6 +102,8 @@ structure OK (σ : Sys) (st st' : Mm.St) : Prop where
   bufs : st'.bufs.addr = st.bufs.addr
   mm : st'.Process_mm = st.Process_mm
   mem : ∀ x, Guarded σ x → st'.mem x = st.mem x
+  strong : st'.Process_strong = st.Process_strong
+  table : st'.TABLE = st.TABLE
 
 /-- What the opaque functions of the system call layer are assumed to do:
 every run that returns is `OK`. -/
@@ -115,6 +120,49 @@ theorem uk_kOnly {α : Type} {σ : Sys} {q : Nat} {st cur : Mm.St} {f : Mm.St �
 /-- The buffers the run gives are kernel memory. -/
 def BufsOk (σ : Sys) (b : Rust.Bufs) : Prop := ∀ i n, KernelBuf σ ⟨b.addr i n, n⟩
 
+/-- The buffers the translation can use are kernel memory: `BufsOk`
+restricted to the buffers `heapBuf` and `placeBytes` accept (a nonzero
+address, no wrap around the address space). `PtOs/BufLayout.lean` derives
+it from where the heap lies. -/
+def BufsOkW (σ : Sys) (b : Rust.Bufs) : Prop :=
+  ∀ (i : Nat) (n : UInt64), (b.addr i n).toNat ≠ 0 → (b.addr i n).toNat + n.toNat ≤ UInt64.size → KernelBuf σ ⟨b.addr i n, n⟩
+
+/-- The buffers the translation can use are in frames the kernel owns, none
+of them one of its three tables: kernel memory in every state reached
+(`ElfRust.steps_kernel_owner`), whatever address spaces are made meanwhile
+(`spawn`'s `setup_stack` places bytes while it builds one). `PtOs/BufLayout.lean`
+derives it from where the heap lies. -/
+def BufsK (σ : Sys) (b : Rust.Bufs) : Prop :=
+  ∀ (i : Nat) (n : UInt64), (b.addr i n).toNat ≠ 0 → (b.addr i n).toNat + n.toNat ≤ UInt64.size →
+    ∀ x, (b.addr i n).toNat ≤ x → x < (b.addr i n).toNat + n.toNat → σ.owner (x / 4096) = .kernel ∧
+      x / 4096 ≠ σ.K.l1f ∧ x / 4096 ≠ σ.K.l2f ∧ x / 4096 ≠ σ.K.l3f
+
+theorem bufsOkW_of_bufsK {σ : Sys} {b : Rust.Bufs} (h : BufsK σ b) : BufsOkW σ b :=
+  fun i n h0 hw => kernelBuf_of_kernel (h i n h0 hw)
+
+/-- `BufsOk` is the stronger. -/
+theorem bufsOkW_of_bufsOk {σ : Sys} {b : Rust.Bufs} (h : BufsOk σ b) : BufsOkW σ b := fun i n _ _ => h i n
+
+/-- An empty range is a kernel buffer. -/
+theorem kernelBuf_empty (σ : Sys) {b : Rust.Slice} (h : b.len.toNat = 0) : KernelBuf σ b := by
+  intro x h1 h2
+  rw [h] at h2
+  exact absurd h2 (by omega)
+
+/-- `TTBR0_EL1` holds the kernel's tables or process `q`'s (a system call of
+`q` runs on its own tables, `process_main`'s `set_address_space`). -/
+def TtbrQ (σ : Sys) (q : Nat) (s : State) : Prop :=
+  s.sys.TTBR0_EL1 = kernelTtbr σ.K ∨ ∃ P, σ.procs q = .some P ∧ s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid
+
+/-- The process objects' memory maps, as process `q` (object `p`) sees them:
+every other object's is the handle of a live address space other than `q`'s,
+and two objects never share one (`Process::mm` is private to its object and
+only `spawn` puts a new one there, `Mm::new`'s). -/
+structure Objs (σ : Sys) (q : Nat) (p : UInt64) (st : Mm.St) : Prop where
+  other : ∀ a m, a ≠ p → st.Process_mm a = .some m → ∃ r P, r ≠ q ∧ Mmu.Handle σ r P m.space
+  inj : ∀ a b ma mb r P R, a ≠ b → st.Process_mm a = .some ma → st.Process_mm b = .some mb →
+    Mmu.Handle σ r P ma.space → Mmu.Handle σ r R mb.space → False
+
 /-- The calling process's memory map, if any, is the handle of `q`'s live
 address space. -/
 def MmOk (σ : Sys) (q : Nat) (p : UInt64) (st : Mm.St) : Prop :=
@@ -126,7 +174,9 @@ structure Pre (c : Mm.Ctx) (σ : Sys) (s : State) (q : Nat) (p : UInt64) (st : M
   rel : Mmu.Rel c.mmu σ (mmuSt st) s
   mm : MmOk σ q p st
   stack : StackOk σ st.stack
-  bufs : BufsOk σ st.bufs
+  bufs : BufsK σ st.bufs
+  objs : Objs σ q p st
+  ttbr : TtbrQ σ q s
 
 theorem pre_stack {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
     (k : UK σ q st cur) : StackOk σ cur.stack := by
@@ -135,10 +185,10 @@ theorem pre_stack {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st
   exact E.stack i
 
 theorem pre_bufs {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
-    (k : UK σ q st cur) : BufsOk σ cur.bufs := by
+    (k : UK σ q st cur) : BufsOkW σ cur.bufs := by
   intro i n
   rw [k.bufs]
-  exact E.bufs i n
+  exact bufsOkW_of_bufsK E.bufs i n
 
 theorem pre_mm {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
     (k : UK σ q st cur) : MmOk σ q p cur := by
@@ -178,36 +228,40 @@ theorem uk_stackBuf {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {
     rw [eb]
     exact hw
 
-/-- `vec![0u8; n]` on the heap. -/
-theorem uk_heapBuf {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {len : UInt64}
-    {t : Rust.Slice × Rust.Mem × Rust.Bufs} (E : Pre c σ s q p st) (k : UK σ q st cur)
-    (h : Rust.heapBuf cur.mem cur.bufs len = .ok t) :
+/-- `vec![0u8; n]` on the heap, with `BufsOkW` of the current buffers. -/
+theorem uk_heapBuf_w {σ : Sys} {q : Nat} {st cur : Mm.St} {len : UInt64} {t : Rust.Slice × Rust.Mem × Rust.Bufs}
+    (k : UK σ q st cur) (hB : BufsOkW σ cur.bufs) (h : Rust.heapBuf cur.mem cur.bufs len = .ok t) :
     UK σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 := by
   obtain ⟨b, m', k'⟩ := t
   unfold Rust.heapBuf at h
-  have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n len, len⟩ := pre_bufs E k cur.bufs.n len
   by_cases hc : (cur.bufs.addr cur.bufs.n len).toNat = 0 ∨ UInt64.size < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat
   · rw [if_pos hc] at h
     cases h
   · rw [if_neg hc] at h
     cases h
-    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, ?_⟩
-    · by_cases e : (cur.bufs.addr cur.bufs.n len).toNat ≤ x ∧ x < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat
-      · exact absurd hx (kernelBuf_not_guarded kb e.1 e.2)
-      · exact absurd (if_neg e) hne
-    · have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat := fun e => hc (Or.inr e)
-      show (cur.bufs.addr cur.bufs.n len).toNat + len.toNat ≤ UInt64.size
+    have h0 : (cur.bufs.addr cur.bufs.n len).toNat ≠ 0 := fun e => hc (Or.inl e)
+    have hw : (cur.bufs.addr cur.bufs.n len).toNat + len.toNat ≤ UInt64.size := by
+      have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat := fun e => hc (Or.inr e)
       omega
+    have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n len, len⟩ := hB cur.bufs.n len h0 hw
+    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
+    by_cases e : (cur.bufs.addr cur.bufs.n len).toNat ≤ x ∧ x < (cur.bufs.addr cur.bufs.n len).toNat + len.toNat
+    · exact absurd hx (kernelBuf_not_guarded kb e.1 e.2)
+    · exact absurd (if_neg e) hne
 
-/-- A byte list borrowed as a slice: placed in a kernel buffer. -/
-theorem uk_placeBytes {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {l : List UInt8}
+/-- `vec![0u8; n]` on the heap. -/
+theorem uk_heapBuf {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {len : UInt64}
     {t : Rust.Slice × Rust.Mem × Rust.Bufs} (E : Pre c σ s q p st) (k : UK σ q st cur)
-    (h : Rust.placeBytes cur.mem cur.bufs l = .ok t) :
+    (h : Rust.heapBuf cur.mem cur.bufs len = .ok t) :
+    UK σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 :=
+  uk_heapBuf_w k (pre_bufs E k) h
+
+/-- A byte list borrowed as a slice, with `BufsOkW` of the current buffers. -/
+theorem uk_placeBytes_w {σ : Sys} {q : Nat} {st cur : Mm.St} {l : List UInt8} {t : Rust.Slice × Rust.Mem × Rust.Bufs}
+    (k : UK σ q st cur) (hB : BufsOkW σ cur.bufs) (h : Rust.placeBytes cur.mem cur.bufs l = .ok t) :
     UK σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 := by
   obtain ⟨b, m', k'⟩ := t
   unfold Rust.placeBytes at h
-  have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length), UInt64.ofNat l.length⟩ :=
-    pre_bufs E k cur.bufs.n _
   by_cases hc : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat = 0 ∨ UInt64.size ≤ l.length ∨
       UInt64.size < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length
   · rw [if_pos hc] at h
@@ -220,16 +274,26 @@ theorem uk_placeBytes {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64}
         omega
       show l.length % UInt64.size = l.length
       exact Nat.mod_eq_of_lt this
-    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, ?_⟩
-    · by_cases e : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
-          x < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length
-      · exact absurd hx (kernelBuf_not_guarded kb e.1 (by rw [hlen]; exact e.2))
-      · exact absurd (if_neg e) hne
-    · have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length :=
+    have h0 : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat ≠ 0 := fun e => hc (Or.inl e)
+    have hw : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + (UInt64.ofNat l.length).toNat ≤ UInt64.size := by
+      have : ¬UInt64.size < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length :=
         fun e => hc (Or.inr (Or.inr e))
-      show (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + (UInt64.ofNat l.length).toNat ≤ UInt64.size
       rw [hlen]
       omega
+    have kb : KernelBuf σ ⟨cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length), UInt64.ofNat l.length⟩ :=
+      hB cur.bufs.n _ h0 hw
+    refine ⟨uk_step k rfl rfl rfl rfl rfl rfl (fun x hx hne => ?_), kb, hw⟩
+    by_cases e : (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
+        x < (cur.bufs.addr cur.bufs.n (UInt64.ofNat l.length)).toNat + l.length
+    · exact absurd hx (kernelBuf_not_guarded kb e.1 (by rw [hlen]; exact e.2))
+    · exact absurd (if_neg e) hne
+
+/-- A byte list borrowed as a slice: placed in a kernel buffer. -/
+theorem uk_placeBytes {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {l : List UInt8}
+    {t : Rust.Slice × Rust.Mem × Rust.Bufs} (E : Pre c σ s q p st) (k : UK σ q st cur)
+    (h : Rust.placeBytes cur.mem cur.bufs l = .ok t) :
+    UK σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 :=
+  uk_placeBytes_w k (pre_bufs E k) h
 
 /-- `d.copy_from_slice(b)` into a kernel buffer. -/
 theorem uk_copyFromList {σ : Sys} {q : Nat} {st cur : Mm.St} {d : Rust.Slice} {l : List UInt8} {m' : Rust.Mem}

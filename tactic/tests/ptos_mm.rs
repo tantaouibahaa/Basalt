@@ -21,7 +21,7 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 11] = [
+const MODULES: [&str; 10] = [
     "Rust.Std",
     "PtOs.Generated.Mm",
     "PtOs.El1Rust",
@@ -31,11 +31,10 @@ const MODULES: [&str; 11] = [
     "PtOs.SyscallRust",
     "PtOs.SyscallFs",
     "PtOs.SyscallInfo",
-    "PtOs.SyscallSpawn",
-    "PtOs.SyscallDispatch",
+    "PtOs.ProcDrop",
 ];
 
-const THEOREMS: [&str; 62] = [
+const THEOREMS: [&str; 58] = [
     "PtOs.MmRust.reach_map",
     "PtOs.MmRust.reach_unmap",
     "PtOs.MmRust.map_region_reach",
@@ -89,15 +88,11 @@ const THEOREMS: [&str; 62] = [
     "PtOs.MmRust.sys_ioctl_uk",
     "PtOs.MmRust.sys_pipe_uk",
     "PtOs.MmRust.sys_dup2_uk",
-    "PtOs.MmRust.sys_kill_uk",
     "PtOs.MmRust.sys_sleep_uk",
-    "PtOs.MmRust.sys_setfg_uk",
-    "PtOs.MmRust.sys_wait_uk",
-    "PtOs.MmRust.sys_procinfo_uk",
     "PtOs.MmRust.sys_sysinfo_uk",
     "PtOs.MmRust.sys_hwinfo_uk",
-    "PtOs.MmRust.sys_spawn_split",
-    "PtOs.MmRust.dispatch_done",
+    "PtOs.MmRust.dropArc_ran",
+    "PtOs.MmRust.ran_uk",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {
