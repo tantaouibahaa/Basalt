@@ -560,9 +560,7 @@ impl<'s> Cx<'s> {
             return None;
         }
         Some((|| {
-            let self_ty = if self.objects.contains_key(tname) {
-                Ty::Obj(tname.to_string())
-            } else if self.opaque_drop(tname) && !self.structs.contains_key(tname) {
+            let self_ty = if self.objects.contains_key(tname) || (self.opaque_drop(tname) && !self.structs.contains_key(tname)) {
                 Ty::Obj(tname.to_string())
             } else {
                 return err(sig.span(), &f, format!("a closure method of `{tname}`, not an object or a type behind an `Arc`"));

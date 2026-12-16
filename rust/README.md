@@ -37,12 +37,16 @@ so that properties of Rust code can be proved in Basalt. Its units:
   tables only through the refined `map`/`unmap`/`new` and to copy only to
   and from the process's own frames; the same unit translates the system
   call layer, `os/src/syscall.rs` (`dispatch` and every `sys_*`), with the
-  calling `Process` an object (its `mm`, `files` and `cwd` fields) and the
-  VFS, pipes, the process table, the console and `process::spawn` opaque
-  (from `os/src/process.rs`, `os/src/vfs.rs`, `os/src/lib.rs` and the core
+  calling `Process` an object (its `mm`, `files`, `cwd`, `pid`, `sid`,
+  `group_killed` and `thread` fields, its `Arc`s counted) and the VFS,
+  pipes, the console and the process table's accessors opaque (from
+  `os/src/process.rs`, `os/src/vfs.rs`, `os/src/lib.rs` and the core
   crate's `src/kernel.rs`, `src/platform/mod.rs`, `src/arch/vectors.rs`:
-  the types and the records it reads), proved in
-  `ptos-spec/PtOs/Syscall*.lean` to reach user memory only through the
+  the types and the records it reads), and process creation and reaping:
+  `process::spawn`, `Mm::setup_stack`, `wait_child` and `count`, with the
+  process table `TABLE` (a `BTreeMap`) and the exit wait queue `EXITED`,
+  proved in `ptos-spec/PtOs/Syscall*.lean`, `ProcDrop.lean`,
+  `WaitRust.lean`, `SpawnRust.lean` to reach user memory only through the
   calling process's memory map and to be accepted steps keeping `Mmu.Rel`;
 - pt-os's Rust boot path on the `virt` board, `boot_primary`
   (`src/kernel.rs`) up to its call of the application's `kernel_main`:
@@ -493,6 +497,101 @@ Not modelled (a run that returns had none fail): whether the allocations
 of strings, `Vec::with_capacity` and the byte lists fail (a failed
 allocation aborts the kernel).
 
+**Process creation and reaping** (in the `os` crate;
+`src/translate/procs.rs`; what `process::spawn`, `Mm::setup_stack` and
+`wait_child` use):
+- lists: `l.iter().map(f).sum()` of `usize`s (`Rust.sumMapM`: `f` on each
+  element in turn, added up from 0 with `+`, which overflows as the build
+  says; `f` may use the state), `Vec::with_capacity(n)` whose element type a
+  later `push` fixes, `for x in &v` (as `v.iter()`), `v.resize(n, x)`
+  (`Rust.resize`; it may allocate, `Rust.Heap.grow`), `&[a, ..]` where a
+  `&[u8]` is expected (the bytes placed, `Rust.placeBytes`);
+- a field of an owned struct (`opts.cwd`) is read; one that owns a value
+  (an `Arc`, a struct with an opaque drop) only borrowed (a method's
+  receiver, `&`): moving it out is refused;
+- **maps**: `BTreeMap<K, V>` is a list of key-value pairs, keys ascending
+  (`List (K × V)`); in a `static` lock (`static TABLE:
+  IrqSpinLock<BTreeMap<..>>`, initially `BTreeMap::new()`, the empty list)
+  its guard keeps the contents in the state, `St.TABLE`, which is read and
+  written in place, so functions called while it is held (opaque accessors,
+  `alloc_pid(&t)`, given the map as a value) see them. On it: `len()`,
+  `get(&k).cloned()` (`Rust.mapGet`, a new reference: `Rust.Arc.cloneOpt`),
+  `insert(k, v)` and `remove(&k)` (`Rust.mapInsert` with the key order,
+  `Rust.mapRemove`: the value moved in, the old one given back, owned),
+  `values().filter(f).count()` and `values().any(f)` (`Rust.filterCountM`,
+  `Rust.anyM` over `Rust.mapValues`, `f` using the state, in order), `for
+  (k, v) in t.iter()` (the pairs, an `Arc` value as its object's address);
+  `*g = v` through such a guard (or an object field's) only of a value that
+  owns nothing;
+- `Option`s: `o.clone()` (of a value that owns nothing: the same value; of a
+  struct with an opaque drop: `clone_T` of it, if any), `o.unwrap_or_else(||
+  e)` (`e` translated in place, in the `None` branch: the closure is called
+  at most once, right away; it may not `return`, use `?` or define a
+  closure), `o.map_or(d, f)` of an object reference, `f` reading its fields
+  (`Rust.mapOrM`); `match (a, b, ..)` of components owning nothing (`&x`
+  of an `Option<Arc<T>>` borrowed) with arms of `_`, names, `Some(p)`,
+  `None`, integer literals and `|`, compiled column by column into nested
+  `match`es and `if`s in Rust's arm order (each arm's body translated on each
+  path reaching it; a guard is refused); `None if g => a` followed by `None
+  => b`, one arm;
+- **drop glue**: a struct of the unit holding a value with `Drop` (`Mm`, its
+  `AddressSpace`) has a generated drop, `S.drop` (its fields' drops in
+  declaration order: a dependency's `Drop` translated, an opaque drop,
+  `Option`s of them); a local of it is owned, moved and dropped through it
+  (`Ty::Glue`); an object whose `Arc`s are counted (`Unit::arcs`: `Process`)
+  and whose modelled fields have drops has `T.dropArc`: the count goes
+  down, `.ub` at 0; at the last reference the fields with drops are dropped
+  in declaration order (an `Option` field left `None`), then the object is
+  freed (`heap.frees`); drops of an `Arc<T>` (also in an `Option`, a
+  `Result`'s `Ok` value, a `Vec`) call it, and an assigned local's old value
+  is dropped through it; a value holding `Arc`s nested in `Option`s,
+  `Result`s and `Vec`s (`Result<Option<Arc<File>>, Errno>`) is dropped
+  through the nested drops (`Rust.dropResM (Rust.dropOptM drop_File)`), also
+  by `let _ = e` of a temporary; `x.clone()` of an `Arc<T>` with an opaque
+  drop is the same address (a new reference, dropped through `drop_T`);
+- `Arc::new(T { .. })` of a counted object (every field given):
+  the fields' values in order, an allocation (`Rust.Heap.grow`) at the
+  run's next object address (`Rust.Objs`, `St.objs`; `Rust.Arc.new`: count
+  1, `.ub` if the address is null or a live object's), the modelled fields
+  set there (a lock's or an atomic's `new(e)` gives `e`); a field the unit
+  does not model must have an initializer without effect that owns
+  nothing (a literal, `None`, a path, a field of one, `W::new` of one);
+- **closure methods**: an opaque `&self` method `fn m<R>(&self, f: impl
+  FnOnce(A) -> R) -> Result<R, E>` (`Inode::with_data`) is the parameter
+  `T_m : Self → St → Rust.Out (Rust.Result A E × St)`, what the closure is
+  called with or the error; a call runs the closure's body in place on
+  `Ok` (wrapped in `Ok`), and `x.m(|a| ..)?`, `x.m(|a| ..)??` test the
+  results without a second copy of what follows; the body may not
+  `return`, use `?` or define a closure, but may assign the caller's
+  locals (it runs at once);
+- `f(&mut x, ..)` for a translated function whose first parameter is `&mut
+  T` (`elf::load(&mut mm, d)`) and a local `x`: state passing, as for a
+  `&mut self` method; a join point after branches that rebind a local
+  holding drop glue takes it as a parameter;
+- `format!("..{}..", x, ..)` of integers: the text with each `{}` the next
+  argument in decimal (`Rust.decimal`); any other placeholder is refused;
+- a record (`Unit::records`: `TrapFrame`) built by a `const fn` of no
+  parameters whose body is a struct expression (`TrapFrame::zeroed()`): the
+  listed fields' constant values; its fields assigned as a local's;
+- **threads**: the core crate's `Builder`, `JoinHandle` and `Thread` are
+  opaque values (`Nat`), their methods opaque functions
+  (`Unit::extern_opaque`), `clone()` of one the same value; `b.spawn(move
+  || f(x, ..))` for a function `f` of the file and locals `x, ..` is the
+  parameter `Builder_spawn_f : Builder → τ.. → St → Rust.Out ((Rust.Result
+  JoinHandle Unit) × St)`: the locals are moved into the closure; on `Ok`
+  the new thread owns them, on `Err` they are dropped, right after the call;
+- **wait queues**: a `static Q: WaitQueue = WaitQueue::new()` of the core
+  crate; `let mut f = || body;` (no parameters) is kept by name and
+  translated where `Q.wait_until(&mut f)` or
+  `Q.wait_until_interruptible(&mut f)` calls it: the body as a function of
+  the variables it assigns (`S → St → Rust.Out (Bool × S × St)`; it may lock,
+  loop and call, not `return` or use `?`), called until it returns `true`
+  (`Rust.waitUntil Q_block`, `Rust.waitUntilI Q_interrupted Q_block`: before
+  each block the interruptible wait checks `Q_interrupted` and gives
+  `Err(())`), blocking at most `St.waits` times (an input: a run blocking
+  more often claims nothing, `.ub`); the variables take the values of the
+  last call.
+
 **Loops that run while a device answers.** `while let PAT = e { body }`
 is accepted only in a function whose `LoopHint` is `DEVICE_MEASURE`
 (`"@device"`): `loop { match e { PAT => body, _ => break } }` under
@@ -678,8 +777,8 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 12,000 lines of Rust (`src/translate.rs`,
-   `src/translate/os.rs`).
+   CPS plumbing. It is about 14,000 lines of Rust (`src/translate.rs`,
+   `src/translate/os.rs`, `src/translate/procs.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
    - checked arithmetic panics exactly when rustc's overflow checks fire,
@@ -809,18 +908,51 @@ function only if all of the following hold.
     the subset): the theorems hold for whatever they return, given that
     they change no page-table state (`PtOs.MmRust.Pure`).
 24. **The system call layer's opaque functions** (the VFS, pipes, the fd
-    tables, the process table, the console, the scheduler's blocking
-    calls, the statistics, the drops of `Arc<File>`, `Arc<Inode>`,
-    `Arc<Process>`, `FdTable`, `SpawnOptions`) are parameters; the
-    theorems assume what `ptos-spec/PtOs/SyscallRust.lean` states
-    (`KOnly`: no page table, user frame, allocator, ASID, `asm!` log,
-    buffer address or memory map changes), and `process::spawn`'s contract
-    (`SpawnOk`). Byte lists borrowed as slices and heap byte buffers are
+    tables, the process table's accessors, the console, the scheduler's
+    blocking calls, the statistics, the drops of `Arc<File>`, `Arc<Inode>`,
+    `FdTable`, `SpawnOptions`) are parameters; the theorems assume what
+    `ptos-spec/PtOs/SyscallRust.lean` and `ProcDrop.lean` state (`KOnly`:
+    no page table, user frame, allocator, ASID, `asm!` log, buffer address,
+    memory map, strong count of a process or process table change, as the
+    calling thread sees it; `FindOk`, `ListOk`, `StatusOk`, `AllocOk` for
+    the functions returning references, the exit status and a new pid).
+    `process::spawn` and `wait_child` are no longer parameters but
+    translated, and the drop of an `Arc<Process>` is the generated
+    `Process.dropArc` (item 26). Byte lists borrowed as slices and heap byte buffers are
     at addresses the run gives (`St.bufs`, as stack arrays: item 22),
     assumed kernel memory (`BufsOk`); placing a list's bytes there when it
     is borrowed stands for the `Vec`'s buffer, whose bytes rustc keeps
     there. A record's other fields are not read. `String`s are valid
     UTF-8 by construction, which the translation does not use.
+25. **Wait queues.** `WaitQueue::wait_until(_interruptible)` is its
+    closure called until it holds, blocking in between; what happens while
+    the thread is blocked is the opaque `Q_block` (and the interrupt check
+    `Q_interrupted`), whatever the rest of the system does as the thread sees
+    it. The closure is called with the wait queue's lock held and interrupts
+    masked, as the translation's atomic steps assume (item 5). The bound
+    `St.waits` is an input: the theorems hold for every bound.
+26. **Objects allocated and freed.** `Arc::new` returns the run's next
+    object address (`St.objs`, an input), and the translation assumes the
+    allocator's answer is no live object's (`.ub` otherwise, so the theorems
+    are about runs where it holds). At the last reference to a counted
+    object its modelled fields with drops are dropped (an `Option` field
+    then `None`), as `drop_slow`'s `drop_in_place` does; its fields the unit
+    does not model (`Process::name`, `status`, ...) are freed without effect
+    on the state, and so are values moved into such fields.
+27. **Closure methods.** `Inode::with_data(f)` is modelled as the argument
+    it would call `f` with (or its error), `Inode_with_data`, then `f`'s body:
+    that it calls `f` at most once, right away, with the file's bytes (the
+    inode's data lock held meanwhile, not modelled), is read off
+    `os/src/vfs.rs:266-272`.
+28. **Threads.** `Builder::spawn(f)` makes a thread that will run `f`; on
+    `Ok` the new thread owns what `f` captured, on `Err` it was dropped
+    (`create_thread` failing drops the closure). The core crate's
+    `Builder`, `JoinHandle` and `Thread` are opaque values: their clones and
+    drops change only the scheduler's state (the `Tcb`'s count, the join
+    packet), which is not part of this unit's state.
+29. **`format!` of integers** writes them in decimal, without padding
+    (`Rust.decimal`); the string's allocation does not fail (as for item
+    24's strings).
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the
