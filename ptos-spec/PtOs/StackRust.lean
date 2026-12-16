@@ -44,13 +44,18 @@ second). -/
 def KOnlyRM {α β : Type} (c : Mm.Ctx) (f : Mm.St → Rust.Out (α × β × Mm.St)) : Prop :=
   ∀ σ s st r, Mmu.Rel c.mmu σ (mmuSt st) s → f st = .ok r → OK σ st r.2.2
 
-/-- A read of the image that changes neither the page-table state nor the
-buffers. -/
+/-- A read of the image that changes nothing (`rd::<N>` reads the image's
+bytes). -/
 def PureB {α : Type} (f : Rust.Slice → UInt64 → Mm.St → Rust.Out (α × Mm.St)) : Prop :=
-  ∀ s o x q, f s o x = .ok q → mmuSt q.2 = mmuSt x ∧ q.2.bufs = x.bufs
+  ∀ s o x q, f s o x = .ok q → q.2 = x
 
 theorem pure_of_pureB {α : Type} {f : Rust.Slice → UInt64 → Mm.St → Rust.Out (α × Mm.St)} (h : PureB f) : Pure f :=
-  fun s o x q e => (h s o x q e).1
+  fun s o x q e => by rw [h s o x q e]
+
+/-- What the memory map's code leaves alone: the buffers' addresses, the
+process table and the strong counts of the process objects. -/
+def Kept (st : Mm.St) : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat :=
+  (st.bufs.addr, st.TABLE, st.Process_strong)
 
 /-! ## Kernel-owned buffers along a run -/
 
@@ -160,18 +165,18 @@ theorem bufsK_addr {σ : Sys} {b b' : Rust.Bufs} (e : b'.addr = b.addr) (h : Buf
   rw [e]
   exact h i n
 
-/-- `map_region` keeps the buffers. -/
-theorem map_region_bufs {c : Mm.Ctx} {st st' : Mm.St} {m m' : Mm.Mm} {start end_ : UInt64} {perms : Mmu.PagePerms}
+/-- `map_region` keeps what `Kept` keeps. -/
+theorem map_region_kept {c : Mm.Ctx} {st st' : Mm.St} {m m' : Mm.Mm} {start end_ : UInt64} {perms : Mmu.PagePerms}
     {kind : Mm.VmaKind} {r : Rust.Result Unit Mm.Errno} (h : Mm.Mm.map_region c m start end_ perms kind st = .ok (r, m', st')) :
-    st'.bufs = st.bufs := by
+    Kept st' = Kept st := by
   unfold Mm.Mm.map_region at h
   obtain ⟨t2, _, h⟩ := Rust.bind_eq_ok h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · cases h
     rfl
   obtain ⟨t10, h10, h⟩ := Rust.bind_eq_ok h
-  have c10 : CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => x.2.2.bufs = st.bufs)
-      (fun x : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => x.2.2.bufs = st.bufs) t10 := by
+  have c10 : CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => Kept x.2.2 = Kept st)
+      (fun x : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => Kept x.2.2 = Kept st) t10 := by
     refine loopDec_ok h10 rfl ?_
     intro x r hx hb
     rcases ite_ok hb with ⟨_, hb⟩ | ⟨_, hb⟩
@@ -181,8 +186,8 @@ theorem map_region_bufs {c : Mm.Ctx} {st st' : Mm.St} {m m' : Mm.Mm} {start end_
         cases hb
         exact hx
       · obtain ⟨t8, h8, hb⟩ := Rust.bind_eq_ok hb
-        have c8 : CtlOk (fun z : Mm.Mm × UInt64 × Mm.St => z.2.2.bufs = st.bufs)
-            (fun z : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => z.2.2.bufs = st.bufs) t8 := by
+        have c8 : CtlOk (fun z : Mm.Mm × UInt64 × Mm.St => Kept z.2.2 = Kept st)
+            (fun z : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => Kept z.2.2 = Kept st) t8 := by
           refine loopDec_ok h8 hx ?_
           intro z q hz hq
           rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
@@ -193,8 +198,8 @@ theorem map_region_bufs {c : Mm.Ctx} {st st' : Mm.St} {m m' : Mm.Mm} {start end_
           · cases hq
             exact hz
         refine loopThen_ok (P := fun w : Rust.Ctl (Mm.Mm × UInt64 × Mm.St) (Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St) =>
-          CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => x.2.2.bufs = st.bufs)
-            (fun x : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => x.2.2.bufs = st.bufs) w) hb c8 ?_ ?_
+          CtlOk (fun x : Mm.Mm × UInt64 × Mm.St => Kept x.2.2 = Kept st)
+            (fun x : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => Kept x.2.2 = Kept st) w) hb c8 ?_ ?_
         · intro z w hz hw
           obtain ⟨t7, _, hw⟩ := Rust.bind_eq_ok hw
           cases hw
@@ -204,7 +209,7 @@ theorem map_region_bufs {c : Mm.Ctx} {st st' : Mm.St} {m m' : Mm.Mm} {start end_
           exact hz
     · cases hb
       exact hx
-  refine loopThen_ok (P := fun x : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => x.2.2.bufs = st.bufs) h c10 ?_ ?_
+  refine loopThen_ok (P := fun x : Rust.Result Unit Mm.Errno × Mm.Mm × Mm.St => Kept x.2.2 = Kept st) h c10 ?_ ?_
   · intro z w hz hw
     obtain ⟨hp, _, hw⟩ := Rust.bind_eq_ok hw
     cases hw
@@ -234,7 +239,7 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
     {p : Nat} {m m' : Mm.Mm} {argv : List Rust.Slice} {r : Rust.Result (UInt64 × UInt64) Mm.Errno}
     (h0 : Reach c σ0 s0 st0 p m.space st) (hB : BufsK σ0 st.bufs)
     (h : Mm.Mm.setup_stack c m argv st = .ok (r, m', st')) :
-    Reach c σ0 s0 st0 p m'.space st' ∧ st'.bufs.addr = st.bufs.addr := by
+    Reach c σ0 s0 st0 p m'.space st' ∧ Kept st' = Kept st := by
   unfold Mm.Mm.setup_stack at h
   obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
   have e2 : t2.2 = st := sumMapM_state (fun x s r hx => by
@@ -250,11 +255,11 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
   obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok h
   rw [e2] at h4
   have k4 := map_region_reach' hc h0 h4
-  have b4 : t4.2.2.bufs = st.bufs := map_region_bufs h4
+  have b4 : Kept t4.2.2 = Kept st := map_region_kept h4
   -- What every later state keeps: a `Reach` run on the mapped address space,
   -- the buffers' addresses.
-  let R : Mm.St → Prop := fun x => Reach c σ0 s0 st0 p t4.2.1.space x ∧ x.bufs.addr = st.bufs.addr
-  have r4 : R t4.2.2 := ⟨k4, by rw [b4]⟩
+  let R : Mm.St → Prop := fun x => Reach c σ0 s0 st0 p t4.2.1.space x ∧ Kept x = Kept st
+  have r4 : R t4.2.2 := ⟨k4, b4⟩
   have hw : ∀ (x y : Mm.St) (va : UInt64) (d : Rust.Slice) (rr : Rust.Result Unit Mm.Errno),
       R x → Mm.Mm.write_unchecked c t4.2.1 va d x = .ok (rr, y) → R y := by
     intro x y va d rr hx hy
@@ -266,8 +271,12 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
   have hpl : ∀ (x : Mm.St) (l : List UInt8) (t : Rust.Slice × Rust.Mem × Rust.Bufs),
       R x → Rust.placeBytes x.mem x.bufs l = .ok t → R { x with mem := t.2.1, bufs := t.2.2 } := by
     intro x l t hx ht
-    obtain ⟨k, e⟩ := reach_placeBytes hx.1 (bufsK_addr hx.2 hB) ht
-    exact ⟨k, e.trans hx.2⟩
+    have ea : x.bufs.addr = st.bufs.addr := congrArg Prod.fst hx.2
+    obtain ⟨k, e⟩ := reach_placeBytes hx.1 (bufsK_addr ea hB) ht
+    refine ⟨k, ?_⟩
+    show (t.2.2.addr, x.TABLE, x.Process_strong) = Kept st
+    rw [e]
+    exact hx.2
   have hheap : ∀ (x : Mm.St) (g : Rust.Heap), R x → R { x with heap := g } := fun x g hx => ⟨reach_heap hx.1 g, hx.2⟩
   rcases res_ok h with ⟨x1, _, h⟩ | ⟨e3, _, h⟩
   · obtain ⟨t23, h23, h⟩ := Rust.bind_eq_ok h
@@ -334,29 +343,29 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
 
 /-! ## `elf::load` keeps the buffers -/
 
-theorem rb_pure {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace} {B : Rust.Bufs}
-    (h : Reach c σ s st0 p a st ∧ st.bufs = B) (e : mmuSt st' = mmuSt st ∧ st'.bufs = st.bufs) :
-    Reach c σ s st0 p a st' ∧ st'.bufs = B :=
-  ⟨reach_congr h.1 e.1, e.2.trans h.2⟩
+theorem rb_pure {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+    (h : Reach c σ s st0 p a st ∧ Kept st = B) (e : st' = st) :
+    Reach c σ s st0 p a st' ∧ Kept st' = B :=
+  by rw [e]; exact h
 
-theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : Rust.Bufs}
-    {va : UInt64} {data : Rust.Slice} {r : Rust.Result Unit Mm.Errno} (h : Reach c σ s st0 p m.space st ∧ st.bufs = B)
-    (hw : Mm.Mm.write_unchecked c m va data st = .ok (r, st')) : Reach c σ s st0 p m.space st' ∧ st'.bufs = B := by
+theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+    {va : UInt64} {data : Rust.Slice} {r : Rust.Result Unit Mm.Errno} (h : Reach c σ s st0 p m.space st ∧ Kept st = B)
+    (hw : Mm.Mm.write_unchecked c m va data st = .ok (r, st')) : Reach c σ s st0 p m.space st' ∧ Kept st' = B := by
   obtain ⟨σ', P, l, _, _, _, hr, hh, _⟩ := h.1
   obtain ⟨est, _, _, _, _⟩ := write_unchecked_spec hr hh hw
   refine ⟨reach_write h.1 hw, ?_⟩
   rw [est]
   exact h.2
 
-theorem rb_translate {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : Rust.Bufs}
-    {va : UInt64} {o : Option UInt64} (h : Reach c σ s st0 p m.space st ∧ st.bufs = B)
-    (ht : Mm.Mm.translate c m va st = .ok (o, st')) : Reach c σ s st0 p m.space st' ∧ st'.bufs = B := by
+theorem rb_translate {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+    {va : UInt64} {o : Option UInt64} (h : Reach c σ s st0 p m.space st ∧ Kept st = B)
+    (ht : Mm.Mm.translate c m va st = .ok (o, st')) : Reach c σ s st0 p m.space st' ∧ Kept st' = B := by
   obtain ⟨σ', P, l, _, _, _, hr, hh, _⟩ := h.1
   rw [(translate_spec hr hh ht).1]
   exact h
 
-theorem init_heap_bufs {c : Mm.Ctx} {m m' : Mm.Mm} {start : UInt64} {st st' : Mm.St} {u : Unit}
-    (h : Mm.Mm.init_heap c m start st = .ok (u, m', st')) : st'.bufs = st.bufs := by
+theorem init_heap_kept {c : Mm.Ctx} {m m' : Mm.Mm} {start : UInt64} {st st' : Mm.St} {u : Unit}
+    (h : Mm.Mm.init_heap c m start st = .ok (u, m', st')) : Kept st' = Kept st := by
   unfold Mm.Mm.init_heap at h
   obtain ⟨hp, _, h⟩ := Rust.bind_eq_ok h
   cases h
@@ -366,10 +375,10 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : Rust.Bufs} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
+    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
     {mm mm' : Mm.Mm} {elf : Rust.Slice} {b : Bool} {r : Rust.Result UInt64 Mm.Errno}
-    (h0 : Reach c σ s st0 p mm.space st ∧ st.bufs = B) (h : Mm.load.j c u16_at u64_at u32_at mm elf b st = .ok (r, mm', st')) :
-    Reach c σ s st0 p mm'.space st' ∧ st'.bufs = B := by
+    (h0 : Reach c σ s st0 p mm.space st ∧ Kept st = B) (h : Mm.load.j c u16_at u64_at u32_at mm elf b st = .ok (r, mm', st')) :
+    Reach c σ s st0 p mm'.space st' ∧ Kept st' = B := by
   unfold Mm.load.j at h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · cases h
@@ -390,8 +399,8 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
   · cases h
     exact k13
   obtain ⟨t39, h39, h⟩ := Rust.bind_eq_ok h
-  have c39 : CtlOk (fun x : Mm.Mm × UInt64 × Bool × Mm.St => Reach c σ s st0 p x.1.space x.2.2.2 ∧ x.2.2.2.bufs = B)
-      (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p x.2.1.space x.2.2 ∧ x.2.2.bufs = B) t39 := by
+  have c39 : CtlOk (fun x : Mm.Mm × UInt64 × Bool × Mm.St => Reach c σ s st0 p x.1.space x.2.2.2 ∧ Kept x.2.2.2 = B)
+      (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p x.2.1.space x.2.2 ∧ Kept x.2.2 = B) t39 := by
     unfold Rust.forRange at h39
     refine forN_reach _ _ _ _ _ _ k13 h39 ?_
     intro i x q hx hb
@@ -444,16 +453,16 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     · cases hb
       exact k25
     obtain ⟨t31, h31, hb⟩ := Rust.bind_eq_ok hb
-    have k31 : Reach c σ s st0 p t31.2.1.space t31.2.2 ∧ t31.2.2.bufs = B :=
-      ⟨map_region_reach' hc k25.1 h31, (map_region_bufs h31).trans k25.2⟩
+    have k31 : Reach c σ s st0 p t31.2.1.space t31.2.2 ∧ Kept t31.2.2 = B :=
+      ⟨map_region_reach' hc k25.1 h31, (map_region_kept h31).trans k25.2⟩
     refine res_cases hb (fun _ hb => by cases hb; exact k31) (fun x17 hb => ?_)
     obtain ⟨t32, h32', hb⟩ := Rust.bind_eq_ok hb
     have k32 := rb_write k31 h32'
     refine res_cases hb (fun _ hb => by cases hb; exact k32) (fun x18 hb => ?_)
     refine ite_cases hb (fun _ hb => by cases hb; exact k32) (fun _ hb => ?_)
     obtain ⟨t37, h37, hb⟩ := Rust.bind_eq_ok hb
-    have c37 : CtlOk (fun y : UInt64 × Mm.St => Reach c σ s st0 p t31.2.1.space y.2 ∧ y.2.bufs = B)
-        (fun y : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p y.2.1.space y.2.2 ∧ y.2.2.bufs = B) t37 := by
+    have c37 : CtlOk (fun y : UInt64 × Mm.St => Reach c σ s st0 p t31.2.1.space y.2 ∧ Kept y.2 = B)
+        (fun y : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p y.2.1.space y.2.2 ∧ Kept y.2.2 = B) t37 := by
       refine loopDec_ok h37 k32 ?_
       intro y w hy hw
       rcases ite_ok hw with ⟨_, hw⟩ | ⟨_, hw⟩
@@ -471,15 +480,15 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
       · cases hw
         exact hy
     refine loopThen_ok (P := fun w : Rust.Ctl (Mm.Mm × UInt64 × Bool × Mm.St) (Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St) =>
-      CtlOk (fun x : Mm.Mm × UInt64 × Bool × Mm.St => Reach c σ s st0 p x.1.space x.2.2.2 ∧ x.2.2.2.bufs = B)
-        (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p x.2.1.space x.2.2 ∧ x.2.2.bufs = B) w) hb c37 ?_ ?_
+      CtlOk (fun x : Mm.Mm × UInt64 × Bool × Mm.St => Reach c σ s st0 p x.1.space x.2.2.2 ∧ Kept x.2.2.2 = B)
+        (fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p x.2.1.space x.2.2 ∧ Kept x.2.2 = B) w) hb c37 ?_ ?_
     · intro z w hz hw
       cases hw
       exact hz
     · intro z w hz hw
       cases hw
       exact hz
-  refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p x.2.1.space x.2.2 ∧ x.2.2.bufs = B) h c39 ?_ ?_
+  refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St => Reach c σ s st0 p x.2.1.space x.2.2 ∧ Kept x.2.2 = B) h c39 ?_ ?_
   · intro z w hz hw
     rcases ite_ok hw with ⟨_, hw⟩ | ⟨_, hw⟩
     · cases hw
@@ -487,7 +496,7 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     obtain ⟨t38, h38, hw⟩ := Rust.bind_eq_ok hw
     obtain ⟨e1, e2⟩ := init_heap_spec h38
     cases hw
-    refine ⟨?_, (init_heap_bufs h38).trans hz.2⟩
+    refine ⟨?_, (init_heap_kept h38).trans hz.2⟩
     show Reach c σ s st0 p t38.2.1.space t38.2.2
     rw [e2]
     exact reach_congr hz.1 e1
@@ -504,10 +513,10 @@ theorem load_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : Rust.Bufs} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
+    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
     {mm mm' : Mm.Mm} {elf : Rust.Slice} {r : Rust.Result UInt64 Mm.Errno}
-    (h0 : Reach c σ s st0 p mm.space st ∧ st.bufs = B) (h : Mm.load c u16_at u64_at u32_at mm elf st = .ok (r, mm', st')) :
-    Reach c σ s st0 p mm'.space st' ∧ st'.bufs = B := by
+    (h0 : Reach c σ s st0 p mm.space st ∧ Kept st = B) (h : Mm.load c u16_at u64_at u32_at mm elf st = .ok (r, mm', st')) :
+    Reach c σ s st0 p mm'.space st' ∧ Kept st' = B := by
   unfold Mm.load at h
   obtain ⟨t2, _, h⟩ := Rust.bind_eq_ok h
   obtain ⟨t5, _, h⟩ := Rust.bind_eq_ok h
