@@ -651,6 +651,9 @@ pub const PTOS_MM: Unit = Unit {
         "Mm",
         "os/src/vfs.rs:FdTable",
         "src/platform/mod.rs:MAX_CPUS",
+        "os/src/process.rs:Pid",
+        "os/src/process.rs:TABLE",
+        "os/src/process.rs:EXITED",
         "max_process_pages",
         "user_frames_available",
         "page_up",
@@ -713,7 +716,6 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/vfs.rs:File::write",
         "os/src/syscall.rs:CHUNK",
         "os/src/syscall.rs:sys_write",
-        "os/src/process.rs:Pid",
         "os/src/process.rs:Process::pgid",
         "os/src/vfs.rs:File::read_as",
         "os/src/syscall.rs:sys_read",
@@ -767,6 +769,21 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/process.rs:Output",
         "os/src/process.rs:SpawnOptions",
         "os/src/process.rs:Image",
+        "ARG_MAX",
+        "Mm::setup_stack",
+        "os/src/process.rs:MAX_PROCS",
+        "os/src/process.rs:RESERVED_PROCS",
+        "os/src/process.rs:MAX_CHILDREN",
+        "os/src/process.rs:KERNEL_STACK",
+        "os/src/process.rs:NO_SYSCALL",
+        "os/src/process.rs:count",
+        "os/src/process.rs:resolve_program",
+        "os/src/process.rs:alloc_pid",
+        "os/src/process.rs:Process::killed",
+        "os/src/vfs.rs:FdTable::clear",
+        "os/src/process.rs:Output::file",
+        "os/src/vfs.rs:File::console",
+        "os/src/vfs.rs:Inode::with_data",
         "os/src/process.rs:spawn",
         "os/src/syscall.rs:MAX_ARGS",
         "os/src/syscall.rs:MAX_ARG_LEN",
@@ -778,7 +795,10 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/vfs.rs:mkdir",
         "os/src/syscall.rs:dispatch",
     ],
-    objects: &[Object { name: "Process", fields: &["mm", "files", "cwd"] }, Object { name: "TrapFrame", fields: &["x"] }],
+    objects: &[
+        Object { name: "Process", fields: &["pid", "sid", "mm", "files", "cwd", "group_killed", "thread"] },
+        Object { name: "TrapFrame", fields: &["x"] },
+    ],
     opaque: &[
         Opaque {
             name: "normalize",
@@ -816,11 +836,6 @@ pub const PTOS_MM: Unit = Unit {
         Opaque { name: "unlink", reason: "the VFS: removes a node (kernel objects)" },
         Opaque { name: "list", reason: "the process table: every process, new references (kernel objects)" },
         Opaque { name: "FdTable::new", reason: "the fd table: an empty table" },
-        Opaque {
-            name: "spawn",
-            reason: "`process::spawn`: makes a process (its memory map, its image and stack, its table entry and \
-                     thread); its contract is a hypothesis (`SpawnOk`)",
-        },
         Opaque { name: "KernelStats::cpus_online", reason: "the number of cores online in a statistics snapshot (a value)" },
         Opaque { name: "Process::state", reason: "the process's scheduling state (its thread, kernel objects)" },
         Opaque { name: "Process::cpu", reason: "the core the process's thread last ran on (kernel objects)" },
@@ -834,12 +849,26 @@ pub const PTOS_MM: Unit = Unit {
             name: "group_in_session",
             reason: "the process table: whether a group has a process in a session (kernel objects)",
         },
-        Opaque {
-            name: "wait_child",
-            reason: "the process table: waits for a child to exit and reaps it, dropping its `Arc<Process>` (its memory \
-                     map is gone: `exit_process` took it); blocks on the exit wait queue",
-        },
         Opaque { name: "File::available", reason: "the VFS: the bytes ready to read (kernel objects)" },
+        Opaque {
+            name: "Inode::with_data",
+            reason: "the VFS: runs a closure on a file's bytes (`&d.lock()`, kernel memory), `EISDIR` for a directory, \
+                     `EINVAL` for a device",
+        },
+        Opaque {
+            name: "alloc_pid",
+            reason: "the process table: the next pid (the atomic `NEXT_PID`) that is no process's pid, group or \
+                     session, looking at the table it is given (a loop until one is free)",
+        },
+        Opaque { name: "Process::killed", reason: "whether the process was killed (an atomic of the process)" },
+        Opaque { name: "FdTable::clear", reason: "the fd table: takes every file out (kernel objects)" },
+        Opaque { name: "Output::file", reason: "an open file writing to a kernel-spawned process's output (kernel objects)" },
+        Opaque { name: "File::console", reason: "the VFS: an open file of the console (kernel objects)" },
+        Opaque {
+            name: "resolve_program",
+            reason: "the VFS: the absolute path of a program and its node, a bare name looked up in `/bin` (string \
+                     processing and kernel objects)",
+        },
         Opaque {
             name: "File::write",
             reason: "the VFS: writes a kernel buffer to a file, a pipe or the console (kernel objects; blocks on a full pipe)",
@@ -920,6 +949,36 @@ pub const PTOS_MM: Unit = Unit {
             reason: "what the kernel learned at boot (statics of the kernel)",
         },
         ExternOpaque {
+            path: "preemptive_threads::Builder::new",
+            sig: "fn builder_new() -> Builder",
+            reason: "the core crate's thread builder: its defaults (no name, normal priority, 64 KiB stack, any core)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::Builder::name",
+            sig: "fn builder_name(b: Builder, name: String) -> Builder",
+            reason: "the core crate's thread builder: the thread's name",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::Builder::stack_size",
+            sig: "fn builder_stack_size(b: Builder, bytes: usize) -> Builder",
+            reason: "the core crate's thread builder: the thread's stack size",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::Builder::cpu",
+            sig: "fn builder_cpu(b: Builder, cpu: usize) -> Builder",
+            reason: "the core crate's thread builder: the core the thread is pinned to",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::JoinHandle::thread",
+            sig: "fn join_handle_thread(h: JoinHandle) -> Thread",
+            reason: "the core crate's handle of a spawned thread: the thread (a new reference to its `Tcb`)",
+        },
+        ExternOpaque {
+            path: "crate::console::set_session",
+            sig: "fn set_session(pid: u32)",
+            reason: "the console: makes a process its session leader (kernel objects)",
+        },
+        ExternOpaque {
             path: "crate::console::session",
             sig: "fn session() -> u32",
             reason: "the console: its session leader (kernel objects)",
@@ -957,19 +1016,23 @@ pub const PTOS_MM: Unit = Unit {
         },
     ],
     heap: true,
-    arcs: &[],
+    // `Arc<Process>`: counted, its last drop dropping the memory map
+    // (`Process.dropArc`).
+    arcs: &["Process"],
     mmio: &[],
     dev_regs: &[],
     opaque_drops: &[
         OpaqueDrop { name: "File", reason: "an open file of the VFS (`Arc<File>`): closing a pipe end wakes its peer" },
         OpaqueDrop { name: "Inode", reason: "a node of the VFS (`Arc<Inode>`)" },
-        OpaqueDrop { name: "Process", reason: "a process (`Arc<Process>`), with its memory map if it is the last reference" },
         OpaqueDrop { name: "FdTable", reason: "a file descriptor table: drops its `Arc<File>`s" },
         OpaqueDrop { name: "Output", reason: "where a kernel-spawned process's output goes: drops its capture buffer's `Arc`" },
         OpaqueDrop { name: "SpawnOptions", reason: "the options of `spawn`: drops their fd table and output" },
     ],
     records: &[
         Record { name: "CpuStats", fields: &["online", "ticks", "idle_ticks", "context_switches"] },
+        // The register frame `spawn` gives the new process's thread (a value
+        // there; `dispatch` reads one through a reference, an object).
+        Record { name: "TrapFrame", fields: &["x", "elr", "sp_el0"] },
         Record { name: "KernelStats", fields: &["cpus"] },
         Record { name: "OsStats", fields: &["frames_free", "frames_total", "processes"] },
         Record { name: "FirmwareInfo", fields: &["arm_base", "arm_size", "board_revision", "firmware_revision"] },
@@ -980,7 +1043,16 @@ pub const PTOS_MM: Unit = Unit {
     ],
     // `sys_spawn`'s `let mut pgid = None;` (rustc infers `Option<Pid>` from
     // `SpawnOptions::pgid`).
-    type_hints: &[TypeHint { func: "sys_spawn", var: "pgid", ty: "Option<u32>" }],
+    type_hints: &[
+        TypeHint { func: "sys_spawn", var: "pgid", ty: "Option<u32>" },
+        // `spawn`'s `let parent = if .. { None } else { Some(..) };`.
+        TypeHint { func: "spawn", var: "parent", ty: "Option<Arc<Process>>" },
+        // `wait_child`'s `let mut out = Err(Errno::ECHILD);`, `let mut reaped =
+        // None;` and its closure's `let mut found = None;`.
+        TypeHint { func: "wait_child", var: "out", ty: "Result<Option<(u32, i32)>, Errno>" },
+        TypeHint { func: "wait_child", var: "reaped", ty: "Option<Arc<Process>>" },
+        TypeHint { func: "wait_child", var: "found", ty: "Option<(u32, i32)>" },
+    ],
 };
 
 /// pt-os's boot-time initialisation on the boot core, from `boot_primary`

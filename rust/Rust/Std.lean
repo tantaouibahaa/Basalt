@@ -711,4 +711,105 @@ def dropListM {α σ : Type} (d : α → σ → Out (Unit × σ)) : List α → 
   | [], s => .ok ((), s)
   | a :: l, s => bind (d a s) (fun q => dropListM d l q.2)
 
+/-! ## Process creation (`os/src/process.rs`, `Mm::setup_stack`) -/
+
+/-- `l.iter().map(f).sum()` of `usize`s: `f` of each element in turn, added
+up from `acc` with `+` (which overflows as the build says, `add`). -/
+def sumMapM {α σ : Type} (ov : Overflow) (f : α → σ → Out (UInt64 × σ)) : List α → UInt64 → σ → Out (UInt64 × σ)
+  | [], acc, s => .ok (acc, s)
+  | x :: l, acc, s => bind (f x s) (fun r => bind (add ov acc r.1) (fun a => sumMapM ov f l a r.2))
+
+/-- `v.resize(n, x)`: the first `n` elements of `v`, or `v` filled up to
+`n` elements with `x`. -/
+def resize {α : Type} (l : List α) (n : UInt64) (x : α) : List α :=
+  if n.toNat ≤ l.length then l.take n.toNat else l ++ replicate (n.toNat - l.length) x
+
+/-! A `BTreeMap<K, V>` is a list of key-value pairs, keys ascending. -/
+
+/-- `m.get(&k)`: the value at `k`, if any. -/
+def mapGet {κ ν : Type} [DecidableEq κ] (k : κ) : List (κ × ν) → Option ν
+  | [] => .none
+  | p :: l => if decide (p.1 = k) = true then .some p.2 else mapGet k l
+
+/-- `m.insert(k, v)`: the value that was at `k`, if any, and the map with
+`v` at `k` (keys kept ascending by `lt`). -/
+def mapInsert {κ ν : Type} [DecidableEq κ] (lt : κ → κ → Bool) (k : κ) (v : ν) : List (κ × ν) → Option ν × List (κ × ν)
+  | [] => (.none, [(k, v)])
+  | p :: l =>
+    if decide (p.1 = k) = true then (.some p.2, (k, v) :: l)
+    else if lt k p.1 = true then (.none, (k, v) :: p :: l)
+    else ((mapInsert lt k v l).1, p :: (mapInsert lt k v l).2)
+
+/-- `m.remove(&k)`: the value that was at `k`, if any, and the map without
+it. -/
+def mapRemove {κ ν : Type} [DecidableEq κ] (k : κ) : List (κ × ν) → Option ν × List (κ × ν)
+  | [] => (.none, [])
+  | p :: l => if decide (p.1 = k) = true then (.some p.2, l) else ((mapRemove k l).1, p :: (mapRemove k l).2)
+
+/-- `m.values()`: the values, by ascending key. -/
+def mapValues {κ ν : Type} (l : List (κ × ν)) : List ν := l.map Prod.snd
+
+/-- `l.filter(f).count()`, `f` using the state (called on each element in
+turn). -/
+def filterCountM {α σ : Type} (f : α → σ → Out (Bool × σ)) : List α → σ → Out (UInt64 × σ)
+  | [], s => .ok (0, s)
+  | x :: l, s => bind (f x s) (fun r => bind (filterCountM f l r.2) (fun q => .ok (if r.1 = true then q.1 + 1 else q.1, q.2)))
+
+/-- The objects of the run (`Arc::new`): the address of the `k`-th (an
+input, as the heap's answers are), and how many were made so far. -/
+structure Objs where
+  addr : Nat → UInt64
+  n : Nat
+
+/-- `Arc::new(v)` of an object whose strong counts are `n`: the next address
+of the run, its count 1; undefined if that address is null or an object's
+that is alive (count above 0): the allocator returns a free block. -/
+def Arc.new (n : Field Nat) (o : Objs) : Out (UInt64 × Field Nat × Objs) :=
+  let a := o.addr o.n
+  if a.toNat = 0 ∨ n a ≠ 0 then .ub else .ok (a, Field.set n a 1, { o with n := o.n + 1 })
+
+/-- `o.map_or(d, f)`, `f` using the state. -/
+def mapOrM {α β σ : Type} (d : β) (f : α → σ → Out (β × σ)) (o : Option α) (s : σ) : Out (β × σ) :=
+  match o with
+  | .none => .ok (d, s)
+  | .some a => f a s
+
+/-- The decimal digits of `n`, at most `fuel` of them (`digits` gives enough). -/
+def decimalAux : Nat → Nat → List UInt8 → List UInt8
+  | 0, _, acc => acc
+  | fuel + 1, n, acc =>
+    if n < 10 then UInt8.ofNat (48 + n) :: acc else decimalAux fuel (n / 10) (UInt8.ofNat (48 + n % 10) :: acc)
+
+/-- `n` in decimal, as `format!("{}", n)` writes it (20 digits suffice for
+a `u64`). -/
+def decimal (n : Nat) : List UInt8 := decimalAux 20 n []
+
+/-- `q.wait_until(f)` for a wait queue `q`: `f` (a function of the state `S`
+it passes along) is called; while it returns `false` the thread blocks on
+`q` (`block`: what the rest of the system does meanwhile, as the thread sees
+it) and calls it again. `n` bounds how often it blocks (an input of the run:
+a run blocking more often claims nothing, `ub`). -/
+def waitUntil {S σ : Type} (block : σ → Out (Unit × σ)) (f : S → σ → Out (Bool × S × σ)) : Nat → S → σ → Out (S × σ)
+  | 0, x, s => bind (f x s) (fun r => if r.1 = true then .ok (r.2.1, r.2.2) else .ub)
+  | n + 1, x, s => bind (f x s) (fun r =>
+      if r.1 = true then .ok (r.2.1, r.2.2) else bind (block r.2.2) (fun b => waitUntil block f n r.2.1 b.2))
+
+/-- `q.wait_until_interruptible(f)`: as `waitUntil`, but before blocking
+the thread checks whether it was interrupted (`intr`), and then gives up
+with `Err(())`. -/
+def waitUntilI {S σ : Type} (intr : σ → Out (Bool × σ)) (block : σ → Out (Unit × σ)) (f : S → σ → Out (Bool × S × σ)) :
+    Nat → S → σ → Out ((Result Unit Unit × S) × σ)
+  | 0, x, s => bind (f x s) (fun r =>
+      if r.1 = true then .ok ((.ok (), r.2.1), r.2.2)
+      else bind (intr r.2.2) (fun i => if i.1 = true then .ok ((.err (), r.2.1), i.2) else .ub))
+  | n + 1, x, s => bind (f x s) (fun r =>
+      if r.1 = true then .ok ((.ok (), r.2.1), r.2.2)
+      else bind (intr r.2.2) (fun i =>
+        if i.1 = true then .ok ((.err (), r.2.1), i.2) else bind (block i.2) (fun b => waitUntilI intr block f n r.2.1 b.2)))
+
 end Rust
+
+/-- `o.is_none()` (the standard library has `Option.isSome` only). -/
+def Option.isNone {α : Type} : Option α → Bool
+  | .none => true
+  | .some _ => false
