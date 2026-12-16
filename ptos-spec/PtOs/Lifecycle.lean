@@ -690,14 +690,14 @@ process's keeps the invariant. -/
 theorem inv_setas {c : Mm.Ctx} {w : W} {x : UInt64} (hI : Inv c w)
     (hx : Rust.Arm.bv x = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.st.Process_mm p = .some m ∧
       Mmu.Handle w.σ r P m.space ∧ Rust.Arm.bv x = ttbrOf P.l1 P.asid) :
-    ∃ s', Steps w.σ w.s w.σ s' ∧
+    ∃ s', Steps w.σ w.s w.σ s' ∧ s'.sys.TTBR0_EL1 = Rust.Arm.bv x ∧
       Inv c ⟨w.σ, s', { w.st with asm := w.st.asm ++ [.dsbIshst, .msrTtbr0 x, .isb] }, w.ph, w.cur⟩ := by
   have hok : TtbrOk w.σ (Rust.Arm.bv x) := by
     rcases hx with hk | ⟨p, m, r, P, _, _, hh, ht⟩
     · exact Or.inl hk
     · exact Or.inr ⟨r, P, hh.live, ht⟩
   obtain ⟨hs, hr, ht⟩ := setas_steps (st := w.st) hI.rel hok
-  refine ⟨_, hs, ⟨hr, hI.fl, ⟨hI.obj.live, hI.obj.inj⟩, hI.keys, hI.pidk, hI.cnt, hI.live, ?_⟩⟩
+  refine ⟨_, hs, ht, ⟨hr, hI.fl, ⟨hI.obj.live, hI.obj.inj⟩, hI.keys, hI.pidk, hI.cnt, hI.live, ?_⟩⟩
   show (Mmu.after [.dsbIshst, .msrTtbr0 x, .isb] w.s (mmuSt w.st)).sys.TTBR0_EL1 = _ ∨ _
   rw [ht]
   exact hx
@@ -746,10 +746,214 @@ theorem pre_life {c : Mm.Ctx} {w : W} {p : UInt64} {o : Ops} (hI : Inv c w) (hcu
       exact Or.inl (bv_boot hI.rel.boot)
     · rw [if_neg e]
       exact Or.inr ⟨p, m, q', P, hcur, hm2, hh, hbv⟩
-  obtain ⟨s2, hs2, hI2⟩ := inv_setas (w := w1) hI1 hx
+  obtain ⟨s2, hs2, _, hI2⟩ := inv_setas (w := w1) hI1 hx
   refine ⟨s2, Mmu.steps_trans hs1 hs2, ?_⟩
   show Inv c ⟨w.σ, s2, t4.2, w.ph, w.cur⟩
   rw [hset]
   exact hI2
+
+/-! ## `exit_process` and the end of `process_main` -/
+
+/-- What the rest of `exit_process` keeps, after the address space's drop:
+the allocators, the log, the memory maps, the pids, and every byte guarded
+in the system `σ`. -/
+structure Tl (σ : Sys) (st cur : Mm.St) : Prop where
+  asids : cur.ASIDS = st.ASIDS
+  pool : cur.POOL = st.POOL
+  asm : cur.asm = st.asm
+  mm : cur.Process_mm = st.Process_mm
+  pid : cur.Process_pid = st.Process_pid
+  mem : ∀ x, Guarded σ x → cur.mem x = st.mem x
+
+theorem tl_refl (σ : Sys) (st : Mm.St) : Tl σ st st := ⟨rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+
+theorem tl_trans {σ : Sys} {a b d : Mm.St} (h1 : Tl σ a b) (h2 : Tl σ b d) : Tl σ a d :=
+  ⟨h2.asids.trans h1.asids, h2.pool.trans h1.pool, h2.asm.trans h1.asm, h2.mm.trans h1.mm, h2.pid.trans h1.pid,
+    fun x hx => (h2.mem x hx).trans (h1.mem x hx)⟩
+
+theorem tl_ok {σ : Sys} {a b d : Mm.St} (h : Tl σ a b) (o : OK σ b d) : Tl σ a d :=
+  tl_trans h ⟨o.asids, o.pool, o.asm, o.mm, o.pid, o.mem⟩
+
+theorem tl_same {σ : Sys} {a b d : Mm.St} (h : Tl σ a b) (ha : d.ASIDS = b.ASIDS) (hp : d.POOL = b.POOL)
+    (hs : d.asm = b.asm) (hm : d.Process_mm = b.Process_mm) (hpid : d.Process_pid = b.Process_pid) (hme : d.mem = b.mem) :
+    Tl σ a d :=
+  tl_trans h ⟨ha, hp, hs, hm, hpid, fun x _ => by rw [hme]⟩
+
+/-- `Tl` with the table and the counts unchanged. -/
+def TA (σ : Sys) (st cur : Mm.St) : Prop := Tl σ st cur ∧ cur.TABLE = st.TABLE ∧ cur.Process_strong = st.Process_strong
+
+theorem ta_ok {σ : Sys} {a b d : Mm.St} (h : TA σ a b) (o : OK σ b d) : TA σ a d :=
+  ⟨tl_ok h.1 o, o.table.trans h.2.1, o.strong.trans h.2.2⟩
+
+theorem ta_same {σ : Sys} {a b d : Mm.St} (h : TA σ a b) (ha : d.ASIDS = b.ASIDS) (hp : d.POOL = b.POOL)
+    (hs : d.asm = b.asm) (hm : d.Process_mm = b.Process_mm) (hpid : d.Process_pid = b.Process_pid) (hme : d.mem = b.mem)
+    (ht : d.TABLE = b.TABLE) (hst : d.Process_strong = b.Process_strong) : TA σ a d :=
+  ⟨tl_same h.1 ha hp hs hm hpid hme, ht.trans h.2.1, hst.trans h.2.2⟩
+
+/-- The model after destroying an address space: every byte it guards was
+guarded before. -/
+theorem sub_any {σ : Sys} (r A : Nat) : MmRust.Sub ((σ.destroy r).freeAsid A) σ (r + 1) :=
+  sub_destroy (by omega) A
+
+theorem ok_sub {σ' σ : Sys} {q : Nat} {a b : Mm.St} (h : MmRust.Sub σ' σ q) (o : OK σ a b) : OK σ' a b :=
+  ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table, o.pid⟩
+
+theorem allL_imp {β : Type} {P Q : β → Prop} (h : ∀ x, P x → Q x) : ∀ (l : List β), AllL P l → AllL Q l
+  | [], _ => True.intro
+  | x :: l, ⟨hx, hl⟩ => ⟨h x hx, allL_imp h l hl⟩
+
+theorem allL_append {β : Type} {P : β → Prop} : ∀ (l m : List β), AllL P l → AllL P m → AllL P (l ++ m)
+  | [], _, _, hm => hm
+  | x :: l, m, ⟨hx, hl⟩, hm => ⟨hx, allL_append l m hl hm⟩
+
+theorem occ_append' (a : UInt64) : ∀ (l m : List UInt64), occ a (l ++ m) = occ a l + occ a m
+  | [], m => by show occ a m = 0 + occ a m; omega
+  | x :: l, m => by
+    show (if x = a then 1 else 0) + occ a (l ++ m) = ((if x = a then 1 else 0) + occ a l) + occ a m
+    rw [occ_append' a l m]
+    omega
+
+theorem occ_opt (a : UInt64) (o : Option UInt64) : occ a (Rust.optToList o) = if o = .some a then 1 else 0 := by
+  cases o with
+  | none => rfl
+  | some b =>
+    show (if b = a then 1 else 0) + 0 = _
+    by_cases e : b = a
+    · rw [if_pos e, if_pos (by rw [e])]
+    · rw [if_neg e, if_neg (fun h => e (Option.some.inj h))]
+
+theorem occ_none_of {P : UInt64 → Prop} {a : UInt64} (ha : ¬ P a) : ∀ (l : List UInt64), AllL P l → occ a l = 0
+  | [], _ => rfl
+  | x :: l, ⟨hx, hl⟩ => by
+    show (if x = a then 1 else 0) + occ a l = 0
+    rw [occ_none_of ha l hl]
+    by_cases e : x = a
+    · rw [e] at hx
+      exact absurd hx ha
+    · rw [if_neg e]
+
+/-- A key's value is the object whose pid it is: in a table whose keys are
+distinct and are their objects' pids, an object in it is at its pid. -/
+theorem get_of_val (P : UInt64 → UInt32) : ∀ (l : List (UInt32 × UInt64)), KeysNodup l →
+    (∀ k a, Rust.mapGet k l = .some a → P a = k) → ∀ a, 1 ≤ occ a (Rust.mapValues l) → Rust.mapGet (P a) l = .some a
+  | [], _, _, a, h => absurd h (by show ¬ 1 ≤ 0; omega)
+  | ⟨k', v⟩ :: l, hn, hp, a, h => by
+    obtain ⟨h1, h2⟩ := hn
+    have h1' : Rust.mapGet k' l = .none := h1
+    have hv : P v = k' := hp k' v (if_pos (decide_eq_true rfl))
+    by_cases e : v = a
+    · rw [← e, hv]
+      exact if_pos (decide_eq_true rfl)
+    · have h' : 1 ≤ occ a (Rust.mapValues l) := by
+        have e2 : occ a (Rust.mapValues ((k', v) :: l)) = (if v = a then 1 else 0) + occ a (Rust.mapValues l) := rfl
+        rw [e2, if_neg e] at h
+        omega
+      have hp' : ∀ k b, Rust.mapGet k l = .some b → P b = k := fun k b hb => by
+        by_cases ek : decide (k' = k) = true
+        · have e3 : k' = k := of_decide_eq_true ek
+          rw [← e3, h1'] at hb
+          cases hb
+        · exact hp k b (by
+            show (if decide (k' = k) = true then Option.some v else Rust.mapGet k l) = .some b
+            rw [if_neg ek]
+            exact hb)
+      have ih := get_of_val P l h2 hp' a h'
+      show (if decide (k' = P a) = true then Option.some v else Rust.mapGet (P a) l) = .some a
+      by_cases ek : decide (k' = P a) = true
+      · have e3 : k' = P a := of_decide_eq_true ek
+        rw [← e3, h1'] at ih
+        cases ih
+      · rw [if_neg ek]
+        exact ih
+
+/-- `filter(..).map(..).collect()` over objects: each value the map gives
+is `G` of an object of the list that passed the filter (`F`). -/
+theorem filterMap_gone {S : Type} {f : UInt64 → S → Rust.Out (Bool × S)} {g : UInt64 → S → Rust.Out (UInt32 × S)}
+    {I : S → Prop} {F : UInt64 → Prop} {G : UInt64 → UInt32 → Prop}
+    (hf : ∀ a s r, I s → f a s = .ok r → I r.2 ∧ (r.1 = true → F a))
+    (hg : ∀ a s r, I s → F a → g a s = .ok r → I r.2 ∧ G a r.1) :
+    ∀ (l : List UInt64) (s : S) (r : List UInt32 × S), I s → Rust.filterMapM f g l s = .ok r →
+      I r.2 ∧ AllL (fun y => ∃ a, 1 ≤ occ a l ∧ F a ∧ G a y) r.1
+  | [], s, r, hs, e => by
+    cases e
+    exact ⟨hs, True.intro⟩
+  | a :: l, s, r, hs, e => by
+    have mono : ∀ y, (∃ b, 1 ≤ occ b l ∧ F b ∧ G b y) → ∃ b, 1 ≤ occ b (a :: l) ∧ F b ∧ G b y :=
+      fun y ⟨b, hb, fb, gb⟩ => ⟨b, by show 1 ≤ (if a = b then 1 else 0) + occ b l; omega, fb, gb⟩
+    obtain ⟨r1, h1, e⟩ := Rust.bind_eq_ok e
+    obtain ⟨i1, f1⟩ := hf a s r1 hs h1
+    by_cases hb : r1.1 = true
+    · rw [if_pos hb] at e
+      obtain ⟨q, hq, e⟩ := Rust.bind_eq_ok e
+      obtain ⟨i2, g2⟩ := hg a r1.2 q i1 (f1 hb) hq
+      obtain ⟨t, ht, e⟩ := Rust.bind_eq_ok e
+      have e' := Rust.ok_inj e
+      rw [← e']
+      obtain ⟨i3, a3⟩ := filterMap_gone hf hg l q.2 t i2 ht
+      exact ⟨i3, ⟨⟨a, by show 1 ≤ (if a = a then 1 else 0) + occ a l; rw [if_pos rfl]; omega, f1 hb, g2⟩,
+        allL_imp mono _ a3⟩⟩
+    · rw [if_neg hb] at e
+      obtain ⟨i3, a3⟩ := filterMap_gone hf hg l r1.2 r i1 e
+      exact ⟨i3, allL_imp mono _ a3⟩
+
+/-- Dropping a reference to an object with no memory map: `Tl`, the
+table unchanged, its count one less. -/
+theorem dropArc_tl {c : Mm.Ctx} {σ : Sys} {st cur : Mm.St} {a : UInt64}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (hfd : ∀ x, KOnly σ (drop_FdTable x))
+    (ht : Tl σ st cur) (hm : cur.Process_mm a = .none) (e : Mm.Process.dropArc c drop_FdTable a cur = .ok r) :
+    Tl σ st r.2 ∧ r.2.TABLE = cur.TABLE ∧ r.2.Process_strong = Rust.Field.set cur.Process_strong a (cur.Process_strong a - 1) ∧
+      cur.Process_strong a ≠ 0 := by
+  obtain ⟨t1, s1, _, n1, _⟩ := dropArc_nomm hfd hm e
+  refine ⟨?_, t1, s1, n1⟩
+  unfold Mm.Process.dropArc at e
+  rw [if_neg n1] at e
+  by_cases h1 : cur.Process_strong a = 1
+  · rw [if_pos h1] at e
+    obtain ⟨r0, h0', e⟩ := Rust.bind_eq_ok e
+    obtain ⟨r1, h1', e⟩ := Rust.bind_eq_ok e
+    cases e
+    rw [hm] at h0'
+    cases h0'
+    have eq : { cur with Process_mm := Rust.Field.set cur.Process_mm a .none } = cur := by
+      rw [← hm, field_set_self]
+    rw [eq] at h1'
+    exact tl_same (tl_ok ht (hfd _ _ r1 h1')) rfl rfl rfl rfl rfl rfl
+  · rw [if_neg h1] at e
+    cases e
+    exact tl_same ht rfl rfl rfl rfl rfl rfl
+
+/-- Dropping the reaped processes' references. -/
+theorem dropReaped {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} (hfd : ∀ x, KOnly σ (drop_FdTable x)) :
+    ∀ (l : List UInt64) (cur : Mm.St) (r : Unit × Mm.St), Tl σ st cur → AllL (fun b => cur.Process_mm b = .none) l →
+      Rust.dropListM (Mm.Process.dropArc c drop_FdTable) l cur = .ok r →
+      Tl σ st r.2 ∧ r.2.TABLE = cur.TABLE ∧ ∀ a, r.2.Process_strong a + occ a l = cur.Process_strong a
+  | [], cur, r, ht, _, e => by
+    cases e
+    exact ⟨ht, rfl, fun a => rfl⟩
+  | b :: l, cur, r, ht, hl, e => by
+    obtain ⟨hb, hl⟩ := hl
+    obtain ⟨u, hu, e⟩ := Rust.bind_eq_ok e
+    obtain ⟨t1, e1, s1, n1⟩ := dropArc_tl hfd ht hb hu
+    have em : u.2.Process_mm = cur.Process_mm := t1.mm.trans ht.mm.symm
+    have hl' : AllL (fun b => u.2.Process_mm b = .none) l := by
+      rw [em]
+      exact hl
+    obtain ⟨t2, e2, s2⟩ := dropReaped hfd l u.2 r t1 hl' e
+    refine ⟨t2, e2.trans e1, fun a => ?_⟩
+    have h2 := s2 a
+    rw [s1] at h2
+    show r.2.Process_strong a + ((if b = a then 1 else 0) + occ a l) = cur.Process_strong a
+    by_cases eb : b = a
+    · subst eb
+      have e3 : Rust.Field.set cur.Process_strong b (cur.Process_strong b - 1) b = cur.Process_strong b - 1 := if_pos rfl
+      rw [e3] at h2
+      rw [if_pos rfl]
+      omega
+    · have e3 : Rust.Field.set cur.Process_strong b (cur.Process_strong b - 1) a = cur.Process_strong a :=
+        if_neg (Ne.symm eb)
+      rw [e3] at h2
+      rw [if_neg eb]
+      omega
 
 end PtOs.Life
