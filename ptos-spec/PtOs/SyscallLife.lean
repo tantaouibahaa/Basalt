@@ -555,4 +555,332 @@ theorem sys_procinfo_fr {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
     cases h
     exact uk_grow k17
 
+/-! ## `wait_child`: at most one zombie leaves the table -/
+
+/-- `Rust.waitUntil` with an invariant `I` before each call of the closure
+and `F` after the call that ends the wait. -/
+theorem waitUntil_inv2 {S σ' : Type} {I F : S → σ' → Prop} {block : σ' → Rust.Out (Unit × σ')}
+    {f : S → σ' → Rust.Out (Bool × S × σ')} (hb : ∀ x s r, I x s → block s = .ok r → I x r.2)
+    (hf : ∀ x s r, I x s → f x s = .ok r → (r.1 = false → I r.2.1 r.2.2) ∧ (r.1 = true → F r.2.1 r.2.2)) (n : Nat) :
+    ∀ (x : S) (s : σ') (r : S × σ'), I x s → Rust.waitUntil block f n x s = .ok r → F r.1 r.2 := by
+  induction n with
+  | zero =>
+    intro x s r hI h
+    obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+    have hI' := hf x s t hI ht
+    rcases ite_ok h with ⟨e, h⟩ | ⟨_, h⟩
+    · cases h
+      exact hI'.2 e
+    · cases h
+  | succ n ih =>
+    intro x s r hI h
+    obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+    have hI' := hf x s t hI ht
+    rcases ite_ok h with ⟨e, h⟩ | ⟨e, h⟩
+    · cases h
+      exact hI'.2 e
+    · obtain ⟨b, hbk, h⟩ := Rust.bind_eq_ok h
+      have e' : t.1 = false := by
+        cases e2 : t.1 with
+        | false => rfl
+        | true => exact absurd e2 e
+      exact ih t.2.1 b.2 r (hb t.2.1 t.2.2 b (hI'.1 e') hbk) h
+
+theorem waitUntilI_inv2 {S σ' : Type} {I F : S → σ' → Prop} {intr : σ' → Rust.Out (Bool × σ')}
+    {block : σ' → Rust.Out (Unit × σ')} {f : S → σ' → Rust.Out (Bool × S × σ')}
+    (hi : ∀ x s r, I x s → intr s = .ok r → I x r.2) (hb : ∀ x s r, I x s → block s = .ok r → I x r.2)
+    (hIF : ∀ x s, I x s → F x s)
+    (hf : ∀ x s r, I x s → f x s = .ok r → (r.1 = false → I r.2.1 r.2.2) ∧ (r.1 = true → F r.2.1 r.2.2)) (n : Nat) :
+    ∀ (x : S) (s : σ') (r : (Rust.Result Unit Unit × S) × σ'), I x s →
+      Rust.waitUntilI intr block f n x s = .ok r → F r.1.2 r.2 := by
+  have nf : ∀ (b : Bool), ¬b = true → b = false := fun b e => by
+    cases b with
+    | false => rfl
+    | true => exact absurd rfl e
+  induction n with
+  | zero =>
+    intro x s r hI h
+    obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+    have hI' := hf x s t hI ht
+    rcases ite_ok h with ⟨e, h⟩ | ⟨e, h⟩
+    · cases h
+      exact hI'.2 e
+    · obtain ⟨i, hik, h⟩ := Rust.bind_eq_ok h
+      have hI2 := hi t.2.1 t.2.2 i (hI'.1 (nf _ e)) hik
+      rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+      · cases h
+        exact hIF _ _ hI2
+      · cases h
+  | succ n ih =>
+    intro x s r hI h
+    obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
+    have hI' := hf x s t hI ht
+    rcases ite_ok h with ⟨e, h⟩ | ⟨e, h⟩
+    · cases h
+      exact hI'.2 e
+    · obtain ⟨i, hik, h⟩ := Rust.bind_eq_ok h
+      have hI2 := hi t.2.1 t.2.2 i (hI'.1 (nf _ e)) hik
+      rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+      · cases h
+        exact hIF _ _ hI2
+      · obtain ⟨b, hbk, h⟩ := Rust.bind_eq_ok h
+        exact ih t.2.1 b.2 r (hb t.2.1 i.2 b hI2 hbk) h
+
+theorem mapRemove_absent (k : UInt32) :
+    ∀ (l : List (UInt32 × UInt64)), Rust.mapGet k l = .none → (Rust.mapRemove k l).2 = l
+  | [], _ => rfl
+  | ⟨k', v⟩ :: l, h => by
+    by_cases e : decide (k' = k) = true
+    · have : Rust.mapGet k ((k', v) :: l) = .some v := if_pos e
+      rw [this] at h
+      cases h
+    · have h' : Rust.mapGet k l = .none := by
+        have : Rust.mapGet k ((k', v) :: l) = Rust.mapGet k l := if_neg e
+        rw [← this]
+        exact h
+      show (if decide (k' = k) = true then ((Option.some v, l) : Option UInt64 × List (UInt32 × UInt64))
+        else ((Rust.mapRemove k l).1, (k', v) :: (Rust.mapRemove k l).2)).2 = (k', v) :: l
+      rw [if_neg e, mapRemove_absent k l h']
+
+/-- Before the wait's closure takes an entry out of the table: `reaped` is
+`None` and the table, the counts and the memory maps are as at the start. -/
+def WPre (st : Mm.St) (x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64) (cur : Mm.St) : Prop :=
+  x.2 = .none ∧ cur.TABLE = st.TABLE ∧ cur.Process_strong = st.Process_strong ∧ cur.Process_mm = st.Process_mm
+
+/-- After it: as before, or the entry at one pid taken out, its object
+(without a memory map) now `reaped`. -/
+def WPost (st : Mm.St) (x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64) (cur : Mm.St) : Prop :=
+  WPre st x cur ∨ ∃ (pid : UInt32) (z : UInt64), x.2 = .some z ∧ (Rust.mapRemove pid st.TABLE).1 = .some z ∧
+    cur.TABLE = (Rust.mapRemove pid st.TABLE).2 ∧ cur.Process_strong = st.Process_strong ∧
+    cur.Process_mm = st.Process_mm ∧ st.Process_mm z = .none
+
+/-- The loop of the closure: nothing changed, and a child found has the
+entry at its pid without a memory map. -/
+def WLoop (st : Mm.St) (x : Bool × Option (UInt32 × UInt32) × Mm.St) : Prop :=
+  x.2.2.TABLE = st.TABLE ∧ x.2.2.Process_strong = st.Process_strong ∧ x.2.2.Process_mm = st.Process_mm ∧
+    ∀ (kv : UInt32 × UInt32), x.2.1 = .some kv → ∀ a, Rust.mapGet kv.1 st.TABLE = .some a → st.Process_mm a = .none
+
+theorem wait_closure_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
+    {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {parent : UInt32} {target : Option UInt32}
+    {nohang : Bool} (hkeys : KeysNodup st.TABLE) (hProcess_parent : ∀ a, KOnly σ (Process_parent a))
+    (hProcess_status : StatusOk σ Process_status) :
+    ∀ x s0 r0, WPre st x s0 →
+      (fun (s : ((Rust.Result (Option (UInt32 × UInt32)) Mm.Errno) × (Option UInt64))) (st_1 : Mm.St) =>
+          let any := false
+          let found := Option.none
+          Rust.bind (@Rust.forList (Bool × (Option (UInt32 × UInt32)) × Mm.St) (Bool × ((Rust.Result (Option (UInt32 × UInt32)) Mm.Errno) × (Option UInt64)) × Mm.St) (UInt32 × UInt64) st_1.TABLE (any, found, st_1) (fun x s_1 =>
+          let any_1 := s_1.1
+          let found_1 := s_1.2.1
+          let st_2 := s_1.2.2
+          Rust.bind (Process_parent x.2 st_2) (fun t =>
+          let st_3 := t.2
+          Rust.bind (if (decide (t.1 = parent)) = true then
+          Rust.bind (Rust.isNoneOrM (fun x_1 st_4 =>
+            .ok (decide (x_1 = x.1), st_4)) target st_3) (fun t_1 =>
+          let st_5 := t_1.2
+          .ok (t_1.1, st_5))
+          else .ok (false, st_3)) (fun t_2 =>
+          let st_6 := t_2.2
+          (if t_2.1 = true then
+            let any_2 := true
+            Rust.bind (Process_status x.2 st_6) (fun t_3 =>
+            let st_7 := t_3.2
+            (match t_3.1 with
+            | .some s_2 =>
+              let found_2 := Option.some (x.1, s_2)
+              .ok (Rust.Ctl.brk (any_2, found_2, st_7))
+            | _ =>
+              .ok (Rust.Ctl.next (any_2, found_1, st_7))))
+          else
+            .ok (Rust.Ctl.next (any_1, found_1, st_6))))))) (fun t_4 =>
+          Rust.loopThen t_4 (fun s_3 =>
+          let any_3 := s_3.1
+          let found_3 := s_3.2.1
+          let st_8 := s_3.2.2
+          (match found_3 with
+          | .some (pid, s_4) =>
+            let m := Rust.mapRemove pid st_8.TABLE
+            let st_9 := { st_8 with TABLE := m.2 }
+            Rust.bind (Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) s.2 st_9) (fun r =>
+            let st_10 := r.2
+            let reaped_1 := m.1
+            let out_1 := Rust.Result.ok (Option.some (pid, s_4))
+            .ok (true, (out_1, reaped_1), st_10))
+          | .none =>
+            (if (any_3 && nohang) = true then
+              let out_2 := Rust.Result.ok Option.none
+              .ok (true, (out_2, s.2), st_8)
+            else
+              .ok (!any_3, (s.1, s.2), st_8)))) (fun r => .ok r))) x s0 = .ok r0 →
+      (r0.1 = false → WPre st r0.2.1 r0.2.2) ∧ (r0.1 = true → WPost st r0.2.1 r0.2.2) := by
+  intro x s0 r0 hI hf
+  obtain ⟨hx2, ht0, hs0, hm0⟩ := hI
+  obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok hf
+  have hc : CtlOk (WLoop st) (fun _ => False) t4 := by
+    refine forList_inv2 (Q := fun (e : UInt32 × UInt64) => Rust.mapGet e.1 st.TABLE = .some e.2)
+      (fun a s1 r1 ha hL hb => ?_) s0.TABLE (by rw [ht0]; exact allGet_self _ hkeys) _ _
+      ⟨ht0, hs0, hm0, fun kv hkv => by cases hkv⟩ h4
+    obtain ⟨t, ht, hb⟩ := Rust.bind_eq_ok hb
+    have o1 := hProcess_parent _ _ _ ht
+    obtain ⟨t2, ht2, hb⟩ := Rust.bind_eq_ok hb
+    have e2 : t2.2 = t.2 := by
+      rcases ite_ok ht2 with ⟨_, h2⟩ | ⟨_, h2⟩
+      · obtain ⟨t1, h1, h2⟩ := Rust.bind_eq_ok h2
+        cases h2
+        exact isNoneOrM_st h1
+      · cases h2
+        rfl
+    have L2 : t2.2.TABLE = st.TABLE ∧ t2.2.Process_strong = st.Process_strong ∧ t2.2.Process_mm = st.Process_mm := by
+      rw [e2, o1.table, o1.strong, o1.mm]
+      exact ⟨hL.1, hL.2.1, hL.2.2.1⟩
+    rcases ite_ok hb with ⟨_, hb⟩ | ⟨_, hb⟩
+    · obtain ⟨t3, ht3, hb⟩ := Rust.bind_eq_ok hb
+      obtain ⟨o3, hst⟩ := hProcess_status _ _ _ ht3
+      have L3 : t3.2.TABLE = st.TABLE ∧ t3.2.Process_strong = st.Process_strong ∧ t3.2.Process_mm = st.Process_mm := by
+        rw [o3.table, o3.strong, o3.mm]
+        exact L2
+      cases hs : t3.1 with
+      | some v =>
+        rw [hs] at hb
+        cases hb
+        refine ⟨L3.1, L3.2.1, L3.2.2, fun kv hkv b hb => ?_⟩
+        cases hkv
+        have hm : t2.2.Process_mm a.2 = .none := hst (by rw [hs]; rfl)
+        rw [L2.2.2] at hm
+        have e : Rust.mapGet a.1 st.TABLE = .some a.2 := ha
+        rw [e] at hb
+        cases hb
+        exact hm
+      | none =>
+        rw [hs] at hb
+        cases hb
+        exact ⟨L3.1, L3.2.1, L3.2.2, hL.2.2.2⟩
+    · cases hb
+      exact ⟨L2.1, L2.2.1, L2.2.2, hL.2.2.2⟩
+  refine loopThen_ok (P := fun (r : Bool × (Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64) × Mm.St) =>
+    (r.1 = false → WPre st r.2.1 r.2.2) ∧ (r.1 = true → WPost st r.2.1 r.2.2)) h hc (fun s3 r hL hk => ?_)
+    (fun _ _ hj _ => absurd hj id)
+  cases hf3 : s3.2.1 with
+  | some kv =>
+    obtain ⟨pid, s4⟩ := kv
+    rw [hf3] at hk
+    obtain ⟨rd, hd, hk⟩ := Rust.bind_eq_ok hk
+    cases hk
+    rw [hx2] at hd
+    unfold Rust.dropOptM at hd
+    cases hd
+    refine ⟨fun e => by cases e, fun _ => ?_⟩
+    rw [hL.1]
+    cases eg : (Rust.mapRemove pid st.TABLE).1 with
+    | none =>
+      have e2 : (Rust.mapRemove pid st.TABLE).2 = st.TABLE :=
+        mapRemove_absent pid st.TABLE (by rw [← mapRemove_fst_w]; exact eg)
+      rw [e2]
+      exact Or.inl ⟨rfl, rfl, hL.2.1, hL.2.2.1⟩
+    | some z =>
+      have hz : st.Process_mm z = .none := hL.2.2.2 (pid, s4) hf3 z (by rw [← mapRemove_fst_w]; exact eg)
+      exact Or.inr ⟨pid, z, rfl, eg, rfl, hL.2.1, hL.2.2.1, hz⟩
+  | none =>
+    rw [hf3] at hk
+    rcases ite_ok hk with ⟨_, hk⟩ | ⟨_, hk⟩
+    · cases hk
+      exact ⟨fun e => by cases e, fun _ => Or.inl ⟨hx2, hL.1, hL.2.1, hL.2.2.1⟩⟩
+    · cases hk
+      exact ⟨fun _ => ⟨hx2, hL.1, hL.2.1, hL.2.2.1⟩, fun _ => Or.inl ⟨hx2, hL.1, hL.2.1, hL.2.2.1⟩⟩
+
+/-- Dropping a reference to an object without a memory map. -/
+theorem dropArc_nomm {c : Mm.Ctx} {σ : Sys} {cur : Mm.St} {a : UInt64}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (hfd : ∀ x, KOnly σ (drop_FdTable x))
+    (hm : cur.Process_mm a = .none) (e : Mm.Process.dropArc c drop_FdTable a cur = .ok r) :
+    r.2.TABLE = cur.TABLE ∧ r.2.Process_strong = Rust.Field.set cur.Process_strong a (cur.Process_strong a - 1) ∧
+      r.2.Process_mm = cur.Process_mm ∧ cur.Process_strong a ≠ 0 := by
+  unfold Mm.Process.dropArc at e
+  by_cases h0 : cur.Process_strong a = 0
+  · rw [if_pos h0] at e
+    cases e
+  rw [if_neg h0] at e
+  by_cases h1 : cur.Process_strong a = 1
+  · rw [if_pos h1] at e
+    obtain ⟨r0, h0', e⟩ := Rust.bind_eq_ok e
+    obtain ⟨r1, h1', e⟩ := Rust.bind_eq_ok e
+    cases e
+    rw [hm] at h0'
+    cases h0'
+    have eq : { cur with Process_mm := Rust.Field.set cur.Process_mm a .none } = cur := by
+      rw [← hm, field_set_self]
+    rw [eq] at h1'
+    have o := hfd _ _ r1 h1'
+    refine ⟨o.table, ?_, o.mm, h0⟩
+    show Rust.Field.set r1.2.Process_strong a 0 = _
+    rw [o.strong, h1]
+  · rw [if_neg h1] at e
+    cases e
+    exact ⟨rfl, rfl, rfl, h0⟩
+
+/-- What `wait_child` leaves: the table, the counts and the memory maps as
+they were, or one entry taken out, whose object has no memory map and one
+reference fewer. -/
+def WRes (st st' : Mm.St) : Prop :=
+  (st'.TABLE = st.TABLE ∧ st'.Process_strong = st.Process_strong ∧ st'.Process_mm = st.Process_mm) ∨
+    ∃ (pid : UInt32) (z : UInt64), (Rust.mapRemove pid st.TABLE).1 = .some z ∧ st'.TABLE = (Rust.mapRemove pid st.TABLE).2 ∧
+      st'.Process_strong = Rust.Field.set st.Process_strong z (st.Process_strong z - 1) ∧ st.Process_strong z ≠ 0 ∧
+      st'.Process_mm = st.Process_mm ∧ st.Process_mm z = .none
+
+theorem wres_drop {c : Mm.Ctx} {σ : Sys} {st cur : Mm.St}
+    {x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (hfd : ∀ x, KOnly σ (drop_FdTable x))
+    (hW : WPost st x cur) (e : Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) x.2 cur = .ok r) : WRes st r.2 := by
+  rcases hW with ⟨hx, ht, hs, hm⟩ | ⟨pid, z, hx, hz, ht, hs, hm, hmz⟩
+  · rw [hx] at e
+    cases e
+    exact Or.inl ⟨ht, hs, hm⟩
+  · rw [hx] at e
+    have hmz' : cur.Process_mm z = .none := by rw [hm]; exact hmz
+    obtain ⟨t1, s1, m1, n1⟩ := dropArc_nomm hfd hmz' e
+    rw [hs] at s1 n1
+    exact Or.inr ⟨pid, z, hz, t1.trans ht, s1, n1, m1.trans hm, hmz⟩
+
+/-- **`wait_child`**: at most one entry leaves the table, a zombie's (no
+memory map), and its object loses that reference. -/
+theorem wait_child_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
+    {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {EXITED_block : Mm.St → Rust.Out (Unit × Mm.St)}
+    {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)} (hkeys : KeysNodup st.TABLE)
+    (hProcess_parent : ∀ a, KOnly σ (Process_parent a)) (hProcess_status : StatusOk σ Process_status)
+    (hdrop_FdTable : ∀ x, KOnly σ (drop_FdTable x)) (hEXITED_block : KOnly σ EXITED_block)
+    (hEXITED_interrupted : KOnly σ EXITED_interrupted) {parent : UInt32} {target : Option UInt32}
+    {interruptible nohang : Bool} {r : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Mm.St}
+    (h : Mm.wait_child c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted parent target
+      interruptible nohang st = .ok r) : WRes st r.2 := by
+  have hI0 : WPre st (Rust.Result.err (Mm.Errno.ECHILD c), Option.none) st := ⟨rfl, rfl, rfl, rfl⟩
+  have hb : ∀ x s r, WPre st x s → EXITED_block s = .ok r → WPre st x r.2 := by
+    intro x s r hI e
+    have o := hEXITED_block s r e
+    exact ⟨hI.1, o.table.trans hI.2.1, o.strong.trans hI.2.2.1, o.mm.trans hI.2.2.2⟩
+  have hi : ∀ x s r, WPre st x s → EXITED_interrupted s = .ok r → WPre st x r.2 := by
+    intro x s r hI e
+    have o := hEXITED_interrupted s r e
+    exact ⟨hI.1, o.table.trans hI.2.1, o.strong.trans hI.2.2.1, o.mm.trans hI.2.2.2⟩
+  unfold Mm.wait_child at h
+  rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
+  · obtain ⟨w, hw, h⟩ := Rust.bind_eq_ok h
+    have hW := waitUntilI_inv2 (I := WPre st) (F := WPost st) hi hb (fun x s hI => Or.inl hI) (wait_closure_life (c := c) (drop_FdTable := drop_FdTable)
+      (parent := parent) (target := target) (nohang := nohang) hkeys hProcess_parent hProcess_status) st.waits _ st w hI0 hw
+    refine res_cases h (fun e h => ?_) (fun x h => ?_)
+    · obtain ⟨rd, hd, h⟩ := Rust.bind_eq_ok h
+      cases h
+      exact wres_drop hdrop_FdTable hW hd
+    · obtain ⟨rd, hd, h⟩ := Rust.bind_eq_ok h
+      cases h
+      exact wres_drop hdrop_FdTable hW hd
+  · obtain ⟨w, hw, h⟩ := Rust.bind_eq_ok h
+    have hW := waitUntil_inv2 (I := WPre st) (F := WPost st) hb (wait_closure_life (c := c) (drop_FdTable := drop_FdTable)
+      (parent := parent) (target := target) (nohang := nohang) hkeys hProcess_parent hProcess_status) st.waits _ st w hI0 hw
+    obtain ⟨rd, hd, h⟩ := Rust.bind_eq_ok h
+    cases h
+    exact wres_drop hdrop_FdTable hW hd
+
 end PtOs.MmRust
