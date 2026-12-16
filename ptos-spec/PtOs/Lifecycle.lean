@@ -226,4 +226,242 @@ theorem ops_dispatch_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) (hb : c.mm
     ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p r.2 ∧ LifeW p st r.2 new :=
   dispatch_life hc hb E hself hkeys hmmp (hmax_process_pagesK := ok.hmax_process_pagesK) (hProcess_fd := ok.hProcess_fd) (hFile_write := ok.hFile_write) (hdrop_File := ok.hdrop_File) (hFile_read_as := ok.hFile_read_as) (hProcess_pgid := ok.hProcess_pgid) (hnormalize := ok.hnormalize) (hlookup := ok.hlookup) (hInode_kind := ok.hInode_kind) (hdrop_Inode := ok.hdrop_Inode) (his_read_only := ok.his_read_only) (hopen := ok.hopen) (hFdTable_insert := ok.hFdTable_insert) (hFdTable_remove := ok.hFdTable_remove) (hFile_readdir_peek := ok.hFile_readdir_peek) (hFile_readdir_advance := ok.hFile_readdir_advance) (hclone_FdTable := ok.hclone_FdTable) (hdrop_FdTable := ok.hdrop_FdTable) (hFdTable_new := ok.hFdTable_new) (hFdTable_get := ok.hFdTable_get) (hFdTable_set := ok.hFdTable_set) (hgroup_in_session := ok.hgroup_in_session) (hProcess_sid := ok.hProcess_sid) (huser_frames_available' := ok.huser_frames_available') (huser_frames_available := ok.huser_frames_available) (hProcess_pid := ok.hProcess_pid) (hProcess_parent := ok.hProcess_parent) (hProcess_status := ok.hProcess_status) (hdrop_SpawnOptions := ok.hdrop_SpawnOptions) (hclone_FdTableR := ok.hclone_FdTableR) (hdrop_FdTableR := ok.hdrop_FdTableR) (hProcess_parentR := ok.hProcess_parentR) (halloc_pid := ok.halloc_pid) (hProcess_killed := ok.hProcess_killed) (hProcess_pgidR := ok.hProcess_pgidR) (hProcess_statusR := ok.hProcess_statusR) (hFdTable_clear := ok.hFdTable_clear) (hdrop_FileR := ok.hdrop_FileR) (hbuilder_stack_size := ok.hbuilder_stack_size) (hbuilder_name := ok.hbuilder_name) (hbuilder_new := ok.hbuilder_new) (hbuilder_cpu := ok.hbuilder_cpu) (hBuilder_spawn_process_main := ok.hBuilder_spawn_process_main) (hjoin_handle_thread := ok.hjoin_handle_thread) (hset_session := ok.hset_session) (hFdTable_newR := ok.hFdTable_newR) (hOutput_file := ok.hOutput_file) (hFdTable_setR := ok.hFdTable_setR) (hFile_console := ok.hFile_console) (hresolve_program := ok.hresolve_program) (hInode_with_data := ok.hInode_with_data) (hdrop_InodeR := ok.hdrop_InodeR) (hu16_at := ok.hu16_at) (hu64_at := ok.hu64_at) (hu32_at := ok.hu32_at) (hEXITED_block := ok.hEXITED_block) (hEXITED_interrupted := ok.hEXITED_interrupted) (hfind := ok.hfind) (hkill := ok.hkill) (hchecked_add := ok.hchecked_add) (hnow := ok.hnow) (hsleep_interruptible := ok.hsleep_interruptible) (hyield_now := ok.hyield_now) (hmax_process_pages := ok.hmax_process_pages) (hpipe := ok.hpipe) (huptime := ok.huptime) (hlist := ok.hlist) (hProcess_state := ok.hProcess_state) (hProcess_cpu := ok.hProcess_cpu) (hProcess_cpus_ran := ok.hProcess_cpus_ran) (hProcess_syscall := ok.hProcess_syscall) (hProcess_cpu_time := ok.hProcess_cpu_time) (hProcess_open_fds := ok.hProcess_open_fds) (hProcess_name := ok.hProcess_name) (hcurrent_cpu := ok.hcurrent_cpu) (hsession := ok.hsession) (hforeground := ok.hforeground) (hforeground_setter := ok.hforeground_setter) (hset_foreground_by := ok.hset_foreground_by) (hstats := ok.hstats) (hos_stats := ok.hos_stats) (hKernelStats_cpus_online := ok.hKernelStats_cpus_online) (hunlink := ok.hunlink) (hmkdir := ok.hmkdir) (hInode_size := ok.hInode_size) (hFile_kind := ok.hFile_kind) (hset_raw_as := ok.hset_raw_as) (hFile_available := ok.hFile_available) (hboot_info := ok.hboot_info) h
 
+/-! ## The world: the model, the machine, the Rust state, the threads -/
+
+/-- Where a process's thread is: none (no thread holds the object), made
+but not started (`Builder::spawn` returned), in its run loop, or out of it
+(before `exit_process`). -/
+inductive Ph where
+  | none
+  | start
+  | loop
+  | exit
+
+/-- The reference a phase's thread holds. -/
+def thr : Ph → Nat
+  | .none => 0
+  | _ => 1
+
+/-- A reachable configuration: the isolation model's abstract state `σ`,
+the machine state `s`, the Rust state `st` of the `os` crate (with the page
+tables' and the allocators' part), the phase of each process object's
+thread, and the process thread on the core (`none`: a kernel thread). -/
+structure W where
+  σ : Sys
+  s : State
+  st : Mm.St
+  ph : UInt64 → Ph
+  cur : Option UInt64
+
+/-- Every memory map is the handle of a live address space, no two of the
+same. -/
+structure ObjOk (σ : Sys) (st : Mm.St) : Prop where
+  live : ∀ a m, st.Process_mm a = .some m → ∃ r P, Mmu.Handle σ r P m.space
+  inj : ∀ a b ma mb r P R, a ≠ b → st.Process_mm a = .some ma → st.Process_mm b = .some mb →
+    Mmu.Handle σ r P ma.space → Mmu.Handle σ r R mb.space → False
+
+/-- **The invariant of every reachable configuration.** -/
+structure Inv (c : Mm.Ctx) (w : W) : Prop where
+  rel : Mmu.Rel c.mmu w.σ (mmuSt w.st) w.s
+  fl : FL c w.st
+  obj : ObjOk w.σ w.st
+  keys : KeysNodup w.st.TABLE
+  /-- The table's keys are its processes' pids. -/
+  pidk : ∀ k a, Rust.mapGet k w.st.TABLE = .some a → w.st.Process_pid a = k
+  /-- A process's references: the table's entries and its thread's. -/
+  cnt : ∀ a, w.st.Process_strong a = occ a (Rust.mapValues w.st.TABLE) + thr (w.ph a)
+  /-- A process whose thread lives has its memory map and is in the table. -/
+  live : ∀ a, w.ph a ≠ .none → (∃ m, w.st.Process_mm a = .some m) ∧ 1 ≤ occ a (Rust.mapValues w.st.TABLE)
+  /-- `TTBR0_EL1`: the kernel's tables, or those of the process on the core. -/
+  ttbr : w.s.sys.TTBR0_EL1 = kernelTtbr w.σ.K ∨ ∃ p m r P, w.cur = .some p ∧ w.st.Process_mm p = .some m ∧
+    Mmu.Handle w.σ r P m.space ∧ w.s.sys.TTBR0_EL1 = ttbrOf P.l1 P.asid
+
+theorem Inv.relF {c : Mm.Ctx} {w : W} (hI : Inv c w) : Mmu.RelF c.mmu w.σ (mmuSt w.st) w.s := ⟨hI.rel, hI.fl.1, hI.fl.2⟩
+
+theorem occ_of_get (k : UInt32) (a : UInt64) : ∀ (l : List (UInt32 × UInt64)), Rust.mapGet k l = .some a →
+    1 ≤ occ a (Rust.mapValues l)
+  | [], h => by cases h
+  | ⟨k', v⟩ :: l, h => by
+    by_cases e : decide (k' = k) = true
+    · have e2 : Rust.mapGet k ((k', v) :: l) = .some v := if_pos e
+      rw [e2] at h
+      injection h with h
+      show 1 ≤ (if v = a then 1 else 0) + occ a (Rust.mapValues l)
+      rw [if_pos h]
+      omega
+    · have e2 : Rust.mapGet k ((k', v) :: l) = Rust.mapGet k l := if_neg e
+      rw [e2] at h
+      have := occ_of_get k a l h
+      show 1 ≤ (if v = a then 1 else 0) + occ a (Rust.mapValues l)
+      omega
+
+/-- The calling process's invariants from the configuration's. -/
+theorem pre_of_inv {c : Mm.Ctx} {w : W} {p : UInt64} (hI : Inv c w) (hcur : w.cur = .some p) (hph : w.ph p ≠ .none)
+    (hstack : StackOk w.σ w.st.stack) (hbufs : BufsK w.σ w.st.bufs) :
+    ∃ q m P, w.st.Process_mm p = .some m ∧ Mmu.Handle w.σ q P m.space ∧ Pre c w.σ w.s q p w.st ∧
+      2 ≤ w.st.Process_strong p := by
+  obtain ⟨⟨m, hm⟩, hocc⟩ := hI.live p hph
+  obtain ⟨q, P, hh⟩ := hI.obj.live p m hm
+  refine ⟨q, m, P, hm, hh, ⟨hI.rel, fun m' hm' => ?_, hstack, hbufs, ⟨fun a ma ha hma => ?_, fun a b ma mb r P R hab ha hb h1 h2 =>
+    hI.obj.inj a b ma mb r P R hab ha hb h1 h2⟩, ?_, hI.fl⟩, ?_⟩
+  · rw [hm] at hm'
+    injection hm' with e
+    subst e
+    exact ⟨P, hh⟩
+  · obtain ⟨r, R, hr⟩ := hI.obj.live a ma hma
+    refine ⟨r, R, fun e => ?_, hr⟩
+    subst e
+    exact hI.obj.inj a p ma m r R P ha hma hm hr hh
+  · rcases hI.ttbr with hk | ⟨p', m', r, P', hc', hm', hh', ht⟩
+    · exact Or.inl hk
+    · rw [hcur] at hc'
+      injection hc' with e
+      subst e
+      rw [hm] at hm'
+      injection hm' with e2
+      subst e2
+      have e3 : r = q := Mmu.handle_asid_inj hI.rel hh' hh rfl
+      subst e3
+      have e4 : P' = P := by
+        have h1 := hh'.live
+        rw [hh.live] at h1
+        injection h1 with e
+        exact e.symm
+      subst e4
+      exact Or.inr ⟨P', hh.live, ht⟩
+  · rw [hI.cnt p]
+    have : thr (w.ph p) = 1 := by
+      cases e : w.ph p with
+      | none => exact absurd e hph
+      | start => rfl
+      | loop => rfl
+      | exit => rfl
+    omega
+
+/-- The phases after a step: `p`'s set to `v`, the new process's thread made. -/
+def phAfter (ph : UInt64 → Ph) (p : UInt64) (v : Ph) (new : Option UInt64) : UInt64 → Ph :=
+  fun a => if a = p then v else match new with
+    | .some n => if a = n then .start else ph a
+    | .none => ph a
+
+theorem thr_ne {x : Ph} (h : x ≠ .none) : thr x = 1 := by
+  cases x with
+  | none => exact absurd rfl h
+  | start => rfl
+  | loop => rfl
+  | exit => rfl
+
+theorem thr_le (x : Ph) : thr x ≤ 1 := by
+  cases x with
+  | none => exact Nat.zero_le 1
+  | start => exact Nat.le_refl 1
+  | loop => exact Nat.le_refl 1
+  | exit => exact Nat.le_refl 1
+
+theorem phAfter_cases (ph : UInt64 → Ph) (p : UInt64) (v : Ph) (new : Option UInt64) (a : UInt64) :
+    (a = p ∧ phAfter ph p v new a = v) ∨ (a ≠ p ∧ new = .some a ∧ phAfter ph p v new a = .start) ∨
+      (a ≠ p ∧ new ≠ .some a ∧ phAfter ph p v new a = ph a) := by
+  by_cases e : a = p
+  · exact Or.inl ⟨e, if_pos e⟩
+  · cases hn : new with
+    | none =>
+      refine Or.inr (Or.inr ⟨e, fun h => by cases h, ?_⟩)
+      show (if a = p then v else ph a) = ph a
+      rw [if_neg e]
+    | some n =>
+      by_cases e2 : a = n
+      · refine Or.inr (Or.inl ⟨e, by rw [e2], ?_⟩)
+        show (if a = p then v else (if a = n then Ph.start else ph a)) = _
+        rw [if_neg e, if_pos e2]
+      · refine Or.inr (Or.inr ⟨e, fun h => e2 (Option.some.inj h).symm, ?_⟩)
+        show (if a = p then v else (if a = n then Ph.start else ph a)) = _
+        rw [if_neg e, if_neg e2]
+
+/-- **A step of process `p` that ran `dispatch`** (or less) keeps the
+invariant: `Post` for `p` and `LifeW` give it back, `p`'s thread in phase
+`v`, the new process's (if any) made. -/
+theorem inv_life {c : Mm.Ctx} {w : W} {p : UInt64} {q : Nat} {σ' : Sys} {s' : State} {st' : Mm.St} {new : Option UInt64}
+    {v : Ph} (hI : Inv c w) (hcur : w.cur = .some p) (hph : w.ph p ≠ .none) (hv : v ≠ .none)
+    (hP : Post c σ' s' q p st') (hL : LifeW p w.st st' new) :
+    Inv c ⟨σ', s', st', phAfter w.ph p v new, w.cur⟩ := by
+  obtain ⟨⟨m0, hm0⟩, hocc0⟩ := hI.live p hph
+  have hstrong : ∀ a, w.ph a ≠ .none → 1 ≤ w.st.Process_strong a := fun a h => by
+    rw [hI.cnt a, thr_ne h]
+    omega
+  have hnp : new ≠ .some p := fun e => by
+    have := hL.fresh p e
+    have := hstrong p hph
+    omega
+  obtain ⟨mp, hmp⟩ := hL.self ⟨m0, hm0⟩
+  -- no live object leaves the table
+  have hstay : ∀ a, (∃ m, w.st.Process_mm a = .some m) →
+      occ a (Rust.mapValues w.st.TABLE) ≤ occ a (Rust.mapValues st'.TABLE) := fun a ⟨m, hm⟩ => by
+    by_cases e : occ a (Rust.mapValues st'.TABLE) < occ a (Rust.mapValues w.st.TABLE)
+    · rw [hL.gone a e] at hm
+      cases hm
+    · omega
+  -- the counts
+  have hc : ∀ a, st'.Process_strong a = occ a (Rust.mapValues st'.TABLE) + thr (phAfter w.ph p v new a) := by
+    intro a
+    have h1 := hL.cnt a
+    have h2 := hI.cnt a
+    rcases phAfter_cases w.ph p v new a with ⟨e, e2⟩ | ⟨_, e1, e2⟩ | ⟨_, e1, e2⟩
+    · subst e
+      rw [e2, thr_ne hv]
+      rw [thr_ne hph] at h2
+      have e3 : (if new = Option.some a then 1 else 0) = 0 := if_neg hnp
+      rw [e3] at h1
+      omega
+    · rw [e2]
+      have e3 : (if new = Option.some a then 1 else 0) = 1 := if_pos e1
+      rw [e3] at h1
+      have h0 := hL.fresh a e1
+      show _ = _ + 1
+      have := thr_le (w.ph a)
+      omega
+    · rw [e2]
+      have e3 : (if new = Option.some a then 1 else 0) = 0 := if_neg e1
+      rw [e3] at h1
+      omega
+  refine ⟨hP.rel, hP.fl, ⟨fun a m hm => ?_, fun a b ma mb r P R hab ha hb h1 h2 => hP.objs.inj a b ma mb r P R hab ha hb h1 h2⟩,
+    hL.keys hI.keys, fun k a hk => ?_, hc, fun a ha => ?_, ?_⟩
+  · by_cases e : a = p
+    · subst e
+      obtain ⟨P, hh⟩ := hP.mm m hm
+      exact ⟨q, P, hh⟩
+    · obtain ⟨r, P, _, hh⟩ := hP.objs.other a m e hm
+      exact ⟨r, P, hh⟩
+  · rcases hL.tab hI.keys k a hk with h | ⟨_, h⟩
+    · have h1 := occ_of_get k a _ h
+      have h2 : w.st.Process_strong a ≠ 0 := by
+        rw [hI.cnt a]
+        omega
+      rw [hL.pid a h2]
+      exact hI.pidk k a h
+    · exact h
+  · rcases phAfter_cases w.ph p v new a with ⟨e, _⟩ | ⟨_, e1, _⟩ | ⟨e, e1, e2⟩
+    · subst e
+      exact ⟨⟨mp, hmp⟩, Nat.le_trans hocc0 (hstay a ⟨m0, hm0⟩)⟩
+    · exact ⟨(hL.newin a e1).2, (hL.newin a e1).1⟩
+    · have ha' : phAfter w.ph p v new a ≠ .none := ha
+      rw [e2] at ha'
+      obtain ⟨⟨m, hm⟩, hocc⟩ := hI.live a ha'
+      have hocc' := Nat.le_trans hocc (hstay a ⟨m, hm⟩)
+      refine ⟨?_, hocc'⟩
+      rcases hL.mm a e e1 with h | ⟨_, h⟩
+      · exact ⟨m, by rw [h]; exact hm⟩
+      · have := hc a
+        rw [e2, thr_ne ha', h] at this
+        omega
+  · rcases hP.ttbr with hk | ⟨Q, hQ, ht⟩
+    · exact Or.inl hk
+    · obtain ⟨P, hh⟩ := hP.mm mp hmp
+      have e : P = Q := by
+        have := hh.live
+        rw [hQ] at this
+        injection this with e
+        exact e.symm
+      subst e
+      exact Or.inr ⟨p, mp, q, P, hcur, hmp, hh, ht⟩
+
 end PtOs.Life
