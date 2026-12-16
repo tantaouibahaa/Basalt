@@ -38,12 +38,16 @@ so that properties of Rust code can be proved in Basalt. Its units:
   and from the process's own frames; the same unit translates the system
   call layer, `os/src/syscall.rs` (`dispatch` and every `sys_*`), with the
   calling `Process` an object (its `mm`, `files`, `cwd`, `pid`, `sid`,
-  `group_killed` and `thread` fields, its `Arc`s counted) and the VFS,
+  `group_killed`, `thread`, `parent`, `status`, `kill_status`, `detached`,
+  `fault` and `in_syscall` fields, its `Arc`s counted) and the VFS,
   pipes, the console and the process table's accessors opaque (from
   `os/src/process.rs`, `os/src/vfs.rs`, `os/src/lib.rs` and the core
-  crate's `src/kernel.rs`, `src/platform/mod.rs`, `src/arch/vectors.rs`:
-  the types and the records it reads), and process creation and reaping:
-  `process::spawn`, `Mm::setup_stack`, `wait_child` and `count`, with the
+  crate's `src/kernel.rs`, `src/platform/mod.rs`, `src/arch/vectors.rs`,
+  `src/arch/user.rs`: the types and the records it reads), and process
+  creation and reaping:
+  `process::spawn`, `Mm::setup_stack`, `wait_child`, `count`, a process's
+  thread `process_main` (its run loop split into iterations) and
+  `exit_process`, with the
   process table `TABLE` (a `BTreeMap`) and the exit wait queue `EXITED`,
   proved in `ptos-spec/PtOs/Syscall*.lean`, `ProcDrop.lean`,
   `WaitRust.lean`, `SpawnRust.lean` to reach user memory only through the
@@ -591,7 +595,50 @@ allocation aborts the kernel).
   each block the interruptible wait checks `Q_interrupted` and gives
   `Err(())`), blocking at most `St.waits` times (an input: a run blocking
   more often claims nothing, `.ub`); the variables take the values of the
-  last call.
+  last call; `Q.wake_all()` is the parameter `Q_wake_all : St → Rust.Out
+  (Unit × St)`.
+
+**Process threads** (in the `os` crate; `process_main` and `exit_process`):
+- **a thread's run loop**: a `loop` (also `let x = loop { .. break v .. }`,
+  `v` an integer, a `bool` or `()`) in a function whose `LoopHint` is
+  `THREAD_MEASURE` (`"@thread"`), outside any loop, closure or lock and
+  reached once: the function is emitted as `f.pre` (what precedes the loop,
+  giving the loop's initial state), `f.loop_1` (one iteration, from a loop
+  state: `Rust.Ctl`), `f.post` (what follows the loop, from its final state)
+  and `f`, their composition with at most `St.iters` iterations
+  (`Rust.loopFuel`: an input; a run iterating more claims nothing, `.ub`).
+  The three take `f`'s parameters (`f.loop_1` and `f.post` the loop state
+  instead of `st`); the loop and what follows it may use no other local of
+  what precedes the loop unless the loop carries it. `break v`'s value is
+  carried in the loop state (a local no source name can reach, initially a
+  value no run observes); the loop also carries the records it passes by
+  `&mut`;
+- an opaque function of another module whose one parameter is `&mut R` for
+  a record `R` (`run_user(&mut frame)`): `g : R → St → Rust.Out ((T × R) ×
+  St)`, called with the local's value, which it replaces;
+- `&x` of a local record `x` of a type that is also an object of the unit,
+  where a reference to the object is expected (`dispatch(&p, &frame)`): the
+  record is on the stack at the run's next stack address
+  (`Rust.stackObj`, `.ub` if null or misaligned), its modelled object
+  fields set from the record's;
+- `x.f.lock().take()` of an object's `Option` field holding a struct with
+  drop glue: the value (owned) and the field `None`; a lock field may hold
+  an `Option` of an integer or of a struct of the unit;
+- `for c in m.values()` and `m.values().filter(f).map(g).collect()` for a
+  map held by a locked `static` (`Rust.mapValues`, `Rust.filterMapM`; the
+  new `Vec` allocates one block unless it is empty, `Rust.Heap.collect`);
+  `v.extend(o)` of an `Option` (`Rust.optToList`, a push if `Some`); a loop
+  may carry a `Vec` of `Arc`s it moves values into;
+- enum variants with named fields of integers, `bool`s and enums of the
+  unit (`Exception { esr, far }`), matched by name (`E::V { a, .. }`); a
+  match on one value with an integer literal inside a variant's pattern
+  (`UserTrap::Syscall(0)`) is compiled column by column, as a tuple match;
+  a method of an enum taking `self` (`FaultKind::signal`);
+- `format!` with `{:#x}` (`Rust.hexAlt`) and `{}` of an enum of the unit
+  (its `Display`, the parameter of the unit's `extern_opaque` entry
+  `<module>::E::fmt`); `-x` of an `i32` (`Rust.negI32`); `u32` (or a value
+  typed only once translated) `as i64`; `fence(o)` does nothing (the model
+  is sequential); `AtomicI32` fields; a `mut` parameter of a record type.
 
 **Loops that run while a device answers.** `while let PAT = e { body }`
 is accepted only in a function whose `LoopHint` is `DEVICE_MEASURE`
@@ -778,7 +825,7 @@ function only if all of the following hold.
 
 1. **The translator is faithful** on the code it accepts: Rust's
    evaluation order, the meaning of each construct listed above, and the
-   CPS plumbing. It is about 14,000 lines of Rust (`src/translate.rs`,
+   CPS plumbing. It is about 15,000 lines of Rust (`src/translate.rs`,
    `src/translate/os.rs`, `src/translate/procs.rs`).
 2. **`Rust/Core.lean` matches rustc and the hardware:**
    - `usize` is 64 bits and memory is little-endian;
@@ -952,8 +999,23 @@ function only if all of the following hold.
     drops change only the scheduler's state (the `Tcb`'s count, the join
     packet), which is not part of this unit's state.
 29. **`format!` of integers** writes them in decimal, without padding
-    (`Rust.decimal`); the string's allocation does not fail (as for item
-    24's strings).
+    (`Rust.decimal`), or in hexadecimal with `0x` (`{:#x}`, `Rust.hexAlt`);
+    an enum's `{}` is its `Display`, a parameter; the string's allocation
+    does not fail (as for item 24's strings).
+30. **Process threads.** A thread's run loop (`process_main`) is a sequence
+    of iterations of `f.loop_1`, each a step of its own, bounded by the input
+    `St.iters`. `run_user(&mut frame)` runs the user code from the frame's
+    registers until it traps or is interrupted and gives back the registers
+    it left, whatever it did meanwhile being what its contract says (the
+    user code's steps and interrupts: `PtOs/TrapChain.lean`, `El0Step.lean`);
+    `classify` decodes the syndrome; `set_address_space(v)` is the core
+    crate's (`El1Rust.lean` translates it in the `ptos-sched` unit), as the
+    calling thread sees it; `thread::current()` an opaque value.
+    `process_main`'s `frame` is on its stack (`Rust.stackObj`: the stack
+    slot the run gives is where rustc put it, and nothing else uses it while
+    `dispatch` borrows it); `dispatch` reads only its `x` through the
+    object's field. `fence` orders memory between cores, which the
+    single-core model does not need.
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the

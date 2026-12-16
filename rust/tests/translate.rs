@@ -1327,8 +1327,7 @@ fn process_exit_constructs() {
               let gone: Vec<u32> = t.values().filter(|c| c.id != 0).map(|c| c.id).collect(); \
               for k in gone { r.extend(t.remove(&k)); } } drop(r); Q.wake_all(); }"),
     );
-    assert!(t.contains("Rust.dropOptM (M.drop c)") && t.contains("Process_mm") == false, "{t}");
-    assert!(t.contains("Rust.Field.set st.P_mm p Option.none") || t.contains("P_mm := Rust.Field.set"), "{t}");
+    assert!(t.contains("let v := (st.P_mm p)\nlet st_1 := { st with P_mm := Rust.Field.set st.P_mm p Option.none }\nRust.bind (Rust.dropOptM (M.drop c) v st_1)"), "{t}");
     assert!(t.contains("Rust.mapValues") && t.contains("@Rust.filterMapM") && t.contains("Rust.Heap.collect"), "{t}");
     assert!(t.contains("Rust.Heap.extendOpt") && t.contains("Rust.optToList") && t.contains("Q_wake_all"), "{t}");
     assert!(t.contains("Rust.dropListM (P.dropArc c"), "{t}");

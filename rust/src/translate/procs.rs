@@ -1936,6 +1936,10 @@ pub(super) fn mut_refs_in(b: &Block) -> Vec<String> {
     v.0
 }
 
+/// The parts of a loop's combinator call (`loop_parts`' `op`): the state's
+/// type, the result's, the initial state and the body.
+type LoopCell = Rc<std::cell::RefCell<Option<(String, String, String, String)>>>;
+
 /// Where a thread's run loop is in the translation of its function's body.
 const THREAD_MARK: &str = "\u{1}thread loop\u{1}";
 
@@ -1979,7 +1983,7 @@ impl<'a> Fcx<'a> {
             env.vars.iter().filter(|v| !v.lean.is_empty() && !self.fn_params.contains(&v.lean)).map(|v| v.lean.clone()).collect();
         let mut env = env;
         env.vars.push(Var::new(THREAD_BRK, init_v, bt.clone()));
-        let cell: Rc<std::cell::RefCell<Option<(String, String, String, String)>>> = Rc::new(std::cell::RefCell::new(None));
+        let cell: LoopCell = Rc::new(std::cell::RefCell::new(None));
         let cell2 = cell.clone();
         let kk: K<'a> = Rc::new(move |fx: &mut Fcx<'a>, env: Env, _v: Val| {
             let mut env = env;
