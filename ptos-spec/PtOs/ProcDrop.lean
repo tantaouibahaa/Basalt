@@ -40,12 +40,14 @@ structure Sub (σ' σ : Sys) (q : Nat) : Prop where
   owner : ∀ x, σ'.owner x = σ.owner x ∨ σ'.owner x = .free
   procs : ∀ r P, σ'.procs r = .some P → σ.procs r = .some P
   self : σ'.procs q = σ.procs q
+  kernel : ∀ x, σ.owner x = .kernel → σ'.owner x = .kernel
 
 theorem sub_refl (σ : Sys) (q : Nat) : Sub σ σ q :=
-  ⟨rfl, fun _ => Or.inl rfl, fun _ _ h => h, rfl⟩
+  ⟨rfl, fun _ => Or.inl rfl, fun _ _ h => h, rfl, fun _ h => h⟩
 
 theorem sub_trans {σ2 σ1 σ0 : Sys} {q : Nat} (h2 : Sub σ2 σ1 q) (h1 : Sub σ1 σ0 q) : Sub σ2 σ0 q := by
-  refine ⟨h2.K.trans h1.K, fun x => ?_, fun r P h => h1.procs r P (h2.procs r P h), h2.self.trans h1.self⟩
+  refine ⟨h2.K.trans h1.K, fun x => ?_, fun r P h => h1.procs r P (h2.procs r P h), h2.self.trans h1.self,
+    fun x h => h2.kernel x (h1.kernel x h)⟩
   rcases h2.owner x with e | e
   · rw [e]
     exact h1.owner x
@@ -53,7 +55,7 @@ theorem sub_trans {σ2 σ1 σ0 : Sys} {q : Nat} (h2 : Sub σ2 σ1 q) (h1 : Sub �
 
 /-- Destroying another address space and freeing an ASID. -/
 theorem sub_destroy {σ : Sys} {q r : Nat} (hne : r ≠ q) (A : Nat) : Sub ((σ.destroy r).freeAsid A) σ q := by
-  refine ⟨rfl, fun x => ?_, fun t P h => ?_, ?_⟩
+  refine ⟨rfl, fun x => ?_, fun t P h => ?_, ?_, fun x h => ?_⟩
   · show (if (σ.owner x).belongs r = true then Owner.free else σ.owner x) = σ.owner x ∨
       (if (σ.owner x).belongs r = true then Owner.free else σ.owner x) = Owner.free
     by_cases e : (σ.owner x).belongs r = true
@@ -67,6 +69,9 @@ theorem sub_destroy {σ : Sys} {q r : Nat} (hne : r ≠ q) (A : Nat) : Sub ((σ.
       exact h'
   · show upd σ.procs r .none q = σ.procs q
     exact upd_ne _ _ (Ne.symm hne)
+  · show (if (σ.owner x).belongs r = true then Owner.free else σ.owner x) = Owner.kernel
+    rw [h]
+    rfl
 
 theorem isTable_free : Owner.free.isTable = false := rfl
 
@@ -97,6 +102,12 @@ theorem kernelBuf_sub {σ' σ : Sys} {q : Nat} {b : Rust.Slice} (h : Sub σ' σ 
       exact nu r e
     · rw [o] at e
       cases e
+
+theorem bufsK_sub {σ' σ : Sys} {q : Nat} {b : Rust.Bufs} (h : Sub σ' σ q) (hb : BufsK σ b) : BufsK σ' b := by
+  intro i n h0 hw x h1 h2
+  obtain ⟨hk, n1, n2, n3⟩ := hb i n h0 hw x h1 h2
+  rw [h.K]
+  exact ⟨h.kernel _ hk, n1, n2, n3⟩
 
 theorem kOnly_sub {α : Type} {σ' σ : Sys} {q : Nat} {f : Mm.St → Rust.Out (α × Mm.St)} (h : Sub σ' σ q) (hf : KOnly σ f) :
     KOnly σ' f := by
@@ -137,7 +148,11 @@ theorem done_ran {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur
 /-- `Pre` after a `UK` run (the memory written back). -/
 theorem pre_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
     (k : UK σ q st cur) : Pre c σ { s with mem := armMem cur.mem } q p cur := by
-  refine ⟨pre_rel E k, pre_mm E k, pre_stack E k, pre_bufs E k, ⟨fun a m hne hm => ?_, fun a b ma mb r P R hne ha hb => ?_⟩, E.ttbr⟩
+  have hb : BufsK σ cur.bufs := by
+    intro i n
+    rw [k.bufs]
+    exact E.bufs i n
+  refine ⟨pre_rel E k, pre_mm E k, pre_stack E k, hb, ⟨fun a m hne hm => ?_, fun a b ma mb r P R hne ha hb => ?_⟩, E.ttbr⟩
   · rw [k.mm] at hm
     exact E.objs.other a m hne hm
   · rw [k.mm] at ha hb
@@ -209,7 +224,7 @@ theorem mmDrop_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : S
   have hn : NoTtbr (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) := True.intro
   have httbr : (Mmu.after (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) s t2c).sys.TTBR0_EL1 =
       s.sys.TTBR0_EL1 := noTtbr_ttbr0 _ s hn
-  refine ⟨_, _, hs, ⟨hr, ?_, fun i => kernelBuf_sub hsub (E.stack i), fun i n h0 hw => kernelBuf_sub hsub (E.bufs i n h0 hw),
+  refine ⟨_, _, hs, ⟨hr, ?_, fun i => kernelBuf_sub hsub (E.stack i), bufsK_sub hsub E.bufs,
     ⟨fun b mb hb hmb => ?_, fun b b' mb mb' r' P' R' hbb hmb hmb' h1' h2' => ?_⟩, ?_⟩, hsub, rfl, rfl, rfl, rfl⟩
   · intro mp hmp
     have hmp' : st.Process_mm p = .some mp := by
@@ -338,5 +353,14 @@ no memory map (`exit_process` takes it, `drop(p.mm.lock().take())`, before
 it sets the status, and nothing gives one back). -/
 def StatusOk (σ : Sys) (status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)) : Prop :=
   ∀ a st r, status a st = .ok r → OK σ st r.2 ∧ (r.1.isSome = true → st.Process_mm a = .none)
+
+/-- `alloc_pid`: a run is `OK`, and the pid it returns is not a key of the
+table it was given (its loop ends on one that `!t.contains_key(&pid)`). -/
+def AllocOk (σ : Sys) (alloc_pid : List (UInt32 × UInt64) → Mm.St → Rust.Out (UInt32 × Mm.St)) : Prop :=
+  ∀ t st r, alloc_pid t st = .ok r → OK σ st r.2 ∧ Rust.mapGet r.1 t = .none
+
+/-- The process table's references are counted: an object is in the table no
+more often than its strong count (each entry holds an `Arc`). -/
+def TabOk (st : Mm.St) : Prop := ∀ a, occ a (Rust.mapValues st.TABLE) ≤ st.Process_strong a
 
 end PtOs.MmRust

@@ -127,6 +127,19 @@ it from where the heap lies. -/
 def BufsOkW (σ : Sys) (b : Rust.Bufs) : Prop :=
   ∀ (i : Nat) (n : UInt64), (b.addr i n).toNat ≠ 0 → (b.addr i n).toNat + n.toNat ≤ UInt64.size → KernelBuf σ ⟨b.addr i n, n⟩
 
+/-- The buffers the translation can use are in frames the kernel owns, none
+of them one of its three tables: kernel memory in every state reached
+(`ElfRust.steps_kernel_owner`), whatever address spaces are made meanwhile
+(`spawn`'s `setup_stack` places bytes while it builds one). `PtOs/BufLayout.lean`
+derives it from where the heap lies. -/
+def BufsK (σ : Sys) (b : Rust.Bufs) : Prop :=
+  ∀ (i : Nat) (n : UInt64), (b.addr i n).toNat ≠ 0 → (b.addr i n).toNat + n.toNat ≤ UInt64.size →
+    ∀ x, (b.addr i n).toNat ≤ x → x < (b.addr i n).toNat + n.toNat → σ.owner (x / 4096) = .kernel ∧
+      x / 4096 ≠ σ.K.l1f ∧ x / 4096 ≠ σ.K.l2f ∧ x / 4096 ≠ σ.K.l3f
+
+theorem bufsOkW_of_bufsK {σ : Sys} {b : Rust.Bufs} (h : BufsK σ b) : BufsOkW σ b :=
+  fun i n h0 hw => kernelBuf_of_kernel (h i n h0 hw)
+
 /-- `BufsOk` is the stronger. -/
 theorem bufsOkW_of_bufsOk {σ : Sys} {b : Rust.Bufs} (h : BufsOk σ b) : BufsOkW σ b := fun i n _ _ => h i n
 
@@ -161,7 +174,7 @@ structure Pre (c : Mm.Ctx) (σ : Sys) (s : State) (q : Nat) (p : UInt64) (st : M
   rel : Mmu.Rel c.mmu σ (mmuSt st) s
   mm : MmOk σ q p st
   stack : StackOk σ st.stack
-  bufs : BufsOkW σ st.bufs
+  bufs : BufsK σ st.bufs
   objs : Objs σ q p st
   ttbr : TtbrQ σ q s
 
@@ -175,7 +188,7 @@ theorem pre_bufs {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st 
     (k : UK σ q st cur) : BufsOkW σ cur.bufs := by
   intro i n
   rw [k.bufs]
-  exact E.bufs i n
+  exact bufsOkW_of_bufsK E.bufs i n
 
 theorem pre_mm {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
     (k : UK σ q st cur) : MmOk σ q p cur := by

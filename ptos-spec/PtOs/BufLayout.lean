@@ -139,4 +139,27 @@ theorem bufsOkW_of_layout {s0 s : State} {σ : Sys} (hg : Good σBoot s0) (h : S
   · exact kernelBuf_empty σ e
   · exact heap_kernelBuf hg h (hl i n e h0 hw)
 
+/-- **`BufsK` from the layout**: the buffers lie in frames the kernel owns
+in every state reached from `σBoot`, none of them a table's. -/
+theorem bufsK_of_layout {s0 s : State} {σ : Sys} (hg : Good σBoot s0) (h : Steps σBoot s0 σ s) {b : Rust.Bufs}
+    (hl : BufsLayout b) : BufsK σ b := by
+  intro i n h0 hw x h1 h2
+  by_cases e : n.toNat = 0
+  · rw [e] at h2
+    exact absurd h2 (by omega)
+  have hb := heap_kdata (hl i n e h0 hw)
+  have hb1 : 0x4011b000 ≤ (b.addr i n).toNat := hb.1
+  have hb2 : (b.addr i n).toNat + n.toNat ≤ 0x44171000 := hb.2
+  obtain ⟨hK, hf⟩ := steps_kernel_owner hg h
+  have l1 : σBoot.K.l1f = 0x40118 := rfl
+  have l2 : σBoot.K.l2f = 0x40119 := rfl
+  have l3 : σBoot.K.l3f = 0x4011a := rfl
+  have c : 0x40080 ≤ x / 4096 ∧ x / 4096 < 0x44171 := by
+    show 0x40080 ≤ x / 4096 ∧ x / 4096 < 0x44171
+    have : x < (b.addr i n).toNat + n.toNat := h2
+    omega
+  have hk : σBoot.owner (x / 4096) = .kernel := if_pos c
+  rw [hK, l1, l2, l3]
+  exact ⟨hf _ hk, by omega, by omega, by omega⟩
+
 end PtOs.MmRust
