@@ -2419,9 +2419,13 @@ the proof covers.
    one core, the hardware assumptions ("Hardware assumptions").
 2. **Translation**: `basalt-rust` and the `asm!` primitives
    (`rust/README.md`, trusted base), and that the compiled code behaves as
-   the translation, except where proved on the bytes (boot path, context
-   switch, vectors, the EL0 paths; `irq_dispatch`'s and `schedule_impl`'s
-   `Returns` under A1, A2 and their callees' contracts).
+   its translation: on the bytes are proved only the boot path, the
+   context switch, the vectors and EL0 paths, and the calling-convention
+   discipline of `irq_dispatch`, `schedule_impl` and the functions they
+   call (under A1, A2 and the contracts of `__pt_switch`, the UART
+   handler, the entry closure's drop glue and the panic sinks); a
+   functional simulation of the compiled Rust against its translation
+   remains.
 3. **Untranslated functions under contracts**: the VFS, pipes, fd tables,
    the process table's accessors, the console, the scheduler's blocking
    calls and statistics (`KOnly`, `KOnlyR`, `FindOk`, `ListOk`,
