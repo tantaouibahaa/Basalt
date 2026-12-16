@@ -126,7 +126,8 @@ explicit, justified assumption.
      `continue` in `do`; the `Classical` module; `#print axioms`; the
      selective, hiding and renaming forms of `open`; scoped and local
      instances; `rotate_left`/`rotate_right`).
-   - A tutorial, checked by CI.
+   - A tutorial, checked by CI: done (`docs/tutorial.md`, checked by
+     `tactic/tests/tutorial.rs`).
    - CI kept fast, with heavy runs in a nightly job.
 4. **Released.** A `v1.0.0` tag, a changelog, and an updated website.
 
