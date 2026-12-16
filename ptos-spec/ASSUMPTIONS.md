@@ -551,11 +551,9 @@ PR #2), which the model follows.
   and so are the `schedule_impl` `irq_exit` may call, under the switch
   contract (`PtOs/SchedRust.lean`), and `irq_dispatch`, given the UART's
   handler (`PtOs/IrqRust.lean`). Not translated: `console::uart_irq`,
-  `fatal_exception` and `syscall::dispatch` itself (see "The Rust code of
-  the exception paths"); the memory functions `dispatch` reaches are
-  (`os/src/mm.rs`, section "The memory system calls"), the rest of
-  `dispatch` (its glue, the VFS, pipes, the console, the process table,
-  `process::spawn`, `elf::load`) is not.
+  `fatal_exception`; `syscall::dispatch` is translated and proved (section
+  "The system call layer"), with the VFS, pipes, the console, the process
+  table and `process::spawn` as parameters under a stated contract.
   `irq_stack_top` and `kernel::irq_exit` are also proved on their
   compiled bytes and tied to their translation (`PtOs/RustCalls.lean`,
   below), which discharges `irq_stack_top`'s `Returns` hypothesis of
@@ -917,7 +915,7 @@ steps the isolation theorem accepts. The call graph from the vectors:
 | both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated; `schedule_impl` translated separately (next section) |
 | `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
 | `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
-| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | the memory functions translated (unit `ptos-mm`, `os/src/mm.rs`; `PtOs/MmRust.lean`, section "The memory system calls"); `dispatch`'s glue, the VFS, pipes, console and process table not |
+| `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | translated (unit `ptos-mm`: `os/src/syscall.rs` and `os/src/mm.rs`; `PtOs/Syscall*.lean`, `PtOs/MmRust.lean`); the VFS, pipes, console, process table and `process::spawn` are parameters (`KOnly`, `SpawnOk`) |
 | `process_main` | `set_address_space` (`sched/mod.rs`) | `load_ttbr0`, `mmu::kernel_ttbr0`, `mmu::set_ttbr0` | translated |
 
 What the proofs say (`σ` the abstract state, `s` the ARM64 state):
@@ -990,8 +988,9 @@ now includes objects and atomics, items 11 and 12):
   writer) is assumed to write only the console and kernel objects and
   never return (its type is `-> !`; `fatal_spin` covers the hardware
   side).
-* **`syscall::dispatch`**: its memory functions are now translated and
-  proved (section "The memory system calls"): `Mm::map_region`/`sbrk`
+* **`syscall::dispatch`**: it is translated and proved a run of accepted
+  steps keeping `Mmu.Rel` (`dispatch_done`, section "The system call
+  layer"), and its memory functions too (section "The memory system calls"): `Mm::map_region`/`sbrk`
   change page tables only through `map`/`unmap` of the calling process's
   address space and never write `TTBR0`, the user copies touch only the
   calling process's frames, `Mm::new` is `new_refines`, and the exit
@@ -1415,13 +1414,11 @@ code of the exception paths") for these functions. Assumed:
   `Mm`'s methods.** `Mm::space` is private to `mm.rs`, and the crate's
   only `unsafe` blocks are `mm.rs`'s two copies (`copy_from_user`,
   `write_unchecked`) and `process.rs`'s two `set_address_space` calls
-  (lines 436, 476); the rest is safe Rust, whose memory safety (and the
-  core crate's APIs the crate uses: threads, locks, wait queues, the
-  console) is assumed. `dispatch`'s own code (`syscall.rs:161-219`: the
-  match on `x8`, the wrappers locking `p.mm`, where `p` is the calling
-  process `process_main` passes) and the `sys_*` functions are not
-  translated; by inspection they use only the calling process's `Mm`
-  (and `procinfo` reads other processes' page counts, `with_mm`).
+  (lines 436, 476); the rest is safe Rust, whose memory safety is assumed.
+  `dispatch`'s own code and the `sys_*` functions are no longer read off
+  the source: they are translated and proved (section "The system call
+  layer" below); what remains assumed of them is the contract of the
+  functions they call that are not translated (`KOnly`, `SpawnOk`).
 * **The composition in `spawn`.** `process::spawn` (`process.rs:319-424`)
   and `Mm::setup_stack` (`mm.rs:299-324`) are not translated (`spawn`
   holds a local `Mm`, whose drop glue the subset refuses, builds a
@@ -1466,8 +1463,7 @@ code of the exception paths") for these functions. Assumed:
   to allocate, `map`'s allocator conditions, item 2 "Panics") is not
   proved.
 
-Not proved: `dispatch`'s glue and the `sys_*` functions on their
-translation; `spawn`'s own code, `setup_stack` and `wait_child`; the bytes `map_region` writes (its page-table and
+Not proved: `spawn`'s own code, `setup_stack` and `wait_child`; the bytes `map_region` writes (its page-table and
 allocator stores) as a footprint (what is proved is which page tables
 change and which frames change owner); that the VMAs agree with the page tables (each VMA's pages
 mapped with its permissions: the isolation argument rests on the
@@ -1491,6 +1487,88 @@ has already checked `ph + 4` against the image's length; every segment is
 page-rounded, overlap-checked against the VMAs and bounded by
 `IMAGE_MIN`/`HEAP_LIMIT` before it is mapped, and the copy of `filesz`
 bytes at `vaddr` stays within the mapped range (`filesz <= memsz`).
+
+## The system call layer (`PtOs/Syscall*.lean`)
+
+`os/src/syscall.rs` (`dispatch` and every `sys_*`, with `copy_in`,
+`copy_out`, `check`, `read_cstr`, `fd_arg`, `path_arg_dir`, `path_arg`,
+`writable_path_arg`) is translated by `basalt-rust` as files of the
+`ptos-mm` unit (`PtOs/Generated/Mm.lean`, SHA-256-pinned), with
+`Process::with_mm`, the types `Process` (an object: its `mm: Mutex<Option<Mm>>`,
+`files: Mutex<FdTable>` and `cwd: Mutex<String>` are state), `FdTable`,
+`Kind`, `FileKind`, `Image`, `SpawnOptions`, `Output`, `TrapFrame` (an
+object: `x`) and the records `BootInfo`, `FirmwareInfo`, `KernelStats`,
+`CpuStats`, `OsStats`. What `dispatch` calls outside the file is a
+parameter (`rust/README.md`, trusted base item 24): the VFS (`normalize`,
+`lookup`, `open`, `unlink`, `mkdir`, `pipe`, `is_read_only`, `Inode::kind`,
+`Inode::size`, `File::write`, `read_as`, `readdir_peek`, `readdir_advance`,
+`kind`, `available`), the fd table's methods, the process table (`find`,
+`list`, `kill`, `group_in_session`, `wait_child`, `spawn`), the `Process`
+accessors, the console, the scheduler (`yield_now`, `sleep_interruptible`,
+`current_cpu`), the clock and the statistics, and the drops of
+`Arc<File>`, `Arc<Inode>`, `Arc<Process>`, `FdTable`, `SpawnOptions`.
+
+Proved (`σ` fixed for the opaque calls, `q` the calling process, `p` its
+object, `Pre`: `Mmu.Rel`, `p`'s memory map the handle of `q`'s live address
+space, the stack arrays and buffers in kernel memory):
+
+* `copy_in_uk`, `copy_out_uk`, `check_uk`, `read_cstr_uk`: the wrappers
+  read and write user memory only through `Mm::copy_from_user`/`copy_to_user`/
+  `read_cstr` of the memory map in `p.mm`, the calling process's (its own
+  frames, `copy_from_user_spec`, `copy_to_user_spec`).
+* **`sys_*_uk`** (every `sys_*` but `spawn`, and `sys_close_uk`): a run that
+  returns is `UK σ q st st'`: no page table, allocator, ASID, `asm!` log,
+  buffer address or memory map changes, and every byte of a page table or a
+  user frame that changes is in a frame of `q` (written by `copy_to_user`);
+  `uk_steps`: such a run is a `KStep.other` keeping `Mmu.Rel`.
+* **`sys_spawn_split`**: `sys_spawn` is `UK` up to its call of
+  `process::spawn`, whose argument slices are kernel memory (`AllKB`), and
+  that call's state is the result's.
+* **`dispatch_done`**: every run of `dispatch` that returns, from `Pre`, is
+  a run of accepted `Steps` keeping `Mmu.Rel` (`Done`), given the opaque
+  functions' contract (`KOnly`, `KOnlyM`), `process::spawn`'s (`SpawnOk`) and
+  `sbrk`'s policy functions' (`max_process_pages`, `user_frames_available`
+  change no page-table state); the `sbrk` arm is `MmRust.sbrk_reach` (only
+  `q`'s address space changes).
+
+This discharges the "by inspection" assumption about `dispatch`'s glue and
+the `sys_*` functions (item 11, "The Rust code of the exception paths";
+"The memory system calls"). Assumed instead, stated precisely:
+
+* **`KOnly`**: the opaque functions of the system call layer change no
+  page table, no user frame, nothing of the frame allocator or the ASIDs,
+  no `asm!` log, no buffer address and no process's memory map, as the
+  calling thread sees them (what other threads do while it blocks in a
+  pipe, the console, `wait_child` or `sleep` is their own steps, as
+  `SwitchOk`); they may change the fd tables and working directories and
+  kernel memory. The drop of an `Arc<Process>` is among them: the last
+  reference to a process is dropped only after `exit_process` took its
+  `Mm` (`wait_child`, `procinfo`'s list, `kill`'s target).
+* **`SpawnOk`**: `process::spawn` (not translated: its `String`,
+  `BTreeMap`, `FdTable`, `Arc<Process>` and `Builder` code; the composition
+  with `spawn_load`/`spawn_rollback` and `setup_stack` is read off the
+  source, as in "The memory system calls") is a run of accepted `Steps`
+  keeping `Mmu.Rel` from a state in `Mmu.Rel` whose argument slices are
+  kernel memory.
+* The buffers: `vec!` buffers and byte lists borrowed as slices are at
+  addresses the run gives (`BufsOk`: kernel memory, `KernelBuf`), as stack
+  arrays (`StackOk`, trusted base item 22).
+
+Findings: no isolation bug in `syscall.rs`. Every user pointer goes
+through `copy_in`/`copy_out`/`check`/`read_cstr` on the caller's own
+`Mm`, as the proofs confirm. In the translator: `Vec` changes inside a
+loop body were carried by the loop only through `extend_from_slice` and
+`&mut self` methods; `push`, `push_back`, `remove` and `drain` now are too
+in the `os` crate. In the units translated before, the one list changed in
+a loop (`RunQueue::pop_highest`'s `remove`) returns in the same iteration,
+so their translations are unchanged and right.
+
+Not proved: `process::spawn`'s own code, `Mm::setup_stack` and
+`wait_child` (a parameter here, `KOnly`: it drops the reaped
+`Arc<Process>` after `exit_process` took its `Mm`); the opaque functions'
+contract (the VFS, pipes, fd tables, process table, console, scheduler);
+that the kernel's buffers lie in the kernel image (`BufsOk`, `StackOk`);
+the compiled code of any of this.
 
 ## Boot path (`PtOs/Boot*.lean`)
 
