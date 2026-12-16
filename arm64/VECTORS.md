@@ -439,7 +439,7 @@ construction of `arm64-oracle gen --qemu` (integer classes too: in the
 full run every post-state comes from QEMU).
 
 The full run is not checked in. The repository has the generator seeds
-(seed 1 for every class), 500-vector samples of every class in
+(seed 1 for every class), samples of every class (500 to 2,000 vectors, 28,000 in all) in
 `arm64/vectors/` (regenerated and replayed under QEMU by the ignored
 `qemu_replays_every_vector_and_regenerates_system_vectors` test), and the
 command that regenerates and checks everything:
@@ -453,7 +453,14 @@ cargo run --release -p basalt-arm64-validate --bin arm64-validate -- \
 --test validate -- full --nocapture`). It needs `qemu-system-aarch64`,
 `llvm-mc` and `llvm-objcopy`, writes `report.md` (the tables below) and the
 mismatching vectors as `.vec` files, and fails if any vector, decoder
-check, kernel check or control fails.
+check, kernel check or control fails. A run takes hours, so the driver
+keeps two files in `--out` as it goes: `report.partial.md`, rewritten every
+five minutes, and `checkpoint.txt`, written after each class once all of
+that class's vectors are checked. `--resume` continues an interrupted run
+from the checkpoint: it skips the finished classes and resumes the
+following ones on the same cases. A QEMU batch that fails as a whole
+(assembling, linking or starting the emulator, e.g. on a full disk) is
+retried for up to half an hour before its cases count as harness errors.
 
 ### 10.3 Checking against the Lean model: the fast path
 
@@ -511,4 +518,231 @@ it compares exactly the same bytes with the same expected values. The
 
 ### 10.4 Results
 
-RESULTS
+The full run: seed 1, `--per-opcode 100000`, QEMU 11.1.3 (`-cpu
+cortex-a53`) on an Apple M4 shared with other jobs, 9 worker threads, in
+one uninterrupted run (no resume):
+
+* **15,000,000 vectors, exactly 100,000 for each of the 150 opcodes, all
+  agree with the model.** No mismatches, no evaluation errors, no harness
+  errors, no shortfall.
+* 15,101 vectors were also type-checked and reduced by the kernel
+  (`TypeChecker::whnf`); every kernel verdict equals the fast path's. Their
+  15,101 negative controls were all rejected.
+* The Lean decoder agreed with the classifier on every word executed
+  (11,952,558 decodings, counting each distinct word once per thread).
+* Wall time 19,685 s (5 h 28 min); 3,560 s of it in QEMU and 170,008 s
+  in the fast path, both summed over threads (11 ms a vector on average).
+  The memory classes (`ldst`, `excl`, `mmuldst`: 30% of the vectors)
+  take about 60% of the evaluation time, because translation and byte
+  memory are slow to evaluate by kernel rules.
+
+Cases drawn and kept per class (a drawn case is dropped when its opcode
+needs no more vectors from that class; `hint` draws many because WFE and
+WFI are rare in its stream):
+
+| class | drawn | kept |
+|---|---:|---:|
+| adr | 200258 | 200000 |
+| alu | 1385621 | 1364310 |
+| barrier | 401645 | 400000 |
+| bitfield | 3363966 | 754374 |
+| branch | 1806168 | 936821 |
+| cache | 368079 | 207496 |
+| cond | 866176 | 687648 |
+| exc | 1000297 | 316072 |
+| excl | 4079514 | 1250521 |
+| fppair | 200463 | 200000 |
+| hint | 25541535 | 300000 |
+| ldnp | 188125 | 187644 |
+| ldst | 6182094 | 1560208 |
+| literal | 399973 | 249648 |
+| logic | 1151103 | 1026675 |
+| mmu | 564776 | 416812 |
+| mmuldst | 5932915 | 1647994 |
+| movw | 300832 | 300000 |
+| muldiv | 3191238 | 858791 |
+| prfm | 399972 | 350352 |
+| seq | 3805342 | 860934 |
+| shift | 519951 | 447268 |
+| sysreg | 249222 | 167911 |
+| sysreg2 | 253653 | 128059 |
+| tlbi | 100000 | 100000 |
+| undef | 80462 | 80462 |
+
+Mismatches found while the run was being built (the 300-per-opcode trial
+runs and the replay of the new classes) were all model bugs, fixed in
+`Arm64/Decode.lean` and `Arm64/Exec.lean` before the full run:
+
+* **DC CVAP** (`sys #3, c7, c12, #1`) was decoded as a cache-maintenance
+  no-op. It is an Armv8.2 instruction (FEAT_DPB), so on the modelled
+  Armv8.0 core (and on QEMU's Cortex-A53) it is UNDEFINED. The decoder
+  now maps it to `UNDEFINED`.
+* **WFI at EL0** was a no-op in the model. With `SCTLR_EL1.nTWI` = 0 (as
+  pt-os runs) it traps to EL1 (EC 0x01, ISS 0x1e00000) on QEMU, as the
+  Arm ARM specifies. The model now decodes `WFX (wfe : Bool)`, and WFI at
+  EL0 with nTWI clear raises that exception.
+* **WFE** depends on the event register, which the model does not have:
+  QEMU traps WFE at EL0 (with nTWE clear) only when the register is clear,
+  and at EL1 it waits for an event. The harness now executes `SEVL` before
+  every case, so WFE completes, and the model treats WFE as a no-op. The
+  event register is a documented gap (§8, `arm64/model/README.md`).
+
+No pt-os proof decodes a WFI, WFE or DC CVAP word, so no proof changed;
+`StepLemmas.lean` has one new case (`WFX`) for the new constructor.
+
+Per opcode (`kernel checks`: vectors also reduced by the kernel;
+`controls`: negative controls, all rejected; `eval time`: fast-path time
+summed over threads; `classes`: where the vectors came from):
+
+| opcode | decoder | vectors | agree | mismatch | error | harness | kernel checks | controls | eval time | classes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| ADD (immediate) | ADD_SUB_IMM | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 364.7 s | alu 84442, seq 15558 |
+| ADDS (immediate) | ADD_SUB_IMM | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 374.3 s | alu 85477, seq 14523 |
+| SUB (immediate) | ADD_SUB_IMM | 100000 | 100000 | 0 | 0 | 0 | 104 | 104 | 363.5 s | alu 84983, seq 15017 |
+| SUBS (immediate) | ADD_SUB_IMM | 100000 | 100000 | 0 | 0 | 0 | 91 | 91 | 379.9 s | alu 85943, seq 14057 |
+| ADD (shifted register) | ADD_SUB_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 112 | 112 | 419.4 s | alu 85776, seq 14224 |
+| ADDS (shifted register) | ADD_SUB_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 438.6 s | alu 86345, seq 13655 |
+| SUB (shifted register) | ADD_SUB_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 425.2 s | alu 83578, seq 16422 |
+| SUBS (shifted register) | ADD_SUB_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 109 | 109 | 441.2 s | alu 86146, seq 13854 |
+| ADD (extended register) | ADD_SUB_EXT | 100000 | 100000 | 0 | 0 | 0 | 112 | 112 | 433.2 s | alu 85010, seq 14990 |
+| ADDS (extended register) | ADD_SUB_EXT | 100000 | 100000 | 0 | 0 | 0 | 93 | 93 | 441.8 s | alu 84568, seq 15432 |
+| SUB (extended register) | ADD_SUB_EXT | 100000 | 100000 | 0 | 0 | 0 | 89 | 89 | 433.6 s | alu 85095, seq 14905 |
+| SUBS (extended register) | ADD_SUB_EXT | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 446.5 s | alu 85357, seq 14643 |
+| ADC | ADC_SBC | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 411.7 s | alu 85577, seq 14423 |
+| ADCS | ADC_SBC | 100000 | 100000 | 0 | 0 | 0 | 100 | 100 | 425.0 s | alu 86173, seq 13827 |
+| SBC | ADC_SBC | 100000 | 100000 | 0 | 0 | 0 | 113 | 113 | 406.8 s | alu 85964, seq 14036 |
+| SBCS | ADC_SBC | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 432.0 s | alu 83876, seq 16124 |
+| AND (immediate) | LOGICAL_IMM | 100000 | 100000 | 0 | 0 | 0 | 115 | 115 | 337.4 s | logic 85852, seq 14148 |
+| ORR (immediate) | LOGICAL_IMM | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 339.4 s | logic 85615, seq 14385 |
+| EOR (immediate) | LOGICAL_IMM | 100000 | 100000 | 0 | 0 | 0 | 100 | 100 | 337.5 s | logic 86167, seq 13833 |
+| ANDS (immediate) | LOGICAL_IMM | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 342.8 s | logic 86309, seq 13691 |
+| AND (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 100 | 100 | 352.4 s | logic 85410, seq 14590 |
+| BIC (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 355.1 s | logic 85255, seq 14745 |
+| ORR (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 353.9 s | logic 85175, seq 14825 |
+| ORN (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 112 | 112 | 355.3 s | logic 85250, seq 14750 |
+| EOR (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 91 | 91 | 352.7 s | logic 85788, seq 14212 |
+| EON (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 81 | 81 | 351.7 s | logic 86490, seq 13510 |
+| ANDS (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 100 | 100 | 362.3 s | logic 84522, seq 15478 |
+| BICS (shifted register) | LOGICAL_SHIFT | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 362.4 s | logic 84842, seq 15158 |
+| MOVN | MOVE_WIDE | 100000 | 100000 | 0 | 0 | 0 | 91 | 91 | 224.6 s | movw 100000 |
+| MOVZ | MOVE_WIDE | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 222.8 s | movw 100000 |
+| MOVK | MOVE_WIDE | 100000 | 100000 | 0 | 0 | 0 | 110 | 110 | 228.0 s | movw 100000 |
+| SBFM | BITFIELD | 100000 | 100000 | 0 | 0 | 0 | 105 | 105 | 306.7 s | bitfield 60387, seq 15220, shift 24393 |
+| BFM | BITFIELD | 100000 | 100000 | 0 | 0 | 0 | 88 | 88 | 310.0 s | bitfield 85973, seq 14027 |
+| UBFM | BITFIELD | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 298.8 s | bitfield 46297, seq 14637, shift 39066 |
+| EXTR | EXTR | 100000 | 100000 | 0 | 0 | 0 | 95 | 95 | 312.9 s | bitfield 47163, seq 14009, shift 38828 |
+| LSLV | SHIFTV | 100000 | 100000 | 0 | 0 | 0 | 83 | 83 | 332.5 s | seq 13458, shift 86542 |
+| LSRV | SHIFTV | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 331.2 s | seq 13089, shift 86911 |
+| ASRV | SHIFTV | 100000 | 100000 | 0 | 0 | 0 | 123 | 123 | 338.3 s | seq 13947, shift 86053 |
+| RORV | SHIFTV | 100000 | 100000 | 0 | 0 | 0 | 110 | 110 | 340.0 s | seq 14525, shift 85475 |
+| RBIT | RBIT | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 314.3 s | bitfield 87236, seq 12764 |
+| REV16 | REV | 100000 | 100000 | 0 | 0 | 0 | 113 | 113 | 302.4 s | bitfield 86688, seq 13312 |
+| REV32 | REV | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 323.6 s | bitfield 84099, seq 15901 |
+| REV | REV | 100000 | 100000 | 0 | 0 | 0 | 115 | 115 | 306.9 s | bitfield 85495, seq 14505 |
+| CLZ | CLZ | 100000 | 100000 | 0 | 0 | 0 | 107 | 107 | 311.5 s | bitfield 83738, seq 16262 |
+| CLS | CLS | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 302.6 s | bitfield 87298, seq 12702 |
+| UDIV | DIV | 100000 | 100000 | 0 | 0 | 0 | 89 | 89 | 351.3 s | muldiv 85711, seq 14289 |
+| SDIV | DIV | 100000 | 100000 | 0 | 0 | 0 | 90 | 90 | 358.2 s | muldiv 85722, seq 14278 |
+| MADD | MADD_MSUB | 100000 | 100000 | 0 | 0 | 0 | 115 | 115 | 389.2 s | muldiv 86338, seq 13662 |
+| MSUB | MADD_MSUB | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 393.4 s | muldiv 85927, seq 14073 |
+| SMADDL | MADDL | 100000 | 100000 | 0 | 0 | 0 | 113 | 113 | 378.8 s | muldiv 87442, seq 12558 |
+| SMSUBL | MADDL | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 387.9 s | muldiv 83382, seq 16618 |
+| UMADDL | MADDL | 100000 | 100000 | 0 | 0 | 0 | 111 | 111 | 376.8 s | muldiv 88927, seq 11073 |
+| UMSUBL | MADDL | 100000 | 100000 | 0 | 0 | 0 | 88 | 88 | 386.1 s | muldiv 83439, seq 16561 |
+| SMULH | MULH | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 339.7 s | muldiv 86410, seq 13590 |
+| UMULH | MULH | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 339.0 s | muldiv 85493, seq 14507 |
+| CSEL | CSEL | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 287.7 s | cond 85441, seq 14559 |
+| CSINC | CSEL | 100000 | 100000 | 0 | 0 | 0 | 106 | 106 | 290.2 s | cond 85585, seq 14415 |
+| CSINV | CSEL | 100000 | 100000 | 0 | 0 | 0 | 98 | 98 | 285.8 s | cond 86658, seq 13342 |
+| CSNEG | CSEL | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 286.9 s | cond 86398, seq 13602 |
+| CCMN (register) | CCMP | 100000 | 100000 | 0 | 0 | 0 | 110 | 110 | 268.4 s | cond 86171, seq 13829 |
+| CCMN (immediate) | CCMP | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 236.7 s | cond 86664, seq 13336 |
+| CCMP (register) | CCMP | 100000 | 100000 | 0 | 0 | 0 | 104 | 104 | 272.7 s | cond 85077, seq 14923 |
+| CCMP (immediate) | CCMP | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 241.0 s | cond 85654, seq 14346 |
+| STRB (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 110 | 110 | 2394.9 s | ldst 15961, mmu 70622, mmuldst 13417 |
+| STRB (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 2267.3 s | ldst 62335, mmuldst 37665 |
+| STURB | LDST | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 2339.2 s | ldst 55859, mmuldst 44141 |
+| STRH (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 2177.7 s | ldst 54659, mmuldst 45341 |
+| STRH (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 2390.2 s | ldst 57413, mmuldst 42587 |
+| STURH | LDST | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 2381.4 s | ldst 54381, mmuldst 45619 |
+| STR (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 2223.6 s | ldst 16189, mmu 70668, mmuldst 13143 |
+| STR (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 109 | 109 | 2382.2 s | ldst 59623, mmuldst 40377 |
+| STUR | LDST | 100000 | 100000 | 0 | 0 | 0 | 119 | 119 | 2321.9 s | ldst 59942, mmuldst 40058 |
+| LDRB (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 113 | 113 | 2325.0 s | ldst 16467, mmu 70240, mmuldst 13293 |
+| LDRB (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 104 | 104 | 2211.9 s | ldst 59678, mmuldst 40322 |
+| LDURB | LDST | 100000 | 100000 | 0 | 0 | 0 | 105 | 105 | 2220.6 s | ldst 57479, mmuldst 42521 |
+| LDRH (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 92 | 92 | 2344.0 s | ldst 16150, mmu 70942, mmuldst 12908 |
+| LDRH (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 116 | 116 | 2288.6 s | ldst 58313, mmuldst 41687 |
+| LDURH | LDST | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 2258.5 s | ldst 58084, mmuldst 41916 |
+| LDR (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 2225.2 s | ldst 15877, mmu 71161, mmuldst 12962 |
+| LDR (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 106 | 106 | 2181.8 s | ldst 63144, mmuldst 36856 |
+| LDUR | LDST | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 2491.3 s | ldst 55539, mmuldst 44461 |
+| LDRSB (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 112 | 112 | 2033.4 s | ldst 54550, mmuldst 45450 |
+| LDRSB (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 2000.9 s | ldst 60537, mmuldst 39463 |
+| LDURSB | LDST | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 2120.4 s | ldst 55945, mmuldst 44055 |
+| LDRSH (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 93 | 93 | 2035.5 s | ldst 56581, mmuldst 43419 |
+| LDRSH (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 91 | 91 | 2177.6 s | ldst 57951, mmuldst 42049 |
+| LDURSH | LDST | 100000 | 100000 | 0 | 0 | 0 | 114 | 114 | 2329.1 s | ldst 51715, mmuldst 48285 |
+| LDRSW (immediate) | LDST | 100000 | 100000 | 0 | 0 | 0 | 91 | 91 | 2245.2 s | ldst 54581, mmuldst 45419 |
+| LDRSW (register) | LDST | 100000 | 100000 | 0 | 0 | 0 | 109 | 109 | 2535.0 s | ldst 55182, mmuldst 44818 |
+| LDURSW | LDST | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 2381.2 s | ldst 59611, mmuldst 40389 |
+| LDARB | LDST | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 2525.8 s | excl 53178, mmuldst 46822 |
+| LDARH | LDST | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 2488.1 s | excl 52364, mmuldst 47636 |
+| LDAR | LDST | 100000 | 100000 | 0 | 0 | 0 | 111 | 111 | 2322.5 s | excl 51347, mmuldst 48653 |
+| STLRB | LDST | 100000 | 100000 | 0 | 0 | 0 | 105 | 105 | 2535.3 s | excl 56667, mmuldst 43333 |
+| STLRH | LDST | 100000 | 100000 | 0 | 0 | 0 | 100 | 100 | 2519.7 s | excl 53833, mmuldst 46167 |
+| STLR | LDST | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 2346.7 s | excl 52425, mmuldst 47575 |
+| PRFM (immediate) | NOP | 100000 | 100000 | 0 | 0 | 0 | 95 | 95 | 554.0 s | prfm 100000 |
+| PRFM (register) | NOP | 100000 | 100000 | 0 | 0 | 0 | 83 | 83 | 601.4 s | prfm 100000 |
+| PRFUM | NOP | 100000 | 100000 | 0 | 0 | 0 | 110 | 110 | 558.2 s | prfm 100000 |
+| PRFM (literal) | NOP | 100000 | 100000 | 0 | 0 | 0 | 114 | 114 | 799.4 s | literal 49648, prfm 50352 |
+| STP | LDST_PAIR | 100000 | 100000 | 0 | 0 | 0 | 88 | 88 | 2121.2 s | ldst 71853, mmuldst 28147 |
+| LDP | LDST_PAIR | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 1995.4 s | ldst 74176, mmuldst 25824 |
+| LDPSW | LDST_PAIR | 100000 | 100000 | 0 | 0 | 0 | 86 | 86 | 2132.2 s | ldst 70433, mmuldst 29567 |
+| STNP | LDST_PAIR | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 2075.9 s | ldnp 93770, mmuldst 6230 |
+| LDNP | LDST_PAIR | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 1890.2 s | ldnp 93874, mmuldst 6126 |
+| LDR (literal) | LDR_LIT | 100000 | 100000 | 0 | 0 | 0 | 100 | 100 | 2694.2 s | literal 100000 |
+| LDRSW (literal) | LDR_LIT | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 1726.5 s | literal 100000 |
+| LDXRB | LDXR | 100000 | 100000 | 0 | 0 | 0 | 120 | 120 | 2176.7 s | excl 66867, mmuldst 33133 |
+| LDXRH | LDXR | 100000 | 100000 | 0 | 0 | 0 | 108 | 108 | 2045.3 s | excl 68993, mmuldst 31007 |
+| LDXR | LDXR | 100000 | 100000 | 0 | 0 | 0 | 106 | 106 | 2151.1 s | excl 69022, mmuldst 30978 |
+| LDAXRB | LDXR | 100000 | 100000 | 0 | 0 | 0 | 108 | 108 | 2114.5 s | excl 67889, mmuldst 32111 |
+| LDAXRH | LDXR | 100000 | 100000 | 0 | 0 | 0 | 81 | 81 | 2115.4 s | excl 67845, mmuldst 32155 |
+| LDAXR | LDXR | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 2141.4 s | excl 69668, mmuldst 30332 |
+| STXRB | STXR | 100000 | 100000 | 0 | 0 | 0 | 90 | 90 | 2145.1 s | excl 83923, mmuldst 16077 |
+| STXRH | STXR | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 2084.7 s | excl 85715, mmuldst 14285 |
+| STXR | STXR | 100000 | 100000 | 0 | 0 | 0 | 93 | 93 | 2132.0 s | excl 85400, mmuldst 14600 |
+| STLXRB | STXR | 100000 | 100000 | 0 | 0 | 0 | 105 | 105 | 2096.9 s | excl 88740, mmuldst 11260 |
+| STLXRH | STXR | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 2095.1 s | excl 88120, mmuldst 11880 |
+| STLXR | STXR | 100000 | 100000 | 0 | 0 | 0 | 91 | 91 | 2130.8 s | excl 88525, mmuldst 11475 |
+| B | B | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 1591.3 s | branch 100000 |
+| BL | B | 100000 | 100000 | 0 | 0 | 0 | 92 | 92 | 1644.5 s | branch 100000 |
+| B.cond | B_COND | 100000 | 100000 | 0 | 0 | 0 | 95 | 95 | 1410.5 s | branch 100000 |
+| BR | BRANCH_REG | 100000 | 100000 | 0 | 0 | 0 | 114 | 114 | 2242.2 s | branch 36821, mmu 63179 |
+| BLR | BRANCH_REG | 100000 | 100000 | 0 | 0 | 0 | 109 | 109 | 1648.3 s | branch 100000 |
+| RET | BRANCH_REG | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 1597.5 s | branch 100000 |
+| CBZ | CBZ | 100000 | 100000 | 0 | 0 | 0 | 116 | 116 | 1352.8 s | branch 100000 |
+| CBNZ | CBZ | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 1407.0 s | branch 100000 |
+| TBZ | TBZ | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 1492.1 s | branch 100000 |
+| TBNZ | TBZ | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 1294.1 s | branch 100000 |
+| ADR | ADR | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 407.7 s | adr 100000 |
+| ADRP | ADR | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 408.5 s | adr 100000 |
+| HINT | NOP | 100000 | 100000 | 0 | 0 | 0 | 97 | 97 | 365.5 s | hint 100000 |
+| WFE | WFX | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 423.5 s | hint 100000 |
+| WFI | WFX | 100000 | 100000 | 0 | 0 | 0 | 102 | 102 | 469.9 s | hint 100000 |
+| DSB | NOP | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 502.0 s | barrier 100000 |
+| DMB | NOP | 100000 | 100000 | 0 | 0 | 0 | 88 | 88 | 506.0 s | barrier 100000 |
+| ISB | NOP | 100000 | 100000 | 0 | 0 | 0 | 107 | 107 | 508.5 s | barrier 100000 |
+| DC | NOP | 100000 | 100000 | 0 | 0 | 0 | 105 | 105 | 447.1 s | cache 100000 |
+| IC | NOP | 100000 | 100000 | 0 | 0 | 0 | 94 | 94 | 477.3 s | cache 100000 |
+| CLREX | CLREX | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 499.7 s | barrier 100000 |
+| MRS | MRS | 100000 | 100000 | 0 | 0 | 0 | 106 | 106 | 735.8 s | exc 4030, sysreg 37997, sysreg2 57973 |
+| MSR (register) | MSR_REG | 100000 | 100000 | 0 | 0 | 0 | 92 | 92 | 570.1 s | sysreg 82682, sysreg2 17318 |
+| MSR (immediate) | MSR_IMM | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 608.3 s | sysreg 47232, sysreg2 52768 |
+| SVC | SVC | 100000 | 100000 | 0 | 0 | 0 | 96 | 96 | 589.0 s | exc 100000 |
+| BRK | BRK | 100000 | 100000 | 0 | 0 | 0 | 105 | 105 | 609.3 s | exc 100000 |
+| ERET | ERET | 100000 | 100000 | 0 | 0 | 0 | 95 | 95 | 581.3 s | exc 100000 |
+| TLBI | TLBI | 100000 | 100000 | 0 | 0 | 0 | 99 | 99 | 433.2 s | tlbi 100000 |
+| UNDEFINED | UNDEFINED | 100000 | 100000 | 0 | 0 | 0 | 101 | 101 | 510.4 s | cache 7496, exc 12042, undef 80462 |
+| STP (SIMD&FP) | FpPair | 100000 | 100000 | 0 | 0 | 0 | 93 | 93 | 2692.6 s | fppair 100000 |
+| LDP (SIMD&FP) | FpPair | 100000 | 100000 | 0 | 0 | 0 | 103 | 103 | 1565.9 s | fppair 100000 |
