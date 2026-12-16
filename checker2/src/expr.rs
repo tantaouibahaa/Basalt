@@ -64,6 +64,7 @@ impl Hasher for FxHasher {
 
 pub type FxBuild = BuildHasherDefault<FxHasher>;
 pub type FxHashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+pub type FxHashSet<K> = std::collections::HashSet<K, FxBuild>;
 
 fn hash_of<T: Hash + ?Sized>(tag: u64, x: &T) -> u64 {
     let mut h = FxHasher(tag);
@@ -205,44 +206,118 @@ pub fn const_name(e: &Expr) -> Option<&Name> {
     }
 }
 
+/// Results remembered by node address for the rest of one traversal, once
+/// it has visited `MEMO_AFTER` nodes (small terms are not worth the table;
+/// until then a revisited node is just traversed again).
+struct Memo<K, V> {
+    visits: u32,
+    seen: FxHashMap<K, V>,
+}
+
+impl<K, V> Default for Memo<K, V> {
+    fn default() -> Self {
+        Memo { visits: 0, seen: FxHashMap::default() }
+    }
+}
+
+const MEMO_AFTER: u32 = 64;
+
+impl<K, V> Memo<K, V> {
+    /// Count a visit; is the table in use?
+    fn visit(&mut self) -> bool {
+        self.visits = self.visits.saturating_add(1);
+        self.visits > MEMO_AFTER
+    }
+}
+
 /// Alpha-equivalence (= structural equality, binder data is not stored).
+///
+/// Pairs of nodes with more than one reference that were found equal are
+/// remembered for the rest of the call, so two equal terms that are small
+/// as graphs but not physically shared are compared in time linear in the
+/// graphs, not in their trees (see `map_vars`). Only equal pairs are
+/// remembered: the first unequal pair decides the whole comparison.
 pub fn eq(a: &Expr, b: &Expr) -> bool {
+    eq_shared(a, b, &mut Memo::default())
+}
+
+fn eq_shared(a: &Expr, b: &Expr, memo: &mut Memo<(*const Node, *const Node), ()>) -> bool {
     if Rc::ptr_eq(a, b) {
         return true;
     }
     if a.hash != b.hash || a.lbr != b.lbr || a.has_param != b.has_param {
         return false;
     }
-    match (&a.kind, &b.kind) {
+    // Both inputs are borrowed for the whole call, so these addresses stay valid.
+    let shared = matches!(a.kind, App(..) | Lam(..) | Pi(..) | Let(..) | Proj(..))
+        && memo.visit()
+        && Rc::strong_count(a) > 1
+        && Rc::strong_count(b) > 1;
+    let key = (Rc::as_ptr(a), Rc::as_ptr(b));
+    if shared && memo.seen.contains_key(&key) {
+        return true;
+    }
+    let mut go = |x: &Expr, y: &Expr| eq_shared(x, y, memo);
+    let r = match (&a.kind, &b.kind) {
         (BVar(i), BVar(j)) => i == j,
         (Sort(l), Sort(m)) => l == m,
         (Const(n, ls), Const(m, ms)) => n == m && ls == ms,
-        (App(f, x), App(g, y)) => eq(f, g) && eq(x, y),
-        (Lam(d, b), Lam(e, c)) | (Pi(d, b), Pi(e, c)) => eq(d, e) && eq(b, c),
-        (Let(t, v, b), Let(s, w, c)) => eq(t, s) && eq(v, w) && eq(b, c),
+        (App(f, x), App(g, y)) => go(f, g) && go(x, y),
+        (Lam(d, b), Lam(e, c)) | (Pi(d, b), Pi(e, c)) => go(d, e) && go(b, c),
+        (Let(t, v, b), Let(s, w, c)) => go(t, s) && go(v, w) && go(b, c),
         (Nat(n), Nat(m)) => n == m,
         (Str(s), Str(t)) => s == t,
-        (Proj(s, i, x), Proj(t, j, y)) => s == t && i == j && eq(x, y),
+        (Proj(s, i, x), Proj(t, j, y)) => s == t && i == j && go(x, y),
         _ => false,
+    };
+    if r && shared {
+        memo.seen.insert(key, ());
     }
+    r
 }
 
 /// Rebuild `e` with `f` applied to variable occurrences. `f(i, off)` gets a
 /// loose index `i >= off` (at binder offset `off`) and returns the new term.
 /// Subterms with no variable at or above the offset are shared.
+///
+/// Sharing is preserved: a node with more than one reference may be reached
+/// again by another path, so its result is remembered per offset for the
+/// rest of this call (as Lean's `replace` does). Without this, a term that
+/// is small as a graph but large as a tree (an exported proof, or one built
+/// by substituting a term for a variable that occurs several times) is
+/// rebuilt as the tree, exponentially in the nesting.
 fn map_vars(e: &Expr, off: u32, f: &dyn Fn(u32, u32) -> Expr) -> Expr {
+    map_vars_shared(e, off, f, &mut Memo::default())
+}
+
+fn map_vars_shared(
+    e: &Expr,
+    off: u32,
+    f: &dyn Fn(u32, u32) -> Expr,
+    memo: &mut Memo<(*const Node, u32), Expr>,
+) -> Expr {
     if e.lbr <= off {
         return e.clone();
     }
-    match &e.kind {
-        BVar(i) => f(*i, off),
-        App(g, a) => app(map_vars(g, off, f), map_vars(a, off, f)),
-        Lam(d, b) => lam(map_vars(d, off, f), map_vars(b, off + 1, f)),
-        Pi(d, b) => pi(map_vars(d, off, f), map_vars(b, off + 1, f)),
-        Let(t, v, b) => let_(map_vars(t, off, f), map_vars(v, off, f), map_vars(b, off + 1, f)),
-        Proj(s, i, x) => proj(s.clone(), *i, map_vars(x, off, f)),
-        _ => e.clone(),
+    // The input is borrowed for the whole call, so these addresses stay valid.
+    let shared = memo.visit() && Rc::strong_count(e) > 1;
+    if shared && let Some(r) = memo.seen.get(&(Rc::as_ptr(e), off)) {
+        return r.clone();
     }
+    let mut go = |x: &Expr, off: u32| map_vars_shared(x, off, f, memo);
+    let r = match &e.kind {
+        BVar(i) => f(*i, off),
+        App(g, a) => app(go(g, off), go(a, off)),
+        Lam(d, b) => lam(go(d, off), go(b, off + 1)),
+        Pi(d, b) => pi(go(d, off), go(b, off + 1)),
+        Let(t, v, b) => let_(go(t, off), go(v, off), go(b, off + 1)),
+        Proj(s, i, x) => proj(s.clone(), *i, go(x, off)),
+        _ => e.clone(),
+    };
+    if shared {
+        memo.seen.insert((Rc::as_ptr(e), off), r.clone());
+    }
+    r
 }
 
 /// Shift loose variables `>= cutoff` up by `n`.
@@ -331,16 +406,32 @@ pub fn for_each_const(e: &Expr, f: &mut dyn FnMut(&Name, &[Level])) {
     }
 }
 
+/// Longest rendering `show` produces (bytes, before the final `…`).
+pub const SHOW_LIMIT: usize = 1 << 16;
+
 /// A plain rendering for messages and the axiom summary. Binders are named
-/// by depth (`x0`, `x1`, ...).
+/// by depth (`x0`, `x1`, ...). Renderings longer than `SHOW_LIMIT` are cut
+/// off with `…`: a term that is small as a graph can be exponentially large
+/// as a tree.
 pub fn show(e: &Expr) -> String {
     let mut s = String::new();
     show_at(e, 0, &mut s);
+    if s.len() > SHOW_LIMIT {
+        let mut cut = SHOW_LIMIT;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s.push('…');
+    }
     s
 }
 
 fn show_at(e: &Expr, depth: usize, out: &mut String) {
     use crate::level::display;
+    if out.len() > SHOW_LIMIT {
+        return;
+    }
     match &e.kind {
         BVar(i) => {
             let i = *i as usize;

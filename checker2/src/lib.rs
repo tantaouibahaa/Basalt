@@ -3,10 +3,12 @@
 //!
 //! Design (deliberately unlike the main kernel): terms are pure de Bruijn
 //! with an explicit typing context instead of free variables; binder names
-//! and infos are dropped at parse time; there is no definitional-equality
-//! cache (only caches of the types and weak head normal forms of closed
-//! terms, which do not depend on the context); constructions of recursors use
-//! de Bruijn-level remapping instead of abstraction over locals; universe
+//! and infos are dropped at parse time; types, weak head normal forms and
+//! the pairs found definitionally equal (no union-find, no failures) are
+//! cached per scope: those of closed terms in every context, the others
+//! only in the context they were computed in (`tc`, DESIGN.md §7a);
+//! constructions of recursors use de Bruijn-level remapping instead of
+//! abstraction over locals; universe
 //! levels use a zero-set/monotonicity decision procedure. Lazy delta unfolds
 //! by the exported reducibility hints (abbreviations first, then regular
 //! definitions by computed height, opaque-hinted ones last, as in Lean);

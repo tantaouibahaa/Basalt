@@ -4,6 +4,15 @@
 //! types (and let values): a term at depth `d` refers to `ctx[d-1-i]` by
 //! `BVar(i)`. Going under a binder pushes its domain; nothing is ever
 //! instantiated with a free variable.
+//!
+//! Types, weak head normal forms and proven definitional equalities are
+//! cached per *scope* (`TC::scope`, DESIGN.md §7a). A closed term's results
+//! do not depend on the context; they are filed under scope 0, the empty
+//! context. A term with loose variables is filed under the id of the context
+//! it was computed in. Every push draws a fresh id that names the whole
+//! stack up to and including that entry (`Local`), so an open term's entry
+//! is found again exactly while that same context is current: within one
+//! binder scope, not after leaving it.
 
 use crate::env::{Env, Hint, Kind as CK, QuotKind};
 use crate::expr::*;
@@ -27,9 +36,15 @@ pub fn fail<T>(msg: impl Into<String>) -> R<T> {
     Err(Error::Kernel(msg.into()))
 }
 
-pub struct Local {
-    pub ty: Expr,
-    pub val: Option<Expr>,
+/// A context entry. Entries are never changed once pushed and the context
+/// only changes at its top (`push`, `pop`, `truncate_ctx`), so `id`, drawn
+/// fresh at the push and never reused, names the entry together with every
+/// entry below it: while an entry with id `n` is on top, the context is the
+/// one it was pushed onto, plus that entry.
+struct Local {
+    ty: Expr,
+    val: Option<Expr>,
+    id: u64,
 }
 
 /// Work budget per checker (one declaration): beyond it, `RESOURCE`. It
@@ -41,7 +56,7 @@ pub const FUEL: u64 = 200_000_000;
 /// 64-bit limbs of every Nat literal the checker computes. Without it a
 /// pathological declaration fills the caches for its whole work budget
 /// (gigabytes); the largest use by an export in this repository's tests is
-/// about 0.33M units (DESIGN.md §9a).
+/// about 0.41M units (DESIGN.md §9a).
 pub const MEMORY: u64 = 1 << 20;
 /// Limbs of a computed Nat literal per unit of `MEMORY`.
 pub const LIMBS_PER_UNIT: u64 = 32;
@@ -51,10 +66,16 @@ pub const MAX_DEPTH: u32 = 40_000;
 /// `1/SHORTCUT_SHARE` of the work budget left when it starts (see
 /// `TC::shortcut`).
 pub const SHORTCUT_SHARE: u64 = 64;
+/// Cache entries for open terms (`scope` ≠ 0) and of `defeq_cache` may use
+/// at most `1/OPEN_SHARE` of `MEMORY`; past that, such results are no longer
+/// recorded (see `TC::record`).
+pub const OPEN_SHARE: u64 = 4;
 
 pub struct TC<'e> {
     pub env: &'e Env,
-    pub ctx: Vec<Local>,
+    ctx: Vec<Local>,
+    /// The last id given to a context entry (0 is the empty context).
+    last_id: u64,
     /// Declared universe parameters (checked in checking mode).
     pub lparams: Vec<Name>,
     fuel: u64,
@@ -63,16 +84,22 @@ pub struct TC<'e> {
     depth: u32,
     /// Inside a same-head shortcut: `fuel` is then that shortcut's allowance.
     in_shortcut: bool,
-    /// Types of closed terms (they do not depend on the context).
-    /// Keyed by node address; the key is kept alive in the entry. The flag
-    /// records whether the term was checked (a checked entry serves both modes).
-    infer_cache: HashMap<*const Node, (Expr, Expr, bool)>,
+    /// What is left of the `MEMORY / OPEN_SHARE` entries for open terms
+    /// and of `defeq_cache`.
+    open_room: u64,
+    /// Types of terms, keyed by node address and scope (`scope`); the term
+    /// is kept alive in the entry. The flag records whether the term was
+    /// checked (a checked entry serves both modes).
+    infer_cache: FxHashMap<(*const Node, u64), (Expr, Expr, bool)>,
     /// Numeral values of closed arguments of accelerated operations (same
     /// keying as `infer_cache`), so that nested non-numeral arguments are
     /// not reduced again at every level.
     numeral_cache: HashMap<*const Node, (Expr, Option<Rc<BigUint>>)>,
-    /// `whnf` of closed terms, keyed structurally.
-    whnf_cache: FxHashMap<Key, Expr>,
+    /// `whnf` of terms, keyed structurally and by scope (`scope`).
+    whnf_cache: FxHashMap<(Key, u64), Expr>,
+    /// Pairs found definitionally equal, keyed structurally and by the
+    /// scope of the pair (`pair_scope`). Only `true` results are kept.
+    defeq_cache: FxHashSet<(Key, Key, u64)>,
     n_nat: Name,
     n_zero: Name,
     n_succ: Name,
@@ -102,14 +129,17 @@ impl<'e> TC<'e> {
         TC {
             env,
             ctx: Vec::new(),
+            last_id: 0,
             lparams,
             fuel: FUEL,
             mem: MEMORY,
             depth: 0,
             in_shortcut: false,
-            infer_cache: HashMap::new(),
+            open_room: MEMORY / OPEN_SHARE,
+            infer_cache: FxHashMap::default(),
             numeral_cache: HashMap::new(),
             whnf_cache: FxHashMap::default(),
+            defeq_cache: FxHashSet::default(),
             n_nat: Name::of("Nat"),
             n_zero: Name::of("Nat.zero"),
             n_succ: Name::of("Nat.succ"),
@@ -144,6 +174,25 @@ impl<'e> TC<'e> {
         Ok(())
     }
 
+    /// Should a result be recorded in a cache? Always for a closed term's
+    /// type or whnf (`closed`); for the other entries, while they have room
+    /// (`OPEN_SHARE`). Not recording a result is always sound: it is only
+    /// computed again. The bound keeps declarations that cache many open
+    /// terms only once each (unary arithmetic on symbolic values) within
+    /// the memory budget, with room left for closed terms, which were the
+    /// only ones cached before.
+    fn record(&self, closed: bool) -> bool {
+        closed || self.open_room > 0
+    }
+
+    /// Charge the memory of a new cache entry (`closed` as in `record`).
+    fn charge(&mut self, closed: bool) -> R<()> {
+        if !closed {
+            self.open_room -= 1;
+        }
+        self.alloc(1)
+    }
+
     /// A Nat literal computed by the checker. Its 64-bit limbs beyond the
     /// first are charged as work (computing it took time linear in them, or
     /// more) and as memory (a cache entry may keep it alive).
@@ -164,11 +213,47 @@ impl<'e> TC<'e> {
     }
 
     pub fn push(&mut self, ty: Expr) {
-        self.ctx.push(Local { ty, val: None });
+        self.push_local(ty, None);
+    }
+
+    fn push_local(&mut self, ty: Expr, val: Option<Expr>) {
+        self.last_id += 1;
+        self.ctx.push(Local { ty, val, id: self.last_id });
     }
 
     pub fn pop(&mut self) {
         self.ctx.pop();
+    }
+
+    /// The depth of the context.
+    pub fn ctx_len(&self) -> usize {
+        self.ctx.len()
+    }
+
+    /// Pop entries down to depth `n`.
+    pub fn truncate_ctx(&mut self, n: usize) {
+        self.ctx.truncate(n);
+    }
+
+    /// The scope under which results for `e` are cached: 0 if `e` is
+    /// closed, else the id of the current context (0 if it is empty).
+    ///
+    /// Sound because a type or a weak head normal form computed for `e` is
+    /// valid given `e`, the context, the environment and the universe
+    /// parameters, whatever else (such as the work left, see `shortcut`)
+    /// decided which valid result was reached. The last two are fixed while
+    /// a checker lives. A closed term's computation never reads the context
+    /// entries present when it starts (only entries it pushes itself), so
+    /// its results hold in every context. An open term's results are only
+    /// looked up under the id of the context they were computed in, which
+    /// names that whole context (`Local`).
+    fn scope(&self, e: &Expr) -> u64 {
+        if e.lbr == 0 { 0 } else { self.ctx.last().map_or(0, |l| l.id) }
+    }
+
+    /// `scope` of a pair of terms: 0 only if both are closed.
+    fn pair_scope(&self, t: &Expr, s: &Expr) -> u64 {
+        if t.lbr == 0 { self.scope(s) } else { self.scope(t) }
     }
 
     fn check_level(&self, l: &Level) -> R<()> {
@@ -183,10 +268,8 @@ impl<'e> TC<'e> {
 
     /// Infer the type of `e`; with `chk`, also check that `e` is well typed.
     pub fn infer(&mut self, e: &Expr, chk: bool) -> R<Expr> {
-        // A closed term's type (and well-typedness) does not depend on the context.
-        let cacheable = e.lbr == 0;
-        if cacheable
-            && let Some((_, t, checked)) = self.infer_cache.get(&Rc::as_ptr(e))
+        let key = (Rc::as_ptr(e), self.scope(e));
+        if let Some((_, t, checked)) = self.infer_cache.get(&key)
             && (*checked || !chk)
         {
             return Ok(t.clone());
@@ -195,8 +278,9 @@ impl<'e> TC<'e> {
         let r = self.infer_core(e, chk);
         self.depth -= 1;
         let r = r?;
-        if cacheable && self.infer_cache.insert(Rc::as_ptr(e), (e.clone(), r.clone(), chk)).is_none() {
-            self.alloc(1)?;
+        let closed = key.1 == 0;
+        if self.record(closed) && self.infer_cache.insert(key, (e.clone(), r.clone(), chk)).is_none() {
+            self.charge(closed)?;
         }
         Ok(r)
     }
@@ -273,7 +357,7 @@ impl<'e> TC<'e> {
                         return fail("let value has the wrong type");
                     }
                 }
-                self.ctx.push(Local { ty: t.clone(), val: Some(v.clone()) });
+                self.push_local(t.clone(), Some(v.clone()));
                 let bt = self.infer(b, chk);
                 self.pop();
                 Ok(instantiate1(&bt?, v))
@@ -647,17 +731,16 @@ impl<'e> TC<'e> {
         }
     }
 
-    /// Weak head normal form. Results for closed terms are cached: they do
-    /// not depend on the context, and the environment is fixed while a
-    /// checker lives.
+    /// Weak head normal form, cached per scope (`scope`).
     pub fn whnf(&mut self, e: &Expr) -> R<Expr> {
-        let cacheable = e.lbr == 0;
-        if cacheable && let Some(r) = self.whnf_cache.get(&Key(e.clone())) {
+        let key = (Key(e.clone()), self.scope(e));
+        if let Some(r) = self.whnf_cache.get(&key) {
             return Ok(r.clone());
         }
         let r = self.whnf_uncached(e)?;
-        if cacheable && self.whnf_cache.insert(Key(e.clone()), r.clone()).is_none() {
-            self.alloc(1)?;
+        let closed = key.1 == 0;
+        if self.record(closed) && self.whnf_cache.insert(key, r.clone()).is_none() {
+            self.charge(closed)?;
         }
         Ok(r)
     }
@@ -678,14 +761,29 @@ impl<'e> TC<'e> {
 
     // ---------------------------------------------------------------- defeq
 
+    /// Definitional equality. A `true` is cached per scope (`pair_scope`),
+    /// on the same grounds as `whnf` (see `scope`): it is a completed
+    /// derivation of `t ≡ s` in this context. A `false` is not cached, so
+    /// nothing is ever concluded from a comparison that did not find a
+    /// derivation in the context where it is asked.
     pub fn defeq(&mut self, t: &Expr, s: &Expr) -> R<bool> {
         if eq(t, s) {
+            return Ok(true);
+        }
+        let key = (Key(t.clone()), Key(s.clone()), self.pair_scope(t, s));
+        if self.defeq_cache.contains(&key) {
             return Ok(true);
         }
         self.enter()?;
         let r = self.defeq_core(t, s);
         self.depth -= 1;
-        r
+        if r? {
+            if self.record(false) && self.defeq_cache.insert(key) {
+                self.charge(false)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn under_binder(&mut self, d: &Expr, b1: &Expr, b2: &Expr) -> R<bool> {
@@ -831,8 +929,8 @@ impl<'e> TC<'e> {
     /// cost its allowance again for free. The share trades the cost of an
     /// abandoned attempt against shortcuts that would have succeeded: at 64
     /// the allowance starts at about 3M steps, while the costliest completed
-    /// shortcut in this repository's exports takes about 0.25M and the
-    /// costliest declaration 3.8M.
+    /// shortcut in this repository's tests takes about 1.9M and the
+    /// costliest declaration 3.4M.
     fn shortcut(&mut self, t: &Expr, s: &Expr) -> R<bool> {
         let (depth, ctx) = (self.depth, self.ctx.len());
         let outermost = !self.in_shortcut;

@@ -286,6 +286,43 @@ are resource limits, not verdicts: export replay maps them to `RESOURCE`
   `false`, and the caches and the union-find still receive only completed
   results (a failed charge leaves an entry unwritten or drops a pending
   `whnf_core` result).
+- **`checker2` caches under binders.** `checker2` has no free variables:
+  under a binder it pushes the binder's type (and a `let`'s value) on an
+  explicit context and refers to it by de Bruijn index, so the same term
+  means different things in different contexts. Its caches (`tc.rs`) are
+  therefore keyed by the term and a *scope*: 0 for a closed term, whose
+  type and whnf do not depend on the context, else the id of the current
+  context. Every push draws a fresh id, never reused, and context entries
+  are never changed once pushed (the context is private to `TC` and only
+  changes at its top), so an id names the whole context below and
+  including its entry: a result for an open term is found again exactly
+  while the context it was computed in is current. Three caches use this:
+  types (by node address), weak head normal forms (structural), and the
+  pairs found definitionally equal (structural; only `true` results).
+  **[soundness]** Each entry is a completed computation (a type, a reduct,
+  a derivation of `t ≡ s`) in the context its scope names, so it is valid
+  whenever that context is current; any of the results the checker can
+  reach is valid (the shortcut of §8 may make which one depend on the work
+  left). A `false` is never cached, so no comparison concludes anything
+  from a computation made in another context or one that gave up.
+  Not recording a result is always sound: it is only computed again.
+  Two structural operations keep terms that are small as graphs from being
+  treated as trees: substitution (`map_vars`) and alpha-equality (`eq`)
+  remember, for the rest of one call, the results for nodes with more than
+  one reference (as Lean's `replace` does), once the call has visited 64
+  nodes. **Memory:** every new entry is charged to `tc::MEMORY` as before.
+  Open terms can produce up to one entry per step of work (unary arithmetic
+  on symbolic values, the abandoned shortcuts of §8), far more than the
+  budget, so entries for open terms and of the definitional-equality cache
+  may use at most a quarter of it (`OPEN_SHARE`); past that, such results
+  are no longer recorded, and the rest of the budget is left to closed
+  terms. Without these caches `checker2` was exponential in the nesting of
+  terms with loose variables that the export shares: `n` nested structure
+  updates (`tactic/tests/elab_gaps.rs`) took 2 s at `n = 8` and 16 s at
+  `n = 9`; they now take milliseconds at `n = 200`
+  (`checker2/tests/cases.rs`, `nested_updates_are_linear`, with its false
+  twin). The caches, the sharing-preserving substitution and equality are
+  each needed for that: without any one of them it is still exponential.
 - **Universe levels.** Levels cache depth, `has_param`, `has_mvar` and
   "never zero", so building terms never traverses levels. The decision
   procedure recurses on level structure, so the kernel refuses (with
@@ -390,8 +427,10 @@ Order, following Lean's `is_def_eq_core`:
 
      `checker2` (`TC::shortcut`) falls back the same way, on either of its
      resource limits, recursion depth and its work budget; argument
-     comparisons that are too costly for the budget come from its lack of
-     a cache of open terms. Falling back from the work budget needs an
+     comparisons that are too costly for the budget decide false equations
+     between symbolic values (unary arithmetic modulo `2^64` in
+     `(is5 f y).core.rX 8 ≡ ((is4 f y).core.wX 8 v).rX 8`), which no cache
+     shortens (§7a). Falling back from the work budget needs an
      allowance, or nothing would be left to unfold with: an outermost
      shortcut may spend 1/64 of the work left when it starts, and shortcuts
      nested in it share that allowance. The work is charged even when the
@@ -400,9 +439,12 @@ Order, following Lean's `is_def_eq_core`:
      number of attempts would no longer be bounded by the budget). The
      price is a possible `RESOURCE` where a shortcut needs more than its
      allowance to succeed and unfolding costs more still; in this
-     repository's exports the costliest completed shortcut takes ~0.25M
-     steps, against an allowance of ~3M. Tests:
-     `checker2/tests/cases/shortcut_{depth,work}{,_wrong}.export`.
+     repository's tests the costliest completed shortcut takes ~1.9M
+     steps (`t5` of `tactic/tests/open_numerals.rs`; ~0.11M in the
+     `ptos-spec` exports), against an allowance of ~3M. Tests:
+     `checker2/tests/cases/shortcut_{depth,work}{,_wrong}.export` and
+     `shortcut_falls_back_after_its_work_allowance` in
+     `checker2/tests/cases.rs`.
 5. If stuck: the same constant with equivalent levels; the same free
    variable; the same projection with defeq structures.
 6. **Application congruence** (same arity, defeq heads and arguments).
@@ -493,7 +535,9 @@ out of that:
   non-reference `Nat.div` on 10^30, `checker2/tests/cases/nat_unfold_memory`)
   fills the caches for its whole work budget, about 6 GB; with it, it stops
   after ~0.3 GB. The largest use by an export in this repository's tests is
-  about 0.33M units. Like any budget it can also stop a slow decision: one
+  about 0.41M units (a test of §8's work fallback; in the elaborated
+  exports 0.26M, where entries for open terms fill their quarter, §7a).
+  Like any budget it can also stop a slow decision: one
   mutant of difftest's case-mutation suite, which `checker2` used to reject
   after 10 s and 0.8 GB, is now `RESOURCE` (the kernel rejects it at once).
 

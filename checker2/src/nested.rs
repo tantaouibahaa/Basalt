@@ -391,7 +391,7 @@ fn check_ctor_types(env: &Env, lparams: &[Name], input: &[IndType]) -> R<()> {
     let mut tc = TC::new(env, lparams.to_vec());
     for t in input {
         for (cn, cty) in &t.ctors {
-            tc.ctx.clear();
+            tc.truncate_ctx(0);
             if let Err(e) = tc.sort_of(cty, true) {
                 return Err(match e {
                     crate::tc::Error::Kernel(m) => crate::tc::Error::Kernel(format!("{cn}: {m}")),

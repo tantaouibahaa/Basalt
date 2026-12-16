@@ -6,6 +6,8 @@
 //!   `Prop`, `Type` — `Sort 0`, `Sort 1`.
 //! * `(Sort l)`, `(fun ((x T) (y z U)) b)`, `(pi ((x T)) B)`, `(-> A B C)`,
 //!   `(let x T v b)`, `(proj S i e)`, `(str "text")`, `(f a b)`.
+//! * `$7` — the expression with id 7, as returned by `term` (for building
+//!   shared terms bottom-up; its loose variables are the caller's concern).
 //! * Levels: `0`, `3`, `u`, `u+2`, `succ(l)`, `max(a,b)`, `imax(a,b)`.
 
 #![allow(dead_code)]
@@ -194,6 +196,11 @@ impl Builder {
         self.entry("LP", format!("{n}"))
     }
 
+    /// The bound variable `#i`.
+    pub fn bvar(&mut self, i: usize) -> usize {
+        self.entry("EV", i.to_string())
+    }
+
     pub fn term(&mut self, src: &str) -> usize {
         let s = parse_sx(src);
         self.sx_term(&s, &mut vec![])
@@ -229,6 +236,11 @@ impl Builder {
     fn sx_term(&mut self, s: &Sx, scope: &mut Vec<String>) -> usize {
         match s {
             Sx::Atom(a) => {
+                if let Some(id) = a.strip_prefix('$') {
+                    let id: usize = id.parse().expect("expression id");
+                    assert!(id < self.nexprs, "undefined expression ${id}");
+                    return id;
+                }
                 if let Some(pos) = scope.iter().rposition(|x| x == a) {
                     return self.entry("EV", format!("{}", scope.len() - 1 - pos));
                 }
