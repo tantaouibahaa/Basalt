@@ -50,7 +50,7 @@ explicit, justified assumption.
      kernel and `checker2`.
 3. **Usable by others.**
    - The common Lean forms still missing are added or documented:
-     recursion over mutual and nested inductive types; `for`, `break` and
+     well-founded recursion in `mutual` blocks; `for`, `break` and
      `continue` in `do`; a `Classical` module; `#print axioms`.
    - A tutorial, checked by CI.
    - CI kept fast, with heavy runs in a nightly job.

@@ -192,14 +192,21 @@ Neovim; point it at the Prelude of a clone (`preludePath` or
   (`try (with_reducible rfl)`): after `rw [h]` with `h : j = 0`,
   `Tm.bvar (i + 0) = Tm.bvar i` stays open (`i + 0` is `i` only by
   unfolding `Nat.add`), in Lean 4 as here; finish with `rfl`.
-- **Recursion over mutual and nested inductive types.** `cases`,
-  `rcases`, `injection`, `contradiction` and non-recursive `match` work
-  on them (the motives of the other types are constant, as in Lean's
-  `casesOn`), and `induction h using T.rec (motive_2 := M)` takes the
-  other motives, as in Lean 4; plain `induction h` is rejected, as in
-  Lean. Structurally recursive functions over a mutual block (`mutual def`
-  on `T₁`/`T₂`) and `mutual` theorems are not supported yet: use
-  `induction … using` or apply `T.rec`.
+- **Recursion over mutual and nested inductive types.** Structural
+  recursion over a mutual or nested block (`mutual def` on `T₁`/`T₂`, a
+  `Tree` with its `List Tree` function, `mutual theorem`s) is compiled as
+  in Lean 4, through the block's `T.below`/`T.brecOn` (and `T.below_1`,
+  `T.brecOn_1`, … for the nested occurrences), so calls on any strict
+  subterm are accepted. Blocks of inductive predicates (which eliminate
+  only into `Prop`) and reflexive blocks have no `brecOn`: there, every
+  recursive call must be on an immediate field of the matched argument
+  (Lean builds an inductive `below` for these). As in Lean, a `mutual` block
+  is split into the strongly connected components of its call graph, and
+  the result types of a component must live in one universe. Plain
+  `induction h` on a mutual or nested type is rejected, as in Lean: give
+  the other motives (`induction h using T.rec (motive_2 := M)`).
+  `termination_by` (well-founded recursion) is not supported in `mutual`
+  blocks yet.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.

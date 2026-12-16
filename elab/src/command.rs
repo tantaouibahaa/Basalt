@@ -664,6 +664,20 @@ impl Frontend {
     /// `T.below` and `T.brecOn` for a recursive inductive type (see
     /// `brecon.rs`), when `PProd` and `PUnit` are declared.
     fn add_below_brecon(&mut self, ind: &Name, span: Span) {
+        // A mutual or nested block: all `below`s, then all `brecOn`s.
+        if let Some(belows) = crate::brecon::block_below_decls(&self.env, ind) {
+            let reducible = belows.iter().map(|d| d.name()).collect();
+            let out = DeclOut { decls: belows, reducible, ..DeclOut::default() };
+            if !self.commit(out, span) {
+                return;
+            }
+            if let Some(brecs) = crate::brecon::block_brecon_decls(&self.env, ind) {
+                let reducible = brecs.iter().map(|d| d.name()).collect();
+                let out = DeclOut { decls: brecs, reducible, ..DeclOut::default() };
+                self.commit(out, span);
+            }
+            return;
+        }
         let Some(below) = crate::brecon::below_decl(&self.env, ind) else { return };
         let n = below.name();
         let out = DeclOut { decls: vec![below], reducible: vec![n], ..DeclOut::default() };
@@ -826,7 +840,11 @@ impl Frontend {
         let defs: Vec<&Decl> = cmds
             .iter()
             .filter_map(|c| match &c.kind {
-                CommandKind::Decl(d) if matches!(d.kind, DeclKind::Def | DeclKind::Abbrev) => Some(&**d),
+                CommandKind::Decl(d)
+                    if matches!(d.kind, DeclKind::Def | DeclKind::Abbrev | DeclKind::Theorem | DeclKind::Lemma) =>
+                {
+                    Some(&**d)
+                }
                 _ => None,
             })
             .collect();
@@ -847,8 +865,11 @@ impl Frontend {
                 }
                 named.push((*d, n));
             }
-            let out = crate::mutual::elab_mutual_defs(&self.env, &self.st, self.tactics.as_deref(), &named, span);
-            self.commit(out, span);
+            let mut out = crate::mutual::elab_mutual_defs(&self.env, &self.st, self.tactics.as_deref(), &named, span);
+            let jobs = std::mem::take(&mut out.eq_jobs);
+            if self.commit(out, span) {
+                self.prove_eq_jobs(jobs, span);
+            }
             return;
         }
         let mut inds: Vec<(&Decl, &Vec<syntax::Ctor>)> = Vec::new();
@@ -878,8 +899,13 @@ impl Frontend {
                 return;
             }
         }
+        let first = self.decl_name(inds[0].0);
         let out = crate::inductive::elab_inductives(&self.env, &self.st, &inds, span);
-        self.commit(out, span);
+        if self.commit(out, span)
+            && let Some(n) = first
+        {
+            self.add_below_brecon(&n, span);
+        }
     }
 
     fn structure(&mut self, d: &Decl, span: Span) {

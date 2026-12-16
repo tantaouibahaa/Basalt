@@ -192,6 +192,17 @@ impl<'a> Elab<'a> {
         true
     }
 
+    /// Where and why the unassigned metavariable `m` was created: the first
+    /// recorded origin whose metavariable is (or was assigned to an
+    /// application headed by) `m`.
+    pub fn mvar_origin(&mut self, m: kernel::expr::MVarId) -> Option<(Span, Origin)> {
+        let origins = self.origins.clone();
+        origins.into_iter().find_map(|(o, sp, kind)| {
+            let v = self.instantiate(&Expr::mvar(o));
+            (v.get_app_fn().as_mvar() == Some(m)).then_some((sp, kind))
+        })
+    }
+
     /// Report unsolved metavariables of `e` (with the origin of each, when
     /// known). Returns `true` if `e` is complete.
     pub fn check_unsolved(&mut self, e: &Expr, span: Span) -> bool {

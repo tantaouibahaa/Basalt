@@ -434,30 +434,50 @@ impl<'e, 'a> TacM<'e, 'a> {
         let target = self.goal_type(g)?;
         let mark = self.mvar_mark();
         let e = self.elab_in(g, t, Some(&target))?;
-        let new: Vec<MVarId> = self.collect_goals(&e).into_iter().filter(|m| m.0 >= mark).collect();
-        let mut goals = Vec::new();
-        for m in new {
-            let kind = self.el.meta.mctx.decl(m).map(|d| d.kind);
-            match (mode, kind) {
-                (NewMVars::All, _) | (NewMVars::Synthetic, Some(MVarKind::SyntheticOpaque)) => goals.push(m),
-                _ => {
-                    let ty = self.el.meta.mvar_type(m).unwrap_or_else(|_| Expr::prop());
-                    let p = self.pp_g(g, &ty);
-                    let what = if mode == NewMVars::None { "exact" } else { "refine" };
-                    return err(
-                        t.span,
-                        format!("{what}: the term has unsolved placeholders (don't know how to synthesize)\n  ⊢ {p}"),
-                    );
-                }
-            }
-        }
-        for m in &goals {
-            // Goals of `refine` must not be assigned by later unification.
-            self.el.meta.mctx.set_kind(*m, MVarKind::SyntheticOpaque);
-        }
+        let goals = self.new_holes(&[&e], mark, mode, t.span)?;
         self.assign(g, e);
         self.replace_main(goals);
         Ok(())
+    }
+
+    /// The metavariables that the terms `es` leave unassigned and that were
+    /// created since `mark`, as goals, following Lean's `exact`/`refine`:
+    /// with [`NewMVars::Synthetic`], `?_` and `?x` holes become goals (in
+    /// order) and must not be assigned by later unification; any other one
+    /// is reported at `span` as "don't know how to synthesize placeholder"
+    /// (an unsolved `_`, implicit argument or instance). With
+    /// [`NewMVars::All`] every one becomes a goal.
+    pub fn new_holes(&mut self, es: &[&Expr], mark: u64, mode: NewMVars, span: Span) -> EResult<Vec<MVarId>> {
+        let mut new = Vec::new();
+        for e in es {
+            for m in self.collect_goals(e) {
+                if m.0 >= mark && !new.contains(&m) {
+                    new.push(m);
+                }
+            }
+        }
+        for &m in &new {
+            let kind = self.el.meta.mctx.decl(m).map(|d| d.kind);
+            match (mode, kind) {
+                (NewMVars::All, _) | (NewMVars::Synthetic, Some(MVarKind::SyntheticOpaque)) => {}
+                _ => {
+                    let ctx = self.pp_goal(m);
+                    let ctx = ctx.strip_prefix("case ").map_or(ctx.as_str(), |c| c.split_once('\n').map_or(c, |x| x.1));
+                    let (sp, what) = match self.el.mvar_origin(m) {
+                        Some((sp, elab::Origin::ImplicitArg)) => (sp, "don't know how to synthesize implicit argument"),
+                        Some((sp, elab::Origin::Instance)) => (sp, "failed to synthesize instance"),
+                        Some((sp, _)) => (sp, "don't know how to synthesize placeholder"),
+                        None => (span, "don't know how to synthesize placeholder"),
+                    };
+                    return err(sp, format!("{what}\ncontext:\n{ctx}"));
+                }
+            }
+        }
+        for m in &new {
+            // Goals of `refine` must not be assigned by later unification.
+            self.el.meta.mctx.set_kind(*m, MVarKind::SyntheticOpaque);
+        }
+        Ok(new)
     }
 
     /// Open `n` leading Π-binders of `ty` with fresh metavariables (named
@@ -684,6 +704,7 @@ impl<'e, 'a> TacM<'e, 'a> {
             LetLhs::Name(n) => kname(&n.dotted()),
             _ => Name::from("this"),
         };
+        let mark = self.mvar_mark();
         let t = match &ty {
             Some(t) => Some(self.elab_type_in(g, t)?),
             None => None,
@@ -695,8 +716,12 @@ impl<'e, 'a> TacM<'e, 'a> {
                     Some(t) => t,
                     None => self.in_goal(g, |tm| tm.infer(&e))?,
                 };
-                let mark_goals = self.collect_goals(&e);
-                (t, e, mark_goals)
+                // As Lean's `have x : t := e` (`refine_lift`): `?_` holes
+                // become goals after the main one; an unsolved `_` is an
+                // error here, not a goal.
+                let t = self.instantiate(&t);
+                let holes = self.new_holes(&[&t, &e], mark, NewMVars::Synthetic, v.span)?;
+                (t, e, holes)
             }
             None => {
                 let Some(t) = t else {
@@ -723,8 +748,10 @@ impl<'e, 'a> TacM<'e, 'a> {
         } else {
             self.assert_hyp(g, name, t, v)?.1
         };
-        let mut gs = extra;
-        gs.push(ng);
+        let gs = match &val {
+            Some(_) => std::iter::once(ng).chain(extra).collect(),
+            None => extra.into_iter().chain(std::iter::once(ng)).collect(),
+        };
         self.replace_main(gs);
         Ok(())
     }

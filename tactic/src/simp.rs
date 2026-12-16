@@ -442,14 +442,19 @@ impl<'s, 'e, 'a> Simp<'s, 'e, 'a> {
         {
             return Ok(Some(r));
         }
-        if let Some((n, _)) = e.get_app_fn().as_const()
-            && self.cfg.unfold.contains(n)
-            && let Some(eqn) = self.tm.el.st.eqn_lemmas.get(n).cloned()
+        let eqn = match e.get_app_fn().as_const() {
+            Some((n, _)) if self.cfg.unfold.contains(n) => self.tm.el.st.eqn_lemmas.get(n).cloned(),
+            _ => None,
+        };
+        if let Some(eqn) = &eqn
+            && let Some(r) = self.unfold_eqn(e, eqn)?
         {
-            return self.unfold_eqn(e, &eqn);
+            return Ok(Some(r));
         }
+        // Where the equation does not apply, the other lemmas still do.
         if let Some((n, _)) = e.get_app_fn().as_const()
             && self.cfg.unfold.contains(n)
+            && eqn.is_none()
         {
             let always = self.cfg.unfold_always;
             if let Some(v) = self.tm.unfold_app(e, !always) {
