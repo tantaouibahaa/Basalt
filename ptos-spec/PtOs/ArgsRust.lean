@@ -25,9 +25,11 @@ namespace PtOs.MmRust
 open Arm64
 open PtOs.MmuBits
 
-/-- Bytes of the memory the isolation argument depends on, or that belong
-to a user process: page tables and user frames. -/
-def Guarded (σ : Sys) (x : Nat) : Prop := Protected σ (x / 4096) ∨ ∃ q, σ.owner (x / 4096) = .user q
+/-- Bytes of the memory the isolation argument depends on, that belong to
+a user process, or that the model has free (where the frame allocator keeps
+its free list): page tables, user frames and free frames. -/
+def Guarded (σ : Sys) (x : Nat) : Prop :=
+  Protected σ (x / 4096) ∨ (∃ q, σ.owner (x / 4096) = .user q) ∨ σ.owner (x / 4096) = .free
 
 /-- The stack buffers the run gives (256 bytes each, the largest
 `read_cstr` and `read_u64` make) are kernel memory. -/
@@ -50,11 +52,12 @@ theorem keeps_rel {c : Mm.Ctx} {σ : Sys} {s : State} {st cur : Mm.St} (hr : Mmu
 /-- A kernel buffer is in no guarded byte. -/
 theorem kernelBuf_not_guarded {σ : Sys} {b : Rust.Slice} (hb : KernelBuf σ b) {x : Nat} (h1 : b.ptr.toNat ≤ x)
     (h2 : x < b.ptr.toNat + b.len.toNat) : ¬Guarded σ x := by
-  obtain ⟨np, nu⟩ := hb x h1 h2
+  obtain ⟨np, nu, nf⟩ := hb x h1 h2
   intro g
-  rcases g with g | ⟨q, g⟩
+  rcases g with g | ⟨q, g⟩ | g
   · exact np g
   · exact nu q g
+  · exact nf g
 
 theorem keeps_write {σ : Sys} {st cur cur' : Mm.St} (h : Keeps σ st cur) (ha : cur'.ASIDS = cur.ASIDS)
     (hp : cur'.POOL = cur.POOL) (hs : cur'.asm = cur.asm) (hk : cur'.stack.addr = cur.stack.addr)

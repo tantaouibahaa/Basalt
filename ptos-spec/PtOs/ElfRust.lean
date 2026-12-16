@@ -433,13 +433,15 @@ theorem kernelBuf_of_kernel {σ : Sys} {b : Rust.Slice}
       x / 4096 ≠ σ.K.l1f ∧ x / 4096 ≠ σ.K.l2f ∧ x / 4096 ≠ σ.K.l3f) : KernelBuf σ b := by
   intro x h1 h2
   obtain ⟨hk, n1, n2, n3⟩ := h x h1 h2
-  refine ⟨fun hp => ?_, fun q e => ?_⟩
+  refine ⟨fun hp => ?_, fun q e => ?_, fun e => ?_⟩
   · rcases hp with e | e | e | e
     · exact n1 e
     · exact n2 e
     · exact n3 e
     · rw [hk] at e
       cases e
+  · rw [hk] at e
+    cases e
   · rw [hk] at e
     cases e
 

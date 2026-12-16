@@ -77,31 +77,54 @@ theorem isTable_free : Owner.free.isTable = false := rfl
 
 /-- Fewer bytes are guarded. -/
 theorem guarded_sub {σ' σ : Sys} {q x : Nat} (h : Sub σ' σ q) (hx : Guarded σ' x) : Guarded σ x := by
-  rcases hx with hp | ⟨r, hr⟩
-  · refine Or.inl ?_
-    rcases hp with e | e | e | e
-    · exact Or.inl (by rw [← h.K]; exact e)
-    · exact Or.inr (Or.inl (by rw [← h.K]; exact e))
-    · exact Or.inr (Or.inr (Or.inl (by rw [← h.K]; exact e)))
+  rcases hx with hp | ⟨r, hr⟩ | hf
+  · rcases hp with e | e | e | e
+    · exact Or.inl (Or.inl (by rw [← h.K]; exact e))
+    · exact Or.inl (Or.inr (Or.inl (by rw [← h.K]; exact e)))
+    · exact Or.inl (Or.inr (Or.inr (Or.inl (by rw [← h.K]; exact e))))
     · rcases h.owner (x / 4096) with o | o
-      · exact Or.inr (Or.inr (Or.inr (by rw [← o]; exact e)))
+      · exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [← o]; exact e))))
       · rw [o] at e
         cases e
   · rcases h.owner (x / 4096) with o | o
-    · exact Or.inr ⟨r, by rw [← o]; exact hr⟩
+    · exact Or.inr (Or.inl ⟨r, by rw [← o]; exact hr⟩)
     · rw [o] at hr
       cases hr
+  · -- A frame free in `σ'` was free in `σ` or belonged to a destroyed address
+    -- space: one of its tables (protected) or pages (a user frame).
+    rcases h.owner (x / 4096) with o | o
+    · exact Or.inr (Or.inr (by rw [← o]; exact hf))
+    · cases e : σ.owner (x / 4096) with
+      | free => exact Or.inr (Or.inr e)
+      | kernel => rw [h.kernel _ e] at hf; cases hf
+      | l1 r => exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [e]; rfl))))
+      | l2 r => exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [e]; rfl))))
+      | l3 r j => exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [e]; rfl))))
+      | user r => exact Or.inr (Or.inl ⟨r, e⟩)
+
+/-- A kernel buffer is in frames the kernel owns. -/
+theorem kernelBuf_kernel {σ : Sys} {b : Rust.Slice} (hb : KernelBuf σ b) {x : Nat} (h1 : b.ptr.toNat ≤ x)
+    (h2 : x < b.ptr.toNat + b.len.toNat) : σ.owner (x / 4096) = .kernel := by
+  obtain ⟨np, nu, nf⟩ := hb x h1 h2
+  cases e : σ.owner (x / 4096) with
+  | free => exact absurd e nf
+  | kernel => rfl
+  | l1 r => exact absurd (Or.inr (Or.inr (Or.inr (by rw [e]; rfl)))) np
+  | l2 r => exact absurd (Or.inr (Or.inr (Or.inr (by rw [e]; rfl)))) np
+  | l3 r j => exact absurd (Or.inr (Or.inr (Or.inr (by rw [e]; rfl)))) np
+  | user r => exact absurd e (nu r)
 
 theorem kernelBuf_sub {σ' σ : Sys} {q : Nat} {b : Rust.Slice} (h : Sub σ' σ q) (hb : KernelBuf σ b) : KernelBuf σ' b := by
   intro x h1 h2
-  obtain ⟨np, nu⟩ := hb x h1 h2
-  refine ⟨fun hp => ?_, fun r e => ?_⟩
-  · exact np (guarded_sub (x := x) h (Or.inl hp) |>.elim id (fun ⟨r, hr⟩ => absurd hr (nu r)))
-  · rcases h.owner (x / 4096) with o | o
-    · rw [o] at e
-      exact nu r e
-    · rw [o] at e
-      cases e
+  obtain ⟨np, nu, nf⟩ := hb x h1 h2
+  have hk : σ'.owner (x / 4096) = .kernel := h.kernel _ (kernelBuf_kernel hb h1 h2)
+  refine ⟨fun hp => ?_, fun r e => ?_, fun e => ?_⟩
+  · exact np (guarded_sub (x := x) h (Or.inl hp) |>.elim id (fun g => g.elim (fun ⟨r, hr⟩ => absurd hr (nu r))
+      (fun hf => absurd hf nf)))
+  · rw [hk] at e
+    cases e
+  · rw [hk] at e
+    cases e
 
 theorem bufsK_sub {σ' σ : Sys} {q : Nat} {b : Rust.Bufs} (h : Sub σ' σ q) (hb : BufsK σ b) : BufsK σ' b := by
   intro i n h0 hw x h1 h2

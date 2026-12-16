@@ -1179,10 +1179,11 @@ theorem copy_to_user_spec {c : Mm.Ctx} {σ : Sys} {s : State} {p : Nat} {P : Pro
 
 /-! ### `copy_from_user` -/
 
-/-- A kernel buffer: its bytes are in frames that are no page table and no
-address space's page (kernel heap or stack: `ASSUMPTIONS.md`). -/
+/-- A kernel buffer: its bytes are in frames that are no page table, no
+address space's page and not free (kernel heap or stack: `ASSUMPTIONS.md`). -/
 def KernelBuf (σ : Sys) (b : Rust.Slice) : Prop :=
-  ∀ x, b.ptr.toNat ≤ x → x < b.ptr.toNat + b.len.toNat → ¬Protected σ (x / 4096) ∧ ∀ q, σ.owner (x / 4096) ≠ .user q
+  ∀ x, b.ptr.toNat ≤ x → x < b.ptr.toNat + b.len.toNat →
+    ¬Protected σ (x / 4096) ∧ (∀ q, σ.owner (x / 4096) ≠ .user q) ∧ σ.owner (x / 4096) ≠ .free
 
 theorem page_shift {x d : Nat} (h : x % 4096 + d < 4096) : (x + d) / 4096 = x / 4096 ∧ (x + d) % 4096 = x % 4096 + d := by
   omega
@@ -1295,7 +1296,7 @@ theorem copy_from_user_spec {c : Mm.Ctx} {σ : Sys} {s : State} {p : Nat} {P : P
     -- A byte of the buffer is in no frame of `p`, and not protected.
     have notbuf : ∀ y, y / 4096 = fr → ¬(buf.ptr.toNat ≤ y ∧ y < buf.ptr.toNat + buf.len.toNat) := by
       intro y hy hin
-      exact (hb y hin.1 hin.2).2 p (by rw [hy]; exact hown)
+      exact (hb y hin.1 hin.2).2.1 p (by rw [hy]; exact hown)
     have chg : ∀ x, m1 x ≠ st2.mem x → t1.toNat ≤ x ∧ x < t1.toNat + n.toNat := by
       intro x hx
       rw [hm x] at hx
