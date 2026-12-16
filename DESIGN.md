@@ -17,9 +17,12 @@ declarations that the kernel re-checks from scratch.
   polymorphism; inductive families (mutual and nested) with generated
   recursors; projections; Nat literals.
 - **Axioms.** The kernel itself introduces no axioms. User `axiom`
-  declarations are accepted (they're how `propext`, `Classical.choice` and
-  `Quot.sound` will enter), but tooling must report every axiom a theorem
-  depends on. The project-level policy is that only those three are allowed.
+  declarations are accepted (that's how `propext`, `Classical.choice` and
+  `Quot.sound` enter: the first and last in the Prelude, `Classical.choice`
+  in the `Classical` module, so only files importing it depend on it), but
+  tooling must report every axiom a theorem depends on (`basalt-replay` for
+  an export, `#print axioms` for a declaration). The project-level policy
+  is that only those three are allowed.
 - **TCB dependencies.** `num-bigint` / `num-traits` (arbitrary-precision
   naturals for literals) and `rustc-hash` (hash maps). Both are widely used
   and pure Rust. The kernel itself is `#![forbid(unsafe_code)]`.

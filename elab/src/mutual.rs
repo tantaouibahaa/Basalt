@@ -62,8 +62,8 @@ fn mutual_core(el: &mut Elab, ds: &[(&Decl, Name)], span: Span, out: &mut DeclOu
         if !matches!(d.kind, DeclKind::Def | DeclKind::Abbrev | DeclKind::Theorem | DeclKind::Lemma) {
             return Err(ElabError::new(d.span, "only `def`s and `theorem`s are supported in mutual recursion"));
         }
-        if d.termination_by.is_some() || d.decreasing_by.is_some() || !d.where_decls.is_empty() {
-            return Err(ElabError::new(d.span, "mutual recursion: `termination_by`, `decreasing_by` and `where` are not supported"));
+        if !d.where_decls.is_empty() {
+            return Err(ElabError::new(d.span, "mutual recursion: `where` is not supported"));
         }
     }
     el.level_names = explicit.clone();
@@ -93,7 +93,14 @@ fn mutual_core(el: &mut Elab, ds: &[(&Decl, Name)], span: Span, out: &mut DeclOu
         el.pending_consts.push((n.clone(), f.clone()));
         fs.push(f);
     }
-    let r = mutual_bodies(el, ds, &tys, &fs, span, &explicit, out);
+    // `termination_by` / `decreasing_by` on any function: well-founded
+    // recursion for the whole block (`mutual_wf.rs`).
+    let wf = ds.iter().any(|(d, _)| d.termination_by.is_some() || d.decreasing_by.is_some());
+    let r = if wf {
+        crate::mutual_wf::mutual_wf(el, ds, &tys, &fs, span, &explicit, out)
+    } else {
+        mutual_bodies(el, ds, &tys, &fs, span, &explicit, out)
+    };
     el.pending_consts.truncate(el.pending_consts.len() - ds.len());
     el.meta.pop_locals_to(len0);
     r
@@ -427,7 +434,7 @@ fn finish_block(
     Ok(())
 }
 
-fn binder_names(b: &syntax::Binder) -> Vec<Name> {
+pub(crate) fn binder_names(b: &syntax::Binder) -> Vec<Name> {
     if b.names.is_empty() {
         return vec![Name::from("inst✝")];
     }

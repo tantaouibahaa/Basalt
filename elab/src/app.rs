@@ -97,11 +97,15 @@ impl<'a> Elab<'a> {
         for o in self.st.scope().opens.iter().rev() {
             let cand = o.append(n);
             if let Some(r) = self.lookup_const(&cand) {
-                if single && self.st.protected.contains(&cand) {
+                if (single && self.st.protected.contains(&cand)) || self.st.scope().hidden.contains(&cand) {
                     continue;
                 }
                 return Some(r);
             }
+        }
+        // `open X (a)`, `open X renaming a → b`.
+        if let Some((_, target)) = self.st.scope().open_aliases.iter().rev().find(|(a, _)| a == n) {
+            return self.lookup_const(target);
         }
         for ns in &self.namespaces {
             let cand = if ns.is_anon() { n.clone() } else { ns.append(n) };
@@ -786,6 +790,36 @@ impl<'a> Elab<'a> {
         expected: Option<&Expr>,
     ) -> EResult<Expr> {
         let span = t.span;
+        // A non-atomic source is elaborated once and bound to a local, as
+        // Lean's `have __src := s; { __src with … }`. Copying its syntax
+        // into every field's projection would elaborate it once per field,
+        // so `n` nested updates would cost `fields ^ n`. A small source is
+        // then substituted back (shared), so that `{ f s with x := v }` is
+        // the plain constructor application that `rw`/`simp` lemmas about
+        // it match; a large one (nested updates) stays a `let`, as the
+        // substituted term would be a tree of size `fields ^ n` that
+        // unification and instantiation traverse.
+        if let Some(b) = base
+            && !is_atomic_source(b)
+        {
+            let be = self.elab_term(b, None)?;
+            let be = self.instantiate(&be);
+            let bt = self.infer(&be, span)?;
+            let bt = self.instantiate(&bt);
+            let small = tree_size_at_most(&be, SMALL_SOURCE);
+            let len = self.meta.num_locals();
+            let x = self.meta.push_let(Name::from(SRC_NAME), bt, be);
+            let src = Term::new(TermKind::Ident { name: syntax::Name::new(SRC_NAME, b.span), univs: None }, b.span);
+            let r = self
+                .elab_struct_inst(t, Some(&src), fields, expected)
+                .and_then(|r| self.meta.mk_lambda_fvars(std::slice::from_ref(&x), &r).map_err(|e| self.merr(span, e)));
+            self.meta.pop_locals_to(len);
+            let r = r?;
+            return Ok(match r.kind() {
+                ExprKind::Let(_, _, v, body) if small => body.instantiate1(v),
+                _ => r,
+            });
+        }
         // Without an expected type, `{ s with … }` has the type of `s`.
         let from_base;
         let expected = match (expected, base) {
@@ -913,6 +947,50 @@ impl<'a> Elab<'a> {
             built.iter().map(|(n, t)| NamedArg { name: n.clone(), val: AppArg::Stx(t), span: t.span }).collect();
         let head = self.mk_const(&ctor, None, span)?;
         self.elab_app_args(head, Vec::new(), named, expected, false, None, span)
+    }
+}
+
+/// The local a non-atomic structure-update source is bound to (Lean's
+/// `__src`; the `✝` keeps it out of reach of user identifiers).
+const SRC_NAME: &str = "__src✝";
+
+/// The largest structure-update source (in nodes, counted as a tree) that
+/// is substituted into the fields rather than `let`-bound.
+const SMALL_SOURCE: usize = 256;
+
+/// `e` has at most `max` nodes, counted without sharing.
+fn tree_size_at_most(e: &Expr, max: usize) -> bool {
+    let mut n = 0;
+    let mut stack = vec![e];
+    while let Some(e) = stack.pop() {
+        n += 1;
+        if n > max {
+            return false;
+        }
+        match e.kind() {
+            ExprKind::App(a, b) | ExprKind::Lam(_, _, a, b) | ExprKind::Pi(_, _, a, b) => {
+                stack.push(a);
+                stack.push(b);
+            }
+            ExprKind::Let(_, a, b, c) => {
+                stack.push(a);
+                stack.push(b);
+                stack.push(c);
+            }
+            ExprKind::Proj(_, _, a) => stack.push(a),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// A source `{ s with … }` that is cheap to copy into each field: an
+/// identifier, possibly parenthesized or with explicit universes.
+fn is_atomic_source(t: &Term) -> bool {
+    match &t.kind {
+        TermKind::Ident { .. } => true,
+        TermKind::Paren(t) => is_atomic_source(t),
+        _ => false,
     }
 }
 

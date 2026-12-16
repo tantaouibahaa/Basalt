@@ -1468,7 +1468,20 @@ impl<'e, 'a> TacM<'e, 'a> {
                 };
                 let mark = self.mvar_mark();
                 let f = self.in_goal(g, |tm| tm.mk_const(&Name::from("Decidable.by_contra")))?;
-                let gs = self.apply_expr(g, &f, mark)?;
+                let gs = match self.apply_expr(g, &f, mark) {
+                    Ok(gs) => gs,
+                    // Without a `Decidable` instance: classically, when
+                    // the `Classical` module is imported.
+                    Err(e) => {
+                        let has = self.in_goal(g, |tm| Ok(tm.has_const("Classical.byContradiction")))?;
+                        if !has {
+                            return Err(e);
+                        }
+                        let mark = self.mvar_mark();
+                        let f = self.in_goal(g, |tm| tm.mk_const(&Name::from_dotted("Classical.byContradiction")))?;
+                        self.apply_expr(g, &f, mark)?
+                    }
+                };
                 self.replace_main(gs);
                 let g = self.main_goal()?;
                 let (_, ng) = self.intro1(g, Some(name))?;
@@ -1476,6 +1489,28 @@ impl<'e, 'a> TacM<'e, 'a> {
                 Ok(())
             }
             "exfalso" => self.atomic("exfalso"),
+            "rotate_left" | "rotate_right" => {
+                // Lean's `rotate_left n` moves the first `n` goals to the end
+                // (default 1); `rotate_right n` the last `n` to the front.
+                let n: usize = match args {
+                    [] => 1,
+                    [t] => match raw::leaf(t).and_then(|s| s.parse().ok()) {
+                        Some(n) => n,
+                        None => return err(span, format!("`{name}` expects a number")),
+                    },
+                    _ => return err(span, format!("`{name}` expects a number")),
+                };
+                self.prune();
+                let len = self.goals.len();
+                if len > 0 {
+                    if name == "rotate_left" {
+                        self.goals.rotate_left(n % len);
+                    } else {
+                        self.goals.rotate_right(n % len);
+                    }
+                }
+                Ok(())
+            }
             "ring_nf" => {
                 let g = self.main_goal()?;
                 self.ring(g, true)
@@ -1524,7 +1559,21 @@ impl<'e, 'a> TacM<'e, 'a> {
             let neg_ty = Expr::pi(name.clone(), BinderInfo::Default, not_p, target.clone());
             let pos = tm.mk_goal(lctx.clone(), pos_ty, Some(Name::from("pos")));
             let neg = tm.mk_goal(lctx.clone(), neg_ty, Some(Name::from("neg")));
-            let v = tm.mk_app("Decidable.byCases", &[Expr::mvar(pos), Expr::mvar(neg)])?;
+            let v = match tm.mk_app("Decidable.byCases", &[Expr::mvar(pos), Expr::mvar(neg)]) {
+                Ok(v) => v,
+                // As Lean's `by_cases` (`open Classical in …`): without a
+                // `Decidable` instance, the proposition is decided by
+                // `Classical.propDecidable` when the `Classical` module is
+                // imported.
+                Err(e) if tm.has_const("Classical.propDecidable") => {
+                    let sort = tm.infer(&target)?;
+                    let Some(l) = tm.whnf(&sort).as_sort().cloned() else { return Err(e) };
+                    let inst = Expr::app(c0("Classical.propDecidable"), pe.clone());
+                    let f = Expr::cnst(Name::from_dotted("Decidable.byCases"), vec![l]);
+                    Expr::apps(f, [pe.clone(), target.clone(), inst, Expr::mvar(pos), Expr::mvar(neg)])
+                }
+                Err(e) => return Err(e),
+            };
             tm.assign(g, v);
             Ok((pos, neg))
         })?;

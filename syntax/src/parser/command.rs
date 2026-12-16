@@ -308,7 +308,14 @@ impl<'s> Parser<'s> {
             }
             (TokenKind::HashCommand, "#print") => {
                 self.bump();
+                // `#print axioms X` (a declaration named `axioms` is printed
+                // with `#print axioms` alone).
+                let axioms = self.at("axioms") && self.nth(1).kind == TokenKind::Ident && !self.nth(1).first_on_line;
+                if axioms {
+                    self.bump();
+                }
                 match self.expect_ident("name") {
+                    Some(n) if axioms => CommandKind::PrintAxioms(n),
                     Some(n) => CommandKind::Print(n),
                     None => CommandKind::Error,
                 }
