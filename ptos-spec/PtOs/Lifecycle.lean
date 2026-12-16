@@ -956,4 +956,265 @@ theorem dropReaped {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
       rw [if_neg eb]
       omega
 
+theorem loopThen_next {σ ρ β : Type} {I : σ → Prop} {c : Rust.Ctl σ ρ} {k : σ → Rust.Out β} {ret : ρ → Rust.Out β}
+    {res : β} (hc : MmRust.CtlOk I (fun _ => False) c) (h : Rust.loopThen c k ret = .ok res) : ∃ s, I s ∧ k s = .ok res := by
+  cases c with
+  | next s => exact ⟨s, hc, h⟩
+  | brk s => exact ⟨s, hc, h⟩
+  | ret x => exact absurd hc (fun f => f)
+
+/-- What the loop that takes the exited orphans out of the table keeps:
+the entries taken out are in `reaped`, each an object with no memory map. -/
+def RemI (σ : Sys) (st : Mm.St) (x : List UInt64 × Mm.St) : Prop :=
+  Tl σ st x.2 ∧ x.2.Process_strong = st.Process_strong ∧
+  (∀ a, occ a (Rust.mapValues x.2.TABLE) + occ a x.1 = occ a (Rust.mapValues st.TABLE)) ∧ KeysNodup x.2.TABLE ∧
+  (∀ k b, Rust.mapGet k x.2.TABLE = .some b → Rust.mapGet k st.TABLE = .some b) ∧
+  AllL (fun b => st.Process_mm b = .none) x.1
+
+/-- The phases after `p`'s thread ends. -/
+def phEnd (ph : UInt64 → Ph) (p : UInt64) : UInt64 → Ph := fun a => if a = p then .none else ph a
+
+/-- **The end of `process_main`** (`process.rs:471-472`): `exit_process`
+(`process.rs:357-411`: the kernel's tables loaded, the address space
+dropped, the files closed, the children orphaned, the exit status set, the
+orphans that have exited reaped) and the drop of the thread's reference.
+The invariant holds after it, with the process's thread gone and a kernel
+thread on the core. -/
+theorem post_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {w : W} {p : UInt64} {o : Ops} (hI : Inv c w)
+    (hph : w.ph p ≠ .none) {q : Nat} (ok : OpsOk c w.σ o) (mo : MainOk c w.σ q o) {frame fr : Mm.TrapFrame} {b : UInt32}
+    {r : Unit × Mm.St} (h : o.post c p frame (fr, b, w.st) = .ok r) :
+    ∃ σ' s', Steps w.σ w.s σ' s' ∧ Inv c ⟨σ', s', r.2, phEnd w.ph p, .none⟩ := by
+  obtain ⟨⟨m, hm⟩, _⟩ := hI.live p hph
+  obtain ⟨rq, P, hh⟩ := hI.obj.live p m hm
+  unfold Ops.post Mm.process_main.post at h
+  obtain ⟨t20, h20, h⟩ := Rust.bind_eq_ok h
+  obtain ⟨r21, h21, h⟩ := Rust.bind_eq_ok h
+  have er := (Rust.ok_inj h).symm
+  subst er
+  unfold Mm.exit_process at h20
+  -- `set_address_space(0)`
+  obtain ⟨t, ht, h20⟩ := Rust.bind_eq_ok h20
+  have hset := mo.setas _ _ _ ht
+  obtain ⟨s1, hs1, ht1, hI1⟩ := inv_setas (x := if (0 : UInt64) = 0 then c.mmu.BOOT_L1 else 0) hI
+    (Or.inl (by rw [if_pos rfl]; exact bv_boot hI.rel.boot))
+  have hI1' : Inv c ⟨w.σ, s1, t.2, w.ph, w.cur⟩ := by
+    rw [hset]
+    exact hI1
+  have hk1 : s1.sys.TTBR0_EL1 = kernelTtbr w.σ.K := by
+    rw [ht1, if_pos rfl]
+    exact bv_boot hI.rel.boot
+  have tT : t.2.TABLE = w.st.TABLE := by rw [hset]
+  have tS : t.2.Process_strong = w.st.Process_strong := by rw [hset]
+  have tM : t.2.Process_mm = w.st.Process_mm := by rw [hset]
+  have tP : t.2.Process_pid = w.st.Process_pid := by rw [hset]
+  have hm1 : t.2.Process_mm p = .some m := by rw [tM]; exact hm
+  rw [hm1] at h20
+  -- the address space's drop
+  obtain ⟨rd, hrd, h20⟩ := Rust.bind_eq_ok h20
+  have hd0 : Mm.Mm.drop c m { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } = .ok rd := hrd
+  unfold Mm.Mm.drop at hd0
+  obtain ⟨d1, hd1, hd0⟩ := Rust.bind_eq_ok hd0
+  obtain ⟨d2, hd2, hd1⟩ := Rust.bind_eq_ok hd1
+  have ed1 := (Rust.ok_inj hd1).symm
+  subst ed1
+  have ed0 := (Rust.ok_inj hd0).symm
+  subst ed0
+  have hd : Mmu.AddressSpace.drop c.mmu m.space (mmuSt t.2) = .ok d2 := hd2
+  obtain ⟨d2a, d2b, d2c⟩ := d2
+  have hnl : s1.sys.TTBR0_EL1 ≠ ttbrOf P.l1 P.asid := by
+    rw [hk1]
+    exact kernelTtbr_ne hI.rel.good.inv hh.live
+  obtain ⟨_, hsd, hrd2, _, _, _, _⟩ := Mmu.drop_refines hc hI1'.rel hh hnl hd
+  obtain ⟨hfl, _, hac⟩ := Mmu.drop_keeps hc ⟨hI1'.rel, hI1'.fl.1, hI1'.fl.2⟩ hh hd
+  have hsub := sub_any (σ := w.σ) rq P.asid
+  have hk2 : (Mmu.after (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) s1 d2c).sys.TTBR0_EL1 =
+      kernelTtbr w.σ.K := by
+    have hn : NoTtbr (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) := True.intro
+    rw [← hk1]
+    exact noTtbr_ttbr0 _ s1 hn
+  have hrel3 : Mmu.Rel c.mmu ((w.σ.destroy rq).freeAsid P.asid)
+      (mmuSt (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c))
+      (Mmu.after (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) s1 d2c) := hrd2
+  have hfl3 : FL c (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c) := ⟨hfl, hac⟩
+  -- the files
+  obtain ⟨t1, h1, h20⟩ := Rust.bind_eq_ok h20
+  have A1 := ta_ok (σ := (w.σ.destroy rq).freeAsid P.asid)
+    (a := wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c) ⟨tl_refl _ _, rfl, rfl⟩
+    (ok.hFdTable_clear _ _ _ _ _ hrel3 h1).ok
+  obtain ⟨r1, hr1, h20⟩ := Rust.bind_eq_ok h20
+  have A2 := dropListM_inv (d := o.drop_File) (P := TA ((w.σ.destroy rq).freeAsid P.asid) (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c)) (fun a s r hs e => ta_ok hs (kOnly_sub hsub (ok.hdrop_File a) s r e)) _ _ _
+    (ta_same (d := { t1.2.2 with Process_files := Rust.Field.set t1.2.2.Process_files p t1.2.1 }) A1 rfl rfl rfl rfl rfl rfl
+      rfl rfl) hr1
+  -- the children orphaned
+  obtain ⟨t9, h9, h20⟩ := Rust.bind_eq_ok h20
+  have A3 := forList_inv (I := TA ((w.σ.destroy rq).freeAsid P.asid) (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c)) (J := fun _ => False) (fun x s r hs e => by
+    obtain ⟨u, hu, e⟩ := Rust.bind_eq_ok e
+    have Au := ta_ok hs (kOnly_sub hsub (ok.hProcess_parent x) s u hu)
+    rcases ite_ok e with ⟨_, e⟩ | ⟨_, e⟩
+    · have er := (Rust.ok_inj e).symm
+      subst er
+      exact ta_same Au rfl rfl rfl rfl rfl rfl rfl rfl
+    · have er := (Rust.ok_inj e).symm
+      subst er
+      exact Au) _ _ _ A2 h9
+  obtain ⟨s9, A9, h20⟩ := loopThen_next A3 h20
+  -- the status, `session_ended`
+  obtain ⟨t3, h3, h20⟩ := Rust.bind_eq_ok h20
+  have A4 := ta_ok (ta_same (d := { s9 with Process_status := Rust.Field.set s9.Process_status p (Option.some b) }) A9
+    rfl rfl rfl rfl rfl rfl rfl rfl) (kOnly_sub hsub (mo.session_ended _) _ _ h3)
+  -- the exited orphans
+  obtain ⟨t6, h6, h20⟩ := Rust.bind_eq_ok h20
+  obtain ⟨r2, hr2, h6⟩ := Rust.bind_eq_ok h6
+  obtain ⟨hp2, _, h6⟩ := Rust.bind_eq_ok h6
+  have e6 := (Rust.ok_inj h6).symm
+  subst e6
+  obtain ⟨A5, gone⟩ := filterMap_gone (I := TA ((w.σ.destroy rq).freeAsid P.asid) (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c))
+    (F := fun a => (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_mm a = .none)
+    (G := fun a y => y = (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_pid a)
+    (fun a s r hs e => by
+      obtain ⟨u, hu, e⟩ := Rust.bind_eq_ok e
+      have er := (Rust.ok_inj e).symm
+      subst er
+      rcases ite_ok hu with ⟨_, hu⟩ | ⟨_, hu⟩
+      · obtain ⟨v, hv, hu⟩ := Rust.bind_eq_ok hu
+        have eu := (Rust.ok_inj hu).symm
+        subst eu
+        obtain ⟨ov, hmv⟩ := ok.hProcess_status a s v hv
+        exact ⟨ta_ok hs (ok_sub hsub ov), fun hb => by rw [← hs.1.mm]; exact hmv hb⟩
+      · have eu := (Rust.ok_inj hu).symm
+        subst eu
+        exact ⟨hs, fun hb => by cases hb⟩)
+    (fun a s r hs _ e => by
+      have er := (Rust.ok_inj e).symm
+      subst er
+      exact ⟨hs, by show s.Process_pid a = _; rw [hs.1.pid]⟩) _ _ _ A4 hr2
+  have T3 : (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).TABLE = w.st.TABLE := tT
+  have S3 : (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_strong = w.st.Process_strong := tS
+  have P3 : (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_pid = w.st.Process_pid := tP
+  have M3 : (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_mm = Rust.Field.set w.st.Process_mm p .none := by
+    show Rust.Field.set t.2.Process_mm p .none = _
+    rw [tM]
+  have hk3 : KeysNodup (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).TABLE := by rw [T3]; exact hI.keys
+  have hp3 : ∀ k a, Rust.mapGet k (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).TABLE = .some a → (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_pid a = k := fun k a e => by
+    rw [P3]
+    exact hI.pidk k a (by rw [← T3]; exact e)
+  have hQ : AllL (fun y => ∀ b, Rust.mapGet y (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).TABLE = .some b → (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_mm b = .none) r2.1 :=
+    allL_imp (Q := fun y => ∀ b, Rust.mapGet y (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).TABLE = .some b → (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_mm b = .none) (fun y hy' b hb => by
+      obtain ⟨a, ha, hma, hy⟩ := hy'
+      rw [A4.2.1] at ha
+      have hg := get_of_val (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_pid _ hk3 hp3 a ha
+      rw [← hy, hb] at hg
+      have e := Option.some.inj hg
+      rw [e]
+      exact hma) _ gone
+  -- the exited orphans taken out of the table
+  obtain ⟨t8, h8, h20⟩ := Rust.bind_eq_ok h20
+  have A6 := forList_inv2 (I := RemI ((w.σ.destroy rq).freeAsid P.asid) (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c)) (J := fun _ => False) (fun y x r hy hx e => by
+    obtain ⟨hh1, _, e⟩ := Rust.bind_eq_ok e
+    have er := (Rust.ok_inj e).symm
+    subst er
+    obtain ⟨x1, x2, x3, x4, x5, x6⟩ := hx
+    refine ⟨tl_same x1 rfl rfl rfl rfl rfl rfl, x2, fun a => ?_, keysNodup_remove y _ x4,
+      fun k b hb => x5 k b (mapGet_remove_some k y b _ x4 hb), allL_append _ _ x6 ?_⟩
+    · show occ a (Rust.mapValues (Rust.mapRemove y x.2.TABLE).2) + occ a (x.1 ++ Rust.optToList (Rust.mapRemove y x.2.TABLE).1) = _
+      rw [occ_append', occ_opt, ← x3 a]
+      have := occ_remove a y x.2.TABLE
+      omega
+    · show AllL _ (Rust.optToList (Rust.mapRemove y x.2.TABLE).1)
+      cases hrm : (Rust.mapRemove y x.2.TABLE).1 with
+      | none => exact True.intro
+      | some b => exact ⟨hy b (x5 y b (by rw [← mapRemove_fst_w]; exact hrm)), True.intro⟩) _ hQ
+    (([] : List UInt64), { r2.2 with heap := hp2 }) _
+    ⟨tl_same A5.1 rfl rfl rfl rfl rfl rfl, A5.2.2, fun a => by
+      show occ a (Rust.mapValues r2.2.TABLE) + 0 = _
+      rw [A5.2.1, Nat.add_zero], by rw [A5.2.1]; exact hk3,
+      fun k b e => by rw [← A5.2.1]; exact e, True.intro⟩ h8
+  obtain ⟨x8, I8, h20⟩ := loopThen_next A6 h20
+  -- their references dropped
+  obtain ⟨r3, hr3, h20⟩ := Rust.bind_eq_ok h20
+  obtain ⟨T9, tab9, str9⟩ := dropReaped (fun a => kOnly_sub hsub (ok.hdrop_FdTable a)) x8.1 x8.2 r3 I8.1
+    (by rw [I8.1.mm]; exact I8.2.2.2.2.2) hr3
+  obtain ⟨t7, h7, h20⟩ := Rust.bind_eq_ok h20
+  have o7 := kOnly_sub hsub mo.wake _ _ h7
+  have e20 := (Rust.ok_inj h20).symm
+  subst e20
+  -- the thread's own reference
+  have hmp : t7.2.Process_mm p = .none := by
+    rw [o7.mm, T9.mm, M3]
+    exact if_pos rfl
+  obtain ⟨Tf, tabf, strf, _⟩ := dropArc_tl (fun a => kOnly_sub hsub (ok.hdrop_FdTable a)) (tl_ok T9 o7) hmp h21
+  -- the invariant after
+  obtain ⟨hs3, hr3'⟩ := rel_mem (m' := mmuSt r21.2) hrel3 Tf.pool Tf.asids (fun x hx => Tf.mem x (Or.inl hx))
+  have FT : r21.2.TABLE = x8.2.TABLE := tabf.trans (o7.table.trans tab9)
+  have FM : r21.2.Process_mm = Rust.Field.set w.st.Process_mm p .none := Tf.mm.trans M3
+  have FP : r21.2.Process_pid = w.st.Process_pid := Tf.pid.trans P3
+  have getw : ∀ a mx, r21.2.Process_mm a = .some mx → w.st.Process_mm a = .some mx ∧ a ≠ p := by
+    intro a mx hx
+    rw [FM] at hx
+    by_cases e : a = p
+    · have e2 : Rust.Field.set w.st.Process_mm p .none a = .none := if_pos e
+      rw [e2] at hx
+      cases hx
+    · have e2 : Rust.Field.set w.st.Process_mm p .none a = w.st.Process_mm a := if_neg e
+      rw [e2] at hx
+      exact ⟨hx, e⟩
+  refine ⟨_, _, Mmu.steps_trans hs1 (Mmu.steps_trans hsd hs3), ⟨hr3', fl_mem hrel3 hfl3 Tf.pool Tf.asids
+    (fun x hx => Tf.mem x (Or.inr (Or.inr hx))), ⟨fun a m' hm' => ?_, fun a b' ma mb r' P' R' hab ha hb' h1 h2 =>
+      hI.obj.inj a b' ma mb r' P' R' hab (getw a ma ha).1 (getw b' mb hb').1 (handle_sub hsub h1) (handle_sub hsub h2)⟩,
+    by show KeysNodup r21.2.TABLE; rw [FT]; exact I8.2.2.2.1,
+    fun k a hk => by
+      show r21.2.Process_pid a = k
+      rw [FP]
+      exact hI.pidk k a (by rw [← T3]; exact I8.2.2.2.2.1 k a (by rw [← FT]; exact hk)),
+    fun a => ?_, fun a ha => ?_, Or.inl hk2⟩⟩
+  · obtain ⟨hw, e⟩ := getw a m' hm'
+    obtain ⟨r', P', hh'⟩ := hI.obj.live a m' hw
+    have hne : r' ≠ rq := fun e' => hI.obj.inj a p m' m r' P' P e hw hm hh' (by rw [e']; exact hh)
+    exact ⟨r', P', ⟨by show upd w.σ.procs rq .none r' = .some P'; rw [upd_ne _ _ hne]; exact hh'.live, hh'.l1, hh'.asid,
+      hh'.pages⟩⟩
+  · show r21.2.Process_strong a = occ a (Rust.mapValues r21.2.TABLE) + thr (phEnd w.ph p a)
+    have h1 := str9 a
+    have h2 := I8.2.2.1 a
+    rw [T3] at h2
+    have h3 : x8.2.Process_strong a = w.st.Process_strong a := by rw [I8.2.1, S3]
+    have h4 := hI.cnt a
+    have h5 : r21.2.Process_strong a = if a = p then r3.2.Process_strong p - 1 else r3.2.Process_strong a := by
+      rw [strf, o7.strong]
+      rfl
+    rw [FT, h5]
+    by_cases e : a = p
+    · have e2 : phEnd w.ph p a = .none := if_pos e
+      rw [if_pos e, e2]
+      rw [e] at h1 h2 h3 h4 ⊢
+      have e3 := thr_ne hph
+      show _ = _ + 0
+      omega
+    · have e2 : phEnd w.ph p a = w.ph a := if_neg e
+      rw [if_neg e, e2]
+      omega
+  · have ha' : phEnd w.ph p a ≠ .none := ha
+    by_cases e : a = p
+    · have e2 : phEnd w.ph p a = .none := if_pos e
+      rw [e2] at ha'
+      exact absurd rfl ha'
+    have e2 : phEnd w.ph p a = w.ph a := if_neg e
+    rw [e2] at ha'
+    obtain ⟨⟨ma, hma⟩, hocc⟩ := hI.live a ha'
+    have hma' : r21.2.Process_mm a = .some ma := by
+      rw [FM]
+      show (if a = p then Option.none else w.st.Process_mm a) = _
+      rw [if_neg e, hma]
+    refine ⟨⟨ma, hma'⟩, ?_⟩
+    show 1 ≤ occ a (Rust.mapValues r21.2.TABLE)
+    rw [FT]
+    have h2 := I8.2.2.1 a
+    rw [T3] at h2
+    have h0 : occ a x8.1 = 0 := occ_none_of (P := fun b => (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_mm b = .none) (by
+      show ¬ (wb { t.2 with Process_mm := Rust.Field.set t.2.Process_mm p .none } d2c).Process_mm a = .none
+      rw [M3]
+      show ¬ (if a = p then Option.none else w.st.Process_mm a) = .none
+      rw [if_neg e, hma]
+      exact fun h => by cases h) _ I8.2.2.2.2.2
+    omega
+
 end PtOs.Life
