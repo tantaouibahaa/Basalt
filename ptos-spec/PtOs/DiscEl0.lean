@@ -41,20 +41,20 @@ def H0 (C : Nat) (k : Kctx) (P Q : Nat) (r : State) (W : Nat → Prop) : Prop :=
 /-- **`Returns0` from the discipline**: a call of a checked function
 entered in `z` with `TPIDR_EL1 = P`, `PerCpu::current = Q`, the trap frame
 and the `KCTX` block in memory and kept, comes back as `Returns0` says. -/
-theorem returns0_of_disc {B D : Nat} {ws : List (BitVec 32)} {cert : List (Nat × AS)} {rets sw : Option Nat → Bool}
-    {a1 : List Nat} {X : Nat → Prop} {z : XState} {C : Nat} {k : Kctx} {f : TrapFrame} {P Q : Nat}
-    (hchk : checkList D B ws cert rets sw a1 cert = true) (h0 : lookAS cert B = .some entryAS)
-    (hz : z.core.PC = BitVec.ofNat 64 B) (hel : z.core.PSTATE.EL = .EL1) (hsp : z.core.PSTATE.SPSel = true)
+theorem returns0_of_disc {Fc : Fn} {X : Nat → Prop} {H : State → (Nat → Prop) → Prop} {z : XState} {C : Nat} {k : Kctx}
+    {f : TrapFrame} {P Q : Nat}
+    (hchk : checkList Fc Fc.cert = true) (h0 : lookAS Fc.cert Fc.B = .some entryAS)
+    (hz : z.core.PC = BitVec.ofNat 64 Fc.B) (hel : z.core.PSTATE.EL = .EL1) (hsp : z.core.PSTATE.SPSel = true)
     (hil : z.core.PSTATE.IL = false) (hF : k.frame.toNat + 800 ≤ 2 ^ 64) (hC : C + 176 ≤ 2 ^ 64) (hP : P < 2 ^ 64)
     (htp : z.core.sys.TPIDR_EL1 = BitVec.ofNat 64 P) (hcur : readLE z.core.mem (BitVec.ofNat 64 (P + 8)) 8 = Q)
     (hfr : TrapAt z.core.mem k.frame.toNat f) (hkc : KctxAt z.core.mem C k)
-    (he : CallEntry B D ws cert rets sw a1 (keep0 C k) X (H0 C k P Q) z) :
-    ∀ (n : Nat) (y : XState), xrun n z = .normal y → CallSafe B D ws a1 (keep0 C k) X (H0 C k P Q) z n →
+    (hH : ∀ r W, H r W → H0 C k P Q r W) (he : CallEntry Fc (keep0 C k) X H z) :
+    ∀ (n : Nat) (y : XState), xrun n z = .normal y → CallSafe Fc (keep0 C k) X H z n →
       y.core.PC = z.core.rX 30 → Returns0 z y C k f P Q := by
   intro n y hr hs hyR
   have hpost := post_of_disc hchk h0 he.rb hz hel hsp hil he.lay he.ctx he.con n y hr hs hyR
   obtain ⟨r, W, hc, hG⟩ := hpost.good
-  have hPe : (envOf z D).P = P := by
+  have hPe : (envOf z Fc.D).P = P := by
     rw [envOf_P, htp]
     exact toNat_ofNat_lt hP
   have hag : Agree y.core.mem z.core.mem (fun a => ¬ keep0 C k a) := by
@@ -62,7 +62,7 @@ theorem returns0_of_disc {B D : Nat} {ws : List (BitVec 32)} {cert : List (Nat �
     by_cases h : keep0 C k v.toNat
     · exact hpost.keep v h
     · exact absurd h hv
-  refine ⟨⟨r, W, hc, hG.2.2.2.2.2.2⟩, hyR, hpost.il, hpost.el, hpost.spsel, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨r, W, hc, hH r W hG.2.2.2.2.2.2⟩, hyR, hpost.il, hpost.el, hpost.spsel, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hpost.cs 19 (by decide) (by decide)]
     exact envOf_x (by decide)
   · rw [hpost.cs 20 (by decide) (by decide)]
@@ -72,7 +72,8 @@ theorem returns0_of_disc {B D : Nat} {ws : List (BitVec 32)} {cert : List (Nat �
   · rw [hpost.tp, envOf_tp]
     exact htp
   · have h := hpost.cell
-    rw [envOf_cur, hPe] at h
+    have hPe' : (envF Fc z).P = P := hPe
+    rw [envOf_cur, hPe, hPe'] at h
     exact h.trans hcur
   · exact trap_agree hfr hag (fun a h1 h2 h3 => h3 (Or.inl ⟨h1, h2⟩)) hF
   · exact kctx_agree hkc hag (fun a h1 h2 h3 => h3 (Or.inr ⟨h1, h2⟩)) hC
@@ -119,7 +120,7 @@ theorem el0_irq_round_trip_disc {r : State} {W : Nat → Prop} {C : Nat} {k : Kc
     exact hcur
   refine ⟨z3, hz3, hc3, hsp3, fun he n2 z4 hz4 hs4 hpc4 => ?_⟩
   have hr4 := returns0_of_disc irqDispatch_check irqDispatch_entry hc3.pc hc3.el hc3.spsel hc3.il hF hC hP htp3 hcur3
-    hc3.frame hc3.kctx he n2 z4 hz4 hs4 hpc4
+    hc3.frame hc3.kctx (fun _ _ h => h) he n2 z4 hz4 hs4 hpc4
   obtain ⟨z5, hz5, hc5, hsys5, hmem5, hq, ht5⟩ := hk n2 z4 hz4 hr4
   refine ⟨z5, hz5, hc5, hq, fun hne => ?_⟩
   obtain ⟨hpc, h0, hk6⟩ := ht5 hne
@@ -127,6 +128,6 @@ theorem el0_irq_round_trip_disc {r : State} {W : Nat → Prop} {C : Nat} {k : Kc
   have ho := kr5_out z5
   exact returns0_of_disc scheduleImpl_check scheduleImpl_entry hpc (ho.el.trans hc5.el) (ho.spsel.trans hc5.spsel)
     (ho.il.trans hc5.il) hF hC hP (by rw [ho.sys, hsys5]; exact hr4.tpidr) (by rw [ho.mem, hmem5]; exact hr4.cur)
-    (by rw [ho.mem]; exact hc5.frame) (by rw [ho.mem]; exact hc5.kctx) hse n3 z6 hz6 hs6 hpc6
+    (by rw [ho.mem]; exact hc5.frame) (by rw [ho.mem]; exact hc5.kctx) (fun _ _ h => h) hse n3 z6 hz6 hs6 hpc6
 
 end PtOs

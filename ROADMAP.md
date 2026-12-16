@@ -49,8 +49,9 @@ explicit, justified assumption.
    isolation theorem relies on is proved from its Rust source or its
    compiled bytes:
    - interrupt dispatch: the timer and GIC paths are proved from their
-     Rust source; the UART handler and `irq_dispatch`'s compiled code
-     (its `Returns`) remain;
+     Rust source, and `irq_dispatch`'s compiled code with the functions it
+     calls on their bytes (its `Returns`, for the runs that return, under
+     A1, A2 and the contracts below); the UART handler remains;
    - the memory-changing system calls: `sbrk`, `map_region` (mapping
      with rollback), the user copies, `Mm::new` and the exit sequence are
      proved from their Rust source (`os/src/mm.rs`), and so is the ELF
@@ -76,13 +77,17 @@ explicit, justified assumption.
      `os` crate's start-up after `kernel_main` remain;
    - the scheduler's compiled code: `schedule_impl`'s and
      `irq_dispatch`'s calling-convention discipline is proved on their
-     bytes, `TPIDR_EL1` and `PerCpu::current` included, and composed into
-     both IRQ round trips (`el1_irq_round_trip_disc`,
-     `el0_irq_round_trip_disc`, for the runs that return, under A1 at 78
-     listed stores, A2 and their callees' contracts), with the SIMD&FP
-     forms of `irq_dispatch`'s vectorized copy modelled (a conservative
-     extension validated against QEMU); their callees' bytes and a
-     functional simulation against the translation remain;
+     bytes, `TPIDR_EL1` and `PerCpu::current` included, and so is that of
+     all 14 functions they call (pre- and post-index pushes and pops,
+     frame pointers and out-parameters now in the proved domain), each
+     callee's certificate discharging its contract in its callers, all
+     composed into both IRQ round trips (`el1_irq_round_trip_comp`,
+     `el0_irq_round_trip_comp`, for the runs that return, under A1 at 210
+     listed stores, each its function's own, A2, and the contracts of
+     `__pt_switch`, the UART handler, the entry closure's drop glue and
+     the panic sinks), with the SIMD&FP forms of `irq_dispatch`'s
+     vectorized copy modelled (a conservative extension validated against
+     QEMU); a functional simulation against the translation remains;
    - freedom from panics where isolation depends on it: proved for the
      frame allocator (its free list stays intact in every reachable
      state, from boot), `map`, `unmap`, `AddressSpace::new` and `Drop`,
