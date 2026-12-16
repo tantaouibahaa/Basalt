@@ -586,6 +586,8 @@ pub const PTOS_MM: Unit = Unit {
         LoopHint { func: "Mm::sbrk#1", measure: "new_top - va.min(new_top)" },
         LoopHint { func: "Mm::sbrk#2", measure: "va.saturating_sub(old_top)" },
         LoopHint { func: "Mm::sbrk#3", measure: "old_top - va.min(old_top)" },
+        // `elf::load`'s `while` moves `va` a page up to `end_page`.
+        LoopHint { func: "load", measure: "end_page - va.min(end_page)" },
     ],
     sys_regs: &[],
     rust_module: "crate::mm",
@@ -622,6 +624,16 @@ pub const PTOS_MM: Unit = Unit {
         "Mm::copy_to_user",
         "Mm::init_heap",
         "Mm::sbrk",
+        "os/src/elf.rs:PT_LOAD",
+        "os/src/elf.rs:PF_X",
+        "os/src/elf.rs:PF_W",
+        "os/src/elf.rs:EM_AARCH64",
+        "os/src/elf.rs:ET_EXEC",
+        "os/src/elf.rs:MAX_PHDRS",
+        "os/src/elf.rs:u16_at",
+        "os/src/elf.rs:u32_at",
+        "os/src/elf.rs:u64_at",
+        "os/src/elf.rs:load",
     ],
     objects: &[],
     opaque: &[
@@ -635,8 +647,25 @@ pub const PTOS_MM: Unit = Unit {
             reason: "compares the frame allocator's free count with a reserve (`frame_stats()`, in the core \
                      crate): a policy check; what the proofs need of it is a hypothesis",
         },
+        Opaque {
+            name: "u16_at",
+            reason: "reads two bytes of the image through `rd::<2>`, whose `const N: usize` parameter is outside the \
+                     subset: what the image holds is an input anyway, and what the proofs need of the read (that it \
+                     changes no page-table state) is a hypothesis",
+        },
+        Opaque {
+            name: "u32_at",
+            reason: "reads four bytes of the image through `rd::<4>` (as `u16_at`)",
+        },
+        Opaque {
+            name: "u64_at",
+            reason: "reads eight bytes of the image through `rd::<8>` (as `u16_at`)",
+        },
     ],
-    files: &[UnitFile { file: "os/src/errno.rs", rust_module: "crate::errno" }],
+    files: &[
+        UnitFile { file: "os/src/errno.rs", rust_module: "crate::errno" },
+        UnitFile { file: "os/src/elf.rs", rust_module: "crate::elf" },
+    ],
     features: &[],
     prims: &[],
     extern_opaque: &[],

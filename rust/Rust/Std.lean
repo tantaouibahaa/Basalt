@@ -418,4 +418,35 @@ def updateFirst {α : Type} (p : α → Bool) (f : α → α) : List α → List
   | [] => []
   | a :: l => if p a = true then f a :: l else a :: updateFirst p f l
 
+/-! ## The ELF loader (`os/src/elf.rs`)
+
+`u16` values, reads of a byte slice's bytes in the memory, and
+`s.get(lo..hi)`. -/
+
+/-- `x as usize` for a `u16` `x`. -/
+def u16ToU64 (x : UInt16) : UInt64 := UInt64.ofNat x.toNat
+
+/-- `s[i]` for a byte slice `s`: the byte at `s.ptr + i`; a panic unless
+`i < s.len`. -/
+def sliceIndex (m : Mem) (s : Slice) (i : UInt64) : Out UInt8 :=
+  if i.toNat < s.len.toNat then .ok (m (s.ptr.toNat + i.toNat)) else .panic
+
+/-- Whether the bytes of the memory from address `a` on are `b`. -/
+def bytesAt (m : Mem) (a : Nat) : List UInt8 → Bool
+  | [] => true
+  | x :: b => decide (m a = x) && bytesAt m (a + 1) b
+
+/-- `s[lo..hi] == *b"…"` for a byte slice `s` and a byte string `b`: a
+panic unless `lo ≤ hi ≤ s.len`, then whether the `hi - lo` bytes at
+`s.ptr + lo` are `b` (slices of different lengths are not equal). -/
+def sliceEqBytes (m : Mem) (s : Slice) (lo hi : UInt64) (b : List UInt8) : Out Bool :=
+  if lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ s.len.toNat then
+    .ok (decide (hi.toNat - lo.toNat = b.length) && bytesAt m (s.ptr.toNat + lo.toNat) b)
+  else .panic
+
+/-- `s.get(lo..hi)` for a byte slice `s`: the subslice `s[lo..hi]`, if
+`lo ≤ hi ≤ s.len`. -/
+def sliceGet (s : Slice) (lo hi : UInt64) : Option Slice :=
+  if lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ s.len.toNat then .some ⟨s.ptr + lo, hi - lo⟩ else .none
+
 end Rust

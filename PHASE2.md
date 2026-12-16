@@ -144,10 +144,17 @@ sequence, and that is what is translated (unit `ptos-mm`) and proved
 `TTBR0` write; the user copies touch only the caller's frames or fail
 with `EFAULT`; `Mm::new` is `new_refines`; the exit sequence frees
 exactly the address space's frames and ASID (`drop_refines`) and keeps
-`TcbTtbrOk`. Not translated: `dispatch`'s glue and the `sys_*` functions,
-`process::spawn`, `elf::load`, `setup_stack`, `read_cstr`, `wait_child`,
-and the VFS, pipes and console, which touch only kernel objects
-(`ptos-spec/ASSUMPTIONS.md`, "The memory system calls").
+`TcbTtbrOk`. The ELF loader `elf::load` is translated too (a file of the
+`ptos-mm` unit) and proved a run on the new process's address space alone
+(`ptos-spec/PtOs/ElfRust.lean`, `load_local`); with `Mm::new` it maps into
+the new process only frames that were free (`spawn_load`), and `spawn`'s
+error paths, which drop the never-loaded `Mm` under the spawning thread's
+tables, are accepted by the model since `KStep.destroy` was generalized to
+any address space that is not loaded, and roll it back (`spawn_rollback`).
+Not translated: `dispatch`'s glue and the `sys_*` functions,
+`process::spawn`'s own code, `setup_stack`, `read_cstr`, `read_u64`,
+`wait_child`, and the VFS, pipes and console, which touch only kernel
+objects (`ptos-spec/ASSUMPTIONS.md`, "The memory system calls").
 
 ## Code to logic
 

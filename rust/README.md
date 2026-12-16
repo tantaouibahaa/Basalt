@@ -29,11 +29,12 @@ so that properties of Rust code can be proved in Basalt. Its units:
 - the memory map of a process in pt-os's `os` crate, `os/src/mm.rs` with
   the error numbers of `os/src/errno.rs`: `Mm` over an `AddressSpace` of
   the `ptos-mmu` unit, `map_region`, `sbrk`, `translate`, `check` and the
-  copies between user and kernel memory (unit `ptos-mm`,
-  `ptos-spec/PtOs/Generated/Mm.lean`), proved in
-  `ptos-spec/PtOs/MmRust.lean` to change page tables only through the
-  refined `map`/`unmap`/`new` and to copy only to and from the process's
-  own frames;
+  copies between user and kernel memory, and the ELF loader
+  `os/src/elf.rs` (`load`, with its three reads of the image as opaque
+  functions) (unit `ptos-mm`, `ptos-spec/PtOs/Generated/Mm.lean`), proved
+  in `ptos-spec/PtOs/MmRust.lean` and `ElfRust.lean` to change page
+  tables only through the refined `map`/`unmap`/`new` and to copy only to
+  and from the process's own frames;
 - pt-os's Rust boot path on the `virt` board, `boot_primary`
   (`src/kernel.rs`) up to its call of the application's `kernel_main`:
   `percpu::init_this_cpu`, the PSCI conduit, the PL011's `init`, the
@@ -351,6 +352,27 @@ translation does not).
 - `let x = 0;` (an unsuffixed literal) when a later binary operation or
   compound assignment of `x` with a `usize` operand fixes `x`'s type, as
   rustc's inference does (up to a later `let` hiding `x`).
+
+**The ELF loader's constructs** (in a unit of several files; for
+`os/src/elf.rs`, a file of the `ptos-mm` unit):
+- `x: &mut T` as the first parameter of a function without `self`, for a
+  struct `T` of the unit: state passing, as `&mut self` (the Lean
+  definition takes `x : T` and returns its final value with the result).
+  A `&mut` parameter anywhere else, and a call of such a function from
+  translated code, are refused;
+- `u16` (`UInt16`): literals, comparisons, bitwise operators and
+  `x as usize` (`Rust.u16ToU64`); no arithmetic;
+- on a byte slice `s`: `s[i]` (`Rust.sliceIndex`, the byte of `St.mem` at
+  `s.ptr + i`, a panic out of bounds), `s[lo..hi] == *b"…"` and `!=`
+  (`Rust.sliceEqBytes`: a panic unless `lo <= hi <= s.len()`, then the
+  bytes compared), and `s.get(lo..hi)` (`Rust.sliceGet`, the subslice if
+  in bounds); any other subslice is refused;
+- `a || b` and `a && b` whose right operand may leave the function (`?`,
+  `return`): `if a { true } else { b }` (`if a { b } else { false }`),
+  so the early exit of `b` is the function's (before, such an operand
+  was not refused but translated as if it could not leave; no translated
+  file had one);
+- a struct literal of a dependency's struct (`PagePerms { write, exec }`).
 
 **Devices** (`Unit::mmio`, `Unit::dev_regs`). In the functions `mmio`
 lists, `read_volatile(a as *const u32)` is `Rust.mmioRead32 st.dev a` and

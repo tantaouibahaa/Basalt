@@ -47,6 +47,14 @@ them (`ptos-spec/ASSUMPTIONS.md`, "The memory system calls").
   space's frames and ASID (`Mmu.drop_refines`), and afterwards no thread's
   saved `TTBR0` names the destroyed address space (`TcbTtbrOk`), given that
   only the exiting thread had it.
+* `spawn_rollback`: `spawn`'s error paths. `Mm::new`, a run on the new
+  address space alone (`Local`: `local_map_region`,
+  `local_write_unchecked`, `local_trans`) and the drop of the never-loaded
+  address space, under whatever tables the spawning thread has loaded
+  (`KStep.destroy` accepts any but the destroyed address space's,
+  `fresh_not_loaded`), are a run of accepted steps from `σ` back to
+  `σ.destroy p` (`σ` itself if no frame was `p`'s, `destroy_unused`),
+  with `TTBR0_EL1` unchanged.
 -/
 
 import PtOs.Generated.Mm

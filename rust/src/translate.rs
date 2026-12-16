@@ -792,6 +792,9 @@ enum Ty {
     U64,
     U8,
     U32,
+    /// `u16` (in a unit of several files): literals, comparisons, bitwise
+    /// operators and the cast to `usize`/`u64`.
+    U16,
     /// `i64`, as its two's-complement bits (a `UInt64`): only literals,
     /// casts, comparisons and `unsigned_abs`.
     I64,
@@ -1751,6 +1754,7 @@ impl<'s> Cx<'s> {
                     ("usize" | "u64", []) => Ok(Ty::U64),
                     ("u8", []) => Ok(Ty::U8),
                     ("u32", []) => Ok(Ty::U32),
+                    ("u16", []) if self.multi => Ok(Ty::U16),
                     ("i64", []) if self.multi => Ok(Ty::I64),
                     ("i32", []) if self.multi => Ok(Ty::I32),
                     ("Vec", [a]) if self.is_std("Vec", "alloc::vec::Vec") => Ok(Ty::Vec(Box::new(self.ty(a, self_ty)?))),
@@ -1863,6 +1867,7 @@ impl<'s> Cx<'s> {
             Ty::U64 => "UInt64".into(),
             Ty::U8 => "UInt8".into(),
             Ty::U32 => "UInt32".into(),
+            Ty::U16 => "UInt16".into(),
             Ty::I64 => "UInt64".into(),
             Ty::I32 => "UInt32".into(),
             Ty::Slice(_) => "Rust.Slice".into(),
@@ -2695,7 +2700,32 @@ impl<'s> Cx<'s> {
         };
         let mut recv = Recv::None;
         let mut params: Vec<(String, Ty)> = Vec::new();
+        // `x: &mut T`, the first parameter of a function without `self` (in
+        // a unit of several files), for a struct `T` of the unit: state
+        // passing, as `&mut self` (the function returns its final value).
+        let mut mut_param: Option<(String, String)> = None;
         for (n, a) in sig.inputs.iter().enumerate() {
+            if let FnArg::Typed(pt) = a
+                && let Type::Reference(r) = &*pt.ty
+                && r.mutability.is_some()
+                && let Type::Path(tp) = &*r.elem
+                && tp.qself.is_none()
+                && tp.path.segments.len() == 1
+                && tp.path.segments[0].arguments.is_none()
+                && self.structs.contains_key(&tp.path.segments[0].ident.to_string())
+            {
+                let tname = tp.path.segments[0].ident.to_string();
+                let Pat::Ident(pi) = &*pt.pat else { return err(pt.span(), &f, "only identifier parameters") };
+                if !self.multi || self_ty.is_some() || n != 0 || self.objects.contains_key(&tname) {
+                    return err(pt.span(), &f, "a `&mut` parameter other than the first of a function without `self`");
+                }
+                if pi.by_ref.is_some() || pi.subpat.is_some() || pi.mutability.is_some() {
+                    return err(pt.span(), &f, "only plain identifier parameters");
+                }
+                mut_param = Some((pi.ident.to_string(), tname));
+                recv = Recv::Mut;
+                continue;
+            }
             match a {
                 FnArg::Receiver(r) => {
                     if n != 0 || self_ty.is_none() {
@@ -2760,15 +2790,21 @@ impl<'s> Cx<'s> {
             used.insert(r.into(), 0);
         }
         let mut param_names = Vec::new();
+        let mut mut_name = String::from("self");
         let no_macros = Macros::new();
         {
             let mut fx = Fcx::new(self, &no_macros, self_ty, false, recv.clone(), ret.clone());
             fx.used = used;
+            if let Some((p, _)) = &mut_param {
+                mut_name = fx.fresh(p);
+            }
             for (p, _) in &params {
                 param_names.push(fx.fresh(p));
             }
             used = fx.used;
         }
+        // The type `&mut self` or the `&mut` parameter is state passing on.
+        let mut_ty: Option<String> = mut_param.as_ref().map(|(_, t)| t.clone()).or(self_ty.map(String::from));
         let macros = collect_macros(block, &f);
         let mut result = None;
         let rust_key = match self_ty {
@@ -2776,8 +2812,11 @@ impl<'s> Cx<'s> {
             None => name.clone(),
         };
         for stateful in [false, true] {
-            let out_ty = self.out_ty(&ret, &recv, self_ty, stateful);
+            let out_ty = self.out_ty(&ret, &recv, mut_ty.as_deref(), stateful);
             let mut fx = Fcx::new(self, &macros, self_ty, stateful, recv.clone(), ret.clone());
+            if let Some((p, _)) = &mut_param {
+                fx.recv_var = p.clone();
+            }
             fx.used = used.clone();
             fx.out_ty = out_ty;
             fx.hint = self.hints.get(&rust_key);
@@ -2791,7 +2830,9 @@ impl<'s> Cx<'s> {
             if stateful {
                 env.st = Some("st".into());
             }
-            if recv != Recv::None {
+            if let Some((p, t)) = &mut_param {
+                env.vars.push(Var::new(p.clone(), mut_name.clone(), Ty::Adt(t.clone())));
+            } else if recv != Recv::None {
                 let n = self_ty.expect("method").to_string();
                 // A method of an object takes its address.
                 let t = if self.objects.contains_key(&n) { Ty::Obj(n) } else { Ty::Adt(n) };
@@ -2835,7 +2876,9 @@ impl<'s> Cx<'s> {
         for (_, (n, t)) in &externs {
             let _ = write!(header, " ({n} : {})", self.lean_ty(t));
         }
-        if recv != Recv::None {
+        if let Some((_, t)) = &mut_param {
+            let _ = write!(header, " ({mut_name} : {t})");
+        } else if recv != Recv::None {
             let n = self_ty.expect("method");
             let _ = write!(header, " (self : {})", if self.objects.contains_key(n) { "UInt64" } else { n });
         }
@@ -2845,7 +2888,7 @@ impl<'s> Cx<'s> {
         if stateful {
             header.push_str(" (st : St)");
         }
-        let out_ty = self.out_ty(&ret, &recv, self_ty, stateful);
+        let out_ty = self.out_ty(&ret, &recv, mut_ty.as_deref(), stateful);
         let text = format!("{joins}{doc}{header} :\n    Rust.Out {out_ty} :=\n{body}\n\n");
         if stateful && !self.state_emitted {
             self.pending.push_str(&text);
@@ -2872,11 +2915,12 @@ impl<'s> Cx<'s> {
         Ok(())
     }
 
-    /// The payload type of a function's `Rust.Out`.
-    fn out_ty(&self, ret: &Ty, recv: &Recv, self_ty: Option<&str>, stateful: bool) -> String {
+    /// The payload type of a function's `Rust.Out`; `mut_ty` is the type
+    /// `&mut self` (or the `&mut` parameter) is state passing on.
+    fn out_ty(&self, ret: &Ty, recv: &Recv, mut_ty: Option<&str>, stateful: bool) -> String {
         match (recv, stateful) {
-            (Recv::Mut, false) => format!("({} × {})", self.lean_ty(ret), self_ty.expect("method")),
-            (Recv::Mut, true) => format!("({} × {} × St)", self.lean_ty(ret), self_ty.expect("method")),
+            (Recv::Mut, false) => format!("({} × {})", self.lean_ty(ret), mut_ty.expect("method")),
+            (Recv::Mut, true) => format!("({} × {} × St)", self.lean_ty(ret), mut_ty.expect("method")),
             (_, true) => format!("({} × St)", self.lean_ty(ret)),
             _ => self.lean_ty(ret),
         }
@@ -3106,9 +3150,11 @@ fn lit(l: &Lit, exp: Option<&Ty>, file: &str) -> R<(String, Ty)> {
                 "usize" | "u64" => Ty::U64,
                 "u8" => Ty::U8,
                 "u32" => Ty::U32,
+                "u16" => Ty::U16,
                 "" => match exp {
                     Some(Ty::U8) => Ty::U8,
                     Some(Ty::U32) => Ty::U32,
+                    Some(Ty::U16) => Ty::U16,
                     Some(Ty::I64) => Ty::I64,
                     Some(Ty::I32) => Ty::I32,
                     _ => Ty::U64,
@@ -3119,6 +3165,7 @@ fn lit(l: &Lit, exp: Option<&Ty>, file: &str) -> R<(String, Ty)> {
             let max: u128 = match ty {
                 Ty::U8 => 0xff,
                 Ty::U32 => u32::MAX as u128,
+                Ty::U16 => u16::MAX as u128,
                 Ty::I64 => i64::MAX as u128,
                 Ty::I32 => i32::MAX as u128,
                 _ => u64::MAX as u128,
@@ -3129,6 +3176,7 @@ fn lit(l: &Lit, exp: Option<&Ty>, file: &str) -> R<(String, Ty)> {
             let lean_t = match ty {
                 Ty::U8 => "UInt8",
                 Ty::U32 | Ty::I32 => "UInt32",
+                Ty::U16 => "UInt16",
                 _ => "UInt64",
             };
             Ok((format!("({v} : {lean_t})"), ty))
@@ -3310,6 +3358,9 @@ struct Fcx<'a> {
     /// Functions an `extern` block of the function declares: their names
     /// resolve to the module's path (`crate::kernel::kernel_main`).
     foreign: Vec<String>,
+    /// The variable `&mut` state passing is on: `self`, or a function's
+    /// `&mut` parameter.
+    recv_var: String,
 }
 
 /// What runs after the drops at the end of a scope.
@@ -3363,6 +3414,7 @@ impl<'a> Fcx<'a> {
             mmio: false,
             dev_loop: false,
             foreign: Vec::new(),
+            recv_var: "self".into(),
         }
     }
 
@@ -4248,7 +4300,7 @@ impl<'a> Fcx<'a> {
             }
         }
         let value = if self.recv == Recv::Mut {
-            let s = env.find("self").map(|i| env.vars[i].lean.clone()).expect("self");
+            let s = env.find(&self.recv_var).map(|i| env.vars[i].lean.clone()).expect("self");
             if self.stateful { format!("({}, {s}, {})", v.t, st.expect("state")) } else { format!("({}, {s})", v.t) }
         } else if self.stateful {
             format!("({}, {})", v.t, st.expect("state"))
@@ -4674,6 +4726,7 @@ impl<'a> Fcx<'a> {
             Expr::Group(g) => self.ty_of(&g.expr, env),
             Expr::Lit(l) => match &l.lit {
                 Lit::Int(i) if i.suffix() == "u8" => Some(Ty::U8),
+                Lit::Int(i) if i.suffix() == "u16" => Some(Ty::U16),
                 Lit::Int(i) if !i.suffix().is_empty() => Some(Ty::U64),
                 Lit::Bool(_) => Some(Ty::Bool),
                 _ => None,
@@ -4710,6 +4763,7 @@ impl<'a> Fcx<'a> {
             },
             Expr::Index(ix) => match self.ty_of(&ix.expr, env)? {
                 Ty::Array(t, _) => Some(*t),
+                Ty::Slice(_) if range_of(&ix.index).is_none() => Some(Ty::U8),
                 _ => None,
             },
             Expr::Binary(b) => match b.op {
@@ -4731,6 +4785,7 @@ impl<'a> Fcx<'a> {
                     (Ty::I64, "unsigned_abs") => Some(Ty::U64),
                     (Ty::Slice(_), "len") => Some(Ty::U64),
                     (Ty::Slice(_), "as_ptr" | "as_mut_ptr") => Some(Ty::Ptr(Box::new(Ty::U8))),
+                    (Ty::Slice(_), "get") => Some(Ty::Option(Box::new(Ty::Slice(false)))),
                     (Ty::U64, _) => Some(Ty::U64),
                     (Ty::Adt(s), _) => self.cx.fns.get(&format!("{s}::{}", m.method)).map(|f| f.ret.clone()),
                     (Ty::Ptr(e), "add") => Some(Ty::Ptr(e)),
@@ -4974,6 +5029,15 @@ impl<'a> Fcx<'a> {
                         }),
                     ),
                     (Some(Ty::U8), Ty::U8) => self.expr(&c.expr, env, Some(Ty::U8), k),
+                    // `u16` to `usize`/`u64`: zero extension.
+                    (Some(Ty::U16), Ty::U64) => self.expr(
+                        &c.expr,
+                        env,
+                        Some(Ty::U16),
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                            k(fx, env, Val { t: format!("Rust.u16ToU64 {}", v.p()), ty: Ty::U64 })
+                        }),
+                    ),
                     // Between `i64` and `u64`/`usize`: the same 64 bits.
                     (Some(Ty::I64), Ty::U64) | (Some(Ty::U64), Ty::I64) | (Some(Ty::I64), Ty::I64) => {
                         let from = from.clone();
@@ -5124,6 +5188,25 @@ impl<'a> Fcx<'a> {
                     }),
                 )
             }
+            // `s[i]` for a byte slice `s`: the byte at `s.ptr + i` of the
+            // memory, a panic if `i` is out of bounds.
+            Expr::Index(ix) if self.cx.multi && matches!(self.ty_of(&ix.expr, &env), Some(Ty::Slice(_))) => {
+                if range_of(&ix.index).is_some() {
+                    return err(ix.span(), f, "a subslice of a byte slice other than compared with a byte string");
+                }
+                self.exprs(
+                    vec![(&*ix.expr, None), (&*ix.index, Some(Ty::U64))],
+                    env,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                        if vs[1].ty != Ty::U64 {
+                            return err(ix.span(), fx.file(), "a `usize` index");
+                        }
+                        let st = fx.st(&env)?;
+                        let op = format!("Rust.sliceIndex {st}.mem {} {}", vs[0].p(), vs[1].p());
+                        fx.bind(op, Ty::U8, env, k.clone())
+                    }),
+                )
+            }
             Expr::Index(ix) => self.exprs(
                 vec![(&*ix.expr, None), (&*ix.index, Some(Ty::U64))],
                 env,
@@ -5164,7 +5247,14 @@ impl<'a> Fcx<'a> {
                 {
                     name = t.to_string();
                 }
-                let fields = self.cx.structs.get(&name).ok_or_else(|| format!("{f}: unknown struct `{name}`"))?;
+                // A struct of a dependency (`PagePerms { .. }`) by its qualified name.
+                if !self.cx.structs.contains_key(&name)
+                    && let Some(q) = self.cx.dep_adt(&name)
+                    && self.cx.struct_fields(&q).is_some()
+                {
+                    name = q;
+                }
+                let fields = self.cx.struct_fields(&name).ok_or_else(|| format!("{f}: unknown struct `{name}`"))?;
                 if fields.len() != s.fields.len() {
                     return err(s.span(), f, "every field must be given");
                 }
@@ -5815,7 +5905,84 @@ impl<'a> Fcx<'a> {
         if let Some(op) = assign_op {
             return self.assign(&b.left, Some(op), &b.right, env, k);
         }
+        // `s[lo..hi] == *b"…"` (`!=`) for a byte slice `s` (in a unit of
+        // several files): a panic unless `lo <= hi <= s.len()`, then whether
+        // the bytes of the memory there are the string's.
+        if self.cx.multi
+            && matches!(b.op, BinOp::Eq(_) | BinOp::Ne(_))
+            && let Expr::Index(ix) = &*b.left
+            && let Some(r) = range_of(&ix.index)
+            && matches!(self.ty_of(&ix.expr, &env), Some(Ty::Slice(_)))
+        {
+            let (Some(lo), Some(hi), syn::RangeLimits::HalfOpen(_)) = (&r.start, &r.end, &r.limits) else {
+                return err(r.span(), self.file(), "a subslice `lo..hi` of a byte slice");
+            };
+            let Expr::Unary(u) = &*b.right else { return err(b.span(), self.file(), "a subslice compared with something other than `*b\"…\"`") };
+            let (UnOp::Deref(_), Expr::Lit(l)) = (&u.op, &*u.expr) else {
+                return err(b.span(), self.file(), "a subslice compared with something other than `*b\"…\"`");
+            };
+            let Lit::ByteStr(bs) = &l.lit else { return err(b.span(), self.file(), "a subslice compared with something other than `*b\"…\"`") };
+            let bytes: Vec<String> = bs.value().iter().map(|x| format!("({x} : UInt8)")).collect();
+            let list = format!("[{}]", bytes.join(", "));
+            let ne = matches!(b.op, BinOp::Ne(_));
+            return self.exprs(
+                vec![(&*ix.expr, None), (&**lo, Some(Ty::U64)), (&**hi, Some(Ty::U64))],
+                env,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                    if vs[1].ty != Ty::U64 || vs[2].ty != Ty::U64 {
+                        return err(ix.span(), fx.file(), "`usize` bounds");
+                    }
+                    let st = fx.st(&env)?;
+                    let op = format!("Rust.sliceEqBytes {st}.mem {} {} {} {list}", vs[0].p(), vs[1].p(), vs[2].p());
+                    let k = k.clone();
+                    fx.bind(
+                        op,
+                        Ty::Bool,
+                        env,
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                            let t = if ne { format!("!{}", v.p()) } else { v.t };
+                            k(fx, env, Val { t, ty: Ty::Bool })
+                        }),
+                    )
+                }),
+            );
+        }
         match b.op {
+            // A right operand that may leave the function (`?`, `return`;
+            // in a unit of several files): `if l { r } else { false }`
+            // (`if l { true } else { r }`), whose branches go on to the same
+            // continuation.
+            BinOp::And(_) | BinOp::Or(_) if self.cx.multi && early_exit(&b.right) => {
+                let is_and = matches!(b.op, BinOp::And(_));
+                let right = &*b.right;
+                self.expr(
+                    &b.left,
+                    env,
+                    Some(Ty::Bool),
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, l: Val| {
+                        if l.ty != Ty::Bool {
+                            return err(b.span(), fx.file(), "a `bool` operand");
+                        }
+                        fx.with_join(k.clone(), &|fx: &mut Fcx<'a>, k: K<'a>| {
+                            let kr = k.clone();
+                            let r = fx.expr(
+                                right,
+                                env.clone(),
+                                Some(Ty::Bool),
+                                Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                                    if v.ty != Ty::Bool {
+                                        return err(right.span(), fx.file(), "a `bool` operand");
+                                    }
+                                    kr(fx, env, v)
+                                }),
+                            )?;
+                            let short = k(fx, env.clone(), Val { t: (!is_and).to_string(), ty: Ty::Bool })?;
+                            let (then, els) = if is_and { (r, short) } else { (short, r) };
+                            Ok(format!("(if {} = true then\n{}\nelse\n{})", l.p(), indent(&then), indent(&els)))
+                        })
+                    }),
+                )
+            }
             BinOp::And(_) | BinOp::Or(_) => {
                 let is_and = matches!(b.op, BinOp::And(_));
                 let right = &*b.right;
@@ -7106,6 +7273,28 @@ impl<'a> Fcx<'a> {
         if let Some(Ty::Vec(elem) | Ty::Deque(elem)) = self.ty_of(&m.receiver, &env).map(|t| self.deref(&t)) {
             return self.vec_method(m, &method, *elem, env, k);
         }
+        // `s.get(lo..hi)` for a byte slice `s`: the subslice, if
+        // `lo <= hi <= s.len()`.
+        if let Some(Ty::Slice(_)) = self.ty_of(&m.receiver, &env)
+            && method == "get"
+        {
+            let [a] = m.args.iter().collect::<Vec<_>>()[..] else { return err(m.span(), f, "`get` takes one argument") };
+            let Some(r) = range_of(a) else { return err(m.span(), f, "`get` of a byte slice with a range only") };
+            let (Some(lo), Some(hi), syn::RangeLimits::HalfOpen(_)) = (&r.start, &r.end, &r.limits) else {
+                return err(r.span(), f, "a range `lo..hi`");
+            };
+            return self.exprs(
+                vec![(&*m.receiver, None), (&**lo, Some(Ty::U64)), (&**hi, Some(Ty::U64))],
+                env,
+                Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
+                    if vs[1].ty != Ty::U64 || vs[2].ty != Ty::U64 {
+                        return err(m.span(), fx.file(), "`usize` bounds");
+                    }
+                    let t = format!("Rust.sliceGet {} {} {}", vs[0].p(), vs[1].p(), vs[2].p());
+                    k(fx, env, Val { t, ty: Ty::Option(Box::new(Ty::Slice(false))) })
+                }),
+            );
+        }
         // A byte slice: `len()`, `as_ptr()`, `as_mut_ptr()`.
         if let Some(Ty::Slice(mutable)) = self.ty_of(&m.receiver, &env) {
             let (proj, ty) = match (method.as_str(), m.args.len()) {
@@ -8238,6 +8427,9 @@ impl<'a> Fcx<'a> {
         if sig.unsafe_ && !env.in_unsafe {
             return err(c.span(), f, format!("`{path}` called outside `unsafe`"));
         }
+        if sig.recv == Recv::Mut && !key.contains("::") {
+            return err(c.span(), f, "a call of a function with a `&mut` parameter");
+        }
         if sig.recv != Recv::None {
             return err(c.span(), f, "method called as a function");
         }
@@ -8672,6 +8864,30 @@ fn range_of(e: &Expr) -> Option<&syn::ExprRange> {
         Expr::Paren(p) => range_of(&p.expr),
         _ => None,
     }
+}
+
+/// Whether evaluating `e` may leave the function or the loop (`?`,
+/// `return`, `break`, `continue`), outside the closures in it.
+fn early_exit(e: &Expr) -> bool {
+    struct V(bool);
+    impl<'ast> syn::visit::Visit<'ast> for V {
+        fn visit_expr_try(&mut self, _: &'ast syn::ExprTry) {
+            self.0 = true;
+        }
+        fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
+            self.0 = true;
+        }
+        fn visit_expr_break(&mut self, _: &'ast syn::ExprBreak) {
+            self.0 = true;
+        }
+        fn visit_expr_continue(&mut self, _: &'ast syn::ExprContinue) {
+            self.0 = true;
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut v = V(false);
+    syn::visit::Visit::visit_expr(&mut v, e);
+    v.0
 }
 
 /// An expression built from unsuffixed integer literals only (its type is

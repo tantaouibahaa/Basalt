@@ -48,11 +48,13 @@ explicit, justified assumption.
      (its `Returns`) remain;
    - the memory-changing system calls: `sbrk`, `map_region` (mapping
      with rollback), the user copies, `Mm::new` and the exit sequence are
-     proved from their Rust source (`os/src/mm.rs`); `dispatch`'s glue,
-     `process::spawn`/`elf::load` (proved only through the `Mm` functions
-     they call), `read_cstr` and `wait_child` remain, and the drops of a
-     never-loaded `Mm` on `spawn`'s error paths, which happen under
-     another process's `TTBR0`;
+     proved from their Rust source (`os/src/mm.rs`), and so is the ELF
+     loader (`os/src/elf.rs`, a run on the new address space alone); the
+     drops of a never-loaded `Mm` on `spawn`'s error paths, under the
+     spawning thread's `TTBR0`, are accepted by the model and proved to
+     roll it back (`spawn_rollback`); `dispatch`'s glue and the `sys_*`
+     functions, `process::spawn`'s own code (proved only through the
+     calls it makes), `setup_stack`, `read_cstr` and `wait_child` remain;
    - the fatal-exception handler;
    - the Rust boot code up to the first address-space operation: proved
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
