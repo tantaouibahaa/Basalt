@@ -23,6 +23,12 @@ use crate::vectors::{Item, State, VecFile, Vector, post_items};
 
 pub const CLASSES: [&str; 4] = ["sysreg", "exc", "excl", "mmu"];
 
+/// Every class this module records: the four above and the classes added
+/// for the validation bar ([`crate::extra`]).
+pub fn all_classes() -> Vec<&'static str> {
+    CLASSES.iter().chain(crate::extra::CLASSES.iter()).copied().collect()
+}
+
 // ---------------------------------------------------------------------------
 // Encodings of the system instructions used here (cross-checked against
 // llvm-mc in tests/encodings.rs).
@@ -132,9 +138,9 @@ pub struct SysCase {
     pub va: Option<u64>,
 }
 
-const SPSR_MASK: u64 = 0xf030_03df; // N Z C V, SS, IL, D A I F, M[4:0] (v8.0)
+pub(crate) const SPSR_MASK: u64 = 0xf030_03df; // N Z C V, SS, IL, D A I F, M[4:0] (v8.0)
 
-fn new_case(rng: &mut Rng, mode: u64) -> Case {
+pub(crate) fn new_case(rng: &mut Rng, mode: u64) -> Case {
     let mut frame = Frame::new();
     for n in 0..31 {
         frame.set_x(n, fill(n));
@@ -157,20 +163,20 @@ fn new_case(rng: &mut Rng, mode: u64) -> Case {
     Case { insns: vec![], frame }
 }
 
-fn set(c: &mut Case, r: u8, v: u64) {
+pub(crate) fn set(c: &mut Case, r: u8, v: u64) {
     if r < 31 {
         c.frame.set_x(r as usize, v);
     }
 }
 
-fn random_mem(rng: &mut Rng, c: &mut Case) {
+pub(crate) fn random_mem(rng: &mut Rng, c: &mut Case) {
     for b in c.frame.mem_mut().iter_mut() {
         *b = rng.next_u64() as u8;
     }
 }
 
 /// Distinct operand registers (never X18).
-fn regs<const N: usize>(rng: &mut Rng) -> [u8; N] {
+pub(crate) fn regs<const N: usize>(rng: &mut Rng) -> [u8; N] {
     let mut out = [0u8; N];
     let mut i = 0;
     while i < N {
@@ -188,7 +194,8 @@ pub fn gen_case(class: &str, rng: &mut Rng) -> SysCase {
         "sysreg" => gen_sysreg(rng),
         "exc" => gen_exc(rng),
         "excl" => gen_excl(rng),
-        _ => gen_mmu(rng),
+        "mmu" => gen_mmu(rng),
+        _ => crate::extra::gen_case(class, rng),
     }
 }
 
@@ -343,7 +350,7 @@ fn gen_mmu(rng: &mut Rng) -> SysCase {
 // Recording
 // ---------------------------------------------------------------------------
 
-fn is_abort(esr: u64) -> bool {
+pub(crate) fn is_abort(esr: u64) -> bool {
     matches!(esr >> 26, 0x20 | 0x21 | 0x24 | 0x25)
 }
 
@@ -354,8 +361,9 @@ fn is_abort(esr: u64) -> bool {
 fn config_regs(class: &str) -> &'static [&'static str] {
     match class {
         "exc" => &CONFIG_REGS[..2],
-        "mmu" => &CONFIG_REGS,
-        _ => &CONFIG_REGS[..1],
+        "mmu" | "mmuldst" | "sysreg2" => &CONFIG_REGS,
+        "sysreg" | "excl" => &CONFIG_REGS[..1],
+        _ => &CONFIG_REGS[..2],
     }
 }
 
@@ -395,8 +403,8 @@ fn pre_items(class: &str, sc: &SysCase, pc0: u64) -> Vec<Item> {
         pre.push(Item::Sys(r.to_string(), v));
     }
     match class {
-        "excl" => pre.push(Item::Mem(SANDBOX, f.mem().to_vec())),
-        "mmu" => {
+        "excl" | "ldnp" => pre.push(Item::Mem(SANDBOX, f.mem().to_vec())),
+        "mmu" | "mmuldst" => {
             pre.push(Item::Mem(SANDBOX_PA, f.mem().to_vec()));
             if let Some(walk) = sc.va.and_then(qemu::walk) {
                 for (pa, d) in walk {
@@ -412,8 +420,8 @@ fn pre_items(class: &str, sc: &SysCase, pc0: u64) -> Vec<Item> {
 /// The memory base a class's sandbox is described at.
 fn mem_base(class: &str) -> Option<u64> {
     match class {
-        "excl" => Some(SANDBOX),
-        "mmu" => Some(SANDBOX_PA),
+        "excl" | "ldnp" => Some(SANDBOX),
+        "mmu" | "mmuldst" => Some(SANDBOX_PA),
         _ => None,
     }
 }

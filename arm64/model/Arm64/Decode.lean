@@ -166,10 +166,13 @@ inductive Instr where
   | TBZ (bitPos : Nat) (nonzero : Bool) (t : Nat) (offset : BitVec 64)
   /-- ADR/ADRP. -/
   | ADR (page : Bool) (d : Nat) (imm : BitVec 64)
-  /-- Hints (NOP, YIELD, WFE, WFI, SEV, ...), DSB/DMB/ISB, prefetches and
-  the cache maintenance operations `IC`/`DC` (other than `ZVA`): no-ops
-  in the sequential model. -/
+  /-- Hints other than WFE/WFI (NOP, YIELD, SEV, ...), DSB/DMB/ISB,
+  prefetches and the cache maintenance operations `IC`/`DC` (other than
+  `ZVA`): no-ops in the sequential model. -/
   | NOP
+  /-- WFE (`wfe`) or WFI: a no-op, except that WFI at EL0 traps to EL1
+  when `SCTLR_EL1.nTWI` is 0. -/
+  | WFX (wfe : Bool)
   | CLREX
   /-- MRS; `key` is `op0:op1:CRn:CRm:op2` (instruction bits 20:5). -/
   | MRS (t : Nat) (key : Nat)
@@ -244,7 +247,8 @@ def decodeSystem (w : BitVec 32) : Instr :=
   let t := fld w 0 5
   if op0 == 0 then
     if L then .UNDEFINED
-    else if crn == 2 && op1 == 3 && t == 31 then .NOP
+    else if crn == 2 && op1 == 3 && t == 31 then
+      (if crm == 0 && (op2 == 2 || op2 == 3) then .WFX (op2 == 2) else .NOP)
     else if crn == 3 && op1 == 3 && t == 31 then
       if op2 == 2 then .CLREX
       else if op2 == 4 || op2 == 5 || op2 == 6 then .NOP
@@ -270,8 +274,8 @@ def decodeSystem (w : BitVec 32) : Instr :=
       -- DC IVAC, ISW, CSW, CISW
       else if op1 == 0 && crm == 6 && (op2 == 1 || op2 == 2) then .NOP
       else if op1 == 0 && (crm == 10 || crm == 14) && op2 == 2 then .NOP
-      -- DC CVAC, CVAU, CVAP, CIVAC
-      else if op1 == 3 && (crm == 10 || crm == 11 || crm == 12 || crm == 14) && op2 == 1 then .NOP
+      -- DC CVAC, CVAU, CIVAC (DC CVAP, CRm = 12, is Armv8.2: UNDEFINED here)
+      else if op1 == 3 && (crm == 10 || crm == 11 || crm == 14) && op2 == 1 then .NOP
       else .UNDEFINED
     else .UNDEFINED
   else if L then .MRS t (fld w 5 16)

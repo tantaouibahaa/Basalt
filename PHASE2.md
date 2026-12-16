@@ -203,7 +203,7 @@ There are two routes, and both are used:
 | Milestone | Deliverable | Done when |
 |---|---|---|
 | 2.0 (**done**) | tactics, well-founded recursion, BitVec/UInt64 library | the stdlib proves `BitVec` ring laws, all checked by both checkers |
-| 2.1 (**model done**; checked against all 22k vectors, the 10^5-per-opcode bar is not met yet) | ARM64 state, instruction subset, exceptions | model matches QEMU on 10^5 random instruction executions per opcode |
+| 2.1 (**done**: the model agrees with QEMU's Cortex-A53 on 15,000,000 random executions, 10^5 for each of the 150 opcodes the decoder accepts, with edge values, unaligned addresses and faults, and with the 28,000 checked-in vectors (QEMU and Apple M4); the run is evaluated by kernel reduction rules, 15,101 of its vectors also by the kernel itself, see `arm64/VECTORS.md` §10. It found three deviations, all fixed in the model before the full run: DC CVAP (Armv8.2) is UNDEFINED, WFI at EL0 traps, WFE is modelled with its event register set. Not covered: WFI at EL1, HLT, DC/IC at EL0, and the WFE event register) | ARM64 state, instruction subset, exceptions | model matches QEMU on 10^5 random instruction executions per opcode |
 | 2.2 (**done**) | translation model, TLB as stale cache | the pt-os page-table layout is proved to give the documented permissions |
 | 2.3 (**done**: translation, stores and every EL0 instruction step) | isolation theorem on the modelled page tables | target 1 proved; ASSUMPTIONS.md lists every gap |
 | 2.4 (**done**: `pt_switch` on the 43 words extracted from the SHA-256-pinned ELF; SIMD&FP pair extension proved conservative) | decompiler plus `__pt_switch` | target 3 proved on the actual bytes of `kernel8.img` |

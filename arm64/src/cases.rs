@@ -188,23 +188,33 @@ pub fn generate(class: &str, seed: u64, count: usize) -> Result<Vec<Case>, Strin
     let mut rng = Rng::new(seed ^ salt);
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let mut c = Case::new();
-        c.frame.set_nzcv(rng.below(16) as u8);
-        match class {
-            "alu" => gen_alu(&mut rng, &mut c),
-            "logic" => gen_logic(&mut rng, &mut c),
-            "shift" => gen_shift(&mut rng, &mut c),
-            "muldiv" => gen_muldiv(&mut rng, &mut c),
-            "cond" => gen_cond(&mut rng, &mut c),
-            "bitfield" => gen_bitfield(&mut rng, &mut c),
-            "movw" => gen_movw(&mut rng, &mut c),
-            "ldst" => gen_ldst(&mut rng, &mut c),
-            "seq" => gen_seq(&mut rng, &mut c),
-            _ => return Err(format!("unknown integer class `{class}`")),
-        }
-        out.push(c);
+        out.push(gen_case(class, &mut rng)?);
     }
     Ok(out)
+}
+
+/// The next case of an integer class from `rng`.
+pub fn gen_case(class: &str, rng: &mut Rng) -> Result<Case, String> {
+    let mut c = Case::new();
+    c.frame.set_nzcv(rng.below(16) as u8);
+    match class {
+        "alu" => gen_alu(rng, &mut c),
+        "logic" => gen_logic(rng, &mut c),
+        "shift" => gen_shift(rng, &mut c),
+        "muldiv" => gen_muldiv(rng, &mut c),
+        "cond" => gen_cond(rng, &mut c),
+        "bitfield" => gen_bitfield(rng, &mut c),
+        "movw" => gen_movw(rng, &mut c),
+        "ldst" => gen_ldst(rng, &mut c),
+        "seq" => gen_seq(rng, &mut c),
+        _ => return Err(format!("unknown integer class `{class}`")),
+    }
+    Ok(c)
+}
+
+/// The per-class salt of the generators' seeds (FNV-1a of the class name).
+pub fn class_salt(class: &str) -> u64 {
+    class.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 fn gen_alu(rng: &mut Rng, c: &mut Case) {

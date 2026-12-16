@@ -133,18 +133,20 @@ def findSys (r : SysName) : List Item → Option (BitVec 64)
   | .SYS q v :: l => if q.idx == r.idx then .some v else findSys r l
   | _ :: l => findSys r l
 
+/-- The `k`-th element of a list, if there is one. -/
+def nthOpt : List Nat → Nat → Option Nat
+  | [], _ => .none
+  | x :: _, 0 => .some x
+  | _ :: xs, k + 1 => nthOpt xs k
+
 /-- The byte at `a` if a `MEM` item covers it. -/
 def findMem (a : BitVec 64) : List Item → Option Nat
   | [] => .none
   | .MEM b bytes :: l =>
-    let off := (a - b).toNat
-    if off < bytes.length then .some (nthD bytes off) else findMem a l
+    (match nthOpt bytes (a - b).toNat with
+     | .some x => .some x
+     | .none => findMem a l)
   | _ :: l => findMem a l
-where
-  nthD : List Nat → Nat → Nat
-    | [], _ => 0
-    | x :: _, 0 => x
-    | _ :: xs, k + 1 => nthD xs k
 
 def memIn (l : List Nat) (n : Nat) : Bool := match l with
   | [] => false
@@ -254,17 +256,26 @@ def checkSys (v : Vector) (s : State) : List SysName → Bool
     (isUnchecked (.SYS r) v.unchecked || cmpOpt (findSys r v.post) (findSys r v.pre) .none (r.get s.sys)) &&
       checkSys v s rs
 
-def checkBytes (v : Vector) (s : State) (a : BitVec 64) : Nat → Bool
-  | 0 => true
-  | k + 1 =>
-    let b := a + BitVec.ofNat 64 k
-    cmpOpt (findMem b v.post) (findMem b v.pre) .none (s.mem b).toNat && checkBytes v s a k
-
-/-- Every byte listed in `items` has its expected value. -/
-def checkMemItems (v : Vector) (s : State) : List Item → Bool
+/-- The bytes of a pre-state `MEM` item, from address `a` on: each holds
+its `POST` value if the post-state lists one, else its pre-state value
+(`MEM` items of one list do not overlap, VECTORS.md §3, so the item is
+the byte's only pre-state value). -/
+def checkPreBytes (v : Vector) (s : State) (a : BitVec 64) : List Nat → Bool
   | [] => true
-  | .MEM a bytes :: l => checkBytes v s a bytes.length && checkMemItems v s l
-  | _ :: l => checkMemItems v s l
+  | x :: xs => optD (findMem a v.post) x == (s.mem a).toNat && checkPreBytes v s (a + 1) xs
+
+/-- The bytes of a post-state `MEM` item hold their values. -/
+def checkPostBytes (s : State) (a : BitVec 64) : List Nat → Bool
+  | [] => true
+  | x :: xs => x == (s.mem a).toNat && checkPostBytes s (a + 1) xs
+
+/-- Every byte listed in a `MEM` item of `items` has its expected value
+(`post`: the items are the post-state's). -/
+def checkMemItems (v : Vector) (s : State) (post : Bool) : List Item → Bool
+  | [] => true
+  | .MEM a bytes :: l =>
+    (if post then checkPostBytes s a bytes else checkPreBytes v s a bytes) && checkMemItems v s post l
+  | _ :: l => checkMemItems v s post l
 
 def checkState (v : Vector) (s : State) : Bool :=
   let sc (k : Nat) (nm : ItemName) (actual : Nat) (dflt : Option Nat) : Bool :=
@@ -276,8 +287,8 @@ def checkState (v : Vector) (s : State) : Bool :=
   sc 3 .SPSEL (b2n s.PSTATE.SPSel) .none &&
   (isUnchecked .PC v.unchecked || cmpOpt (findPC v.post) (findPC v.pre) .none s.PC) &&
   checkSys v s allSys &&
-  checkMemItems v s v.pre &&
-  checkMemItems v s v.post
+  checkMemItems v s false v.pre &&
+  checkMemItems v s true v.post
 
 /-- Run a vector and compare with its expected post-state. -/
 def runVector (v : Vector) : Bool :=
@@ -304,7 +315,7 @@ def vectorDiffs (v : Vector) : List Nat :=
     (if sc 3 .SPSEL (b2n s.PSTATE.SPSel) .none then [] else [34]) ++
     (if isUnchecked .PC v.unchecked || cmpOpt (findPC v.post) (findPC v.pre) .none s.PC then [] else [35]) ++
     sysBad v s allSys ++
-    (if checkMemItems v s v.pre && checkMemItems v s v.post then [] else [100])
+    (if checkMemItems v s false v.pre && checkMemItems v s true v.post then [] else [100])
   xs ++ rest
 where
   xsBad (v : Vector) (s : State) : Nat → List Nat

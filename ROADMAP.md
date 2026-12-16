@@ -10,8 +10,8 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
   (including nested inductive types), the export format, the elaborator and
   tactics, the language server, CI, and installation from GitHub with the
   standard library built in.
-- **pt-os, over the ARM64 model** (checked against QEMU and Apple M4 on
-  22,000 instruction executions):
+- **pt-os, over the ARM64 model** (checked against QEMU on 10^5
+  random executions of each of its 150 opcodes, and against Apple M4):
   - address-space isolation;
   - on the compiled kernel's bytes: the boot path to `boot_primary`, the
     context switch, all 16 exception vectors, and the chain from user

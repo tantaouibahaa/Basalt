@@ -55,10 +55,12 @@ interrupts arrive, as long as pt-os flushes the TLB the way it does.
 simplifies the Rust code, and what is assumed about the hardware (single
 core, no caches, no DMA, and so on).
 
-The ARM64 model itself (`arm64/model/`) was checked against 22,000 test
+The ARM64 model itself (`arm64/model/`) agrees with QEMU's Cortex-A53 on
+15,000,000 random instruction executions, 100,000 for each of its 150
+opcodes (`arm64/VECTORS.md` §10), and with 28,000 checked-in test
 vectors recorded on real hardware (Apple M4) and on QEMU's Cortex-A53
 (including 1,000 for the SIMD&FP register pairs pt-os's context switch and
-vectors use), and it agrees with all of them. Building the oracle turned up a QEMU bug:
+vectors use). Building the oracle turned up a QEMU bug:
 QEMU clears NZCV on exception entry, and the architecture says it must not.
 
 ## How it is built
