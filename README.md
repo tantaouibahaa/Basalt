@@ -154,6 +154,10 @@ cargo test --release --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+`lsp/README.md` explains how to set up the language server for VS Code or
+Neovim; point it at the Prelude of a clone (`preludePath` or
+`BASALT_PRELUDE`).
+
 ### CI
 
 On every pull request and push to `main`
@@ -161,9 +165,11 @@ On every pull request and push to `main`
 
 - **Build and test**, which passes only when all of the following pass:
   the default test suite (everything `cargo test --release --workspace`
-  runs), split over four parallel jobs with
-  [cargo-nextest](https://nexte.st) (`Test (1/4)` to `Test (4/4)`; the
-  last runs every test the others do not), and a job that runs
+  runs), split over five parallel jobs with
+  [cargo-nextest](https://nexte.st) (`Test (1/5)` to `Test (5/5)`: the
+  first three build and run only the slowest test binaries, listed in
+  `ci.yml`, and the last two every other test of `basalt-tactic` and of
+  the rest of the workspace), and a job that runs
   `cargo build --release --locked`, the doctests, and installs `basalt`
   with `cargo install --locked` and checks a file outside the repository;
 - **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings`.
@@ -174,10 +180,6 @@ hand from the Actions tab), the heavy runs, each in its own job:
 slow cases), `DIFF_SCALE=20` (twenty times the difftest mutants) and
 `ARM64_VECTORS=all` (every recorded ARM64 vector rather than 50 per
 class).
-
-`lsp/README.md` explains how to set up the language server for VS Code or
-Neovim; point it at the Prelude of a clone (`preludePath` or
-`BASALT_PRELUDE`).
 
 ## Known limitations
 

@@ -12,56 +12,72 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # The default test suite (`cargo test --release --workspace`) runs in four
-  # shards with cargo-nextest, balanced by hand on the slowest test binaries:
-  # a runner's four vCPUs give about two tests' worth of parallelism, and
-  # `arm64_model`'s `vectors` (about 80 s alone) is the longest test. The
-  # last shard runs everything the first three do not, so a new test always
-  # runs somewhere.
+  # The default test suite (`cargo test --release --workspace`) runs in five
+  # shards with cargo-nextest. A runner's four vCPUs give about two tests'
+  # worth of parallelism and building every test binary takes about two
+  # minutes, so the first three shards build and run only the slowest test
+  # binaries (`package::test`, balanced by hand on their times alone; the
+  # longest is `arm64_model`, about 80 s). The last two run everything else:
+  # shard 4 the rest of `basalt-tactic`, shard 5 the rest of the workspace,
+  # so a new test always runs somewhere.
   SHARD_1: >-
-    binary_id(basalt-tactic::arm64_model) | binary_id(basalt-tactic::ptos_vectors) |
-    binary_id(basalt-tactic::ptos_frame) | binary_id(basalt-tactic::ptos_spec) |
-    binary_id(basalt-kernel::nat)
+    basalt-tactic::arm64_model basalt-tactic::ptos_vectors
+    basalt-tactic::ptos_frame basalt-tactic::ptos_spec
   SHARD_2: >-
-    binary_id(basalt-tactic::ptos_boot) | binary_id(basalt-tactic::ptos_switch) |
-    binary_id(basalt-tactic::ptos_rust_calls) | binary_id(basalt-tactic::ptos_el1)
+    basalt-tactic::ptos_boot basalt-tactic::ptos_switch
+    basalt-tactic::ptos_irq basalt-tactic::ptos_mmu
   SHARD_3: >-
-    binary_id(basalt-selfcheck::selfcheck) | binary_id(basalt-tactic::ptos_irq) |
-    binary_id(basalt-tactic::ptos_mm) | binary_id(basalt-tactic::ptos_mmu) |
-    binary_id(basalt-tactic::ptos_kernel)
+    basalt-selfcheck::selfcheck basalt-tactic::ptos_rust_calls
+    basalt-tactic::ptos_mm basalt-tactic::ptos_el1 basalt-tactic::ptos_kernel
 
 jobs:
   shard:
-    name: Test (${{ matrix.shard }}/4)
+    name: Test (${{ matrix.shard }}/5)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
       # The workspace uses edition 2024 and let chains: a recent stable toolchain.
       - uses: dtolnay/rust-toolchain@stable
-      # One dependency cache for every release job; one shard writes it.
+      # One dependency cache for every release job; the shard that builds the
+      # most writes it.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-tests
-          save-if: ${{ matrix.shard == 1 }}
+          save-if: ${{ matrix.shard == 5 }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - name: Build the tests
-        run: cargo test --release --workspace --locked --no-run
-      - name: Test
+      - name: Select the shard's tests
         run: |
+          # For a list of `package::test`: the cargo arguments building those
+          # test binaries, and the nextest filterset matching them.
+          build_args() {
+            for t in $1; do echo "-p ${t%%::*}"; done | sort -u
+            for t in $1; do echo "--test ${t##*::}"; done | sort -u
+          }
+          filterset() { for t in $1; do echo "binary_id($t)"; done | paste -sd'|' -; }
+          assigned="$(filterset "$SHARD_1 $SHARD_2 $SHARD_3")"
           case ${{ matrix.shard }} in
-            1) filter="$SHARD_1" ;;
-            2) filter="$SHARD_2" ;;
-            3) filter="$SHARD_3" ;;
-            4) filter="not ($SHARD_1) and not ($SHARD_2) and not ($SHARD_3)" ;;
+            1) select="$(build_args "$SHARD_1")"; filter="$(filterset "$SHARD_1")" ;;
+            2) select="$(build_args "$SHARD_2")"; filter="$(filterset "$SHARD_2")" ;;
+            3) select="$(build_args "$SHARD_3")"; filter="$(filterset "$SHARD_3")" ;;
+            4) select="-p basalt-tactic"; filter="not ($assigned)" ;;
+            5) select="--workspace --exclude basalt-tactic"; filter="not ($assigned)" ;;
           esac
-          cargo nextest run --release --workspace --locked --no-fail-fast -E "$filter"
+          select="$(echo $select)"
+          echo "cargo selection: $select"
+          echo "filterset: $filter"
+          echo "SELECT=$select" >> "$GITHUB_ENV"
+          echo "FILTER=$filter" >> "$GITHUB_ENV"
+      - name: Build the tests
+        run: cargo nextest run --release --locked $SELECT --no-run
+      - name: Test
+        run: cargo nextest run --release --locked $SELECT --no-fail-fast -E "$FILTER"
 
   build:
     name: Build, doctests and install
