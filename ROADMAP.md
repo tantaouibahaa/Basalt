@@ -61,9 +61,14 @@ explicit, justified assumption.
      proved from their Rust source (`os/src/syscall.rs`: user memory only
      through the calling process's `Mm`, page tables only through `sbrk`
      and `spawn`, `dispatch` a run of accepted steps keeping `Mmu.Rel`),
-     with the VFS, pipes, console and process table as parameters under a
-     stated contract; `process::spawn`'s own code (proved only through the
-     calls it makes), `setup_stack` and `wait_child` remain;
+     with the VFS, pipes, console and the process table's accessors as
+     parameters under stated contracts; `process::spawn`, `setup_stack` and
+     `wait_child` are proved from their Rust source too, with the drop of
+     an `Arc<Process>` translated and proved accepted, and the drop
+     discipline proved on a model of the lifecycle protocol; the kernel
+     buffers' layout is proved from the ELF's symbols; the system call
+     layer's state invariants on the translation, and `RelF` through
+     `dispatch`, remain;
    - the fatal-exception handler;
    - the Rust boot code up to the first address-space operation: proved
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
