@@ -233,6 +233,46 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
             format!("{op} {r}, [{b}], {}", imm(off))
         });
     }
+    // MSR DAIFSet / DAIFClr, #imm.
+    if w & 0xfffff0df == 0xd50340df {
+        let field = if bits(5, 1) == 0 { "DAIFSet" } else { "DAIFClr" };
+        return Some(format!("msr {field}, #0x{:x}", bits(8, 4)));
+    }
+    // Load/store exclusive (LDXR/LDAXR/STXR/STLXR) and ordered (LDAR/STLR),
+    // bytes, halfwords, words and doublewords.
+    if bits(24, 6) == 0b001000 && bits(21, 1) == 0 && bits(10, 5) == 31 {
+        let (size, o2, l, o0, rs) = (bits(30, 2), bits(23, 1), bits(22, 1) == 1, bits(15, 1) == 1, bits(16, 5));
+        let suffix = ["b", "h", "", ""][size as usize];
+        let t = xreg(rd, size == 3, false);
+        let b = format!("[{}]", xreg(rn, true, true));
+        return match (o2, l, o0) {
+            (0, true, _) if rs == 31 => Some(format!("ld{}xr{suffix} {t}, {b}", if o0 { "a" } else { "" })),
+            (0, false, _) => Some(format!("st{}xr{suffix} {}, {t}, {b}", if o0 { "l" } else { "" }, xreg(rs, false, false))),
+            (1, true, true) if rs == 31 => Some(format!("ldar{suffix} {t}, {b}")),
+            (1, false, true) if rs == 31 => Some(format!("stlr{suffix} {t}, {b}")),
+            _ => None,
+        };
+    }
+    // Conditional select: CSEL, CSINC (CSET, CINC), CSINV (CSETM, CINV),
+    // CSNEG (CNEG).
+    if bits(21, 8) == 0b11010100 && bits(11, 1) == 0 && bits(29, 1) == 0 {
+        let (op, o2, rm, cond) = (bits(30, 1), bits(10, 1), bits(16, 5), bits(12, 4));
+        let (d, n, m) = (xreg(rd, sf, false), xreg(rn, sf, false), xreg(rm, sf, false));
+        let c = CONDS[cond as usize];
+        let inv = CONDS[(cond ^ 1) as usize];
+        let al = cond >> 1 == 7;
+        return Some(match (op, o2) {
+            (0, 0) => format!("csel {d}, {n}, {m}, {c}"),
+            (0, 1) if rm == 31 && rn == 31 && !al => format!("cset {d}, {inv}"),
+            (0, 1) if rm == rn && !al => format!("cinc {d}, {n}, {inv}"),
+            (0, 1) => format!("csinc {d}, {n}, {m}, {c}"),
+            (1, 0) if rm == 31 && rn == 31 && !al => format!("csetm {d}, {inv}"),
+            (1, 0) if rm == rn && !al => format!("cinv {d}, {n}, {inv}"),
+            (1, 0) => format!("csinv {d}, {n}, {m}, {c}"),
+            _ if rm == rn && !al => format!("cneg {d}, {n}, {inv}"),
+            _ => format!("csneg {d}, {n}, {m}, {c}"),
+        });
+    }
     // STR/LDR X (register offset), LSL #3 or no shift.
     if bits(21, 11) & 0b11111111101 == 0b11111000001 && bits(10, 2) == 0b10 && bits(13, 3) == 0b011 {
         let op = if bits(22, 1) == 1 { "ldr" } else { "str" };
@@ -434,6 +474,12 @@ mod tests {
             (0xf81f0ffe, 0, "str x30, [sp, #-0x10]!"),
             (0xf84107fe, 0, "ldr x30, [sp], #0x10"),
             (0x34000068, 0x40090088, "cbz w8, 0x40090094"),
+            // `arch::user::el0_irq_leave`.
+            (0xd50342df, 0, "msr DAIFSet, #0x2"),
+            (0x085ffd2a, 0, "ldaxrb w10, [x9]"),
+            (0x080bfd3f, 0, "stlxrb w11, wzr, [x9]"),
+            (0x1a9f07e0, 0, "cset w0, ne"),
+            (0xb4000169, 0x4008e144, "cbz x9, 0x4008e170"),
         ];
         for &(w, pc, t) in cases {
             assert_eq!(disasm(w, pc), t, "{w:08x}");
