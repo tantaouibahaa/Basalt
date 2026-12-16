@@ -263,8 +263,9 @@ theorem si_okr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : 
   refine ⟨⟨done_ok h.1 (fun σ' s' hr' => (ho σ' s' hr').ok), fun m hm => ?_⟩, ?_, o.pid⟩
   · rw [o.ok.mm] at hm
     exact live_ok (h.2 m hm) (fun σ' s' hr' => (ho σ' s' hr').ok)
-  · show (st'.bufs.addr, st'.TABLE, st'.Process_strong) = (st.bufs.addr, st.TABLE, st.Process_strong)
-    rw [o.ok.bufs, o.ok.table, o.ok.strong]
+  · show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm) =
+      (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
+    rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm]
 
 theorem si_kOnly {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {p : UInt64}
     {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : SI c σ0 s0 st0 pn p st) (hf : KOnlyR c f)
@@ -404,11 +405,13 @@ theorem si_list_drop {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm.St} {pn : N
   exact ⟨k1, k2.trans hx.2.1, k3.trans hx.2.2⟩
 
 theorem kept_table {a b : Mm.St} (h : Kept a = Kept b) : a.TABLE = b.TABLE :=
-  congrArg (fun k : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat => k.2.1) h
+  congrArg (fun k : KeptT => k.2.1) h
 theorem kept_strong {a b : Mm.St} (h : Kept a = Kept b) : a.Process_strong = b.Process_strong :=
-  congrArg (fun k : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat => k.2.2) h
+  congrArg (fun k : KeptT => k.2.2.1) h
+theorem kept_mm {a b : Mm.St} (h : Kept a = Kept b) : a.Process_mm = b.Process_mm :=
+  congrArg (fun k : KeptT => k.2.2.2) h
 theorem kept_bufs {a b : Mm.St} (h : Kept a = Kept b) : a.bufs.addr = b.bufs.addr :=
-  congrArg (fun k : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat => k.1) h
+  congrArg (fun k : KeptT => k.1) h
 
 theorem arc_new_spec {n : Rust.Field Nat} {o : Rust.Objs} {a : UInt64 × Rust.Field Nat × Rust.Objs}
     (h : Rust.Arc.new n o = .ok a) : n a.1 = 0 ∧ a.2.1 = Rust.Field.set n a.1 1 := by
@@ -455,8 +458,9 @@ theorem live_okr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn 
   obtain ⟨σ, s, _, hr⟩ := live_done h
   have o := ho σ s hr
   refine ⟨live_ok h (fun σ' s' hr' => (ho σ' s' hr').ok), ?_, o.pid⟩
-  show (st'.bufs.addr, st'.TABLE, st'.Process_strong) = (st.bufs.addr, st.TABLE, st.Process_strong)
-  rw [o.ok.bufs, o.ok.table, o.ok.strong]
+  show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm) =
+    (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
+  rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm]
 
 theorem live_kOnly' {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
     {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : Live c σ0 s0 st0 pn a st) (hf : KOnlyR c f)

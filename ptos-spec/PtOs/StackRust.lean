@@ -58,10 +58,15 @@ def PureB {α : Type} (f : Rust.Slice → UInt64 → Mm.St → Rust.Out (α × M
 theorem pure_of_pureB {α : Type} {f : Rust.Slice → UInt64 → Mm.St → Rust.Out (α × Mm.St)} (h : PureB f) : Pure f :=
   fun s o x q e => by rw [h s o x q e]
 
+/-- The buffers' addresses, the process table, the strong counts and the
+memory maps of the process objects. -/
+abbrev KeptT := (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat × Rust.Field (Option Mm.Mm)
+
 /-- What the memory map's code leaves alone: the buffers' addresses, the
-process table and the strong counts of the process objects. -/
-def Kept (st : Mm.St) : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat :=
-  (st.bufs.addr, st.TABLE, st.Process_strong)
+process table, the strong counts and the memory maps of the process
+objects. -/
+def Kept (st : Mm.St) : KeptT :=
+  (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
 
 /-! ## Kernel-owned buffers along a run -/
 
@@ -290,7 +295,7 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
     have ea : x.bufs.addr = st.bufs.addr := congrArg Prod.fst hx.2
     obtain ⟨k, e⟩ := reach_placeBytes hx.1 (bufsK_addr ea hB) ht
     refine ⟨k, ?_⟩
-    show (t.2.2.addr, x.TABLE, x.Process_strong) = Kept st
+    show (t.2.2.addr, x.TABLE, x.Process_strong, x.Process_mm) = Kept st
     rw [e]
     exact hx.2
   have hheap : ∀ (x : Mm.St) (g : Rust.Heap), R x → R { x with heap := g } := fun x g hx => ⟨reach_heap hx.1 g, hx.2⟩
@@ -359,12 +364,12 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
 
 /-! ## `elf::load` keeps the buffers -/
 
-theorem rb_pure {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+theorem rb_pure {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace} {B : KeptT}
     (h : Reach c σ s st0 p a st ∧ Kept st = B) (e : st' = st) :
     Reach c σ s st0 p a st' ∧ Kept st' = B :=
   by rw [e]; exact h
 
-theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : KeptT}
     {va : UInt64} {data : Rust.Slice} {r : Rust.Result Unit Mm.Errno} (h : Reach c σ s st0 p m.space st ∧ Kept st = B)
     (hw : Mm.Mm.write_unchecked c m va data st = .ok (r, st')) : Reach c σ s st0 p m.space st' ∧ Kept st' = B := by
   obtain ⟨σ', P, l, _, _, _, hr, hh, _⟩ := h.1
@@ -373,7 +378,7 @@ theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : N
   rw [est]
   exact h.2
 
-theorem rb_translate {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+theorem rb_translate {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : KeptT}
     {va : UInt64} {o : Option UInt64} (h : Reach c σ s st0 p m.space st ∧ Kept st = B)
     (ht : Mm.Mm.translate c m va st = .ok (o, st')) : Reach c σ s st0 p m.space st' ∧ Kept st' = B := by
   obtain ⟨σ', P, l, _, _, _, hr, hh, _⟩ := h.1
@@ -391,7 +396,7 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
+    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : KeptT} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
     {mm mm' : Mm.Mm} {elf : Rust.Slice} {b : Bool} {r : Rust.Result UInt64 Mm.Errno}
     (h0 : Reach c σ s st0 p mm.space st ∧ Kept st = B) (h : Mm.load.j c u16_at u64_at u32_at mm elf b st = .ok (r, mm', st')) :
     Reach c σ s st0 p mm'.space st' ∧ Kept st' = B := by
@@ -529,7 +534,7 @@ theorem load_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
+    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : KeptT} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
     {mm mm' : Mm.Mm} {elf : Rust.Slice} {r : Rust.Result UInt64 Mm.Errno}
     (h0 : Reach c σ s st0 p mm.space st ∧ Kept st = B) (h : Mm.load c u16_at u64_at u32_at mm elf st = .ok (r, mm', st')) :
     Reach c σ s st0 p mm'.space st' ∧ Kept st' = B := by
