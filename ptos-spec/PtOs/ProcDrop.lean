@@ -77,31 +77,54 @@ theorem isTable_free : Owner.free.isTable = false := rfl
 
 /-- Fewer bytes are guarded. -/
 theorem guarded_sub {σ' σ : Sys} {q x : Nat} (h : Sub σ' σ q) (hx : Guarded σ' x) : Guarded σ x := by
-  rcases hx with hp | ⟨r, hr⟩
-  · refine Or.inl ?_
-    rcases hp with e | e | e | e
-    · exact Or.inl (by rw [← h.K]; exact e)
-    · exact Or.inr (Or.inl (by rw [← h.K]; exact e))
-    · exact Or.inr (Or.inr (Or.inl (by rw [← h.K]; exact e)))
+  rcases hx with hp | ⟨r, hr⟩ | hf
+  · rcases hp with e | e | e | e
+    · exact Or.inl (Or.inl (by rw [← h.K]; exact e))
+    · exact Or.inl (Or.inr (Or.inl (by rw [← h.K]; exact e)))
+    · exact Or.inl (Or.inr (Or.inr (Or.inl (by rw [← h.K]; exact e))))
     · rcases h.owner (x / 4096) with o | o
-      · exact Or.inr (Or.inr (Or.inr (by rw [← o]; exact e)))
+      · exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [← o]; exact e))))
       · rw [o] at e
         cases e
   · rcases h.owner (x / 4096) with o | o
-    · exact Or.inr ⟨r, by rw [← o]; exact hr⟩
+    · exact Or.inr (Or.inl ⟨r, by rw [← o]; exact hr⟩)
     · rw [o] at hr
       cases hr
+  · -- A frame free in `σ'` was free in `σ` or belonged to a destroyed address
+    -- space: one of its tables (protected) or pages (a user frame).
+    rcases h.owner (x / 4096) with o | o
+    · exact Or.inr (Or.inr (by rw [← o]; exact hf))
+    · cases e : σ.owner (x / 4096) with
+      | free => exact Or.inr (Or.inr e)
+      | kernel => rw [h.kernel _ e] at hf; cases hf
+      | l1 r => exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [e]; rfl))))
+      | l2 r => exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [e]; rfl))))
+      | l3 r j => exact Or.inl (Or.inr (Or.inr (Or.inr (by rw [e]; rfl))))
+      | user r => exact Or.inr (Or.inl ⟨r, e⟩)
+
+/-- A kernel buffer is in frames the kernel owns. -/
+theorem kernelBuf_kernel {σ : Sys} {b : Rust.Slice} (hb : KernelBuf σ b) {x : Nat} (h1 : b.ptr.toNat ≤ x)
+    (h2 : x < b.ptr.toNat + b.len.toNat) : σ.owner (x / 4096) = .kernel := by
+  obtain ⟨np, nu, nf⟩ := hb x h1 h2
+  cases e : σ.owner (x / 4096) with
+  | free => exact absurd e nf
+  | kernel => rfl
+  | l1 r => exact absurd (Or.inr (Or.inr (Or.inr (by rw [e]; rfl)))) np
+  | l2 r => exact absurd (Or.inr (Or.inr (Or.inr (by rw [e]; rfl)))) np
+  | l3 r j => exact absurd (Or.inr (Or.inr (Or.inr (by rw [e]; rfl)))) np
+  | user r => exact absurd e (nu r)
 
 theorem kernelBuf_sub {σ' σ : Sys} {q : Nat} {b : Rust.Slice} (h : Sub σ' σ q) (hb : KernelBuf σ b) : KernelBuf σ' b := by
   intro x h1 h2
-  obtain ⟨np, nu⟩ := hb x h1 h2
-  refine ⟨fun hp => ?_, fun r e => ?_⟩
-  · exact np (guarded_sub (x := x) h (Or.inl hp) |>.elim id (fun ⟨r, hr⟩ => absurd hr (nu r)))
-  · rcases h.owner (x / 4096) with o | o
-    · rw [o] at e
-      exact nu r e
-    · rw [o] at e
-      cases e
+  obtain ⟨np, nu, nf⟩ := hb x h1 h2
+  have hk : σ'.owner (x / 4096) = .kernel := h.kernel _ (kernelBuf_kernel hb h1 h2)
+  refine ⟨fun hp => ?_, fun r e => ?_, fun e => ?_⟩
+  · exact np (guarded_sub (x := x) h (Or.inl hp) |>.elim id (fun g => g.elim (fun ⟨r, hr⟩ => absurd hr (nu r))
+      (fun hf => absurd hf nf)))
+  · rw [hk] at e
+    cases e
+  · rw [hk] at e
+    cases e
 
 theorem bufsK_sub {σ' σ : Sys} {q : Nat} {b : Rust.Bufs} (h : Sub σ' σ q) (hb : BufsK σ b) : BufsK σ' b := by
   intro i n h0 hw x h1 h2
@@ -113,13 +136,13 @@ theorem kOnly_sub {α : Type} {σ' σ : Sys} {q : Nat} {f : Mm.St → Rust.Out (
     KOnly σ' f := by
   intro st r e
   have o := hf st r e
-  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table⟩
+  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table, o.pid⟩
 
 theorem kOnlyM_sub {α β : Type} {σ' σ : Sys} {q : Nat} {f : Mm.St → Rust.Out (α × β × Mm.St)} (h : Sub σ' σ q)
     (hf : KOnlyM σ f) : KOnlyM σ' f := by
   intro st r e
   have o := hf st r e
-  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table⟩
+  exact ⟨o.asids, o.pool, o.asm, o.stack, o.bufs, o.mm, fun x hx => o.mem x (guarded_sub h hx), o.strong, o.table, o.pid⟩
 
 theorem handle_sub {σ' σ : Sys} {q r : Nat} {P : Proc} {a : Mmu.AddressSpace} (h : Sub σ' σ q) (hh : Mmu.Handle σ' r P a) :
     Mmu.Handle σ r P a :=
@@ -147,12 +170,13 @@ theorem done_ran {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur
 
 /-- `Pre` after a `UK` run (the memory written back). -/
 theorem pre_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} (E : Pre c σ s q p st)
-    (k : UK σ q st cur) : Pre c σ { s with mem := armMem cur.mem } q p cur := by
+    (k : UKW σ q st cur) : Pre c σ { s with mem := armMem cur.mem } q p cur := by
   have hb : BufsK σ cur.bufs := by
     intro i n
     rw [k.bufs]
     exact E.bufs i n
-  refine ⟨pre_rel E k, pre_mm E k, pre_stack E k, hb, ⟨fun a m hne hm => ?_, fun a b ma mb r P R hne ha hb => ?_⟩, E.ttbr⟩
+  refine ⟨pre_rel E k, pre_mm E k, pre_stack E k, hb, ⟨fun a m hne hm => ?_, fun a b ma mb r P R hne ha hb => ?_⟩, E.ttbr,
+    fl_ukw E.rel E.fl k⟩
   · rw [k.mm] at hm
     exact E.objs.other a m hne hm
   · rw [k.mm] at ha hb
@@ -160,16 +184,47 @@ theorem pre_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cu
 
 /-- A `UK` run (relative to the system the run reached) extends it. -/
 theorem ran_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur cur' : Mm.St} (h : Ran c σ s q p cur)
-    (k : ∀ σ' s', Sub σ' σ q → Pre c σ' s' q p cur → UK σ' q cur cur') : Ran c σ s q p cur' := by
+    (k : ∀ σ' s', Sub σ' σ q → Pre c σ' s' q p cur → UKW σ' q cur cur') : Ran c σ s q p cur' := by
   obtain ⟨σ', s', hs, E, hsub⟩ := h
   have k' := k σ' s' hsub E
   exact ⟨σ', _, Mmu.steps_trans hs (uk_steps E.rel k').1, pre_uk E k', hsub⟩
 
 /-- A run that changes nothing `UK` constrains. -/
-theorem uk_of_eq {σ : Sys} {q : Nat} {st cur : Mm.St} (ha : cur.ASIDS = st.ASIDS) (hp : cur.POOL = st.POOL)
+theorem ukw_of_eq {σ : Sys} {q : Nat} {st cur : Mm.St} (ha : cur.ASIDS = st.ASIDS) (hp : cur.POOL = st.POOL)
     (hs : cur.asm = st.asm) (hk : cur.stack.addr = st.stack.addr) (hb : cur.bufs.addr = st.bufs.addr)
-    (hm : cur.Process_mm = st.Process_mm) (hme : cur.mem = st.mem) : UK σ q st cur :=
-  uk_same (uk_refl σ q st) ha hp hs hk hb hm hme
+    (hm : cur.Process_mm = st.Process_mm) (hme : cur.mem = st.mem) : UKW σ q st cur :=
+  ukw_same (ukw_refl σ q st) ha hp hs hk hb hm hme
+
+/-! ## `UKW` runs: `UK` but for the references they take and drop -/
+
+theorem ukw_grow {σ : Sys} {q : Nat} {st cur : Mm.St} {g : Rust.Heap} (k : UKW σ q st cur) :
+    UKW σ q st { cur with heap := g } :=
+  ukw_same k rfl rfl rfl rfl rfl rfl rfl
+
+theorem ukw_placeBytes {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {l : List UInt8}
+    {t : Rust.Slice × Rust.Mem × Rust.Bufs} (E : Pre c σ s q p st) (k : UKW σ q st cur)
+    (h : Rust.placeBytes cur.mem cur.bufs l = .ok t) :
+    UKW σ q st { cur with mem := t.2.1, bufs := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 :=
+  let r := uk_placeBytes_w (uk_refl σ q cur) (pre_bufs E k) h
+  ⟨ukw_trans k r.1.w, r.2⟩
+
+theorem ukw_copyOut {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {va : UInt64}
+    {data : Rust.Slice} {r : Rust.Result Unit Mm.Errno × Mm.St} (E : Pre c σ s q p st) (k : UKW σ q st cur)
+    (h : Mm.copy_out c p va data cur = .ok r) : UKW σ q st r.2 ∧ r.2.Process_strong = cur.Process_strong :=
+  let u := copy_out_uk (pre_uk E k) (uk_refl σ q cur) h
+  ⟨ukw_trans k u.w, u.strong⟩
+
+theorem ukw_stackBuf {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur : Mm.St} {len : UInt64}
+    {t : Rust.Slice × Rust.Mem × Rust.Stack} (E : Pre c σ s q p st) (k : UKW σ q st cur) (hl : len.toNat ≤ 256)
+    (h : Rust.stackBuf cur.mem cur.stack len = .ok t) :
+    UKW σ q st { cur with mem := t.2.1, stack := t.2.2 } ∧ KernelBuf σ t.1 ∧ t.1.ptr.toNat + t.1.len.toNat ≤ 2 ^ 64 :=
+  let r := uk_stackBuf (pre_uk E k) (uk_refl σ q cur) hl h
+  ⟨ukw_trans k r.1.w, r.2⟩
+
+theorem ukw_copyFromList {σ : Sys} {q : Nat} {st cur : Mm.St} {d : Rust.Slice} {l : List UInt8} {m' : Rust.Mem}
+    (k : UKW σ q st cur) (hb : KernelBuf σ d) (h : Rust.copyFromList cur.mem d l = .ok m') :
+    UKW σ q st { cur with mem := m' } :=
+  ukw_trans k (uk_copyFromList (uk_refl σ q cur) hb h).w
 
 /-! ## `Process.dropArc` -/
 
@@ -225,7 +280,7 @@ theorem mmDrop_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : S
   have httbr : (Mmu.after (Mmu.flushAsidIns m.space.asid ++ Mmu.flushAsidIns m.space.asid) s t2c).sys.TTBR0_EL1 =
       s.sys.TTBR0_EL1 := noTtbr_ttbr0 _ s hn
   refine ⟨_, _, hs, ⟨hr, ?_, fun i => kernelBuf_sub hsub (E.stack i), bufsK_sub hsub E.bufs,
-    ⟨fun b mb hb hmb => ?_, fun b b' mb mb' r' P' R' hbb hmb hmb' h1' h2' => ?_⟩, ?_⟩, hsub, rfl, rfl, rfl, rfl⟩
+    ⟨fun b mb hb hmb => ?_, fun b b' mb mb' r' P' R' hbb hmb hmb' h1' h2' => ?_⟩, ?_, ?_⟩, hsub, rfl, rfl, rfl, rfl⟩
   · intro mp hmp
     have hmp' : st.Process_mm p = .some mp := by
       have e : Rust.Field.set st.Process_mm a .none p = st.Process_mm p := if_neg (Ne.symm hne)
@@ -267,6 +322,8 @@ theorem mmDrop_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : S
     rcases E.ttbr with hk | ⟨Q, hq, hQ⟩
     · exact Or.inl hk
     · exact Or.inr ⟨Q, by rw [hsub.self]; exact hq, hQ⟩
+  · obtain ⟨hf, _, ha⟩ := Mmu.drop_keeps hc E.relF hh hd
+    exact ⟨hf, ha⟩
 
 /-- **Dropping a reference to a process object** (`Process.dropArc`) from
 `Pre` is `Ran`, if the object is not the calling process's or that has two
@@ -302,10 +359,10 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
         rw [← hm, field_set_self]
       rw [eq] at h1'
       have o := hfd (st.Process_files a) st r1 h1'
-      have k : UK σ q st (freed r1.2 a) :=
-        uk_step (uk_refl σ q st) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
+      have k : UKW σ q st (freed r1.2 a) :=
+        ukw_step (ukw_refl σ q st) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
       refine ⟨ran_uk (ran_refl E) (fun σ' s' hsub E' => ?_), ?_, o.table⟩
-      · exact uk_trans (uk_refl σ' q st) (uk_step (uk_refl σ' q st) o.asids o.pool o.asm o.stack o.bufs o.mm
+      · exact ukw_trans (ukw_refl σ' q st) (ukw_step (ukw_refl σ' q st) o.asids o.pool o.asm o.stack o.bufs o.mm
           (fun x hx hne' => absurd (o.mem x (guarded_sub hsub hx)) hne'))
       · show (if p = a then 0 else r1.2.Process_strong p) = _
         rw [if_neg (Ne.symm hne), o.strong, hcnt]
@@ -313,8 +370,8 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
       rw [hm] at h0'
       obtain ⟨σ1, s1, hs1, E1, hsub1, hstr, hfi, htab, _⟩ := mmDrop_ran hc E hne hm h0'
       have o := kOnly_sub hsub1 (hfd (st.Process_files a)) r0.2 r1 (by rw [hfi] at h1'; exact h1')
-      have k1 : UK σ1 q r0.2 (freed r1.2 a) :=
-        uk_step (uk_refl σ1 q r0.2) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
+      have k1 : UKW σ1 q r0.2 (freed r1.2 a) :=
+        ukw_step (ukw_refl σ1 q r0.2) o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne' => absurd (o.mem x hx) hne')
       refine ⟨⟨σ1, _, Mmu.steps_trans hs1 (uk_steps E1.rel k1).1, pre_uk E1 k1, hsub1⟩, ?_, ?_⟩
       · show (if p = a then 0 else r1.2.Process_strong p) = _
         rw [if_neg (Ne.symm hne), o.strong, hstr, hcnt]
@@ -322,11 +379,16 @@ theorem dropArc_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : 
         rw [o.table, htab]
   · rw [if_neg h1] at h
     cases h
-    refine ⟨ran_uk (ran_refl E) (fun σ' s' _ _ => uk_of_eq rfl rfl rfl rfl rfl rfl rfl), ?_, rfl⟩
+    refine ⟨ran_uk (ran_refl E) (fun σ' s' _ _ => ukw_of_eq rfl rfl rfl rfl rfl rfl rfl), ?_, rfl⟩
     show (if p = a then st.Process_strong a - 1 else st.Process_strong p) = _
     by_cases e : a = p
     · rw [if_pos e.symm, if_pos e, e]
     · rw [if_neg (Ne.symm e), if_neg e]
+
+/-- The keys of a map (a list of pairs) are distinct. -/
+def KeysNodup : List (UInt32 × UInt64) → Prop
+  | [] => True
+  | e :: l => Rust.mapGet e.1 l = .none ∧ KeysNodup l
 
 /-! ## The contracts of the process table's functions -/
 

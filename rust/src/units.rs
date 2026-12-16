@@ -2,7 +2,7 @@
 
 use crate::translate::{
     Board, DEVICE_MEASURE, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, Record,
-    Skip, SysReg, TypeHint, Unit, UnitFile,
+    Skip, SysReg, THREAD_MEASURE, TypeHint, Unit, UnitFile,
 };
 
 /// pt-os's physical frame allocator, `src/mem/frame.rs`.
@@ -630,6 +630,8 @@ pub const PTOS_MM: Unit = Unit {
         // `sys_write` moves `done` up by the bytes written, at least one, or
         // stops.
         LoopHint { func: "sys_write", measure: "len - done.min(len)" },
+        // `process_main`'s `loop`: the thread's run loop, which need not end.
+        LoopHint { func: "process_main", measure: THREAD_MEASURE },
     ],
     sys_regs: &[],
     rust_module: "crate::mm",
@@ -652,8 +654,13 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/vfs.rs:FdTable",
         "src/platform/mod.rs:MAX_CPUS",
         "os/src/process.rs:Pid",
+        "src/arch/user.rs:FaultKind",
+        "src/arch/user.rs:UserExit",
+        "src/arch/user.rs:UserTrap",
+        "os/src/process.rs:Fault",
         "os/src/process.rs:TABLE",
         "os/src/process.rs:EXITED",
+        "src/arch/user.rs:FaultKind::signal",
         "max_process_pages",
         "user_frames_available",
         "page_up",
@@ -794,9 +801,14 @@ pub const PTOS_MM: Unit = Unit {
         "os/src/vfs.rs:unlink",
         "os/src/vfs.rs:mkdir",
         "os/src/syscall.rs:dispatch",
+        "os/src/process.rs:exit_process",
+        "os/src/process.rs:process_main",
     ],
     objects: &[
-        Object { name: "Process", fields: &["pid", "sid", "mm", "files", "cwd", "group_killed", "thread"] },
+        Object {
+            name: "Process",
+            fields: &["pid", "parent", "sid", "mm", "files", "cwd", "status", "kill_status", "group_killed", "detached", "thread", "fault", "in_syscall"],
+        },
         Object { name: "TrapFrame", fields: &["x"] },
     ],
     opaque: &[
@@ -905,6 +917,7 @@ pub const PTOS_MM: Unit = Unit {
         UnitFile { file: "os/src/process.rs", rust_module: "crate::process" },
         UnitFile { file: "os/src/vfs.rs", rust_module: "crate::vfs" },
         UnitFile { file: "src/arch/vectors.rs", rust_module: "preemptive_threads::arch::vectors" },
+        UnitFile { file: "src/arch/user.rs", rust_module: "preemptive_threads::arch::user" },
         UnitFile { file: "src/kernel.rs", rust_module: "preemptive_threads::kernel" },
         UnitFile { file: "src/platform/mod.rs", rust_module: "preemptive_threads::platform" },
         UnitFile { file: "os/src/lib.rs", rust_module: "crate" },
@@ -1009,6 +1022,44 @@ pub const PTOS_MM: Unit = Unit {
             reason: "a time plus a duration, if it does not overflow (the counter's frequency)",
         },
         ExternOpaque {
+            path: "preemptive_threads::arch::user::run_user",
+            sig: "fn run_user(frame: &mut TrapFrame) -> UserExit",
+            reason: "the core crate: runs the user code with the registers of `frame` (`__pt_run_user`, \
+                     proved on its bytes in `PtOs/TrapChain.lean`) until it traps or is interrupted, and \
+                     gives back the registers it left",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::arch::user::classify",
+            sig: "fn classify(esr: u64, far: u64, pc: u64) -> UserTrap",
+            reason: "the core crate: decodes an exception syndrome (a function of its arguments)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::arch::user::FaultKind::fmt",
+            sig: "fn FaultKind_fmt(k: FaultKind) -> String",
+            reason: "the core crate: `FaultKind`'s `Display` (the text `format!(\"{}\", kind)` writes)",
+        },
+        ExternOpaque {
+            path: "crate::console::session_ended",
+            sig: "fn session_ended(pid: u32)",
+            reason: "the console: a session leader exited, the console goes back to the kernel (kernel objects)",
+        },
+        ExternOpaque {
+            path: "crate::console::write",
+            sig: "fn write(bytes: &[u8])",
+            reason: "the console: writes bytes of a kernel buffer to the serial port (kernel objects, the UART)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::thread::current",
+            sig: "fn current() -> Thread",
+            reason: "the scheduler: the calling thread (a new reference to its `Tcb`)",
+        },
+        ExternOpaque {
+            path: "preemptive_threads::sched::set_address_space",
+            sig: "fn set_address_space(ttbr0: u64)",
+            reason: "the scheduler: makes `ttbr0` (0: the kernel's tables) the current thread's address space and \
+                     loads it into `TTBR0_EL1` (`load_ttbr0`, translated in the `ptos-sched` unit)",
+        },
+        ExternOpaque {
             path: "preemptive_threads::thread::sleep_interruptible",
             sig: "fn sleep_interruptible(d: Duration) -> Result<(), ()>",
             reason: "the scheduler: blocks the thread for a duration, or until it is interrupted (`Err(Interrupted)`, a unit \
@@ -1052,6 +1103,10 @@ pub const PTOS_MM: Unit = Unit {
         TypeHint { func: "wait_child", var: "out", ty: "Result<Option<(u32, i32)>, Errno>" },
         TypeHint { func: "wait_child", var: "reaped", ty: "Option<Arc<Process>>" },
         TypeHint { func: "wait_child", var: "found", ty: "Option<(u32, i32)>" },
+        // `exit_process`'s `let mut reaped = Vec::new();` (filled by `extend`).
+        TypeHint { func: "exit_process", var: "reaped", ty: "Vec<Arc<Process>>" },
+        // `process_main`'s `let status = loop { .. break v .. };`.
+        TypeHint { func: "process_main", var: "status", ty: "i32" },
     ],
 };
 

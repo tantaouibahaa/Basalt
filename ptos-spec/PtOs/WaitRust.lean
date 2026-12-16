@@ -29,11 +29,6 @@ open PtOs.MmuBits
 
 /-! ## The process table's keys -/
 
-/-- The keys of a map (a list of pairs) are distinct. -/
-def KeysNodup : List (UInt32 × UInt64) → Prop
-  | [] => True
-  | e :: l => Rust.mapGet e.1 l = .none ∧ KeysNodup l
-
 /-- Every element of a list satisfies `Q`. -/
 def AllL {β : Type} (Q : β → Prop) : List β → Prop
   | [] => True
@@ -202,9 +197,9 @@ theorem waitUntilI_inv {S σ' : Type} {I : S → σ' → Prop} {intr : σ' → R
 /-- **Dropping a reference to an object without a memory map** keeps `UK`
 and the process table: at the last reference only its fd table is dropped. -/
 theorem dropArc_none_uk {c : Mm.Ctx} {σ : Sys} {q : Nat} {st cur : Mm.St} {a : UInt64}
-    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (k : UK σ q st cur)
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (k : UKW σ q st cur)
     (hfd : ∀ x, KOnly σ (drop_FdTable x)) (hm : st.Process_mm a = .none)
-    (h : Mm.Process.dropArc c drop_FdTable a cur = .ok r) : UK σ q st r.2 ∧ r.2.TABLE = cur.TABLE := by
+    (h : Mm.Process.dropArc c drop_FdTable a cur = .ok r) : UKW σ q st r.2 ∧ r.2.TABLE = cur.TABLE := by
   have hm' : cur.Process_mm a = .none := by rw [k.mm]; exact hm
   unfold Mm.Process.dropArc at h
   by_cases h0 : cur.Process_strong a = 0
@@ -222,16 +217,16 @@ theorem dropArc_none_uk {c : Mm.Ctx} {σ : Sys} {q : Nat} {st cur : Mm.St} {a : 
       rw [← hm', field_set_self]
     rw [eq] at h1'
     have o := hfd (cur.Process_files a) cur r1 h1'
-    exact ⟨uk_step k o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne => absurd (o.mem x hx) hne), o.table⟩
+    exact ⟨ukw_step k o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne => absurd (o.mem x hx) hne), o.table⟩
   · rw [if_neg h1] at h
     cases h
-    exact ⟨uk_same k rfl rfl rfl rfl rfl rfl rfl, rfl⟩
+    exact ⟨ukw_same k rfl rfl rfl rfl rfl rfl rfl, rfl⟩
 
 /-- An `Option` of one. -/
 theorem dropOptArc_none_uk {c : Mm.Ctx} {σ : Sys} {q : Nat} {st cur : Mm.St} {o : Option UInt64}
-    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (k : UK σ q st cur)
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (k : UKW σ q st cur)
     (hfd : ∀ x, KOnly σ (drop_FdTable x)) (hm : ∀ a, o = .some a → st.Process_mm a = .none)
-    (h : Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) o cur = .ok r) : UK σ q st r.2 ∧ r.2.TABLE = cur.TABLE := by
+    (h : Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) o cur = .ok r) : UKW σ q st r.2 ∧ r.2.TABLE = cur.TABLE := by
   cases o with
   | none =>
     cases h
@@ -244,7 +239,7 @@ theorem dropOptArc_none_uk {c : Mm.Ctx} {σ : Sys} {q : Nat} {st cur : Mm.St} {o
 process (if any) without a memory map. -/
 def WaitInv (σ : Sys) (q : Nat) (st : Mm.St) (x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64)
     (cur : Mm.St) : Prop :=
-  UK σ q st cur ∧ KeysNodup cur.TABLE ∧ ∀ a, x.2 = .some a → st.Process_mm a = .none
+  UKW σ q st cur ∧ KeysNodup cur.TABLE ∧ ∀ a, x.2 = .some a → st.Process_mm a = .none
 
 /-- `isNoneOrM` with a closure that keeps the state keeps it. -/
 theorem isNoneOrM_st {α : Type} {g : α → Bool} {o : Option α} {cur : Mm.St} {r : Bool × Mm.St}
@@ -261,7 +256,7 @@ theorem isNoneOrM_st {α : Type} {g : α → Bool} {o : Option α} {cur : Mm.St}
 child found has the entry at its pid without a memory map. -/
 def LoopInv (σ : Sys) (q : Nat) (st : Mm.St) (T : List (UInt32 × UInt64)) (x : Bool × Option (UInt32 × UInt32) × Mm.St) :
     Prop :=
-  UK σ q st x.2.2 ∧ x.2.2.TABLE = T ∧ ∀ (kv : UInt32 × UInt32), x.2.1 = .some kv → ∀ a, Rust.mapGet kv.1 T = .some a →
+  UKW σ q st x.2.2 ∧ x.2.2.TABLE = T ∧ ∀ (kv : UInt32 × UInt32), x.2.1 = .some kv → ∀ a, Rust.mapGet kv.1 T = .some a →
     st.Process_mm a = .none
 
 /-- **`wait_child`'s closure `check`** (`process.rs:511-536`) keeps `WaitInv`:
@@ -329,7 +324,7 @@ theorem wait_closure_inv {c : Mm.Ctx} {σ : Sys} {q : Nat} {st : Mm.St}
       (fun a s1 r1 ha hL hb => ?_) s0.TABLE (allGet_self _ hI.2.1) _ _ ⟨hI.1, rfl, fun kv hkv => by cases hkv⟩ h4
     obtain ⟨t, ht, hb⟩ := Rust.bind_eq_ok hb
     have o1 := hProcess_parent _ _ _ ht
-    have k1 := uk_kOnly hL.1 (hProcess_parent _) ht
+    have k1 := ukw_kOnly hL.1 (hProcess_parent _) ht
     obtain ⟨t2, ht2, hb⟩ := Rust.bind_eq_ok hb
     have e2 : t2.2 = t.2 := by
       rcases ite_ok ht2 with ⟨_, h2⟩ | ⟨_, h2⟩
@@ -338,12 +333,12 @@ theorem wait_closure_inv {c : Mm.Ctx} {σ : Sys} {q : Nat} {st : Mm.St}
         exact isNoneOrM_st h1
       · cases h2
         rfl
-    have k2 : UK σ q st t2.2 := by rw [e2]; exact k1
+    have k2 : UKW σ q st t2.2 := by rw [e2]; exact k1
     have tb2 : t2.2.TABLE = s0.TABLE := by rw [e2, o1.table]; exact hL.2.1
     rcases ite_ok hb with ⟨_, hb⟩ | ⟨_, hb⟩
     · obtain ⟨t3, ht3, hb⟩ := Rust.bind_eq_ok hb
       obtain ⟨o3, hst⟩ := hProcess_status _ _ _ ht3
-      have k3 := uk_step k2 o3.asids o3.pool o3.asm o3.stack o3.bufs o3.mm (fun y hy hne => absurd (o3.mem y hy) hne)
+      have k3 := ukw_step k2 o3.asids o3.pool o3.asm o3.stack o3.bufs o3.mm (fun y hy hne => absurd (o3.mem y hy) hne)
       have tb3 : t3.2.TABLE = s0.TABLE := by rw [o3.table]; exact tb2
       cases hs : t3.1 with
       | some v =>
@@ -371,8 +366,8 @@ theorem wait_closure_inv {c : Mm.Ctx} {σ : Sys} {q : Nat} {st : Mm.St}
     rw [hf3] at hk
     obtain ⟨rd, hd, hk⟩ := Rust.bind_eq_ok hk
     cases hk
-    have k9 : UK σ q st { s3.2.2 with TABLE := (Rust.mapRemove pid s3.2.2.TABLE).2 } :=
-      uk_same hL.1 rfl rfl rfl rfl rfl rfl rfl
+    have k9 : UKW σ q st { s3.2.2 with TABLE := (Rust.mapRemove pid s3.2.2.TABLE).2 } :=
+      ukw_same hL.1 rfl rfl rfl rfl rfl rfl rfl
     obtain ⟨kd, td⟩ := dropOptArc_none_uk k9 hdrop_FdTable hI.2.2 hd
     refine ⟨kd, ?_, fun b hb => ?_⟩
     · rw [td]
@@ -397,23 +392,23 @@ theorem wait_child_uk {c : Mm.Ctx} {σ : Sys} {q : Nat} {st cur : Mm.St}
     {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
     {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
     {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {EXITED_block : Mm.St → Rust.Out (Unit × Mm.St)}
-    {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)} (k : UK σ q st cur) (hkeys : KeysNodup cur.TABLE)
+    {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)} (k : UKW σ q st cur) (hkeys : KeysNodup cur.TABLE)
     (hProcess_parent : ∀ a, KOnly σ (Process_parent a)) (hProcess_status : StatusOk σ Process_status)
     (hdrop_FdTable : ∀ x, KOnly σ (drop_FdTable x)) (hEXITED_block : KOnly σ EXITED_block)
     (hEXITED_interrupted : KOnly σ EXITED_interrupted) {parent : UInt32} {target : Option UInt32}
     {interruptible nohang : Bool} {r : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Mm.St}
     (h : Mm.wait_child c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted parent target
-      interruptible nohang cur = .ok r) : UK σ q st r.2 := by
+      interruptible nohang cur = .ok r) : UKW σ q st r.2 := by
   have hI0 : WaitInv σ q st (Rust.Result.err (Mm.Errno.ECHILD c), Option.none) cur := ⟨k, hkeys, fun _ e => by cases e⟩
   have hb : ∀ x s r, WaitInv σ q st x s → EXITED_block s = .ok r → WaitInv σ q st x r.2 := by
     intro x s r hI e
     have o := hEXITED_block s r e
-    exact ⟨uk_step hI.1 o.asids o.pool o.asm o.stack o.bufs o.mm (fun y hy hne => absurd (o.mem y hy) hne),
+    exact ⟨ukw_step hI.1 o.asids o.pool o.asm o.stack o.bufs o.mm (fun y hy hne => absurd (o.mem y hy) hne),
       by rw [o.table]; exact hI.2.1, hI.2.2⟩
   have hi : ∀ x s r, WaitInv σ q st x s → EXITED_interrupted s = .ok r → WaitInv σ q st x r.2 := by
     intro x s r hI e
     have o := hEXITED_interrupted s r e
-    exact ⟨uk_step hI.1 o.asids o.pool o.asm o.stack o.bufs o.mm (fun y hy hne => absurd (o.mem y hy) hne),
+    exact ⟨ukw_step hI.1 o.asids o.pool o.asm o.stack o.bufs o.mm (fun y hy hne => absurd (o.mem y hy) hne),
       by rw [o.table]; exact hI.2.1, hI.2.2⟩
   unfold Mm.wait_child at h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
@@ -440,15 +435,15 @@ theorem sys_wait_j_1_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
     {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
     {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {EXITED_block : Mm.St → Rust.Out (Unit × Mm.St)}
     {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)}
-    {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)} (E : Pre c σ s q p st) (k : UK σ q st cur) (hkeys : KeysNodup cur.TABLE)
+    {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)} (E : Pre c σ s q p st) (k : UKW σ q st cur) (hkeys : KeysNodup cur.TABLE)
     (hProcess_parent : ∀ a, KOnly σ (Process_parent a)) (hProcess_status : StatusOk σ Process_status)
     (hdrop_FdTable : ∀ x, KOnly σ (drop_FdTable x)) (hEXITED_block : KOnly σ EXITED_block)
     (hEXITED_interrupted : KOnly σ EXITED_interrupted) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
     {status flags : UInt64} {target : Option UInt32} {r : Rust.Result UInt64 Mm.Errno × Mm.St}
-    (h : Mm.sys_wait.j_1 c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags target cur = .ok r) : UK σ q st r.2 := by
+    (h : Mm.sys_wait.j_1 c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags target cur = .ok r) : UKW σ q st r.2 := by
   unfold Mm.sys_wait.j_1 at h
   obtain ⟨t, h0, h⟩ := Rust.bind_eq_ok h
-  have k0 := uk_kOnly k (hProcess_pid _) h0
+  have k0 := ukw_kOnly k (hProcess_pid _) h0
   have hk0 : KeysNodup t.2.TABLE := by rw [(hProcess_pid _ _ _ h0).table]; exact hkeys
   obtain ⟨t1, h1, h⟩ := Rust.bind_eq_ok h
   have k1 := wait_child_uk k0 hk0 hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted h1
@@ -456,9 +451,9 @@ theorem sys_wait_j_1_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
   rcases opt_ok h with ⟨y, _, hy⟩ | ⟨_, hy⟩
   · rcases ite_ok hy with ⟨_, h⟩ | ⟨_, h⟩
     · obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
-      obtain ⟨k2, _, _⟩ := uk_placeBytes E k1 h2
+      obtain ⟨k2, _, _⟩ := ukw_placeBytes E k1 h2
       obtain ⟨t3, h3, h⟩ := Rust.bind_eq_ok h
-      have k3 := copy_out_uk E k2 h3
+      have k3 := (ukw_copyOut E k2 h3).1
       refine res_cases h (fun e h => by cases h; exact k3) (fun _ h => by cases h; exact k3)
     · cases h
       exact k1
@@ -470,16 +465,16 @@ theorem sys_wait_j_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64}
     {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
     {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {EXITED_block : Mm.St → Rust.Out (Unit × Mm.St)}
     {EXITED_interrupted : Mm.St → Rust.Out (Bool × Mm.St)}
-    {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)} (E : Pre c σ s q p st) (k : UK σ q st cur) (hkeys : KeysNodup cur.TABLE)
+    {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)} (E : Pre c σ s q p st) (k : UKW σ q st cur) (hkeys : KeysNodup cur.TABLE)
     (hProcess_parent : ∀ a, KOnly σ (Process_parent a)) (hProcess_status : StatusOk σ Process_status)
     (hdrop_FdTable : ∀ x, KOnly σ (drop_FdTable x)) (hEXITED_block : KOnly σ EXITED_block)
     (hEXITED_interrupted : KOnly σ EXITED_interrupted) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
     {status flags : UInt64} {x : Option UInt32} {r : Rust.Result UInt64 Mm.Errno × Mm.St}
-    (h : Mm.sys_wait.j c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags x cur = .ok r) : UK σ q st r.2 := by
+    (h : Mm.sys_wait.j c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags x cur = .ok r) : UKW σ q st r.2 := by
   unfold Mm.sys_wait.j at h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok h
-    have k4 := uk_check k h4
+    have k4 : UKW σ q st t4.2 := by rw [check_uk h4]; exact k
     have hk4 : KeysNodup t4.2.TABLE := by rw [check_uk h4]; exact hkeys
     refine res_cases h (fun e h => by cases h; exact k4) (fun _ h => ?_)
     exact sys_wait_j_1_uk E k4 hk4 hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid h
@@ -498,13 +493,13 @@ theorem sys_wait_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {
     (hdrop_FdTable : ∀ x, KOnly σ (drop_FdTable x)) (hEXITED_block : KOnly σ EXITED_block)
     (hEXITED_interrupted : KOnly σ EXITED_interrupted) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
     {pid status flags : UInt64} {r : Rust.Result UInt64 Mm.Errno × Mm.St}
-    (h : Mm.sys_wait c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p pid status flags st = .ok r) : UK σ q st r.2 := by
+    (h : Mm.sys_wait c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p pid status flags st = .ok r) : UKW σ q st r.2 := by
   unfold Mm.sys_wait at h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
-  · exact sys_wait_j_uk E (uk_refl σ q st) hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid h
+  · exact sys_wait_j_uk E (ukw_refl σ q st) hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
-  · exact sys_wait_j_uk E (uk_refl σ q st) hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid h
+  · exact sys_wait_j_uk E (ukw_refl σ q st) hkeys hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted hProcess_pid h
   · cases h
-    exact uk_refl σ q st
+    exact ukw_refl σ q st
 
 end PtOs.MmRust

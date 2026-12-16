@@ -15,30 +15,30 @@ open PtOs.MmuBits
 /-- From `st` to `cur`: `UK`, and the calling process's object has at least
 `n` references. -/
 def Track (σ : Sys) (q : Nat) (p : UInt64) (n : Nat) (st cur : Mm.St) : Prop :=
-  UK σ q st cur ∧ n ≤ cur.Process_strong p
+  UKW σ q st cur ∧ n ≤ cur.Process_strong p
 
 theorem track_kOnly {α : Type} {σ : Sys} {q : Nat} {p : UInt64} {n : Nat} {st cur : Mm.St}
     {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (k : Track σ q p n st cur) (hf : KOnly σ f) (h : f cur = .ok r) :
     Track σ q p n st r.2 := by
   have o := hf cur r h
-  refine ⟨uk_kOnly k.1 hf h, ?_⟩
+  refine ⟨ukw_kOnly k.1 hf h, ?_⟩
   rw [o.strong]
   exact k.2
 
 /-- `find` from a tracked state: `UK`, the counts up by one at the object it
 returns. -/
 theorem uk_find {σ : Sys} {q : Nat} {st cur : Mm.St} {find : Mm.St → Rust.Out (Option UInt64 × Mm.St)}
-    {r : Option UInt64 × Mm.St} (k : UK σ q st cur)
+    {r : Option UInt64 × Mm.St} (k : UKW σ q st cur)
     (hf : ∀ st r, find st = .ok r → OK σ st { r.2 with Process_strong := st.Process_strong } ∧
       ∀ a, r.2.Process_strong a = st.Process_strong a + occ a (match r.1 with | .some b => [b] | .none => []))
     (h : find cur = .ok r) :
-    UK σ q st r.2 ∧ ∀ a, r.2.Process_strong a = cur.Process_strong a + occ a (match r.1 with | .some b => [b] | .none => []) := by
+    UKW σ q st r.2 ∧ ∀ a, r.2.Process_strong a = cur.Process_strong a + occ a (match r.1 with | .some b => [b] | .none => []) := by
   obtain ⟨o, hc⟩ := hf cur r h
-  exact ⟨uk_step k o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne => absurd (o.mem x hx) hne), hc⟩
+  exact ⟨ukw_step k o.asids o.pool o.asm o.stack o.bufs o.mm (fun x hx hne => absurd (o.mem x hx) hne), hc⟩
 
 /-- A `Ran` from a state `UK` reached. -/
 theorem ran_after_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st cur cur' : Mm.St}
-    (E : Pre c σ s q p st) (k : UK σ q st cur) (h : Ran c σ { s with mem := armMem cur.mem } q p cur') :
+    (E : Pre c σ s q p st) (k : UKW σ q st cur) (h : Ran c σ { s with mem := armMem cur.mem } q p cur') :
     Ran c σ s q p cur' := by
   obtain ⟨σ', s', hs, E', hsub⟩ := h
   exact ⟨σ', s', Mmu.steps_trans (uk_steps E.rel k).1 hs, E', hsub⟩
@@ -46,7 +46,7 @@ theorem ran_after_uk {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} 
 /-- Dropping a reference to a process from a `UK` state. -/
 theorem ran_dropArc {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : State} {q : Nat} {p a : UInt64}
     {st cur : Mm.St} {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St}
-    (E : Pre c σ s q p st) (k : UK σ q st cur) (hfd : ∀ x, KOnly σ (drop_FdTable x)) (hp : a = p → 2 ≤ cur.Process_strong p)
+    (E : Pre c σ s q p st) (k : UKW σ q st cur) (hfd : ∀ x, KOnly σ (drop_FdTable x)) (hp : a = p → 2 ≤ cur.Process_strong p)
     (h : Mm.Process.dropArc c drop_FdTable a cur = .ok r) :
     Ran c σ s q p r.2 ∧ r.2.Process_strong p = (if a = p then cur.Process_strong p - 1 else cur.Process_strong p) :=
   let d := dropArc_ran hc (pre_uk E k) hfd hp h
@@ -70,7 +70,7 @@ theorem sys_kill_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s :
   unfold Mm.sys_kill at h
   refine res_cases h (fun e h => by cases h; exact ran_refl E) (fun pid1 h => ?_)
   obtain ⟨t, h0, h⟩ := Rust.bind_eq_ok h
-  obtain ⟨k0, hc0⟩ := uk_find (uk_refl σ q st) (hfind pid1) h0
+  obtain ⟨k0, hc0⟩ := uk_find (ukw_refl σ q st) (hfind pid1) h0
   rcases okOr_cases t.1 (Mm.Errno.ESRCH c) with ⟨target, ht, e⟩ | ⟨_, e⟩
   · rw [e] at h
     -- The count of `p` after `find`: one more if `find` gave `p`.
@@ -131,7 +131,7 @@ theorem ran_of_track {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} 
 theorem ran_kOnly {α : Type} {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur : Mm.St}
     {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (R : Ran c σ s q p cur) (hf : KOnly σ f) (h : f cur = .ok r) :
     Ran c σ s q p r.2 :=
-  ran_uk R (fun _ _ hsub _ => uk_kOnly (uk_refl _ q cur) (kOnly_sub hsub hf) h)
+  ran_uk R (fun _ _ hsub _ => ukw_kOnly (ukw_refl _ q cur) (kOnly_sub hsub hf) h)
 
 /-- The join point of `sys_setfg`, after a `Ran` run. -/
 theorem sys_setfg_j_ran {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {cur : Mm.St}
@@ -172,7 +172,7 @@ theorem sys_setfg_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s 
   unfold Mm.sys_setfg at h
   refine res_cases h (fun e h => by cases h; exact ran_refl E) (fun pgid1 h => ?_)
   obtain ⟨t, h0, h⟩ := Rust.bind_eq_ok h
-  have k0 := track_kOnly ⟨uk_refl σ q st, hself⟩ hsession h0
+  have k0 := track_kOnly ⟨ukw_refl σ q st, hself⟩ hsession h0
   obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
   have k2 : Track σ q p 2 st t2.2 := by
     rcases ite_ok h2 with ⟨_, h2⟩ | ⟨_, h2⟩
@@ -313,10 +313,10 @@ theorem copy_out_strong {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
   unfold Mm.copy_out at h
   rcases okOr_cases (cur.Process_mm p) (Mm.Errno.EFAULT c) with ⟨m, hm, e⟩ | ⟨hm, e⟩
   · rw [e] at h
-    obtain ⟨P, hh⟩ := pre_mm E k m hm
+    obtain ⟨P, hh⟩ := pre_mm E k.w m hm
     obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
     cases h
-    obtain ⟨est, _⟩ := copy_to_user_spec (pre_rel E k) hh ht
+    obtain ⟨est, _⟩ := copy_to_user_spec (pre_rel E k.w) hh ht
     exact congrArg Mm.St.Process_strong est
   · rw [e] at h
     cases h
@@ -360,15 +360,15 @@ theorem ran_dropList {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s :
       omega
 
 /-- `UK` and the strong counts those of `t`. -/
-def TrackE (σ : Sys) (q : Nat) (st t cur : Mm.St) : Prop := UK σ q st cur ∧ cur.Process_strong = t.Process_strong
+def TrackE (σ : Sys) (q : Nat) (st t cur : Mm.St) : Prop := UKW σ q st cur ∧ cur.Process_strong = t.Process_strong
 
 theorem trackE_kOnly {α : Type} {σ : Sys} {q : Nat} {st t cur : Mm.St} {f : Mm.St → Rust.Out (α × Mm.St)}
     {r : α × Mm.St} (k : TrackE σ q st t cur) (hf : KOnly σ f) (h : f cur = .ok r) : TrackE σ q st t r.2 :=
-  ⟨uk_kOnly k.1 hf h, (hf cur r h).strong.trans k.2⟩
+  ⟨ukw_kOnly k.1 hf h, (hf cur r h).strong.trans k.2⟩
 
 theorem trackE_grow {σ : Sys} {q : Nat} {st t cur : Mm.St} {g : Rust.Heap} (k : TrackE σ q st t cur) :
     TrackE σ q st t { cur with heap := g } :=
-  ⟨uk_grow k.1, k.2⟩
+  ⟨ukw_grow k.1, k.2⟩
 
 /-- **`sys_procinfo`** (`syscall.rs:493-517`): the process table, the
 processes' memory maps read (`Mm::mapped_pages`), a vector and stack
@@ -398,7 +398,7 @@ theorem sys_procinfo_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} 
   obtain ⟨t, h0, h⟩ := Rust.bind_eq_ok h
   obtain ⟨o0, hc0⟩ := hlist st t h0
   have k0 : TrackE σ q st t.2 t.2 :=
-    ⟨uk_step (uk_refl σ q st) o0.asids o0.pool o0.asm o0.stack o0.bufs o0.mm (fun x hx hne => absurd (o0.mem x hx) hne), rfl⟩
+    ⟨ukw_step (ukw_refl σ q st) o0.asids o0.pool o0.asm o0.stack o0.bufs o0.mm (fun x hx hne => absurd (o0.mem x hx) hne), rfl⟩
   have hn : 2 + occ p t.1 ≤ t.2.Process_strong p := by
     rw [hc0 p]
     omega
@@ -425,10 +425,12 @@ theorem sys_procinfo_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} 
   · refine loopThen_ok (P := fun x : Rust.Result UInt64 Mm.Errno × Mm.St => Ran c σ s q p x.2) h hl (fun s1 r' hs1 h => ?_)
       (fun x r' hx h => by cases h; exact hx)
     obtain ⟨t19, h19, h⟩ := Rust.bind_eq_ok h
-    obtain ⟨k19, _, _⟩ := uk_placeBytes E hs1.1 h19
+    obtain ⟨k19, _, _⟩ := ukw_placeBytes E hs1.1 h19
     have k19' : TrackE σ q st t.2 { s1.2 with mem := t19.2.1, bufs := t19.2.2 } := ⟨k19, hs1.2⟩
     obtain ⟨t20, h20, h⟩ := Rust.bind_eq_ok h
-    have k20 : TrackE σ q st t.2 t20.2 := ⟨copy_out_uk E k19 h20, (copy_out_strong E k19 h20).trans k19'.2⟩
+    have k20 : TrackE σ q st t.2 t20.2 :=
+      let u := ukw_copyOut E k19 h20
+      ⟨u.1, u.2.trans k19'.2⟩
     refine res_cases h (fun e h => ?_) (fun _ h => ?_)
     · obtain ⟨u, hu, h⟩ := Rust.bind_eq_ok h
       cases h
@@ -475,7 +477,7 @@ theorem sys_procinfo_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} 
     obtain ⟨g14, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨u15, h15, h⟩ := Rust.bind_eq_ok h
     have k14' := trackE_grow (g := g14) k14
-    obtain ⟨k15, kb15, hw15⟩ := uk_stackBuf E k14'.1 (by decide) h15
+    obtain ⟨k15, kb15, hw15⟩ := ukw_stackBuf E k14'.1 (by decide) h15
     have k15' : TrackE σ q st t.2 { u14.2 with heap := g14, mem := u15.2.1, stack := u15.2.2 } := ⟨k15, k14'.2⟩
     obtain ⟨u16, h16, h⟩ := Rust.bind_eq_ok h
     have k16 := trackE_kOnly k15' (hProcess_name _) h16
@@ -483,7 +485,7 @@ theorem sys_procinfo_ran {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} 
     obtain ⟨u18, _, h⟩ := Rust.bind_eq_ok h
     obtain ⟨m1, hm1, h⟩ := Rust.bind_eq_ok h
     have k17 : TrackE σ q st t.2 { u16.2 with mem := m1 } :=
-      ⟨uk_copyFromList k16.1 (subslice_kernelBuf kb15 hw15 h17) hm1, k16.2⟩
+      ⟨ukw_copyFromList k16.1 (subslice_kernelBuf kb15 hw15 h17) hm1, k16.2⟩
     obtain ⟨g17, _, h⟩ := Rust.bind_eq_ok h
     cases h
     exact trackE_grow k17

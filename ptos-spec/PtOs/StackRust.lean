@@ -58,10 +58,16 @@ def PureB {α : Type} (f : Rust.Slice → UInt64 → Mm.St → Rust.Out (α × M
 theorem pure_of_pureB {α : Type} {f : Rust.Slice → UInt64 → Mm.St → Rust.Out (α × Mm.St)} (h : PureB f) : Pure f :=
   fun s o x q e => by rw [h s o x q e]
 
+/-- The buffers' addresses, the process table, the strong counts and the
+memory maps of the process objects. -/
+abbrev KeptT := (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat × Rust.Field (Option Mm.Mm) ×
+  Rust.Field UInt32
+
 /-- What the memory map's code leaves alone: the buffers' addresses, the
-process table and the strong counts of the process objects. -/
-def Kept (st : Mm.St) : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat :=
-  (st.bufs.addr, st.TABLE, st.Process_strong)
+process table, the strong counts and the memory maps of the process
+objects. -/
+def Kept (st : Mm.St) : KeptT :=
+  (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm, st.Process_pid)
 
 /-! ## Kernel-owned buffers along a run -/
 
@@ -102,11 +108,13 @@ theorem bufsK_create {σ : Sys} {p a l1 l2 : Nat} {b : Rust.Bufs} (pre : CreateP
 theorem reach_ok {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
     (h : Reach c σ0 s0 st0 p a st) (ho : ∀ σ s, Mmu.Rel c.mmu σ (mmuSt st) s → OK σ st st') :
     Reach c σ0 s0 st0 p a st' := by
-  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, hot⟩ := h
+  obtain ⟨σ, P, l, hasm, hn, hs, hr, hh, hot, hfl⟩ := h
   have o := ho σ _ hr
   obtain ⟨hs', hr'⟩ := rel_mem (m' := mmuSt st') hr o.pool o.asids (fun x hx => o.mem x (Or.inl hx))
   have e : Mmu.after l s0 (mmuSt st') = { Mmu.after l s0 (mmuSt st) with mem := armMem st'.mem } := rfl
-  refine ⟨σ, P, l, by rw [o.asm]; exact hasm, hn, ?_, ?_, hh, hot⟩
+  have hfl' : FL c st0 → FL c st' := fun f0 =>
+    fl_mem hr (hfl f0) o.pool o.asids (fun x hx => o.mem x (Or.inr (Or.inr hx)))
+  refine ⟨σ, P, l, by rw [o.asm]; exact hasm, hn, ?_, ?_, hh, hot, hfl'⟩
   · rw [e]
     exact Mmu.steps_trans hs hs'
   · rw [e]
@@ -137,7 +145,7 @@ theorem reach_placeBytes {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} 
     have : ¬UInt64.size < (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat + l.length := fun e => hc (Or.inr (Or.inr e))
     rw [hlen]
     omega
-  obtain ⟨σ, P, l', hasm, hn, hs, hr, hh, hot⟩ := h
+  obtain ⟨σ, P, l', hasm, hn, hs, hr, hh, hot, hfl⟩ := h
   have hK := bufsK_others hot hb _ _ h0 hw
   let st' : Mm.St := { st with mem := fun x => if (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
       x < (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat + l.length then
@@ -157,7 +165,15 @@ theorem reach_placeBytes {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} 
           cases e1)
     · exact if_neg e)
   have e : Mmu.after l' s0 (mmuSt st') = { Mmu.after l' s0 (mmuSt st) with mem := armMem st'.mem } := rfl
-  refine ⟨σ, P, l', hasm, hn, ?_, ?_, hh, hot⟩
+  have hfl' : FL c st0 → FL c st' := fun f0 => fl_mem hr (hfl f0) rfl rfl (fun x hx => by
+    show (if _ then _ else st.mem x) = st.mem x
+    by_cases e : (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat ≤ x ∧
+        x < (st.bufs.addr st.bufs.n (UInt64.ofNat l.length)).toNat + l.length
+    · obtain ⟨hk, _, _, _⟩ := hK x e.1 (by rw [hlen]; exact e.2)
+      rw [hk] at hx
+      cases hx
+    · exact if_neg e)
+  refine ⟨σ, P, l', hasm, hn, ?_, ?_, hh, hot, hfl'⟩
   · show Steps σ0 s0 σ (Mmu.after l' s0 (mmuSt st'))
     rw [e]
     exact Mmu.steps_trans hs hs'
@@ -280,7 +296,7 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
     have ea : x.bufs.addr = st.bufs.addr := congrArg Prod.fst hx.2
     obtain ⟨k, e⟩ := reach_placeBytes hx.1 (bufsK_addr ea hB) ht
     refine ⟨k, ?_⟩
-    show (t.2.2.addr, x.TABLE, x.Process_strong) = Kept st
+    show (t.2.2.addr, x.TABLE, x.Process_strong, x.Process_mm, x.Process_pid) = Kept st
     rw [e]
     exact hx.2
   have hheap : ∀ (x : Mm.St) (g : Rust.Heap), R x → R { x with heap := g } := fun x g hx => ⟨reach_heap hx.1 g, hx.2⟩
@@ -349,12 +365,12 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
 
 /-! ## `elf::load` keeps the buffers -/
 
-theorem rb_pure {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+theorem rb_pure {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {a : Mmu.AddressSpace} {B : KeptT}
     (h : Reach c σ s st0 p a st ∧ Kept st = B) (e : st' = st) :
     Reach c σ s st0 p a st' ∧ Kept st' = B :=
   by rw [e]; exact h
 
-theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : KeptT}
     {va : UInt64} {data : Rust.Slice} {r : Rust.Result Unit Mm.Errno} (h : Reach c σ s st0 p m.space st ∧ Kept st = B)
     (hw : Mm.Mm.write_unchecked c m va data st = .ok (r, st')) : Reach c σ s st0 p m.space st' ∧ Kept st' = B := by
   obtain ⟨σ', P, l, _, _, _, hr, hh, _⟩ := h.1
@@ -363,7 +379,7 @@ theorem rb_write {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : N
   rw [est]
   exact h.2
 
-theorem rb_translate {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat}
+theorem rb_translate {c : Mm.Ctx} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat} {m : Mm.Mm} {B : KeptT}
     {va : UInt64} {o : Option UInt64} (h : Reach c σ s st0 p m.space st ∧ Kept st = B)
     (ht : Mm.Mm.translate c m va st = .ok (o, st')) : Reach c σ s st0 p m.space st' ∧ Kept st' = B := by
   obtain ⟨σ', P, l, _, _, _, hr, hh, _⟩ := h.1
@@ -381,7 +397,7 @@ theorem load_j_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
+    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : KeptT} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
     {mm mm' : Mm.Mm} {elf : Rust.Slice} {b : Bool} {r : Rust.Result UInt64 Mm.Errno}
     (h0 : Reach c σ s st0 p mm.space st ∧ Kept st = B) (h : Mm.load.j c u16_at u64_at u32_at mm elf b st = .ok (r, mm', st')) :
     Reach c σ s st0 p mm'.space st' ∧ Kept st' = B := by
@@ -519,7 +535,7 @@ theorem load_reachB {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame)
     {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
     {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
     {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
-    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
+    (h16 : PureB u16_at) (h64 : PureB u64_at) (h32 : PureB u32_at) {B : KeptT} {σ : Sys} {s : State} {st0 st st' : Mm.St} {p : Nat}
     {mm mm' : Mm.Mm} {elf : Rust.Slice} {r : Rust.Result UInt64 Mm.Errno}
     (h0 : Reach c σ s st0 p mm.space st ∧ Kept st = B) (h : Mm.load c u16_at u64_at u32_at mm elf st = .ok (r, mm', st')) :
     Reach c σ s st0 p mm'.space st' ∧ Kept st' = B := by

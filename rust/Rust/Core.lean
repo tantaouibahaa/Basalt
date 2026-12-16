@@ -332,6 +332,17 @@ proof that the outcome is not `ub` thus proves that the loop terminates. -/
 def loopDec {σ ρ : Type} (m : σ → Nat) (s : σ) (body : σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
   loopN m (m s + 1) s body
 
+/-- A thread's run loop (`process_main`'s `loop`, which need not end): at most
+`n` iterations of `body` from `s` (`n` an input of the run, `St.iters`); a run
+iterating more claims nothing (`ub`). No measure: one iteration is a step of
+its own (the translation's `f.loop_1`). -/
+def loopFuel {σ ρ : Type} : Nat → σ → (σ → Out (Ctl σ ρ)) → Out (Ctl σ ρ)
+  | 0, _, _ => .ub
+  | n + 1, s, body => bind (body s) (fun c => match c with
+    | .next s' => loopFuel n s' body
+    | .brk s' => .ok (.brk s')
+    | .ret r => .ok (.ret r))
+
 /-- A loop measure written with checked arithmetic: its value, or `0` if
 it panics (then it cannot decrease, and `loopDec` gives `ub`). -/
 def measureOf : Out UInt64 → Nat

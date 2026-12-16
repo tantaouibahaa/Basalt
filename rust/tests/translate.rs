@@ -2,8 +2,8 @@
 //! subset, and that it refuses what is outside it.
 
 use basalt_rust::translate::{
-    DEVICE_MEASURE, Dep, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, SysReg, Unit, UnitFile, translate_files,
-    translate_source,
+    DEVICE_MEASURE, Dep, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, SysReg, THREAD_MEASURE, Unit, UnitFile,
+    translate_files, translate_source,
 };
 
 const T: Unit = Unit {
@@ -1177,8 +1177,8 @@ fn process_creation_options_and_matches() {
     // `format!` of integers.
     let t = pct_ok(&[], "pub fn f(k: u32) -> String { format!(\"pid{}x\", k) }");
     assert!(t.contains("(Rust.decimal k.toNat) ++ ([(120 : UInt8)] : List UInt8)"), "{t}");
-    pct_refused(&[], "pub fn f(s: String) -> String { format!(\"{}\", s) }", "`format!` of integers only");
-    pct_refused(&[], "pub fn f(k: u32) -> String { format!(\"{:x}\", k) }", "only placeholders are `{}`");
+    pct_refused(&[], "pub fn f(s: String) -> String { format!(\"{}\", s) }", "`format!` of integers");
+    pct_refused(&[], "pub fn f(k: u32) -> String { format!(\"{:x}\", k) }", "only placeholders are `{}` and `{:#x}`");
 }
 
 #[test]
@@ -1237,4 +1237,115 @@ fn process_creation_drops() {
     pct_refused(&[], "pub fn f(p: Arc<P>) { let _ = p; }", "a pattern that drops an `Arc`");
     // A `let _ = e` of a tuple holding an `Arc` (whose drop is not followed).
     pct_refused(&[], "pub fn f() -> Result<usize, Code> { let _ = (v::open(\"/\")?, 1u64); Ok(0) }", "a `_` pattern on a value holding an `Arc`");
+}
+
+/// `PCT` with a thread's run loop in `f` (`THREAD_MEASURE`), the record `G`
+/// also an object (its field `x`), an enum with named fields, `&mut G` and
+/// `Display` opaque functions.
+const THR: Unit = Unit {
+    objects: &[Object { name: "P", fields: &["mm", "id", "files", "st"] }, Object { name: "G", fields: &["x"] }],
+    loop_hints: &[LoopHint { func: "f", measure: THREAD_MEASURE }],
+    extern_opaque: &[
+        ExternOpaque { path: "crate::v::write", sig: "fn write(d: &[u8]) -> usize", reason: "a test" },
+        ExternOpaque { path: "crate::v::go", sig: "fn go(g: &mut G) -> u64", reason: "a test" },
+        ExternOpaque { path: "crate::v::E::fmt", sig: "fn E_fmt(e: E) -> String", reason: "a test" },
+    ],
+    type_hints: &[basalt_rust::translate::TypeHint { func: "f", var: "s", ty: "i32" }],
+    opaque: &[],
+    opaque_drops: &[OpaqueDrop { name: "F", reason: "a test" }, OpaqueDrop { name: "T2", reason: "a test" }],
+    ..PCT
+};
+const THR_H: &str = "use lib::sync::Mutex;\nuse alloc::sync::Arc;\nuse alloc::string::String;\nuse alloc::collections::BTreeMap;\n\
+    use crate::sync::IrqSpinLock;\nuse preemptive_threads::sync::WaitQueue;\nuse core::sync::atomic::{fence, Ordering};\nuse crate::v;\n\
+    pub struct F;\npub struct N;\npub struct T2 { pub n: u64 }\n\
+    pub struct P { pub id: u32, pub mm: Mutex<Option<M>>, pub files: Mutex<T2>, pub st: IrqSpinLock<Option<i32>>, pub n: u64 }\n\
+    pub struct G { pub x: [u64; 4], pub a: u64, pub b: u64 }\n\
+    pub enum E { A { a: u64, k: u16 }, B(u16), C }\n\
+    pub fn h(g: &G) -> u64 { 0 }\n\
+    static TABLE: IrqSpinLock<BTreeMap<u32, Arc<P>>> = IrqSpinLock::new(BTreeMap::new());\n\
+    static Q: WaitQueue = WaitQueue::new();\n";
+
+fn thr(extra: &[&'static str], src: &str) -> Result<String, String> {
+    let only: Vec<&'static str> =
+        CODE.iter().copied().chain(["E", "TABLE", "Q", "K", "R", "M", "T2"]).chain(extra.iter().copied()).chain(["f"]).collect();
+    let u = Unit { only: Box::leak(only.into_boxed_slice()), ..THR };
+    translate_files(&u, &format!("{MMT_H}{THR_H}{src}"), &[(&E_FILE, E_SRC.to_string())], &[], &[(&MM_DEPS[0], SP_SRC.to_string())])
+}
+
+fn thr_ok(extra: &[&'static str], src: &str) -> String {
+    thr(extra, src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+fn thr_refused(extra: &[&'static str], src: &str, msg: &str) {
+    match thr(extra, src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
+
+#[test]
+fn process_threads() {
+    // A thread's run loop: `f.pre`, `f.loop_1` (one iteration), `f.post`, and
+    // `f` their composition with at most `st.iters` iterations; `break v`'s
+    // value carried in the loop state; `&mut g` of a record to an opaque
+    // function (its new value given back); `&g` of the record where the
+    // object is expected (on the stack, `Rust.stackObj`); `fence` does
+    // nothing; a `mut` record parameter.
+    let t = thr_ok(
+        &["h"],
+        "pub fn f(p: Arc<P>, mut g: G) { fence(Ordering::SeqCst); \
+         let s = loop { let e = v::go(&mut g); if e == 0 { break 3; } let w = h(&g); g.a = w; }; let z = s; }",
+    );
+    assert!(t.contains("def f.pre ") && t.contains("def f.loop_1 ") && t.contains("def f.post "), "{t}");
+    assert!(t.contains("@Rust.loopFuel (G × UInt32 × St) (Unit × St) s0.2.2.iters s0 (fun s1 => f.loop_1 c go drop_T2 p g s1)"), "{t}");
+    assert!(t.contains("  iters : Nat") && t.contains(".ok (g, (0 : UInt32), st)"), "{t}");
+    assert!(t.contains("Rust.bind (go g_1 st_1)") && t.contains("let g_2 := t.1.2"), "{t}");
+    assert!(t.contains("Rust.bind (Rust.stackObj st_2.stack)") && t.contains("G_x := Rust.Field.set st_2.G_x o.1 g_2.x") && t.contains("h c o.1"), "{t}");
+    assert!(t.contains("let brk := (3 : UInt32)\n  .ok (Rust.Ctl.brk (g_2, brk, st_2))") && t.contains("let s_2 := brk'_1"), "{t}");
+    thr_refused(&[], "pub fn f(s0: u64) { loop { break; } }", "the composition's names");
+    // Refused: a second run loop, a nested one, a local of what precedes the
+    // loop used in it, `&mut` of something other than a local record, a
+    // run loop's value of another type.
+    thr_refused(&[], "pub fn f() { loop { break; } loop { break; } }", "a second run loop");
+    thr_refused(&[], "pub fn f() { loop { loop { break; } } }", "inside a loop");
+    thr_refused(&[], "pub fn f(p: Arc<P>) { let k = p.id; loop { if k == 0 { break; } } }", "does not carry");
+    thr_refused(&[], "pub fn f(mut g: G) { loop { let e = v::go(&mut g.x); break; } }", "of a local record");
+    thr_refused(&[], "pub fn f() { let s = loop { break 1u64; }; }", "another type");
+    thr_refused(&[], "pub fn f(mut k: u64) { loop { break; } }", "only plain identifier parameters");
+}
+
+#[test]
+fn process_exit_constructs() {
+    let f = |src: &str| format!("pub fn f() {{ loop {{ break; }} }}\n{src}");
+    // `x.f.lock().take()` of an `Option` with drop glue; `values()` of a
+    // locked map as a loop and through `filter`/`map`/`collect`;
+    // `v.extend(o)` of an `Option`; a wait queue's `wake_all()`; `IrqSpinLock<Option<i32>>`.
+    let t = thr_ok(
+        &["g"],
+        &f("pub fn g(p: &Arc<P>) { drop(p.mm.lock().take()); *p.st.lock() = Some(3); let mut r: Vec<Arc<P>> = Vec::new(); \
+            { let mut t = TABLE.lock(); for c in t.values() { if c.id == 0 { } } \
+              let gone: Vec<u32> = t.values().filter(|c| c.id != 0).map(|c| c.id).collect(); \
+              for k in gone { r.extend(t.remove(&k)); } } drop(r); Q.wake_all(); }"),
+    );
+    assert!(t.contains("let v := (st.P_mm p)\nlet st_1 := { st with P_mm := Rust.Field.set st.P_mm p Option.none }\nRust.bind (Rust.dropOptM (M.drop c) v st_1)"), "{t}");
+    assert!(t.contains("Rust.mapValues") && t.contains("@Rust.filterMapM") && t.contains("Rust.Heap.collect"), "{t}");
+    assert!(t.contains("Rust.Heap.extendOpt") && t.contains("Rust.optToList") && t.contains("Q_wake_all"), "{t}");
+    assert!(t.contains("Rust.dropListM (P.dropArc c"), "{t}");
+    // Patterns of variants with named fields, a literal inside a variant's
+    // pattern (a match of one column), `{:#x}` and an enum's `Display`.
+    let t = thr_ok(
+        &["g"],
+        &f("pub fn g(e: E, x: u64) -> String { let n = match e { E::A { a, .. } => a, E::B(0) => 1, E::B(_) => 2, E::C => 3 }; \
+            format!(\"{} {:#x} {}\", n, x, e) }"),
+    );
+    assert!(t.contains("| A (a : UInt64) (k : UInt16)") || t.contains("| A (f0 : UInt64) (f1 : UInt16)"), "{t}");
+    assert!(t.contains("(if x_") && t.contains("= (0 : UInt16) then"), "{t}");
+    assert!(t.contains("Rust.hexAlt x.toNat") && t.contains("E_fmt e"), "{t}");
+    // Refused: a field that is not the variant's, a pattern missing fields,
+    // other placeholders, `{}` of an enum without its `Display`.
+    thr_refused(&["g"], &f("pub fn g(e: E) -> u64 { match e { E::A { z, .. } => z, _ => 0 } }"), "no field `z`");
+    thr_refused(&["g"], &f("pub fn g(e: E) -> u64 { match e { E::A { a } => a, _ => 0 } }"), "missing fields");
+    thr_refused(&["g"], &f("pub fn g(x: u64) -> String { format!(\"{:#o}\", x) }"), "`{}` and `{:#x}`");
+    thr_refused(&["g"], &f("pub fn g(k: K) -> String { format!(\"{}\", k) }"), "without its `Display`");
+    thr_refused(&["g"], &f("pub fn g(p: &Arc<P>) { let o = p.files.lock().take(); }"), "unknown method `T2::take`");
 }

@@ -11,6 +11,18 @@ PR #2), which the model follows.
 
 ## What is proved
 
+* **`PtOs.Life.ptos_v1_isolation`** (`PtOs/Lifecycle.lean`, section "The
+  process lifecycle and the v1 theorem" below), pt-os's v1 headline: from
+  reset (`Boot.BootPre`), through the assembly boot path and the Rust boot
+  path to `kernel_main` (`KernelFree.reset_to_relF`), every state reachable
+  by any sequence of system calls (`dispatch`, inside `process_main`'s run
+  loop), process starts and exits (`process_main`, `exit_process`), the
+  kernel's own `spawn` and `wait`, interrupts and other kernel code, and
+  switches (`Reach`), under the contracts of the untranslated functions as
+  `Reach` states them, is related by `Mmu.RelF` to a state of the
+  isolation model reached by accepted `Steps`, so satisfies `Good`, so
+  `el0_isolation` and `el1_fetch_text` hold there. The section "What v1
+  still assumes for pt-os" at the end of this file lists what it rests on.
 * `PtOs.el0_isolation` (`PtOs/Isolation.lean`): in a state satisfying `Good σ s`, with
   address space `p` loaded in `TTBR0_EL1` and the CPU at EL0, every access
   (load, store, fetch) that any `AllowedTranslator` translates (any mix of
@@ -629,10 +641,9 @@ PR #2), which the model follows.
   user copies, `translate`, the ELF loader, the system call layer and the
   boot path's untranslated calls are proved only for the runs that
   return (`irq_dispatch` also totally in release builds, "The interrupt
-  dispatch"); that `RelF` holds through `syscall::dispatch` is not
-  composed (its pieces are: `sbrk_relF`, the copies, `relF_mem` for the
-  kernel-object calls, whose contract `KOnly` would also have to exclude
-  writes to free frames).
+  dispatch"). That `RelF` holds through `syscall::dispatch` is now
+  composed (`SyscallLife.dispatch_life`, with `KOnly` excluding writes to
+  free frames; section "The process lifecycle and the v1 theorem").
 * Multi-core runs (each core's EL0 steps against a shared TLB invalidated
   by broadcast `TLBI`s; hardware assumption 2).
 * Boot, beyond the section "Boot path": entry at EL2 or EL3
@@ -1785,7 +1796,7 @@ code of the exception paths") for these functions. Assumed:
   reaping".
 * **Kernel buffers** (`KernelBuf`, `rust/README.md` trusted base item 18):
   the buffers the copies use (`vec!` buffers, stack arrays) are in no page
-  table and no user frame. **Proved from the layout** (`PtOs/BufLayout.lean`):
+  table, no user frame and no free frame. **Proved from the layout** (`PtOs/BufLayout.lean`):
   in every state reached by `Steps` from `σBoot`, a byte range in the
   kernel's memory after its three tables, `[0x4011b000, __kernel_end)`, is
   a `KernelBuf` (`kdata_kernelBuf`, `heap_kernelBuf`,
@@ -1913,9 +1924,12 @@ the `sys_*` functions (item 11, "The Rust code of the exception paths";
 "The memory system calls"). Assumed instead, stated precisely:
 
 * **`KOnly`**: the opaque functions of the system call layer change no
-  page table, no user frame, nothing of the frame allocator or the ASIDs,
-  no `asm!` log, no buffer address and no process's memory map, and (new)
-  no strong count of a process object and not the process table, as the
+  page table, no user frame, no frame the model has free (`Guarded`; no
+  use after free, as the switch contract for `guardFree σ` says of the
+  threads that run while the caller is switched out), nothing of the frame
+  allocator or the ASIDs, no `asm!` log, no buffer address and no
+  process's memory map, no strong count of a process object, no process's
+  pid (an immutable field) and not the process table, as the
   calling thread sees them (what other threads do while it blocks in a
   pipe, the console, a wait queue or `sleep` is their own steps, as
   `SwitchOk`); they may change the fd tables and working directories and
@@ -1936,9 +1950,10 @@ the `sys_*` functions (item 11, "The Rust code of the exception paths";
   (`PureB`). The functions both `sys_spawn` and `spawn` call carry both
   contracts.
 * The state invariants `dispatch_done` takes (`Objs`, `TtbrQ`, `hself`,
-  `hkeys`) are the process lifecycle's (`ProcLife.lean` proves its own
-  version of them on a model of the protocol, read off `process.rs`); that
-  every reachable state satisfies them is not proved on the translation.
+  `hkeys`) are now proved of every reachable state on the translation
+  (`Lifecycle.reach_pre`; section "The process lifecycle and the v1
+  theorem"); `ProcLife.lean`'s model of the protocol is no longer what
+  they rest on.
 
 Findings: no isolation bug in `syscall.rs`. Every user pointer goes
 through `copy_in`/`copy_out`/`check`/`read_cstr` on the caller's own
@@ -1952,10 +1967,10 @@ so their translations are unchanged and right.
 Not proved: the opaque functions' contracts (the VFS, pipes, fd tables,
 process table, console, scheduler); that the kernel's buffers lie in the
 heap or the boot stacks (the allocator's and rustc's placement, section
-"The memory system calls"); that `dispatch`'s state invariants hold in
-every reachable state; that `dispatch` keeps `RelF` (`KOnly` does not say
-that the opaque functions write no free frame);
-the compiled code of any of this.
+"The memory system calls"); the compiled code of any of this.
+`dispatch`'s state invariants in every reachable state and `RelF` through
+`dispatch` are proved (section "The process lifecycle and the v1
+theorem").
 
 ## Process creation and reaping (`PtOs/ProcDrop.lean`, `WaitRust.lean`, `StackRust.lean`, `SpawnRust.lean`, `ProcLife.lean`)
 
@@ -2034,11 +2049,12 @@ translation's trusted base (`rust/README.md`, items 25-29: the wait queue
 model, `Arc::new`'s addresses, the drop glue of counted objects, the
 closure-method model, `Builder::spawn`, the core crate's thread values as
 opaque values); `spawn`'s `TrapFrame` is a record of the fields it sets;
-the correspondence of `ProcLife`'s events with the code sites (read off
-`process.rs`; `process_main` and `exit_process` are not translated) and
-that `dispatch`'s invariants (`Objs`, `TtbrQ`, `hself`, `hkeys`) hold in
-every reachable state, which the model's invariants justify but which is
-not proved on the translation.
+for `ProcLife.lean`'s results, the correspondence of its events with the
+code sites. `process_main` and `exit_process` are now translated too, and
+`dispatch`'s invariants (`Objs`, `TtbrQ`, `hself`, `hkeys`) are proved of
+every reachable state on the translation (section "The process lifecycle
+and the v1 theorem"); `ProcLife.lean` remains as a finer model of the
+protocol (the interleavings inside `spawn`, `race`).
 
 ## Boot path (`PtOs/Boot*.lean`)
 
@@ -2293,6 +2309,142 @@ after free** by code that is not translated (the switch contract stated
 for `guardFree σ`, the model with every free frame counted as protected:
 the threads that run while the caller is switched out write no free frame;
 `copy_from_user`'s buffer in no free frame); the translation's trusted
-base (`rust/README.md`). The syscall layer's `KOnly` contract does not yet
-say that the kernel-object calls write no free frame, so `RelF` through
-`dispatch` is not composed ("Not yet proved").
+base (`rust/README.md`). The syscall layer's `KOnly` contract now says
+that the kernel-object calls write no free frame, and `RelF` through
+`dispatch` is composed (`SyscallLife.dispatch_life`).
+
+## The process lifecycle and the v1 theorem (`PtOs/SyscallLife.lean`, `PtOs/Lifecycle.lean`)
+
+`process_main` and `exit_process` (`os/src/process.rs:357-411, 427-472`)
+are translated as files of the `ptos-mm` unit (`rust/README.md`, item 30,
+"Process threads"): `process_main` is its prologue (`process_main.pre`:
+the thread published, `set_address_space` of the process's tables), at
+most `St.iters` iterations of its run loop (`process_main.loop_1`: the
+kill check, `run_user`, and the trap's handling: `dispatch` for a system
+call, a fault report, `yield_now`), and its end (`process_main.post`:
+`exit_process`, then the drop of the thread's reference). Its untranslated
+calls are parameters (`run_user`, `classify`, `set_address_space`,
+`thread::current`, `Process::killed`, `FaultKind`'s `Display`, `write`,
+`session_ended`, `EXITED.wake_all`).
+
+Proved:
+
+* **`SyscallLife.dispatch_life`**: every run of `dispatch` that returns,
+  from `Pre` with the free list (`FL`), `hself`, `hkeys` and the calling
+  process's memory map present, is a run of accepted `Steps` to a state
+  where the calling process's invariants hold again (`Post`: `Mmu.Rel`,
+  the free list, so `Mmu.RelF`; `TtbrQ`; `Objs`; its memory map the handle
+  of its address space) and the process objects changed only as `LifeW`
+  says: the table's keys stay distinct, every count changes by the table
+  entries added or removed and one for a new process, only an object with
+  no memory map leaves the table, a new process had no reference and is in
+  the table with a memory map at its pid, an object that loses its memory
+  map has no reference left, pids of referenced objects are kept.
+  `spawn_end` (`SpawnRust.lean`) is `spawn_done` with what `spawn` does to
+  the process objects and the free list (`SpEnd`).
+* **`Lifecycle.Inv`**, the invariant of a configuration (model `σ`,
+  machine `s`, Rust state `st`, the phase of each process object's thread:
+  none, made, in its run loop, out of it; the process thread on the core):
+  `Mmu.Rel` and the free list; every memory map the handle of a live
+  address space, no two the same; the table's keys distinct and each its
+  process's pid; every strong count the table's entries plus one if its
+  thread lives; a process whose thread lives has its memory map and is in
+  the table; `TTBR0_EL1` the kernel's tables or those of the process on the
+  core. Kept by: `pre_life` (the prologue), `iter_life` with `inv_life`
+  (an iteration; `dispatch` through `dispatch_life`), `post_life`
+  (`exit_process`: the kernel's tables loaded, the address space dropped by
+  `Mmu.drop_refines` and `drop_keeps`, which is safe because it is no
+  longer loaded; the files closed, the children orphaned, the exited
+  orphans reaped: their pid is their key (`get_of_val`) and an exited
+  process has no memory map (`StatusOk`), so no running process leaves the
+  table; then the thread's reference), `spawnK_life` and `waitK_life`
+  (`os/src/main.rs`'s `spawn` and `wait`), `inv_kernel`, `inv_switch`.
+* **`reach_inv`**: `Inv` holds in every state of `Reach`; **`reach_pre`**:
+  so `dispatch_done`'s hypotheses (`Pre` with `Objs` and `TtbrQ`, `hself`,
+  `hkeys`) hold whenever a process thread is on the core, in a system
+  reached from `σBoot` by accepted `Steps`.
+* **`ptos_v1_isolation`**: from reset, every state of `Reach` from the
+  `os` crate's start state at `kernel_main` (its allocators and memory
+  those of the Rust boot path, no process yet) is `Mmu.RelF`-related to a
+  state of the isolation model reached by accepted `Steps` from `σBoot`,
+  and satisfies `Good`.
+
+Model and contract changes, none weakening the isolation theorem (`Good`,
+`KStep` and `Isolation.lean` are unchanged): `KOnly`'s `Guarded` bytes now
+include the frames the model has free, and `OK` keeps every process's pid,
+so the contracts the opaque functions must meet are stronger;
+`KernelBuf` asks the buffer to lie in no free frame, which
+`BufLayout.lean` derives as before (kernel frames are not free);
+`max_process_pages` is `KOnly` (it was only `Pure` for page-table state).
+
+Assumed, beyond the sections above, as `Reach` states it:
+
+* `MainOk`: `run_user` runs the process's user code, which writes only
+  frames of the process's address space (`UK`; each EL0 instruction does,
+  `el0_step_confined`, and interrupts in between are the kernel steps
+  below); `set_address_space(v)` logs `load_ttbr0`'s write of `v`'s tables
+  (the kernel's for 0) and changes nothing else of the `os` crate's state
+  (`SetAsOk`; `El1Rust.set_address_space_steps` proves this of the core
+  crate's translation, whose per-core cache this abstracts); the other
+  calls are `KOnly`.
+* The contracts hold in every system the state is related to by
+  `Mmu.Rel`; the stack arrays and heap buffers lie in the heap or the boot
+  stacks (`StackLayout`, `BufsLayout`).
+* `kernel` steps (interrupts with the UART handler, the scheduler, kernel
+  threads, the `os` crate's start-up): no `TTBR0_EL1` write, no byte of a
+  protected frame or of a frame the model has free written (the switch
+  contract for `guardFree σ`; `KernelFree.irq_dispatch_exit_relF` proves it
+  of the translated interrupt path given `SwitchOk`), neither allocator
+  nor any process object changed; `switch` steps load the kernel's
+  tables or those of the incoming process thread's process, which `SchedRust`'s `TcbTtbrOk` gives for the TCB's `ttbr0`
+  field, whose link to the process's memory map is assumed.
+* Granularity: each step is atomic: a whole system call (with the
+  iteration around it), a whole `spawn`, `wait` or `exit_process`.
+  Preemption inside them is covered only by the contracts' reading "as the
+  calling thread sees it" (section "The system call layer").
+* The `os` crate's state and the scheduler crate's are two translations of
+  one machine: they share the memory, the frame pool and the ASIDs, and the
+  `os` crate's start state at `kernel_main` holds the Rust boot path's.
+
+Findings: no isolation bug. `exit_process` can reap its own process
+(detached, with its status just set): its table entry and its thread's
+reference are then dropped in turn, the last with no memory map left, which
+the proof covers.
+
+## What v1 still assumes for pt-os
+
+`ptos_v1_isolation` rests on these, each detailed in the sections above:
+
+1. **Hardware**: the ARM64 model (validated against QEMU and Apple M4),
+   one core, the hardware assumptions ("Hardware assumptions").
+2. **Translation**: `basalt-rust` and the `asm!` primitives
+   (`rust/README.md`, trusted base), and that the compiled code behaves as
+   its translation: on the bytes are proved only the boot path, the
+   context switch, the vectors and EL0 paths, and the calling-convention
+   discipline of `irq_dispatch`, `schedule_impl` and the functions they
+   call (under A1, A2 and the contracts of `__pt_switch`, the UART
+   handler, the entry closure's drop glue and the panic sinks); a
+   functional simulation of the compiled Rust against its translation
+   remains.
+3. **Untranslated functions under contracts**: the VFS, pipes, fd tables,
+   the process table's accessors, the console, the scheduler's blocking
+   calls and statistics (`KOnly`, `KOnlyR`, `FindOk`, `ListOk`,
+   `StatusOk`, `AllocOkR`, `PureB`); `process_main`'s own calls
+   (`MainOk`: `run_user` confined to the process's frames,
+   `set_address_space` loading the given tables); `Builder::spawn`; the
+   boot path's breadcrumbs, heap `init` and idle thread (`Calls`).
+4. **Kernel code between process steps**: the UART handler,
+   `fatal_exception`, the scheduler and kernel threads write no protected
+   or free frame, no `TTBR0_EL1` but a switch's load of the incoming
+   thread's tables, and change neither allocator nor any process object
+   (the switch contract for `guardFree σ`).
+5. **Atomic steps**: each system call, `spawn`, `wait` and exit is one
+   step; preemption inside them only through the contracts.
+6. **Layout**: buffers in the heap or the boot stacks (rustc's and the
+   allocator's placement), the field offsets the binary ties read, the
+   identity map and `VBAR_EL1` after boot.
+7. **Boot**: entry at EL1 on the primary core of the `virt` image; the
+   `os` crate's start state at `kernel_main` is the Rust boot path's.
+8. **Runs that return**: the theorem is about runs that return (a panic
+   aborts); freedom from panics is proved only where "Total correctness"
+   says.

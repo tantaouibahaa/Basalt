@@ -592,6 +592,7 @@ fn translate_multi(
         if !unit.mutex_type.is_empty() {
             cx.uses_objs |= blocks.iter().any(|b| procs::calls_in(b, "new", "Arc"));
             cx.uses_waits |= blocks.iter().any(|b| procs::methods_in(b, &["wait_until", "wait_until_interruptible"]));
+            cx.uses_iters |= cx.thread_hints.iter().any(|h| h == name);
         }
     }
     let mut out = String::new();
@@ -1073,9 +1074,17 @@ struct Cx<'s> {
     discr: HashMap<String, u128>,
     /// The fields of enum variants with fields (`Other(u32)`), by `Enum::Variant`.
     variant_fields: HashMap<String, Vec<Ty>>,
+    /// The field names of enum variants with named fields (`Exception {
+    /// esr, far }`), by `Enum::Variant`, in declaration order.
+    variant_names: HashMap<String, Vec<String>>,
     /// Functions whose `while let` runs while a device answers
     /// (`LoopHint` with the measure `DEVICE_MEASURE`).
     dev_hints: Vec<String>,
+    /// The functions whose `loop` is a thread's run loop (`THREAD_MEASURE`).
+    thread_hints: Vec<String>,
+    /// A translated function has a thread's run loop: the state has `iters`,
+    /// how many iterations it may make (`Rust.loopFuel`).
+    uses_iters: bool,
     /// Structs of the unit that derive `Copy` (a shared reference to one is
     /// its value).
     copy_structs: Vec<String>,
@@ -1169,6 +1178,16 @@ const NEEDS_STATE: &str = "\u{0}needs state";
 /// run's bound, `Rust.Dev.left`. Each iteration must read the device.
 pub const DEVICE_MEASURE: &str = "@device";
 
+/// The measure of a `LoopHint` for a thread's run loop (`process_main`'s
+/// `loop`), which need not end: its body is translated as a definition of its
+/// own, `f.loop_1` (one iteration), what precedes it as `f.pre` and what
+/// follows it as `f.post`; the function runs at most `St.iters` iterations
+/// (`Rust.loopFuel`). `let x = loop { .. break v .. }` is supported.
+pub const THREAD_MEASURE: &str = "@thread";
+
+/// The hidden local carrying a thread loop's `break` value.
+const THREAD_BRK: &str = "brk'";
+
 impl<'s> Cx<'s> {
     fn new(unit: &'s Unit, src: &'s str) -> Self {
         Cx {
@@ -1212,7 +1231,10 @@ impl<'s> Cx<'s> {
             child_mods: Vec::new(),
             discr: HashMap::new(),
             variant_fields: HashMap::new(),
+            variant_names: HashMap::new(),
             dev_hints: Vec::new(),
+            thread_hints: Vec::new(),
+            uses_iters: false,
             copy_structs: Vec::new(),
             dep_items: HashMap::new(),
             froms: Vec::new(),
@@ -1417,7 +1439,9 @@ impl<'s> Cx<'s> {
         if !i.generics.params.is_empty() {
             return err(i.span(), &f, "generic impl");
         }
-        if !self.structs.contains_key(tname) && !self.objects.contains_key(tname) {
+        // (In the `os` crate, a method of an enum of the unit too: `FaultKind::signal`.)
+        let os_enum = !self.unit.mutex_type.is_empty() && self.enums.contains_key(tname);
+        if !self.structs.contains_key(tname) && !self.objects.contains_key(tname) && !os_enum {
             return err(i.span(), &f, format!("impl of `{tname}`, not a struct or object of the unit"));
         }
         check_attrs_with(&m.attrs, &f, &["inline"])?;
@@ -1561,6 +1585,11 @@ impl<'s> Cx<'s> {
                 ("AtomicBool", []) if self.is_std(&n, "core::sync::atomic::AtomicBool") => return atomic(Ty::Bool),
                 ("AtomicU8", []) if self.is_std(&n, "core::sync::atomic::AtomicU8") => return atomic(Ty::U8),
                 ("AtomicU32", []) if self.is_std(&n, "core::sync::atomic::AtomicU32") => return atomic(Ty::U32),
+                // In the `os` crate: `AtomicI32` (`Process::kill_status`), its
+                // two's-complement bits.
+                ("AtomicI32", []) if !self.unit.mutex_type.is_empty() && self.is_std(&n, "core::sync::atomic::AtomicI32") => {
+                    return atomic(Ty::I32);
+                }
                 ("AtomicU64", []) if self.is_std(&n, "core::sync::atomic::AtomicU64") => return atomic(Ty::U64),
                 ("AtomicUsize", []) if self.is_std(&n, "core::sync::atomic::AtomicUsize") => return atomic(Ty::U64),
                 ("UnsafeCell", [a]) if self.is_std(&n, "core::cell::UnsafeCell") => {
@@ -1595,8 +1624,13 @@ impl<'s> Cx<'s> {
                         Ty::Adt(n) => self.structs.contains_key(n),
                         Ty::Vec(e) => matches!(&**e, Ty::Adt(n) if self.structs.contains_key(n)),
                         // In the `os` crate: an `Option` of a value of the core
-                        // crate (`Option<Thread>`).
-                        Ty::Option(e) => !self.unit.mutex_type.is_empty() && matches!(&**e, Ty::Ext(_)),
+                        // crate (`Option<Thread>`), of an integer (`Option<i32>`)
+                        // or of a struct of the unit (`Option<Fault>`).
+                        Ty::Option(e) => {
+                            !self.unit.mutex_type.is_empty()
+                                && (matches!(&**e, Ty::Ext(_) | Ty::I32 | Ty::U32 | Ty::U64)
+                                    || matches!(&**e, Ty::Adt(n) if self.structs.contains_key(n)))
+                        }
                         _ => false,
                     };
                     if !ok {
@@ -1724,6 +1758,10 @@ impl<'s> Cx<'s> {
             // device reads left before the run's bound (`Rust.Dev.left`).
             if h.measure == DEVICE_MEASURE {
                 self.dev_hints.push(h.func.to_string());
+                continue;
+            }
+            if h.measure == THREAD_MEASURE {
+                self.thread_hints.push(h.func.to_string());
                 continue;
             }
             let e: Expr = syn::parse_str(h.measure).map_err(|e| format!("loop hint `{}`: {e}", h.measure))?;
@@ -2560,12 +2598,30 @@ impl<'s> Cx<'s> {
                                 }
                                 let t = self.ty(&fld.ty, None)?;
                                 if !matches!(t, Ty::U64 | Ty::U32 | Ty::U8 | Ty::Bool)
-                                    && !(!self.unit.mutex_type.is_empty() && matches!(t, Ty::I64 | Ty::I32 | Ty::Str | Ty::Slice(false)))
+                                    && !(!self.unit.mutex_type.is_empty() && matches!(t, Ty::I64 | Ty::I32 | Ty::U16 | Ty::Str | Ty::Slice(false)))
                                 {
                                     return err(fld.span(), &f, "a variant's field must be an integer or a `bool`");
                                 }
                                 tys.push(t);
                             }
+                        }
+                        // In the `os` crate, a variant with named fields
+                        // (`Exception { esr: u64, far: u64 }`): integers,
+                        // `bool`s and enums of the unit, in declaration order
+                        // (`E::V { a, b }` patterns name them).
+                        Fields::Named(fs) if self.multi && !self.unit.mutex_type.is_empty() && v.discriminant.is_none() => {
+                            let mut names = Vec::new();
+                            for fld in &fs.named {
+                                let t = self.ty(&fld.ty, None)?;
+                                let ok = matches!(t, Ty::U64 | Ty::U32 | Ty::U16 | Ty::U8 | Ty::Bool | Ty::I64 | Ty::I32)
+                                    || matches!(&t, Ty::Adt(n) if self.enums.contains_key(n));
+                                if !ok {
+                                    return err(fld.span(), &f, "a variant's field must be an integer, a `bool` or an enum of the unit");
+                                }
+                                names.push(fld.ident.as_ref().map(|i| i.to_string()).unwrap_or_default());
+                                tys.push(t);
+                            }
+                            self.variant_names.insert(format!("{name}::{}", v.ident), names);
                         }
                         _ => return err(v.span(), &f, "only enums of unit variants (and, in a unit of several files, of variants with integer fields)"),
                     }
@@ -2849,6 +2905,9 @@ impl<'s> Cx<'s> {
             if self.uses_waits {
                 out.push_str("; `waits` bounds how often a wait on a wait queue blocks (`Rust.waitUntil`)");
             }
+            if self.uses_iters {
+                out.push_str("; `iters` bounds how many iterations a thread's run loop makes (`Rust.loopFuel`)");
+            }
             if self.state_has_dev() {
                 out.push_str("; `dev` is the devices (`Rust.Dev`: the values device reads return, and the log of MMIO accesses)");
             }
@@ -2883,6 +2942,9 @@ impl<'s> Cx<'s> {
         }
         if self.uses_waits {
             out.push_str("  waits : Nat\n");
+        }
+        if self.uses_iters {
+            out.push_str("  iters : Nat\n");
         }
         let dev = self.state_has_dev();
         if dev {
@@ -3083,6 +3145,14 @@ impl<'s> Cx<'s> {
                     recv = match &r.kind {
                         syn::ReceiverKind::Reference(_, _, None) => Recv::Ref,
                         syn::ReceiverKind::Reference(_, _, Some(_)) => Recv::Mut,
+                        // `self` of an enum of the unit (in the `os` crate; a
+                        // `Copy` value): as `&self`.
+                        syn::ReceiverKind::Value
+                            if r.mutability.is_none()
+                                && !self.unit.mutex_type.is_empty() && self_ty.is_some_and(|t| self.enums.contains_key(t)) =>
+                        {
+                            Recv::Ref
+                        }
                         _ => return err(r.span(), &f, "only `&self` and `&mut self`"),
                     };
                 }
@@ -3091,7 +3161,12 @@ impl<'s> Cx<'s> {
                     let ty = self.ty(&pt.ty, self_ty)?;
                     // `mut f: impl FnMut(..)`: a closure is a function here.
                     let fn_mut = pi.mutability.is_some() && matches!(ty, Ty::Fn(..));
-                    if pi.by_ref.is_some() || pi.subpat.is_some() || (pi.mutability.is_some() && !fn_mut) {
+                    // `mut x: T` (in the `os` crate) of a value that owns
+                    // nothing (`mut frame: TrapFrame`): a local like any other.
+                    let plain_mut = pi.mutability.is_some()
+                        && !self.unit.mutex_type.is_empty()
+                        && matches!(&ty, Ty::Adt(n) if self.unit.records.iter().any(|r| r.name == n));
+                    if pi.by_ref.is_some() || pi.subpat.is_some() || (pi.mutability.is_some() && !fn_mut && !plain_mut) {
                         return err(pt.span(), &f, "only plain identifier parameters");
                     }
                     if let Ty::Adt(n) = &ty
@@ -3167,6 +3242,7 @@ impl<'s> Cx<'s> {
             fx.indexed_hints = self.indexed_hints.get(&rust_key);
             fx.loop_spans = loop_spans(block);
             fx.dev_loop = self.dev_hints.contains(&rust_key);
+            fx.thread_loop = self.thread_hints.contains(&rust_key);
             fx.mmio = self.unit.mmio.iter().any(|e| only_entry(self.unit, e).is_ok_and(|(i, n)| i == self.cur && n == rust_key));
             fx.lean = lean.clone();
             fx.generics = generics.clone();
@@ -3185,6 +3261,7 @@ impl<'s> Cx<'s> {
             for ((p, t), l) in params.iter().zip(&param_names) {
                 env.vars.push(Var::new(p.clone(), l.clone(), t.clone()));
             }
+            fx.fn_params = env.vars.iter().map(|v| v.lean.clone()).collect();
             let finish: K<'_> = Rc::new(|fx: &mut Fcx<'_>, env: Env, v: Val| fx.finish(&env, &v));
             // A closure parameter uses the state: so does the function.
             if !stateful && params.iter().any(|(_, t)| matches!(t, Ty::Fn(..))) {
@@ -3192,14 +3269,14 @@ impl<'s> Cx<'s> {
             }
             match fx.block(block, env, Some(ret.clone()), finish) {
                 Ok(body) => {
-                    result = Some((body, stateful, fx.externs.clone(), fx.opaques.clone(), fx.joins.concat()));
+                    result = Some((body, stateful, fx.externs.clone(), fx.opaques.clone(), fx.joins.concat(), fx.thread.clone()));
                     break;
                 }
                 Err(e) if e == NEEDS_STATE && !stateful => continue,
                 Err(e) => return Err(e),
             }
         }
-        let Some((body, stateful, externs, opaques, joins)) = result else {
+        let Some((body, stateful, externs, opaques, joins, thread)) = result else {
             return err(sig.span(), &f, "the state is needed but not available");
         };
         let a = line_of(sig.fn_token.span);
@@ -3233,7 +3310,13 @@ impl<'s> Cx<'s> {
             header.push_str(" (st : St)");
         }
         let out_ty = self.out_ty(&ret, &recv, mut_ty.as_deref(), stateful);
-        let text = format!("{joins}{doc}{header} :\n    Rust.Out {out_ty} :=\n{body}\n\n");
+        let text = match thread {
+            None => format!("{joins}{doc}{header} :\n    Rust.Out {out_ty} :=\n{body}\n\n"),
+            Some(t) => {
+                let doc = format!("/-- {}: `{rust_name}` (`{}`): what precedes its run loop, then at most `st.iters` iterations of `{lean}.loop_1` (`Rust.loopFuel`), then `{lean}.post`. -/\n", self.lines(a, b), self.line_text(a).trim_end_matches(" {"));
+                self.emit_thread(&lean, &header, &out_ty, &joins, &doc, &body, &t, sig.span())?
+            }
+        };
         if stateful && !self.state_emitted {
             self.pending.push_str(&text);
         } else {
@@ -3602,7 +3685,7 @@ impl Var {
 fn owns(t: &Ty) -> bool {
     match t {
         Ty::Arc(_) | Ty::Owned(_) | Ty::Glue(_) => true,
-        Ty::Option(a) => matches!(**a, Ty::Arc(_) | Ty::Owned(_)),
+        Ty::Option(a) => matches!(**a, Ty::Arc(_) | Ty::Owned(_) | Ty::Glue(_)),
         Ty::Result(a, _) => matches!(**a, Ty::Arc(_) | Ty::Owned(_)),
         Ty::Vec(e) => has_arc(e),
         _ => false,
@@ -3645,6 +3728,40 @@ impl Env {
 
 type K<'a> = Rc<dyn Fn(&mut Fcx<'a>, Env, Val) -> R<String> + 'a>;
 type KVals<'a> = Rc<dyn Fn(&mut Fcx<'a>, Env, Vec<Val>) -> R<String> + 'a>;
+
+/// A loop's translation in parts (`Fcx::loop_parts`).
+struct LoopParts {
+    /// The call of the loop's combinator.
+    call: String,
+    /// The name of its result.
+    t: String,
+    /// The name of the final loop state, and what follows the loop.
+    s2: String,
+    after: String,
+    /// What a `return` from the body does.
+    ret: String,
+    /// The number of components of the loop state.
+    n: usize,
+}
+
+/// A thread's run loop (`THREAD_MEASURE`) in parts, emitted as the
+/// definitions `f.pre`, `f.loop_1` and `f.post` (`Cx::emit_thread`).
+#[derive(Clone)]
+struct ThreadParts {
+    /// The loop state's type, the result type of a `return`, the initial
+    /// state (where the loop starts, in the function's body).
+    sty: String,
+    rty: String,
+    init: String,
+    /// The body: its binder, and the iteration.
+    s: String,
+    body: String,
+    /// What follows the loop: its binder and its text.
+    s2: String,
+    after: String,
+    /// The number of components of the loop state (the state last).
+    n: usize,
+}
 
 /// A place: a variable followed by field and index steps.
 #[derive(Clone, Debug)]
@@ -3710,6 +3827,14 @@ struct Fcx<'a> {
     /// The function's `while let` runs while a device answers
     /// (`DEVICE_MEASURE`).
     dev_loop: bool,
+    /// The function's `loop` is a thread's run loop (`THREAD_MEASURE`).
+    thread_loop: bool,
+    /// That loop, translated in parts.
+    thread: Option<ThreadParts>,
+    /// Translating it (its body and what follows it).
+    in_thread_loop: bool,
+    /// The Lean names of the function's parameters.
+    fn_params: Vec<String>,
     /// Functions an `extern` block of the function declares: their names
     /// resolve to the module's path (`crate::kernel::kernel_main`).
     foreign: Vec<String>,
@@ -3731,7 +3856,8 @@ fn lean_names(t: &str) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     let mut cur = String::new();
     let mut first = true;
-    for ch in t.chars().chain(std::iter::once(' ')) {
+    let chars: Vec<char> = t.chars().chain(std::iter::once(' ')).collect();
+    for (i, &ch) in chars.iter().enumerate() {
         if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
             if first {
                 cur.push(ch);
@@ -3739,9 +3865,14 @@ fn lean_names(t: &str) -> std::collections::HashSet<String> {
         } else if ch == '.' && !cur.is_empty() {
             first = false;
         } else {
-            if !cur.is_empty() {
+            // A name followed by ` :=` is a field set in a structure update
+            // (`{ st with Process_parent := .. }`) or a `let`'s binder: not a
+            // use.
+            let assigned = ch == ' ' && chars.get(i + 1) == Some(&':') && chars.get(i + 2) == Some(&'=');
+            if !cur.is_empty() && !assigned {
                 out.insert(std::mem::take(&mut cur));
             }
+            cur.clear();
             first = true;
         }
     }
@@ -3773,6 +3904,10 @@ impl<'a> Fcx<'a> {
             joins: Vec::new(),
             mmio: false,
             dev_loop: false,
+            thread_loop: false,
+            thread: None,
+            in_thread_loop: false,
+            fn_params: Vec::new(),
             foreign: Vec::new(),
             recv_var: "self".into(),
             local_imports: HashMap::new(),
@@ -4450,6 +4585,46 @@ impl<'a> Fcx<'a> {
                                 let new = format!("{} ++ [{}]", l.p(), x.t);
                                 let body = fx.write_place(&place, new, env, k.clone())?;
                                 Ok(format!("Rust.bind (Rust.Heap.grow {st}.heap) (fun {h} =>\nlet {st2} := {{ {st} with heap := {h} }}\n{body})"))
+                            }),
+                        )
+                    }),
+                )
+            }
+            // `v.extend(o)` of an `Option` (in the `os` crate): its value, if
+            // any, pushed (moved into the list).
+            ("extend", 1, false) if self.os() => {
+                if !self.cx.unit.heap {
+                    return err(m.span(), f, "a collection that grows in a unit without a heap (`Unit::heap`)");
+                }
+                let place = self.place(&m.receiver, &env)?;
+                let recv: &'a Expr = &m.receiver;
+                let oty = Ty::Option(Box::new(elem.clone()));
+                self.expr(
+                    &m.args[0],
+                    env,
+                    Some(oty.clone()),
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, x: Val| {
+                        if fx.deref(&x.ty) != oty {
+                            return err(m.span(), fx.file(), "`extend` of an `Option` of the list's elements only");
+                        }
+                        let place = place.clone();
+                        let k = k.clone();
+                        fx.borrow(
+                            recv,
+                            env,
+                            None,
+                            Rc::new(move |fx: &mut Fcx<'a>, env: Env, l: Val| {
+                                let st = fx.st(&env)?;
+                                let h = fx.fresh("h");
+                                let st2 = fx.fresh("st");
+                                let mut env = env;
+                                env.st = Some(st2.clone());
+                                let new = format!("{} ++ Rust.optToList {}", l.p(), paren(&x.t));
+                                let body = fx.write_place(&place, new, env, k.clone())?;
+                                Ok(format!(
+                                    "Rust.bind (Rust.Heap.extendOpt {st}.heap {}) (fun {h} =>\nlet {st2} := {{ {st} with heap := {h} }}\n{body})",
+                                    paren(&x.t)
+                                ))
                             }),
                         )
                     }),
@@ -5590,6 +5765,9 @@ impl<'a> Fcx<'a> {
         if let Some(r) = self.os_place(e, &env, &exp, k.clone()) {
             return r;
         }
+        if let Some(r) = self.record_as_object(e, &env, &exp, k.clone()) {
+            return r;
+        }
         if let Expr::Index(ix) = e
             && let Some(r) = self.os_list_index(ix, env.clone(), k.clone())
         {
@@ -5676,17 +5854,20 @@ impl<'a> Fcx<'a> {
                 }
                 // `-x` of an `i64` (in the `os` crate): `Rust.negI64` (overflows
                 // for `i64::MIN`, as rustc's checked negation).
-                UnOp::Neg(_) if self.os() => self.expr(
-                    &u.expr,
-                    env,
-                    Some(Ty::I64),
-                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
-                        if v.ty != Ty::I64 {
-                            return err(u.span(), fx.file(), "a negation of an `i64` only");
-                        }
-                        fx.bind(format!("Rust.negI64 c.ov {}", v.p()), Ty::I64, env, k.clone())
-                    }),
-                ),
+                UnOp::Neg(_) if self.os() => {
+                    let want = if exp == Some(Ty::I32) { Ty::I32 } else { Ty::I64 };
+                    self.expr(
+                        &u.expr,
+                        env,
+                        Some(want),
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| match v.ty {
+                            Ty::I64 => fx.bind(format!("Rust.negI64 c.ov {}", v.p()), Ty::I64, env, k.clone()),
+                            // `-x` of an `i32` (`-kind.signal()`).
+                            Ty::I32 => fx.bind(format!("Rust.negI32 c.ov {}", v.p()), Ty::I32, env, k.clone()),
+                            _ => err(u.span(), fx.file(), "a negation of an `i64` or an `i32` only"),
+                        }),
+                    )
+                }
                 _ => err(u.span(), f, "unsupported unary operator"),
             },
             // `x.f.get()`: a pointer to an object's `UnsafeCell<usize>` field,
@@ -5772,6 +5953,15 @@ impl<'a> Fcx<'a> {
                             }),
                         )
                     }
+                    // `u32` to `i64` (in the `os` crate): zero extension.
+                    (Some(Ty::U32), Ty::I64) if self.os() => self.expr(
+                        &c.expr,
+                        env,
+                        Some(Ty::U32),
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                            k(fx, env, Val { t: format!("UInt32.toUInt64 {}", v.p()), ty: Ty::I64 })
+                        }),
+                    ),
                     // `i32` to `i64`: sign extension.
                     (Some(Ty::I32), Ty::I64) => self.expr(
                         &c.expr,
@@ -5792,11 +5982,28 @@ impl<'a> Fcx<'a> {
                         }),
                     ),
                     (Some(Ty::U32), Ty::U32) if self.cx.multi => self.expr(&c.expr, env, Some(Ty::U32), k),
+                    // To `i64` from a value whose type is only known once it is
+                    // translated (in the `os` crate: `Errno::ENOSYS.0 as i64`).
+                    (None, Ty::I64) if self.os() => self.expr(
+                        &c.expr,
+                        env,
+                        None,
+                        Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                            let t = match v.ty {
+                                Ty::U32 => format!("UInt32.toUInt64 {}", v.p()),
+                                Ty::I32 => format!("Rust.sext32 {}", v.p()),
+                                Ty::I64 | Ty::U64 => v.t.clone(),
+                                _ => return err(c.span(), fx.file(), "unsupported cast"),
+                            };
+                            k(fx, env, Val { t, ty: Ty::I64 })
+                        }),
+                    ),
                     _ => err(c.span(), f, "unsupported cast"),
                 }
             }
             Expr::Try(t) => self.try_(t, env, k),
             Expr::ForLoop(fl) => self.for_loop(fl, env, k),
+            Expr::Loop(l) if self.thread_loop => self.thread_loop_(l, env, exp, k),
             Expr::Loop(l) => self.loop_(l, env, k),
             Expr::While(w) => self.while_(w, env, k),
             Expr::Continue(c) => {
@@ -5804,6 +6011,31 @@ impl<'a> Fcx<'a> {
                     return err(c.span(), f, "labelled `continue`");
                 }
                 self.jump("next", &env, c.span())
+            }
+            // `break v` of a thread's run loop: `v` is the loop's value,
+            // carried in its state (the hidden local `#brk`).
+            Expr::Break(b) if self.thread_loop && b.label.is_none() && b.expr.is_some() => {
+                let Some(i) = env.find(THREAD_BRK) else { return err(b.span(), f, "`break` with a value outside the run loop") };
+                if env.loops.len() != 1 {
+                    return err(b.span(), f, "`break` with a value inside a nested loop");
+                }
+                let t = env.vars[i].ty.clone();
+                let span = b.span();
+                self.expr(
+                    b.expr.as_deref().expect("value"),
+                    env,
+                    Some(t.clone()),
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                        if v.ty != t {
+                            return err(span, fx.file(), "a `break` value of another type");
+                        }
+                        let mut env = env;
+                        fx.let_("brk", &v.t, move |fx, x| {
+                            env.vars[i].lean = x;
+                            fx.jump("brk", &env, span)
+                        })
+                    }),
+                )
             }
             Expr::Break(b) => {
                 if b.label.is_some() || b.expr.is_some() {
@@ -6196,7 +6428,7 @@ impl<'a> Fcx<'a> {
                             // (in the `os` crate; elsewhere a list changed in a
                             // loop body must be returned from the same iteration).
                             || (!self.cx.unit.mutex_type.is_empty()
-                                && matches!(m.method.to_string().as_str(), "push" | "push_back" | "remove" | "drain"))
+                                && matches!(m.method.to_string().as_str(), "push" | "push_back" | "remove" | "drain" | "extend"))
                             || self.cx.fns.iter().any(|(k, f)| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method)))
                             || self.cx.dep_fns.iter().any(|(k, (f, _))| f.recv == Recv::Mut && k.ends_with(&format!("::{}", m.method))) =>
                     {
@@ -6262,8 +6494,16 @@ impl<'a> Fcx<'a> {
 
     /// The variables of `env` a loop body assigns.
     fn carried(&self, body: &Block, env: &Env) -> Vec<usize> {
-        let names = self.assigned_in(body);
-        let mut c: Vec<usize> = names.iter().filter_map(|n| env.find(n)).collect();
+        let mut names = self.assigned_in(body);
+        // A thread's run loop also carries its `break` value and the
+        // records it passes by `&mut` (`run_user(&mut frame)`).
+        if self.thread_loop {
+            names.push(THREAD_BRK.to_string());
+            names.extend(procs::mut_refs_in(body));
+        }
+        // (A `static`'s lock guard is not carried: what it holds is in the
+        // state.)
+        let mut c: Vec<usize> = names.iter().filter_map(|n| env.find(n)).filter(|&i| !matches!(env.vars[i].ty, Ty::SGuard(_))).collect();
         c.sort_unstable();
         c.dedup();
         c
@@ -6282,6 +6522,25 @@ impl<'a> Fcx<'a> {
         op: impl FnOnce(&mut Self, String, String, String, String) -> R<String>,
         k: K<'a>,
     ) -> R<String> {
+        let p = self.loop_parts(body, cond, env, idx, elem, op, k)?;
+        Ok(format!("Rust.bind ({}) (fun {} =>\nRust.loopThen {} (fun {} =>\n{}) {})", p.call, p.t, p.t, p.s2, p.after, p.ret))
+    }
+
+    /// The parts of a loop's translation (`loop_common`): the call of the
+    /// loop's combinator (`op` of the state's type, the result's, the initial
+    /// state and the body `fun i s => ..`), and what follows it as a
+    /// function of the final state `s2` (the carried variables unpacked).
+    #[allow(clippy::too_many_arguments)]
+    fn loop_parts(
+        &mut self,
+        body: &'a Block,
+        cond: Option<&'a Expr>,
+        env: Env,
+        idx: Option<(String, Ty)>,
+        elem: Option<(&'a Pat, Ty)>,
+        op: impl FnOnce(&mut Self, String, String, String, String) -> R<String>,
+        k: K<'a>,
+    ) -> R<LoopParts> {
         let carried = self.carried(body, &env);
         let (init, sty) = self.loop_state(&env, &carried);
         let s = self.fresh("s");
@@ -6293,7 +6552,9 @@ impl<'a> Fcx<'a> {
             binder = format!("{i} ");
             benv.vars.push(Var::new(name, i, ty));
         }
-        if carried.iter().any(|&i| owns(&benv.vars[i].ty) && !(self.os() && matches!(benv.vars[i].ty, Ty::Owned(_)))) {
+        // (In the `os` crate a loop may carry a struct with an opaque drop, or
+        // a list of `Arc`s it moves values into: `reaped.extend(..)`.)
+        if carried.iter().any(|&i| owns(&benv.vars[i].ty) && !(self.os() && matches!(benv.vars[i].ty, Ty::Owned(_) | Ty::Vec(_)))) {
             return err(body.span(), self.file(), "a loop assigns a variable holding an `Arc`");
         }
         benv.loops.push(carried.clone());
@@ -6392,7 +6653,7 @@ impl<'a> Fcx<'a> {
         let after = k(self, aenv, Val::unit())?;
         let ret = if env.loops.is_empty() { "(fun r => .ok r)" } else { "(fun r => .ok (Rust.Ctl.ret r))" };
         let t = self.fresh("t");
-        Ok(format!("Rust.bind ({call}) (fun {t} =>\nRust.loopThen {t} (fun {s2} =>\n{pre2}{after}) {ret})"))
+        Ok(LoopParts { call, t, s2, after: format!("{pre2}{after}"), ret: ret.to_string(), n: carried.len() + usize::from(env.st.is_some()) })
     }
 
     /// `for i in lo..hi { body }` (`Rust.forRange`: the measure `hi - lo`
@@ -7468,6 +7729,33 @@ impl<'a> Fcx<'a> {
                     }
                     _ => err(pp.span(), f, "unsupported path pattern"),
                 }
+            }
+            // `E::V { a, b: p, .. }` for a variant with named fields (in the
+            // `os` crate): its fields by name, `_` for those `..` leaves out.
+            Pat::Struct(ps) if self.os() && ps.qself.is_none() && ps.path.segments.len() == 2 => {
+                let segs: Vec<String> = ps.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                let Ty::Adt(t) = ty else { return err(ps.span(), f, "unsupported struct pattern") };
+                if segs[0] != *t {
+                    return err(ps.span(), f, "unsupported struct pattern");
+                }
+                let key = format!("{t}::{}", segs[1]);
+                let (Some(names), Some(tys)) = (self.cx.variant_names.get(&key).cloned(), self.cx.variant_fields.get(&key).cloned()) else {
+                    return err(ps.span(), f, format!("no variant `{}` with named fields", segs[1]));
+                };
+                let mut parts: Vec<Option<String>> = vec![None; names.len()];
+                for fp in &ps.fields {
+                    let Member::Named(id) = &fp.member else { return err(fp.span(), f, "a field by name") };
+                    let Some(j) = names.iter().position(|n| id == n) else { return err(fp.span(), f, format!("no field `{id}`")) };
+                    if parts[j].is_some() {
+                        return err(fp.span(), f, "a field named twice");
+                    }
+                    parts[j] = Some(paren(&self.pattern(&fp.pat, &tys[j], env)?));
+                }
+                if ps.rest.is_none() && parts.iter().any(|p| p.is_none()) {
+                    return err(ps.span(), f, "a pattern missing fields");
+                }
+                let parts: Vec<String> = parts.into_iter().map(|p| p.unwrap_or_else(|| "_".into())).collect();
+                Ok(format!(".{} {}", lean_ident(&segs[1]), parts.join(" ")))
             }
             // `E::V(p, ..)` for a variant with fields.
             Pat::TupleStruct(ts) if ts.path.segments.len() == 2 => {
@@ -8864,6 +9152,12 @@ impl<'a> Fcx<'a> {
                     }),
                 )
             })()),
+            // `fence(o)` (in the `os` crate): a memory barrier between cores;
+            // nothing in the translation's sequential model.
+            ("core::sync::atomic::fence", [o]) if self.os() => Some((|| {
+                self.ordering(o)?;
+                k(self, env, Val::unit())
+            })()),
             ("core::mem::drop" | "drop", [a]) => Some((|| {
                 // Dropping a lock guard releases the lock.
                 if let Expr::Path(_) = a
@@ -8958,6 +9252,17 @@ impl<'a> Fcx<'a> {
         if unsafe_ && !env.in_unsafe {
             return err(c.span(), f, format!("`{}` called outside `unsafe`", o.path));
         }
+        // `fn g(x: &mut R) -> T` for a record `R` of the unit (in the `os`
+        // crate; `run_user(&mut frame)`): the parameter `g : R → St → Rust.Out
+        // ((T × R) × St)`, called with the local's value, which the call then
+        // replaces with the record it gives back.
+        if self.os()
+            && let [FnArg::Typed(pt)] = sig.inputs.iter().collect::<Vec<_>>()[..]
+            && let Type::Reference(r) = &*pt.ty
+            && r.mutability.is_some()
+        {
+            return self.extern_opaque_mut_record(c, &sig, &r.elem, args, env, k);
+        }
         let mut ps = Vec::new();
         for a in &sig.inputs {
             let FnArg::Typed(pt) = a else { return err(c.span(), f, "an opaque function with `self`") };
@@ -8998,6 +9303,60 @@ impl<'a> Fcx<'a> {
                 let mut a: Vec<String> = vs.iter().map(|v| v.p()).collect();
                 a.push(st);
                 fx.stateful_call(format!("{name} {}", a.join(" ")), ret.clone(), c.span(), env, k.clone())
+            }),
+        )
+    }
+
+    /// An opaque function of another module whose one parameter is `&mut R`
+    /// for a record `R` of the unit (`extern_opaque_call`).
+    #[allow(clippy::too_many_arguments)]
+    fn extern_opaque_mut_record(
+        &mut self,
+        c: &'a syn::ExprCall,
+        sig: &syn::Signature,
+        elem: &Type,
+        args: &[&'a Expr],
+        env: Env,
+        k: K<'a>,
+    ) -> R<String> {
+        let f = self.file();
+        let rt = self.cx.ty(elem, None)?;
+        let Ty::Adt(rn) = &rt else { return err(c.span(), f, "`&mut` of a record of the unit only") };
+        if !self.cx.unit.records.iter().any(|r| r.name == rn) {
+            return err(c.span(), f, "`&mut` of a record of the unit only");
+        }
+        let [Expr::Reference(ar)] = args else { return err(c.span(), f, "`&mut x` of a local record") };
+        if ar.mutability.is_none() || !matches!(&*ar.expr, Expr::Path(_)) {
+            return err(c.span(), f, "`&mut x` of a local record");
+        }
+        let place = self.place(&ar.expr, &env)?;
+        if !place.steps.is_empty() || env.vars[place.var].ty != rt {
+            return err(c.span(), f, "`&mut x` of a local record");
+        }
+        let ret = match &sig.output {
+            ReturnType::Default => Ty::Unit,
+            ReturnType::Type(_, t) => self.cx.ty(t, None)?,
+        };
+        let name = sig.ident.to_string();
+        let lt = self.cx.lean_ty(&rt);
+        let lean_ty = format!("{lt} → St → Rust.Out (({} × {lt}) × St)", self.cx.lean_ty(&ret));
+        if !self.opaques.iter().any(|(n, _)| *n == name) {
+            self.opaques.push((name.clone(), lean_ty));
+            self.reserve(&name);
+        }
+        let cur = self.var_term(&env, place.var)?;
+        let st = self.st(&env)?;
+        let op = format!("{name} {} {st}", paren(&cur));
+        self.stateful_call(
+            op,
+            Ty::Tuple(vec![ret.clone(), rt.clone()]),
+            c.span(),
+            env,
+            Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                let res = Val { t: format!("{}.1", v.t), ty: ret.clone() };
+                let k = k.clone();
+                let then: K<'a> = Rc::new(move |fx: &mut Fcx<'a>, env: Env, _| k(fx, env, res.clone()));
+                fx.write_place(&place, format!("{}.2", v.t), env, then)
             }),
         )
     }
@@ -9538,6 +9897,16 @@ impl<'a> Fcx<'a> {
                 // A byte slice parameter (in the `os` crate) types its argument:
                 // a byte list borrowed as one is placed in the memory.
                 if self.os() && matches!(t, Ty::Slice(false)) {
+                    return (*a, Some(t.clone()));
+                }
+                // An object parameter types `&x` of a local record of the
+                // same type (`record_as_object`).
+                if self.os()
+                    && let Ty::Obj(o) = t
+                    && let Expr::Reference(r) = a
+                    && r.mutability.is_none()
+                    && self.ty_of(&r.expr, &env) == Some(Ty::Adt(o.clone()))
+                {
                     return (*a, Some(t.clone()));
                 }
                 (*a, self.ty_of(a, &env).or_else(|| (multi && matches!(t, Ty::U8 | Ty::U32)).then(|| t.clone())))

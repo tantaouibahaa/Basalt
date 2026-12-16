@@ -34,6 +34,13 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
     with the assembly boot path: from reset to `Mmu.Rel` for the initial
     system state (the console breadcrumbs, the heap's `init` and the idle
     thread under a stated contract).
+  - the process lifecycle on the translation (`process_main`,
+    `exit_process`, `spawn`, `wait_child`, `dispatch`), and the v1
+    headline `ptos_v1_isolation`: from reset, every state reachable by
+    system calls, process starts and exits, interrupts and switches is
+    `Mmu.RelF`-related to a state satisfying the isolation invariant
+    `Good`, under the assumptions listed at the end of
+    `ptos-spec/ASSUMPTIONS.md`.
 - **Self-verification.** Basalt's type theory, every declaration form
   included, is formalized in Basalt. A reference checker is proved sound
   against it and agrees with `checker2` on the test corpus. Weakening,
@@ -67,9 +74,12 @@ explicit, justified assumption.
      `wait_child` are proved from their Rust source too, with the drop of
      an `Arc<Process>` translated and proved accepted, and the drop
      discipline proved on a model of the lifecycle protocol; the kernel
-     buffers' layout is proved from the ELF's symbols; the system call
-     layer's state invariants on the translation, and `RelF` through
-     `dispatch`, remain;
+     buffers' layout is proved from the ELF's symbols; `process_main` and
+     `exit_process` are proved from their Rust source too, the system call
+     layer's state invariants hold in every reachable state, and `RelF`
+     holds through `dispatch` (`ptos_v1_isolation`); the untranslated
+     functions' contracts and the atomicity of each system call remain
+     assumptions;
    - the fatal-exception handler;
    - the Rust boot code up to the first address-space operation: proved
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the

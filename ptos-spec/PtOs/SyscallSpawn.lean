@@ -547,7 +547,7 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
                   exact k5
                 · obtain ⟨g, _, hb⟩ := Rust.bind_eq_ok hb
                   cases hb
-                  exact uk_same k5 rfl rfl rfl rfl rfl rfl rfl) k1 h2
+                  exact uk_same k5 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) k1 h2
     refine loopThen_ok (P := fun (r0 : Rust.Result UInt64 Mm.Errno × Mm.St) => SpawnRes σ q st (Mm.spawn c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
       Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
       join_handle_thread set_session FdTable_new Output_file FdTable_set File_console resolve_program Inode_with_data
@@ -630,15 +630,15 @@ theorem sys_spawn_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s
     Done c σ s r.2 := by
   rcases sys_spawn_split E hclone_FdTable hdrop_FdTable hFdTable_new hFdTable_get hFdTable_set hdrop_File hProcess_pgid
       hgroup_in_session hProcess_sid huser_frames_available hProcess_pid h with k | ⟨cur, img, args, opts, t, k, _, hs, e⟩
-  · obtain ⟨hs, hr⟩ := uk_steps E.rel k
+  · obtain ⟨hs, hr⟩ := uk_steps E.rel k.w
     exact ⟨_, _, hs, hr⟩
-  · obtain ⟨hs1, hr1⟩ := uk_steps E.rel k
+  · obtain ⟨hs1, hr1⟩ := uk_steps E.rel k.w
     obtain ⟨pn, hfresh⟩ := free_pn E.rel.good.inv
     obtain ⟨σ', s', hs2, hr2⟩ := spawn_done hc hdrop_SpawnOptions hclone_FdTableR hdrop_FdTableR
       hProcess_parent halloc_pid hProcess_killed hProcess_pgidR hProcess_status hFdTable_clear hdrop_FileR hbuilder_stack_size
       hbuilder_name hbuilder_new hbuilder_cpu hBuilder_spawn_process_main hjoin_handle_thread hset_session hFdTable_newR
       hOutput_file hFdTable_setR hFile_console hresolve_program hInode_with_data hdrop_Inode hu16_at hu64_at hu32_at hr1
-      hfresh (pre_uk E k).bufs hs
+      hfresh (pre_uk E k.w).bufs hs
     rw [e]
     exact ⟨σ', s', Mmu.steps_trans hs1 hs2, hr2⟩
 

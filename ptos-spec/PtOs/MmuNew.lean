@@ -218,7 +218,7 @@ def NewPost (c : Ctx) (σ : Sys) (st : St) (s : State) (p : Nat) (r : Rust.Resul
     Steps σ s σ' (after ins s st') ∧ Rel c σ' st' (after ins s st') ∧
     (∀ self, r = .ok self → ins = [.dsbIshst] ∧ ∃ (a l1 l2 : Nat), CreatePre σ p a l1 l2 ∧ σ' = σ.create p a l1 l2 ∧
       Handle σ' p (Proc.empty a l1 l2) self) ∧
-    (∀ e, r = .err e → σ' = σ ∧ (e = .NoAsid ∨ e = .OutOfMemory))
+    (∀ e, r = .err e → σ' = σ ∧ (e = .NoAsid ∨ e = .OutOfMemory) ∧ (after ins s st').sys.TTBR0_EL1 = s.sys.TTBR0_EL1)
 
 /-- The error paths: the model is unchanged, the ASID's `TLBI` was issued,
 and the memory changed only outside the frames translation depends on. -/
@@ -232,7 +232,7 @@ theorem newPost_err {c : Ctx} {σ : Sys} {st st' : St} {s : State} {p : Nat} {x 
     show Steps σ s σ { tlbi .ASIDE1 (Rust.Arm.bv ((Rust.u8ToU64 x) <<< (48 : UInt64))) s with mem := armMem st'.mem }
     exact steps_tlbi_other _ _ (fun y hy => by rw [hmem y hy, hr.mem])
   exact ⟨σ, flushAsidIns x, hasm, hs, ⟨steps_good hr.good hs, rfl, hpool, hcp, hlive, hasids, hr.boot⟩,
-    (fun _ ee => by cases ee), (fun e' ee => by cases ee; exact ⟨rfl, he⟩)⟩
+    (fun _ ee => by cases ee), (fun e' ee => by cases ee; exact ⟨rfl, he, rfl⟩)⟩
 
 theorem frame_lt_of_ne {x a : Nat} (h : x / 4096 ≠ a / 4096) (ha : a % 4096 = 0) : x < a ∨ a + 8 ≤ x := by omega
 
@@ -263,7 +263,7 @@ theorem new_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St
     subst est
     obtain ⟨hs, hr'⟩ := rel_same hr
     exact ⟨σ, [], (List.append_nil _).symm, hs, hr', (fun _ ee => by cases ee),
-      (fun e' ee => by cases ee; exact ⟨rfl, Or.inl rfl⟩)⟩
+      (fun e' ee => by cases ee; exact ⟨rfl, Or.inl rfl, rfl⟩)⟩
   | some x =>
     obtain ⟨fr, nx, hst1, hx0, hx256, hxfree⟩ := asid_alloc_some ht
     rw [hst1] at h1

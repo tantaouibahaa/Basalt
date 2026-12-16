@@ -123,7 +123,7 @@ theorem reachF_relF {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {p : 
     ∃ (σ : Sys) (P : Proc) (l : List Rust.Arm.Insn), st.asm = st0.asm ++ l ∧ NoTtbr l ∧
       Steps σ0 s0 σ (Mmu.after l s0 (mmuSt st)) ∧ Mmu.RelF c.mmu σ (mmuSt st) (Mmu.after l s0 (mmuSt st)) ∧
       Mmu.Handle σ p P a ∧ Others σ0 σ p := by
-  obtain ⟨⟨σ, P, l, hasm, hl, hs, hr, hh, ho⟩, hf, ha⟩ := h
+  obtain ⟨⟨σ, P, l, hasm, hl, hs, hr, hh, ho, _⟩, hf, ha⟩ := h
   exact ⟨σ, P, l, hasm, hl, hs, ⟨hr, hf, ha⟩, hh, ho⟩
 
 theorem reachF_heap {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {p : Nat} {a : Mmu.AddressSpace}
