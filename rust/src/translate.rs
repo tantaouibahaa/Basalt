@@ -5289,6 +5289,11 @@ impl<'a> Fcx<'a> {
         self.check_no_drop(&v.ty, pat.span())?;
         self.check_discard(pat, &v.ty)?;
         match pat {
+            // `_` on a value holding an `Arc` (in the `os` crate) would drop it
+            // without the translation seeing the drop.
+            Pat::Wild(_) if self.os() && (has_arc(&v.ty) || has_infer(&v.ty)) => {
+                err(pat.span(), f, "a `_` pattern on a value holding an `Arc` (or of a type not known)")
+            }
             Pat::Wild(_) => k(self, env, Val::unit()),
             Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
                 let name = pi.ident.to_string();

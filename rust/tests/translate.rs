@@ -1235,4 +1235,6 @@ fn process_creation_drops() {
     assert!(t.contains("(Rust.dropResM (Rust.dropOptM drop_F)) x_1 st_1") && t.contains("let g := f") && t.contains("drop_F g st_3"), "{t}");
     // A `let _ = x` of a variable holding an `Arc` stays refused.
     pct_refused(&[], "pub fn f(p: Arc<P>) { let _ = p; }", "a pattern that drops an `Arc`");
+    // A `let _ = e` of a tuple holding an `Arc` (whose drop is not followed).
+    pct_refused(&[], "pub fn f() -> Result<usize, Code> { let _ = (v::open(\"/\")?, 1u64); Ok(0) }", "a `_` pattern on a value holding an `Arc`");
 }
