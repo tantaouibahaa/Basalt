@@ -60,13 +60,14 @@ theorem pure_of_pureB {α : Type} {f : Rust.Slice → UInt64 → Mm.St → Rust.
 
 /-- The buffers' addresses, the process table, the strong counts and the
 memory maps of the process objects. -/
-abbrev KeptT := (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat × Rust.Field (Option Mm.Mm)
+abbrev KeptT := (Nat → UInt64 → UInt64) × List (UInt32 × UInt64) × Rust.Field Nat × Rust.Field (Option Mm.Mm) ×
+  Rust.Field UInt32
 
 /-- What the memory map's code leaves alone: the buffers' addresses, the
 process table, the strong counts and the memory maps of the process
 objects. -/
 def Kept (st : Mm.St) : KeptT :=
-  (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
+  (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm, st.Process_pid)
 
 /-! ## Kernel-owned buffers along a run -/
 
@@ -295,7 +296,7 @@ theorem setup_stack_reach {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys
     have ea : x.bufs.addr = st.bufs.addr := congrArg Prod.fst hx.2
     obtain ⟨k, e⟩ := reach_placeBytes hx.1 (bufsK_addr ea hB) ht
     refine ⟨k, ?_⟩
-    show (t.2.2.addr, x.TABLE, x.Process_strong, x.Process_mm) = Kept st
+    show (t.2.2.addr, x.TABLE, x.Process_strong, x.Process_mm, x.Process_pid) = Kept st
     rw [e]
     exact hx.2
   have hheap : ∀ (x : Mm.St) (g : Rust.Heap), R x → R { x with heap := g } := fun x g hx => ⟨reach_heap hx.1 g, hx.2⟩

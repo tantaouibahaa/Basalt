@@ -611,9 +611,9 @@ theorem si_okr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn : 
   refine ⟨⟨doneG_ok h.1 (fun σ' s' hr' => (ho σ' s' hr').ok), fun m hm => ?_⟩, ?_, o.pid⟩
   · rw [o.ok.mm] at hm
     exact live_ok (h.2 m hm) (fun σ' s' hr' => (ho σ' s' hr').ok)
-  · show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm) =
-      (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
-    rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm]
+  · show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm, st'.Process_pid) =
+      (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm, st.Process_pid)
+    rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm, o.ok.pid]
 
 theorem si_kOnly {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {p : UInt64}
     {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : SI c σ0 s0 st0 pn p st) (hf : KOnlyR c f)
@@ -765,7 +765,9 @@ theorem kept_table {a b : Mm.St} (h : Kept a = Kept b) : a.TABLE = b.TABLE :=
 theorem kept_strong {a b : Mm.St} (h : Kept a = Kept b) : a.Process_strong = b.Process_strong :=
   congrArg (fun k : KeptT => k.2.2.1) h
 theorem kept_mm {a b : Mm.St} (h : Kept a = Kept b) : a.Process_mm = b.Process_mm :=
-  congrArg (fun k : KeptT => k.2.2.2) h
+  congrArg (fun k : KeptT => k.2.2.2.1) h
+theorem kept_pid {a b : Mm.St} (h : Kept a = Kept b) : a.Process_pid = b.Process_pid :=
+  congrArg (fun k : KeptT => k.2.2.2.2) h
 theorem kept_bufs {a b : Mm.St} (h : Kept a = Kept b) : a.bufs.addr = b.bufs.addr :=
   congrArg (fun k : KeptT => k.1) h
 
@@ -814,9 +816,9 @@ theorem live_okr {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st st' : Mm.St} {pn 
   obtain ⟨σ, s, _, hr⟩ := live_done h
   have o := ho σ s hr
   refine ⟨live_ok h (fun σ' s' hr' => (ho σ' s' hr').ok), ?_, o.pid⟩
-  show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm) =
-    (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
-  rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm]
+  show (st'.bufs.addr, st'.TABLE, st'.Process_strong, st'.Process_mm, st'.Process_pid) =
+    (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm, st.Process_pid)
+  rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm, o.ok.pid]
 
 theorem live_kOnly' {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat} {a : Mmu.AddressSpace}
     {f : Mm.St → Rust.Out (α × Mm.St)} {r : α × Mm.St} (h : Live c σ0 s0 st0 pn a st) (hf : KOnlyR c f)
@@ -1038,8 +1040,9 @@ theorem doneG_kOnlyK {α : Type} {c : Mm.Ctx} {σ0 : Sys} {s0 : State} {st0 : Mm
   refine ⟨doneG_kOnly h hf e, ?_⟩
   obtain ⟨σ, s, _, hr, _⟩ := h
   have o := hf σ s st r hr e
-  show (r.2.bufs.addr, r.2.TABLE, r.2.Process_strong, r.2.Process_mm) = (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm)
-  rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm]
+  show (r.2.bufs.addr, r.2.TABLE, r.2.Process_strong, r.2.Process_mm, r.2.Process_pid) =
+    (st.bufs.addr, st.TABLE, st.Process_strong, st.Process_mm, st.Process_pid)
+  rw [o.ok.bufs, o.ok.table, o.ok.strong, o.ok.mm, o.ok.pid]
 
 theorem live_dropG_kept {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ0 : Sys} {s0 : State} {st0 st : Mm.St} {pn : Nat}
     {m : Mm.Mm} {r : Unit × Mm.St} (h : Live c σ0 s0 st0 pn m.space st) (hd : Mm.Mm.drop c m st = .ok r) :
