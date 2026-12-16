@@ -1,14 +1,18 @@
 /-!
 # The system call layer, translated from Rust: `sys_spawn`
 
-`sys_spawn_split` (`syscall.rs:331-388`): a run of `sys_spawn` that
-returns either returns before calling `process::spawn` keeping `UK`
-(`SyscallRust.lean`), or is a `UK` run up to a state `cur`, then one call of
-the opaque `spawn` from `cur`, whose argument slices (`placeAll` of the
-argument strings) are kernel buffers, ending in the final state.
+* `sys_spawn_split` (`syscall.rs:331-388`): a run of `sys_spawn` that
+  returns either returns before calling `process::spawn` keeping `UK`
+  (`SyscallRust.lean`), or is a `UK` run up to a state `cur`, then one call
+  of the translated `process::spawn` from `cur`, whose argument slices
+  (`placeAll` of the argument strings) are kernel buffers, ending in the
+  final state.
+* `sys_spawn_done`: with `MmRust.spawn_done` (`SpawnRust.lean`), every run
+  of `sys_spawn` that returns, from `Pre`, is `Done`, given a process id not
+  in use.
 -/
 
-import PtOs.SyscallRust
+import PtOs.SpawnRust
 
 namespace PtOs.MmRust
 
@@ -16,7 +20,8 @@ open Arm64
 open PtOs.MmuBits
 
 /-- What a run of `sys_spawn` ends in (state `r2`): `UK`, or a `UK` run to
-`cur`, then `spawn` from `cur` with kernel-buffer arguments. -/
+`cur`, then `spawn` from `cur` with kernel-buffer arguments (`spawn` is
+`Mm.spawn` applied to its opaque functions). -/
 def SpawnRes (σ : Sys) (q : Nat) (st : Mm.St)
     (spawn : Mm.Image → List Rust.Slice → Mm.SpawnOptions → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St))
     (r2 : Mm.St) : Prop :=
@@ -463,7 +468,27 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
     {Process_sid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
     {user_frames_available : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
     {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
-    {spawn : Mm.Image → List Rust.Slice → Mm.SpawnOptions → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
+    {drop_SpawnOptions : Mm.SpawnOptions → Mm.St → Rust.Out (Unit × Mm.St)}
+    {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {alloc_pid : List (UInt32 × UInt64) → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {Process_killed : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
+    {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
+    {FdTable_clear : Mm.FdTable → Mm.St → Rust.Out (List UInt64 × Mm.FdTable × Mm.St)}
+    {builder_stack_size : Nat → UInt64 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_name : Nat → List UInt8 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_new : Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_cpu : Nat → UInt64 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {Builder_spawn_process_main : Nat → UInt64 → Mm.TrapFrame → Mm.St → Rust.Out (Rust.Result Nat Unit × Mm.St)}
+    {join_handle_thread : Nat → Mm.St → Rust.Out (Nat × Mm.St)}
+    {set_session : UInt32 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {Output_file : Mm.Output → Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {File_console : Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {resolve_program : List UInt8 → List UInt8 → Mm.St → Rust.Out (Rust.Result (List UInt8 × UInt64) Mm.Errno × Mm.St)}
+    {Inode_with_data : UInt64 → Mm.St → Rust.Out (Rust.Result Rust.Slice Mm.Errno × Mm.St)}
+    {drop_Inode : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
+    {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
+    {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
     (E : Pre c σ s q p st) (hclone_FdTable : ∀ a, KOnly σ (clone_FdTable a))
     (hdrop_FdTable : ∀ a, KOnly σ (drop_FdTable a)) (hFdTable_new : KOnly σ FdTable_new)
     (hFdTable_get : ∀ a b, KOnly σ (FdTable_get a b)) (hFdTable_set : ∀ a b d, KOnlyM σ (FdTable_set a b d))
@@ -472,11 +497,21 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
     (huser_frames_available : ∀ a, KOnly σ (user_frames_available a)) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
     {path argv attr : UInt64} {r : Rust.Result UInt64 Mm.Errno × Mm.St}
     (h : Mm.sys_spawn c clone_FdTable drop_FdTable FdTable_new FdTable_get FdTable_set drop_File Process_pgid
-      group_in_session Process_sid user_frames_available Process_pid spawn p path argv attr st = .ok r) :
+      group_in_session Process_sid user_frames_available Process_pid drop_SpawnOptions Process_parent alloc_pid
+      Process_killed Process_status FdTable_clear builder_stack_size builder_name builder_new builder_cpu
+      Builder_spawn_process_main join_handle_thread set_session Output_file File_console resolve_program Inode_with_data
+      drop_Inode u16_at u64_at u32_at p path argv attr st = .ok r) :
     UK σ q st r.2 ∨ ∃ (cur : Mm.St) (img : Mm.Image) (args : List Rust.Slice) (opts : Mm.SpawnOptions)
-      (t : Rust.Result UInt32 Mm.Errno × Mm.St), UK σ q st cur ∧ AllKB σ args ∧ spawn img args opts cur = .ok t ∧
+      (t : Rust.Result UInt32 Mm.Errno × Mm.St), UK σ q st cur ∧ AllKB σ args ∧
+        Mm.spawn c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
+      Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
+      join_handle_thread set_session FdTable_new Output_file FdTable_set File_console resolve_program Inode_with_data
+      drop_Inode u16_at u64_at u32_at img args opts cur = .ok t ∧
         r.2 = t.2 := by
-  show SpawnRes σ q st spawn r.2
+  show SpawnRes σ q st (Mm.spawn c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
+      Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
+      join_handle_thread set_session FdTable_new Output_file FdTable_set File_console resolve_program Inode_with_data
+      drop_Inode u16_at u64_at u32_at) r.2
   unfold Mm.sys_spawn at h
   obtain ⟨t, ht, h⟩ := Rust.bind_eq_ok h
   have k1 := read_cstr_uk E (uk_refl σ q st) ht
@@ -514,7 +549,10 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
                 · obtain ⟨g, _, hb⟩ := Rust.bind_eq_ok hb
                   cases hb
                   exact uk_same k5 rfl rfl rfl rfl rfl rfl rfl) k1 h2
-    refine loopThen_ok (P := fun (r0 : Rust.Result UInt64 Mm.Errno × Mm.St) => SpawnRes σ q st spawn r0.2) h c2
+    refine loopThen_ok (P := fun (r0 : Rust.Result UInt64 Mm.Errno × Mm.St) => SpawnRes σ q st (Mm.spawn c drop_SpawnOptions clone_FdTable drop_FdTable Process_parent alloc_pid Process_killed Process_pgid
+      Process_status FdTable_clear drop_File builder_stack_size builder_name builder_new builder_cpu Builder_spawn_process_main
+      join_handle_thread set_session FdTable_new Output_file FdTable_set File_console resolve_program Inode_with_data
+      drop_Inode u16_at u64_at u32_at) r0.2) h c2
       (fun s0 r0 hs h => ?_) (fun x r0 hx h => ?_)
     · exact spawn_attr E hs hclone_FdTable hdrop_FdTable hFdTable_new hFdTable_get hFdTable_set hdrop_File
         hProcess_pgid hgroup_in_session hProcess_sid huser_frames_available hProcess_pid h
@@ -522,5 +560,87 @@ theorem sys_spawn_split {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
       exact Or.inl hx
   · exact spawn_attr E k1 hclone_FdTable hdrop_FdTable hFdTable_new hFdTable_get hFdTable_set hdrop_File
       hProcess_pgid hgroup_in_session hProcess_sid huser_frames_available hProcess_pid h
+
+
+/-- **`sys_spawn` is accepted** (`syscall.rs:331-388`): every run of
+`sys_spawn` that returns, from `Pre`, is a run of accepted `Steps` keeping
+`Mmu.Rel`, given a process id `pn` not in use. The functions `sys_spawn`
+calls before `process::spawn` are `KOnly σ` (`KOnlyM σ`); those of
+`process::spawn` are `KOnlyR` (`KOnlyRM`), relative to the system the state
+is related to, since `spawn` makes an address space; the six called by both
+have both contracts (the second named `h<Param>R`). -/
+theorem sys_spawn_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St}
+    {clone_FdTable : Mm.FdTable → Mm.St → Rust.Out (Mm.FdTable × Mm.St)}
+    {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {FdTable_new : Mm.St → Rust.Out (Mm.FdTable × Mm.St)}
+    {FdTable_get : Mm.FdTable → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
+    {FdTable_set : Mm.FdTable → UInt64 → UInt64 → Mm.St →
+      Rust.Out (Rust.Result (Option UInt64) Mm.Errno × Mm.FdTable × Mm.St)}
+    {drop_File : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {Process_pgid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {group_in_session : UInt32 → UInt32 → Mm.St → Rust.Out (Bool × Mm.St)}
+    {Process_sid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {user_frames_available : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
+    {Process_pid : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {drop_SpawnOptions : Mm.SpawnOptions → Mm.St → Rust.Out (Unit × Mm.St)}
+    {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {alloc_pid : List (UInt32 × UInt64) → Mm.St → Rust.Out (UInt32 × Mm.St)}
+    {Process_killed : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
+    {Process_status : UInt64 → Mm.St → Rust.Out (Option UInt32 × Mm.St)}
+    {FdTable_clear : Mm.FdTable → Mm.St → Rust.Out (List UInt64 × Mm.FdTable × Mm.St)}
+    {builder_stack_size : Nat → UInt64 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_name : Nat → List UInt8 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_new : Mm.St → Rust.Out (Nat × Mm.St)}
+    {builder_cpu : Nat → UInt64 → Mm.St → Rust.Out (Nat × Mm.St)}
+    {Builder_spawn_process_main : Nat → UInt64 → Mm.TrapFrame → Mm.St → Rust.Out (Rust.Result Nat Unit × Mm.St)}
+    {join_handle_thread : Nat → Mm.St → Rust.Out (Nat × Mm.St)}
+    {set_session : UInt32 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {Output_file : Mm.Output → Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {File_console : Mm.St → Rust.Out (UInt64 × Mm.St)}
+    {resolve_program : List UInt8 → List UInt8 → Mm.St → Rust.Out (Rust.Result (List UInt8 × UInt64) Mm.Errno × Mm.St)}
+    {Inode_with_data : UInt64 → Mm.St → Rust.Out (Rust.Result Rust.Slice Mm.Errno × Mm.St)}
+    {drop_Inode : UInt64 → Mm.St → Rust.Out (Unit × Mm.St)}
+    {u16_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt16 Mm.Errno × Mm.St)}
+    {u64_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt64 Mm.Errno × Mm.St)}
+    {u32_at : Rust.Slice → UInt64 → Mm.St → Rust.Out (Rust.Result UInt32 Mm.Errno × Mm.St)}
+    {path argv attr : UInt64} {r : Rust.Result UInt64 Mm.Errno × Mm.St} {pn : Nat}
+    (E : Pre c σ s q p st) (hclone_FdTable : ∀ a, KOnly σ (clone_FdTable a))
+    (hdrop_FdTable : ∀ a, KOnly σ (drop_FdTable a)) (hFdTable_new : KOnly σ FdTable_new)
+    (hFdTable_get : ∀ a b, KOnly σ (FdTable_get a b)) (hFdTable_set : ∀ a b d, KOnlyM σ (FdTable_set a b d))
+    (hdrop_File : ∀ a, KOnly σ (drop_File a)) (hProcess_pgid : ∀ a, KOnly σ (Process_pgid a))
+    (hgroup_in_session : ∀ a b, KOnly σ (group_in_session a b)) (hProcess_sid : ∀ a, KOnly σ (Process_sid a))
+    (huser_frames_available : ∀ a, KOnly σ (user_frames_available a)) (hProcess_pid : ∀ a, KOnly σ (Process_pid a))
+    (hfresh : σ.procs pn = .none)
+    (hdrop_SpawnOptions : ∀ a, KOnlyR c (drop_SpawnOptions a)) (hclone_FdTableR : ∀ a, KOnlyR c (clone_FdTable a))
+    (hdrop_FdTableR : ∀ a, KOnlyR c (drop_FdTable a)) (hProcess_parent : ∀ a, KOnlyR c (Process_parent a))
+    (halloc_pid : AllocOkR c alloc_pid) (hProcess_killed : ∀ a, KOnlyR c (Process_killed a))
+    (hProcess_pgidR : ∀ a, KOnlyR c (Process_pgid a)) (hProcess_status : ∀ a, KOnlyR c (Process_status a))
+    (hFdTable_clear : ∀ a, KOnlyRM c (FdTable_clear a)) (hdrop_FileR : ∀ a, KOnlyR c (drop_File a))
+    (hbuilder_stack_size : ∀ a b, KOnlyR c (builder_stack_size a b)) (hbuilder_name : ∀ a b, KOnlyR c (builder_name a b))
+    (hbuilder_new : KOnlyR c builder_new) (hbuilder_cpu : ∀ a b, KOnlyR c (builder_cpu a b))
+    (hBuilder_spawn_process_main : ∀ a b d, KOnlyR c (Builder_spawn_process_main a b d))
+    (hjoin_handle_thread : ∀ a, KOnlyR c (join_handle_thread a)) (hset_session : ∀ a, KOnlyR c (set_session a))
+    (hFdTable_newR : KOnlyR c FdTable_new) (hOutput_file : ∀ a, KOnlyR c (Output_file a))
+    (hFdTable_setR : ∀ a b d, KOnlyRM c (FdTable_set a b d)) (hFile_console : KOnlyR c File_console)
+    (hresolve_program : ∀ a b, KOnlyR c (resolve_program a b)) (hInode_with_data : ∀ a, KOnlyR c (Inode_with_data a))
+    (hdrop_Inode : ∀ a, KOnlyR c (drop_Inode a)) (hu16_at : PureB u16_at) (hu64_at : PureB u64_at)
+    (hu32_at : PureB u32_at)
+    (h : Mm.sys_spawn c clone_FdTable drop_FdTable FdTable_new FdTable_get FdTable_set drop_File Process_pgid
+      group_in_session Process_sid user_frames_available Process_pid drop_SpawnOptions Process_parent alloc_pid
+      Process_killed Process_status FdTable_clear builder_stack_size builder_name builder_new builder_cpu
+      Builder_spawn_process_main join_handle_thread set_session Output_file File_console resolve_program Inode_with_data
+      drop_Inode u16_at u64_at u32_at p path argv attr st = .ok r) :
+    Done c σ s r.2 := by
+  rcases sys_spawn_split E hclone_FdTable hdrop_FdTable hFdTable_new hFdTable_get hFdTable_set hdrop_File hProcess_pgid
+      hgroup_in_session hProcess_sid huser_frames_available hProcess_pid h with k | ⟨cur, img, args, opts, t, k, _, hs, e⟩
+  · obtain ⟨hs, hr⟩ := uk_steps E.rel k
+    exact ⟨_, _, hs, hr⟩
+  · obtain ⟨hs1, hr1⟩ := uk_steps E.rel k
+    obtain ⟨σ', s', hs2, hr2⟩ := spawn_done hc hdrop_SpawnOptions hclone_FdTableR hdrop_FdTableR
+      hProcess_parent halloc_pid hProcess_killed hProcess_pgidR hProcess_status hFdTable_clear hdrop_FileR hbuilder_stack_size
+      hbuilder_name hbuilder_new hbuilder_cpu hBuilder_spawn_process_main hjoin_handle_thread hset_session hFdTable_newR
+      hOutput_file hFdTable_setR hFile_console hresolve_program hInode_with_data hdrop_Inode hu16_at hu64_at hu32_at hr1
+      hfresh (pre_uk E k).bufs hs
+    rw [e]
+    exact ⟨σ', s', Mmu.steps_trans hs1 hs2, hr2⟩
 
 end PtOs.MmRust
