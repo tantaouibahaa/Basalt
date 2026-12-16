@@ -1264,4 +1264,118 @@ theorem sbrk_reachC' {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s :
     exact h0
 
 
+/-! ## The `sbrk` arm: `Pre` again -/
+
+theorem kernelBuf_others {σ0 σ : Sys} {p : Nat} {b : Rust.Slice} (ho : Others σ0 σ p) (hb : KernelBuf σ0 b) : KernelBuf σ b := by
+  intro x h1 h2
+  have hk := kernelBuf_kernel hb h1 h2
+  obtain ⟨np, _, _⟩ := hb x h1 h2
+  have ek : σ.owner (x / 4096) = .kernel := by
+    rcases ho.chg (x / 4096) with e | e | e
+    · rw [← e]
+      exact hk
+    · rw [hk] at e
+      cases e
+    · rw [hk] at e
+      cases e
+  refine ⟨fun hp => np ?_, fun q e => by rw [ek] at e; cases e, fun e => by rw [ek] at e; cases e⟩
+  rcases hp with e | e | e | e
+  · exact Or.inl (by rw [← ho.K]; exact e)
+  · exact Or.inr (Or.inl (by rw [← ho.K]; exact e))
+  · exact Or.inr (Or.inr (Or.inl (by rw [← ho.K]; exact e)))
+  · rw [ek] at e
+    cases e
+
+theorem handle_others {σ0 σ : Sys} {p r : Nat} {P : Proc} {a : Mmu.AddressSpace} (ho : Others σ0 σ p) (hr : r ≠ p)
+    (h : Mmu.Handle σ0 r P a) : Mmu.Handle σ r P a :=
+  ⟨by rw [ho.procs r hr]; exact h.live, h.l1, h.asid, h.pages⟩
+
+theorem handle_uniq {c : Mmu.Ctx} {σ : Sys} {st : Mmu.St} {s : State} {r r' : Nat} {P P' : Proc} {a : Mmu.AddressSpace}
+    (hr : Mmu.Rel c σ st s) (h : Mmu.Handle σ r P a) (h' : Mmu.Handle σ r' P' a) : r = r' :=
+  Mmu.handle_asid_inj hr h h' rfl
+
+/-- After a run on `q`'s address space (`Reach`, with the free list), the
+calling process's new memory map written back: `Pre` again. -/
+theorem pre_reach {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st st' : Mm.St} {m' : Mm.Mm}
+    (E : Pre c σ s q p st) (hR : ReachC c σ s st q m'.space st') (sf : SF st st') :
+    ∃ σ' s', Steps σ s σ' s' ∧ Pre c σ' s' q p { st' with Process_mm := Rust.Field.set st'.Process_mm p (.some m') } := by
+  obtain ⟨⟨σ', P', l, _, hl, hs, hr, hh', ho⟩, hfl⟩ := hR
+  have httbr : (Mmu.after l s (mmuSt st')).sys.TTBR0_EL1 = s.sys.TTBR0_EL1 := noTtbr_ttbr0 _ s hl
+  have hmm : ∀ a, a ≠ p → (Rust.Field.set st'.Process_mm p (.some m')) a = st.Process_mm a := fun a ha => by
+    rw [Rust.Field.set_other _ _ ha, sf.2.2.1]
+  have oth : ∀ a ma, a ≠ p → (Rust.Field.set st'.Process_mm p (.some m')) a = .some ma →
+      ∃ r P, r ≠ q ∧ Mmu.Handle σ' r P ma.space := fun a ma ha e => by
+    rw [hmm a ha] at e
+    obtain ⟨r, P, hrq, hh⟩ := E.objs.other a ma ha e
+    exact ⟨r, P, hrq, handle_others ho hrq hh⟩
+  refine ⟨σ', _, hs, ⟨hr, fun mp hmp => ?_, fun i => ?_, ?_, ⟨oth, fun a b ma mb r P R hab ha hb h1 h2 => ?_⟩, ?_,
+    hfl E.fl⟩⟩
+  · have e : (Rust.Field.set st'.Process_mm p (.some m')) p = .some mp := hmp
+    rw [Rust.Field.set_same] at e
+    injection e with e
+    subst e
+    exact ⟨P', hh'⟩
+  · show KernelBuf σ' ⟨st'.stack.addr i, 256⟩
+    rw [sf.2.2.2.1]
+    exact kernelBuf_others ho (E.stack i)
+  · exact bufsK_others ho (bufsK_addr sf.2.2.2.2 E.bufs)
+  · by_cases ea : a = p
+    · subst ea
+      have eb : b ≠ a := Ne.symm hab
+      obtain ⟨rb, Pb, hrb, hhb⟩ := oth b mb eb hb
+      have e : (Rust.Field.set st'.Process_mm a (.some m')) a = .some ma := ha
+      rw [Rust.Field.set_same] at e
+      injection e with e
+      subst e
+      exact hrb ((handle_uniq hr h2 hhb).symm.trans (handle_uniq hr h1 hh'))
+    · by_cases eb : b = p
+      · subst eb
+        obtain ⟨ra, Pa, hra, hha⟩ := oth a ma ea ha
+        have e : (Rust.Field.set st'.Process_mm b (.some m')) b = .some mb := hb
+        rw [Rust.Field.set_same] at e
+        injection e with e
+        subst e
+        exact hra ((handle_uniq hr h1 hha).symm.trans (handle_uniq hr h2 hh'))
+      · have ha' : st.Process_mm a = .some ma := by rw [← hmm a ea]; exact ha
+        have hb' : st.Process_mm b = .some mb := by rw [← hmm b eb]; exact hb
+        obtain ⟨ra, Pa, hra, hha⟩ := E.objs.other a ma ea ha'
+        obtain ⟨rb, Pb, hrb, hhb⟩ := E.objs.other b mb eb hb'
+        have e1 : r = ra := handle_uniq hr h1 (handle_others ho hra hha)
+        have e2 : r = rb := handle_uniq hr h2 (handle_others ho hrb hhb)
+        rw [e1] at e2
+        subst e2
+        exact E.objs.inj a b ma mb ra Pa Pb hab ha' hb' hha hhb
+  · unfold TtbrQ
+    rw [httbr]
+    rcases E.ttbr with hk | ⟨Q, hq, hQ⟩
+    · exact Or.inl (by rw [hk, ho.K])
+    · obtain ⟨Q', hq', ea, el⟩ := ho.pasid Q hq
+      exact Or.inr ⟨Q', hq', by rw [hQ, ea, el]⟩
+
+/-- **The `sbrk` arm of `dispatch`**: `Pre` again, and only the caller's
+memory map changed. -/
+theorem sbrk_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St}
+    {mpp : Mm.St → Rust.Out (UInt64 × Mm.St)} {ufa : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)}
+    (hmpp : ∀ x q, mpp x = .ok q → mmuSt q.2 = mmuSt x) (hufa : ∀ n x q, ufa n x = .ok q → mmuSt q.2 = mmuSt x)
+    (hmppK : KOnly σ mpp) (hufaK : ∀ n, KOnly σ (ufa n))
+    (E : Pre c σ s q p st) {m : Mm.Mm} (hm : st.Process_mm p = .some m) {incr : UInt64}
+    {r1 : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St} (h : Mm.Mm.sbrk c mpp ufa m incr st = .ok r1) :
+    ∃ σ' s', Steps σ s σ' s' ∧ Pre c σ' s' q p { r1.2.2 with Process_mm := Rust.Field.set r1.2.2.Process_mm p (Option.some r1.2.1) } ∧
+      LifeW p st { r1.2.2 with Process_mm := Rust.Field.set r1.2.2.Process_mm p (Option.some r1.2.1) } .none := by
+  obtain ⟨P, hh⟩ := E.mm m hm
+  obtain ⟨rr, m', st'⟩ := r1
+  have hR := sbrk_reachC' hc hmpp hufa ⟨reach_refl E.rel hh, id⟩ h
+  have sf := sbrk_sf hmppK hufaK h
+  obtain ⟨σ', s', hs, E'⟩ := pre_reach E hR sf
+  refine ⟨σ', s', hs, E', ⟨fun k => by show KeysNodup st'.TABLE; rw [sf.1]; exact k, fun a => ?_, fun a e => ?_,
+    fun a e => by cases e, fun a ha _ => Or.inl ?_, fun _ => ⟨m', Rust.Field.set_same _ _ _⟩⟩⟩
+  · show st'.Process_strong a + _ = st.Process_strong a + occ a (Rust.mapValues st'.TABLE) + 0
+    rw [sf.1, sf.2.1]
+    rfl
+  · have e' : occ a (Rust.mapValues st'.TABLE) < occ a (Rust.mapValues st.TABLE) := e
+    rw [sf.1] at e'
+    exact absurd e' (Nat.lt_irrefl _)
+  · show (Rust.Field.set st'.Process_mm p (.some m')) a = _
+    rw [Rust.Field.set_other _ _ ha, sf.2.2.1]
+
 end PtOs.MmRust
