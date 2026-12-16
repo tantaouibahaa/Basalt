@@ -45,19 +45,24 @@ structure LifeW (p : UInt64) (st st' : Mm.St) (new : Option UInt64) : Prop where
   mm : ∀ a, a ≠ p → new ≠ .some a → st'.Process_mm a = st.Process_mm a ∨
     (st'.Process_mm a = .none ∧ st'.Process_strong a = 0)
   self : (∃ m, st.Process_mm p = .some m) → ∃ m, st'.Process_mm p = .some m
+  /-- A referenced object keeps its pid. -/
+  pid : ∀ a, st.Process_strong a ≠ 0 → st'.Process_pid a = st.Process_pid a
+  /-- An entry of the table was there, or is the new process's at its pid. -/
+  tab : KeysNodup st.TABLE → ∀ k a, Rust.mapGet k st'.TABLE = .some a →
+    Rust.mapGet k st.TABLE = .some a ∨ (new = .some a ∧ st'.Process_pid a = k)
 
 /-- A run that leaves the table, the counts and the memory maps alone. -/
 theorem lifeW_same {p : UInt64} {st st' : Mm.St} (ht : st'.TABLE = st.TABLE) (hs : st'.Process_strong = st.Process_strong)
-    (hm : st'.Process_mm = st.Process_mm) : LifeW p st st' .none := by
+    (hm : st'.Process_mm = st.Process_mm) (hp : st'.Process_pid = st.Process_pid) : LifeW p st st' .none := by
   refine ⟨fun h => by rw [ht]; exact h, fun a => ?_, fun a h => ?_, fun a h => by cases h, fun a _ _ => Or.inl (by rw [hm]),
-    fun h => by rw [hm]; exact h⟩
+    fun h => by rw [hm]; exact h, fun a _ => by rw [hp], fun _ k a e => Or.inl (by rw [← ht]; exact e)⟩
   · rw [ht, hs]
     rfl
   · rw [ht] at h
     exact absurd h (Nat.lt_irrefl _)
 
 theorem lifeW_uk {σ : Sys} {q : Nat} {p : UInt64} {st st' : Mm.St} (k : UK σ q st st') : LifeW p st st' .none :=
-  lifeW_same k.table k.strong k.mm
+  lifeW_same k.table k.strong k.mm k.pid
 
 /-! ## Taking and dropping references -/
 
@@ -69,26 +74,27 @@ def MmF (st cur : Mm.St) : Prop :=
 /-- A walk from `st`: the table unchanged, the counts `S`, the memory maps
 `MmF`. -/
 def FrP (st : Mm.St) (S : Rust.Field Nat) (cur : Mm.St) : Prop :=
-  cur.TABLE = st.TABLE ∧ cur.Process_strong = S ∧ MmF st cur
+  cur.TABLE = st.TABLE ∧ cur.Process_strong = S ∧ MmF st cur ∧ cur.Process_pid = st.Process_pid
 
-theorem frP_refl (st : Mm.St) : FrP st st.Process_strong st := ⟨rfl, rfl, fun _ => Or.inl rfl⟩
+theorem frP_refl (st : Mm.St) : FrP st st.Process_strong st := ⟨rfl, rfl, fun _ => Or.inl rfl, rfl⟩
 
 /-- A step that leaves the table, the counts and the memory maps alone. -/
 theorem frP_same {st cur cur' : Mm.St} {S : Rust.Field Nat} (h : FrP st S cur) (ht : cur'.TABLE = cur.TABLE)
-    (hs : cur'.Process_strong = cur.Process_strong) (hm : cur'.Process_mm = cur.Process_mm) : FrP st S cur' := by
-  refine ⟨ht.trans h.1, hs.trans h.2.1, fun a => ?_⟩
+    (hs : cur'.Process_strong = cur.Process_strong) (hm : cur'.Process_mm = cur.Process_mm)
+    (hp : cur'.Process_pid = cur.Process_pid) : FrP st S cur' := by
+  refine ⟨ht.trans h.1, hs.trans h.2.1, fun a => ?_, hp.trans h.2.2.2⟩
   rw [hm, hs]
-  exact h.2.2 a
+  exact h.2.2.1 a
 
 theorem frP_kOnly {α : Type} {σ : Sys} {st cur : Mm.St} {S : Rust.Field Nat} {f : Mm.St → Rust.Out (α × Mm.St)}
     {r : α × Mm.St} (h : FrP st S cur) (hf : KOnly σ f) (e : f cur = .ok r) : FrP st S r.2 :=
   let o := hf cur r e
-  frP_same h o.table o.strong o.mm
+  frP_same h o.table o.strong o.mm o.pid
 
 theorem frP_kOnlyM {α β : Type} {σ : Sys} {st cur : Mm.St} {S : Rust.Field Nat} {f : Mm.St → Rust.Out (α × β × Mm.St)}
     {r : α × β × Mm.St} (h : FrP st S cur) (hf : KOnlyM σ f) (e : f cur = .ok r) : FrP st S r.2.2 :=
   let o := hf cur r e
-  frP_same h o.table o.strong o.mm
+  frP_same h o.table o.strong o.mm o.pid
 
 /-- `find` from the start state (no reference dropped yet). -/
 theorem frP_find {σ : Sys} {st cur : Mm.St} {find : UInt32 → Mm.St → Rust.Out (Option UInt64 × Mm.St)} {pid : UInt32}
@@ -98,7 +104,7 @@ theorem frP_find {σ : Sys} {st cur : Mm.St} {find : UInt32 → Mm.St → Rust.O
       r.2.Process_mm = st.Process_mm := by
   obtain ⟨o, hc⟩ := hf pid cur r e
   have hmm : r.2.Process_mm = st.Process_mm := o.mm.trans hm
-  refine ⟨⟨o.table.trans h.1, ?_, fun a => Or.inl (by rw [hmm])⟩, hmm⟩
+  refine ⟨⟨o.table.trans h.1, ?_, fun a => Or.inl (by rw [hmm]), o.pid.trans h.2.2.2⟩, hmm⟩
   funext a
   rw [hc a, h.2.1]
 
@@ -120,43 +126,43 @@ theorem frP_drop {c : Mm.Ctx} {σ : Sys} {st cur : Mm.St} {S : Rust.Field Nat} {
     cases e
     -- After the memory map's drop: the field `None`, the rest as it was.
     have k0 : r0.2.TABLE = cur.TABLE ∧ r0.2.Process_strong = cur.Process_strong ∧
-        r0.2.Process_mm = Rust.Field.set cur.Process_mm a .none := by
+        r0.2.Process_mm = Rust.Field.set cur.Process_mm a .none ∧ r0.2.Process_pid = cur.Process_pid := by
       cases hm : cur.Process_mm a with
       | none =>
         rw [hm] at h0'
         cases h0'
-        exact ⟨rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl⟩
       | some m =>
         rw [hm] at h0'
         obtain ⟨m3, e3⟩ := mmDrop_state h0'
         rw [e3]
-        exact ⟨rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl⟩
     have o := hfd _ r0.2 r1 h1'
     have hS : S a = 1 := by rw [← h.2.1]; exact h1
-    refine ⟨o.table.trans (k0.1.trans h.1), ?_, fun b => ?_⟩
+    refine ⟨o.table.trans (k0.1.trans h.1), ?_, fun b => ?_, o.pid.trans (k0.2.2.2.trans h.2.2.2)⟩
     · show Rust.Field.set r1.2.Process_strong a 0 = _
       rw [o.strong, k0.2.1, h.2.1, hS]
     · show r1.2.Process_mm b = _ ∨ (r1.2.Process_mm b = .none ∧ (Rust.Field.set r1.2.Process_strong a 0) b = 0)
-      rw [o.mm, k0.2.2]
+      rw [o.mm, k0.2.2.1]
       by_cases eb : b = a
       · rw [eb, Rust.Field.set_same, Rust.Field.set_same]
         exact Or.inr ⟨rfl, rfl⟩
       · rw [Rust.Field.set_other _ _ eb, Rust.Field.set_other _ _ eb, o.strong, k0.2.1]
-        exact h.2.2 b
+        exact h.2.2.1 b
   · rw [if_neg h1] at e
     cases e
-    refine ⟨h.1, ?_, fun b => ?_⟩
+    refine ⟨h.1, ?_, fun b => ?_, h.2.2.2⟩
     · show Rust.Field.set cur.Process_strong a (cur.Process_strong a - 1) = _
       rw [h.2.1]
     · show cur.Process_mm b = _ ∨ (cur.Process_mm b = .none ∧ (Rust.Field.set cur.Process_strong a (cur.Process_strong a - 1)) b = 0)
       by_cases eb : b = a
       · rw [eb]
         refine Or.inl ?_
-        rcases h.2.2 a with e1 | ⟨_, e2⟩
+        rcases h.2.2.1 a with e1 | ⟨_, e2⟩
         · exact e1
         · exact absurd e2 h0
       · rw [Rust.Field.set_other _ _ eb]
-        exact h.2.2 b
+        exact h.2.2.1 b
 
 theorem frP_dropOpt {c : Mm.Ctx} {σ : Sys} {st cur : Mm.St} {S : Rust.Field Nat} {o : Option UInt64}
     {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (h : FrP st S cur)
@@ -192,13 +198,13 @@ theorem find_none (S : Rust.Field Nat) : (fun b => S b + occ b ([] : List UInt64
 the process objects but dropped memory maps. -/
 theorem lifeW_frP {p : UInt64} {st st' : Mm.St} (h : FrP st st.Process_strong st')
     (hself : 2 ≤ st.Process_strong p) : LifeW p st st' .none := by
-  refine ⟨fun k => by rw [h.1]; exact k, fun a => ?_, fun a e => ?_, fun a e => by cases e, fun a _ _ => h.2.2 a,
-    fun ⟨m, hm⟩ => ?_⟩
+  refine ⟨fun k => by rw [h.1]; exact k, fun a => ?_, fun a e => ?_, fun a e => by cases e, fun a _ _ => h.2.2.1 a,
+    fun ⟨m, hm⟩ => ?_, fun a _ => by rw [h.2.2.2], fun _ k a e => Or.inl (by rw [← h.1]; exact e)⟩
   · rw [h.1, h.2.1]
     rfl
   · rw [h.1] at e
     exact absurd e (Nat.lt_irrefl _)
-  · rcases h.2.2 p with e | ⟨_, e2⟩
+  · rcases h.2.2.1 p with e | ⟨_, e2⟩
     · exact ⟨m, by rw [e]; exact hm⟩
     · rw [h.2.1] at e2
       rw [e2] at hself
@@ -475,11 +481,11 @@ theorem sys_procinfo_fr {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt6
     ukw_step (ukw_refl σ q st) o0.asids o0.pool o0.asm o0.stack o0.bufs o0.mm (fun x hx hne => absurd (o0.mem x hx) hne)
   have E' := pre_uk E kw
   have f0 : FrP st (fun b => st.Process_strong b + occ b t.1) t.2 :=
-    ⟨o0.table, by funext b; exact hc0 b, fun b => Or.inl (by rw [o0.mm])⟩
+    ⟨o0.table, by funext b; exact hc0 b, fun b => Or.inl (by rw [o0.mm]), o0.pid⟩
   -- The drops at the end, from any `UK` state since `t.2`.
   have fin : ∀ cur r, UK σ q t.2 cur → Rust.dropListM (Mm.Process.dropArc c drop_FdTable) t.1 cur = .ok r →
       FrP st st.Process_strong r.2 := fun cur r k hd =>
-    frP_dropList hdrop_FdTable t.1 cur r (frP_same f0 k.table k.strong k.mm) hd
+    frP_dropList hdrop_FdTable t.1 cur r (frP_same f0 k.table k.strong k.mm k.pid) hd
   obtain ⟨t1, _, h⟩ := Rust.bind_eq_ok h
   obtain ⟨t2, h2, h⟩ := Rust.bind_eq_ok h
   have k2 : UK σ q t.2 t2.2 := by
@@ -645,20 +651,22 @@ theorem mapRemove_absent (k : UInt32) :
 /-- Before the wait's closure takes an entry out of the table: `reaped` is
 `None` and the table, the counts and the memory maps are as at the start. -/
 def WPre (st : Mm.St) (x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64) (cur : Mm.St) : Prop :=
-  x.2 = .none ∧ cur.TABLE = st.TABLE ∧ cur.Process_strong = st.Process_strong ∧ cur.Process_mm = st.Process_mm
+  x.2 = .none ∧ cur.TABLE = st.TABLE ∧ cur.Process_strong = st.Process_strong ∧ cur.Process_mm = st.Process_mm ∧
+    cur.Process_pid = st.Process_pid
 
 /-- After it: as before, or the entry at one pid taken out, its object
 (without a memory map) now `reaped`. -/
 def WPost (st : Mm.St) (x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64) (cur : Mm.St) : Prop :=
   WPre st x cur ∨ ∃ (pid : UInt32) (z : UInt64), x.2 = .some z ∧ (Rust.mapRemove pid st.TABLE).1 = .some z ∧
     cur.TABLE = (Rust.mapRemove pid st.TABLE).2 ∧ cur.Process_strong = st.Process_strong ∧
-    cur.Process_mm = st.Process_mm ∧ st.Process_mm z = .none
+    cur.Process_mm = st.Process_mm ∧ st.Process_mm z = .none ∧ cur.Process_pid = st.Process_pid
 
 /-- The loop of the closure: nothing changed, and a child found has the
 entry at its pid without a memory map. -/
 def WLoop (st : Mm.St) (x : Bool × Option (UInt32 × UInt32) × Mm.St) : Prop :=
   x.2.2.TABLE = st.TABLE ∧ x.2.2.Process_strong = st.Process_strong ∧ x.2.2.Process_mm = st.Process_mm ∧
-    ∀ (kv : UInt32 × UInt32), x.2.1 = .some kv → ∀ a, Rust.mapGet kv.1 st.TABLE = .some a → st.Process_mm a = .none
+    (∀ (kv : UInt32 × UInt32), x.2.1 = .some kv → ∀ a, Rust.mapGet kv.1 st.TABLE = .some a → st.Process_mm a = .none) ∧
+    x.2.2.Process_pid = st.Process_pid
 
 theorem wait_closure_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
     {Process_parent : UInt64 → Mm.St → Rust.Out (UInt32 × Mm.St)}
@@ -716,12 +724,12 @@ theorem wait_closure_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
               .ok (!any_3, (s.1, s.2), st_8)))) (fun r => .ok r))) x s0 = .ok r0 →
       (r0.1 = false → WPre st r0.2.1 r0.2.2) ∧ (r0.1 = true → WPost st r0.2.1 r0.2.2) := by
   intro x s0 r0 hI hf
-  obtain ⟨hx2, ht0, hs0, hm0⟩ := hI
+  obtain ⟨hx2, ht0, hs0, hm0, hp0⟩ := hI
   obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok hf
   have hc : CtlOk (WLoop st) (fun _ => False) t4 := by
     refine forList_inv2 (Q := fun (e : UInt32 × UInt64) => Rust.mapGet e.1 st.TABLE = .some e.2)
       (fun a s1 r1 ha hL hb => ?_) s0.TABLE (by rw [ht0]; exact allGet_self _ hkeys) _ _
-      ⟨ht0, hs0, hm0, fun kv hkv => by cases hkv⟩ h4
+      ⟨ht0, hs0, hm0, fun kv hkv => by cases hkv, hp0⟩ h4
     obtain ⟨t, ht, hb⟩ := Rust.bind_eq_ok hb
     have o1 := hProcess_parent _ _ _ ht
     obtain ⟨t2, ht2, hb⟩ := Rust.bind_eq_ok hb
@@ -732,23 +740,25 @@ theorem wait_closure_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
         exact isNoneOrM_st h1
       · cases h2
         rfl
-    have L2 : t2.2.TABLE = st.TABLE ∧ t2.2.Process_strong = st.Process_strong ∧ t2.2.Process_mm = st.Process_mm := by
-      rw [e2, o1.table, o1.strong, o1.mm]
-      exact ⟨hL.1, hL.2.1, hL.2.2.1⟩
+    have L2 : t2.2.TABLE = st.TABLE ∧ t2.2.Process_strong = st.Process_strong ∧ t2.2.Process_mm = st.Process_mm ∧
+        t2.2.Process_pid = st.Process_pid := by
+      rw [e2, o1.table, o1.strong, o1.mm, o1.pid]
+      exact ⟨hL.1, hL.2.1, hL.2.2.1, hL.2.2.2.2⟩
     rcases ite_ok hb with ⟨_, hb⟩ | ⟨_, hb⟩
     · obtain ⟨t3, ht3, hb⟩ := Rust.bind_eq_ok hb
       obtain ⟨o3, hst⟩ := hProcess_status _ _ _ ht3
-      have L3 : t3.2.TABLE = st.TABLE ∧ t3.2.Process_strong = st.Process_strong ∧ t3.2.Process_mm = st.Process_mm := by
-        rw [o3.table, o3.strong, o3.mm]
+      have L3 : t3.2.TABLE = st.TABLE ∧ t3.2.Process_strong = st.Process_strong ∧ t3.2.Process_mm = st.Process_mm ∧
+          t3.2.Process_pid = st.Process_pid := by
+        rw [o3.table, o3.strong, o3.mm, o3.pid]
         exact L2
       cases hs : t3.1 with
       | some v =>
         rw [hs] at hb
         cases hb
-        refine ⟨L3.1, L3.2.1, L3.2.2, fun kv hkv b hb => ?_⟩
+        refine ⟨L3.1, L3.2.1, L3.2.2.1, fun kv hkv b hb => ?_, L3.2.2.2⟩
         cases hkv
         have hm : t2.2.Process_mm a.2 = .none := hst (by rw [hs]; rfl)
-        rw [L2.2.2] at hm
+        rw [L2.2.2.1] at hm
         have e : Rust.mapGet a.1 st.TABLE = .some a.2 := ha
         rw [e] at hb
         cases hb
@@ -756,9 +766,9 @@ theorem wait_closure_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
       | none =>
         rw [hs] at hb
         cases hb
-        exact ⟨L3.1, L3.2.1, L3.2.2, hL.2.2.2⟩
+        exact ⟨L3.1, L3.2.1, L3.2.2.1, hL.2.2.2.1, L3.2.2.2⟩
     · cases hb
-      exact ⟨L2.1, L2.2.1, L2.2.2, hL.2.2.2⟩
+      exact ⟨L2.1, L2.2.1, L2.2.2.1, hL.2.2.2.1, L2.2.2.2⟩
   refine loopThen_ok (P := fun (r : Bool × (Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64) × Mm.St) =>
     (r.1 = false → WPre st r.2.1 r.2.2) ∧ (r.1 = true → WPost st r.2.1 r.2.2)) h hc (fun s3 r hL hk => ?_)
     (fun _ _ hj _ => absurd hj id)
@@ -778,24 +788,24 @@ theorem wait_closure_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
       have e2 : (Rust.mapRemove pid st.TABLE).2 = st.TABLE :=
         mapRemove_absent pid st.TABLE (by rw [← mapRemove_fst_w]; exact eg)
       rw [e2]
-      exact Or.inl ⟨rfl, rfl, hL.2.1, hL.2.2.1⟩
+      exact Or.inl ⟨rfl, rfl, hL.2.1, hL.2.2.1, hL.2.2.2.2⟩
     | some z =>
-      have hz : st.Process_mm z = .none := hL.2.2.2 (pid, s4) hf3 z (by rw [← mapRemove_fst_w]; exact eg)
-      exact Or.inr ⟨pid, z, rfl, eg, rfl, hL.2.1, hL.2.2.1, hz⟩
+      have hz : st.Process_mm z = .none := hL.2.2.2.1 (pid, s4) hf3 z (by rw [← mapRemove_fst_w]; exact eg)
+      exact Or.inr ⟨pid, z, rfl, eg, rfl, hL.2.1, hL.2.2.1, hz, hL.2.2.2.2⟩
   | none =>
     rw [hf3] at hk
     rcases ite_ok hk with ⟨_, hk⟩ | ⟨_, hk⟩
     · cases hk
-      exact ⟨fun e => by cases e, fun _ => Or.inl ⟨hx2, hL.1, hL.2.1, hL.2.2.1⟩⟩
+      exact ⟨fun e => by cases e, fun _ => Or.inl ⟨hx2, hL.1, hL.2.1, hL.2.2.1, hL.2.2.2.2⟩⟩
     · cases hk
-      exact ⟨fun _ => ⟨hx2, hL.1, hL.2.1, hL.2.2.1⟩, fun _ => Or.inl ⟨hx2, hL.1, hL.2.1, hL.2.2.1⟩⟩
+      exact ⟨fun _ => ⟨hx2, hL.1, hL.2.1, hL.2.2.1, hL.2.2.2.2⟩, fun _ => Or.inl ⟨hx2, hL.1, hL.2.1, hL.2.2.1, hL.2.2.2.2⟩⟩
 
 /-- Dropping a reference to an object without a memory map. -/
 theorem dropArc_nomm {c : Mm.Ctx} {σ : Sys} {cur : Mm.St} {a : UInt64}
     {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (hfd : ∀ x, KOnly σ (drop_FdTable x))
     (hm : cur.Process_mm a = .none) (e : Mm.Process.dropArc c drop_FdTable a cur = .ok r) :
     r.2.TABLE = cur.TABLE ∧ r.2.Process_strong = Rust.Field.set cur.Process_strong a (cur.Process_strong a - 1) ∧
-      r.2.Process_mm = cur.Process_mm ∧ cur.Process_strong a ≠ 0 := by
+      r.2.Process_mm = cur.Process_mm ∧ cur.Process_strong a ≠ 0 ∧ r.2.Process_pid = cur.Process_pid := by
   unfold Mm.Process.dropArc at e
   by_cases h0 : cur.Process_strong a = 0
   · rw [if_pos h0] at e
@@ -812,35 +822,36 @@ theorem dropArc_nomm {c : Mm.Ctx} {σ : Sys} {cur : Mm.St} {a : UInt64}
       rw [← hm, field_set_self]
     rw [eq] at h1'
     have o := hfd _ _ r1 h1'
-    refine ⟨o.table, ?_, o.mm, h0⟩
+    refine ⟨o.table, ?_, o.mm, h0, o.pid⟩
     show Rust.Field.set r1.2.Process_strong a 0 = _
     rw [o.strong, h1]
   · rw [if_neg h1] at e
     cases e
-    exact ⟨rfl, rfl, rfl, h0⟩
+    exact ⟨rfl, rfl, rfl, h0, rfl⟩
 
 /-- What `wait_child` leaves: the table, the counts and the memory maps as
 they were, or one entry taken out, whose object has no memory map and one
 reference fewer. -/
 def WRes (st st' : Mm.St) : Prop :=
-  (st'.TABLE = st.TABLE ∧ st'.Process_strong = st.Process_strong ∧ st'.Process_mm = st.Process_mm) ∨
+  (st'.TABLE = st.TABLE ∧ st'.Process_strong = st.Process_strong ∧ st'.Process_mm = st.Process_mm ∧
+    st'.Process_pid = st.Process_pid) ∨
     ∃ (pid : UInt32) (z : UInt64), (Rust.mapRemove pid st.TABLE).1 = .some z ∧ st'.TABLE = (Rust.mapRemove pid st.TABLE).2 ∧
       st'.Process_strong = Rust.Field.set st.Process_strong z (st.Process_strong z - 1) ∧ st.Process_strong z ≠ 0 ∧
-      st'.Process_mm = st.Process_mm ∧ st.Process_mm z = .none
+      st'.Process_mm = st.Process_mm ∧ st.Process_mm z = .none ∧ st'.Process_pid = st.Process_pid
 
 theorem wres_drop {c : Mm.Ctx} {σ : Sys} {st cur : Mm.St}
     {x : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Option UInt64}
     {drop_FdTable : Mm.FdTable → Mm.St → Rust.Out (Unit × Mm.St)} {r : Unit × Mm.St} (hfd : ∀ x, KOnly σ (drop_FdTable x))
     (hW : WPost st x cur) (e : Rust.dropOptM (Mm.Process.dropArc c drop_FdTable) x.2 cur = .ok r) : WRes st r.2 := by
-  rcases hW with ⟨hx, ht, hs, hm⟩ | ⟨pid, z, hx, hz, ht, hs, hm, hmz⟩
+  rcases hW with ⟨hx, ht, hs, hm, hp⟩ | ⟨pid, z, hx, hz, ht, hs, hm, hmz, hp⟩
   · rw [hx] at e
     cases e
-    exact Or.inl ⟨ht, hs, hm⟩
+    exact Or.inl ⟨ht, hs, hm, hp⟩
   · rw [hx] at e
     have hmz' : cur.Process_mm z = .none := by rw [hm]; exact hmz
-    obtain ⟨t1, s1, m1, n1⟩ := dropArc_nomm hfd hmz' e
+    obtain ⟨t1, s1, m1, n1, p1⟩ := dropArc_nomm hfd hmz' e
     rw [hs] at s1 n1
-    exact Or.inr ⟨pid, z, hz, t1.trans ht, s1, n1, m1.trans hm, hmz⟩
+    exact Or.inr ⟨pid, z, hz, t1.trans ht, s1, n1, m1.trans hm, hmz, p1.trans hp⟩
 
 /-- **`wait_child`**: at most one entry leaves the table, a zombie's (no
 memory map), and its object loses that reference. -/
@@ -855,15 +866,15 @@ theorem wait_child_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
     {interruptible nohang : Bool} {r : Rust.Result (Option (UInt32 × UInt32)) Mm.Errno × Mm.St}
     (h : Mm.wait_child c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted parent target
       interruptible nohang st = .ok r) : WRes st r.2 := by
-  have hI0 : WPre st (Rust.Result.err (Mm.Errno.ECHILD c), Option.none) st := ⟨rfl, rfl, rfl, rfl⟩
+  have hI0 : WPre st (Rust.Result.err (Mm.Errno.ECHILD c), Option.none) st := ⟨rfl, rfl, rfl, rfl, rfl⟩
   have hb : ∀ x s r, WPre st x s → EXITED_block s = .ok r → WPre st x r.2 := by
     intro x s r hI e
     have o := hEXITED_block s r e
-    exact ⟨hI.1, o.table.trans hI.2.1, o.strong.trans hI.2.2.1, o.mm.trans hI.2.2.2⟩
+    exact ⟨hI.1, o.table.trans hI.2.1, o.strong.trans hI.2.2.1, o.mm.trans hI.2.2.2.1, o.pid.trans hI.2.2.2.2⟩
   have hi : ∀ x s r, WPre st x s → EXITED_interrupted s = .ok r → WPre st x r.2 := by
     intro x s r hI e
     have o := hEXITED_interrupted s r e
-    exact ⟨hI.1, o.table.trans hI.2.1, o.strong.trans hI.2.2.1, o.mm.trans hI.2.2.2⟩
+    exact ⟨hI.1, o.table.trans hI.2.1, o.strong.trans hI.2.2.1, o.mm.trans hI.2.2.2.1, o.pid.trans hI.2.2.2.2⟩
   unfold Mm.wait_child at h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · obtain ⟨w, hw, h⟩ := Rust.bind_eq_ok h
@@ -884,21 +895,21 @@ theorem wait_child_life {c : Mm.Ctx} {σ : Sys} {st : Mm.St}
     exact wres_drop hdrop_FdTable hW hd
 
 theorem wres_pre {st t st' : Mm.St} (ht : t.TABLE = st.TABLE) (hs : t.Process_strong = st.Process_strong)
-    (hm : t.Process_mm = st.Process_mm) (h : WRes t st') : WRes st st' := by
-  rcases h with ⟨a, b, d⟩ | ⟨pid, z, h1, h2, h3, h4, h5, h6⟩
-  · exact Or.inl ⟨a.trans ht, b.trans hs, d.trans hm⟩
+    (hm : t.Process_mm = st.Process_mm) (hp : t.Process_pid = st.Process_pid) (h : WRes t st') : WRes st st' := by
+  rcases h with ⟨a, b, d, e⟩ | ⟨pid, z, h1, h2, h3, h4, h5, h6, h7⟩
+  · exact Or.inl ⟨a.trans ht, b.trans hs, d.trans hm, e.trans hp⟩
   · rw [ht] at h1 h2
     rw [hs] at h3 h4
     rw [hm] at h5 h6
-    exact Or.inr ⟨pid, z, h1, h2, h3, h4, h5, h6⟩
+    exact Or.inr ⟨pid, z, h1, h2, h3, h4, h5, h6, h7.trans hp⟩
 
 theorem wres_post {st t st' : Mm.St} (h : WRes st t) (ht : st'.TABLE = t.TABLE) (hs : st'.Process_strong = t.Process_strong)
-    (hm : st'.Process_mm = t.Process_mm) : WRes st st' := by
-  rcases h with ⟨a, b, d⟩ | ⟨pid, z, h1, h2, h3, h4, h5, h6⟩
-  · exact Or.inl ⟨ht.trans a, hs.trans b, hm.trans d⟩
-  · exact Or.inr ⟨pid, z, h1, ht.trans h2, hs.trans h3, h4, hm.trans h5, h6⟩
+    (hm : st'.Process_mm = t.Process_mm) (hp : st'.Process_pid = t.Process_pid) : WRes st st' := by
+  rcases h with ⟨a, b, d, e⟩ | ⟨pid, z, h1, h2, h3, h4, h5, h6, h7⟩
+  · exact Or.inl ⟨ht.trans a, hs.trans b, hm.trans d, hp.trans e⟩
+  · exact Or.inr ⟨pid, z, h1, ht.trans h2, hs.trans h3, h4, hm.trans h5, h6, hp.trans h7⟩
 
-theorem wres_refl (st : Mm.St) : WRes st st := Or.inl ⟨rfl, rfl, rfl⟩
+theorem wres_refl (st : Mm.St) : WRes st st := Or.inl ⟨rfl, rfl, rfl, rfl⟩
 
 /-- **`sys_wait`**: `wait_child`'s, and the rest touches no process object. -/
 theorem sys_wait_life {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St}
@@ -915,17 +926,17 @@ theorem sys_wait_life {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64}
       flags st = .ok r) : WRes st r.2 := by
   -- The join point after the `check`, from a state with `st`'s table, counts and maps.
   have j1 : ∀ (cur : Mm.St) (target : Option UInt32) (r : Rust.Result UInt64 Mm.Errno × Mm.St),
-      UKW σ q st cur → cur.TABLE = st.TABLE → cur.Process_strong = st.Process_strong →
+      UKW σ q st cur → cur.TABLE = st.TABLE → cur.Process_strong = st.Process_strong → cur.Process_pid = st.Process_pid →
       Mm.sys_wait.j_1 c Process_parent Process_status drop_FdTable EXITED_block EXITED_interrupted Process_pid p status flags
         target cur = .ok r → WRes st r.2 := by
-    intro cur target r k ht hs h
+    intro cur target r k ht hs hp h
     unfold Mm.sys_wait.j_1 at h
     obtain ⟨t, h0, h⟩ := Rust.bind_eq_ok h
     have o0 := hProcess_pid _ _ _ h0
     have k0 := ukw_kOnly k (hProcess_pid _) h0
     have hk0 : KeysNodup t.2.TABLE := by rw [o0.table, ht]; exact hkeys
     obtain ⟨t1, h1, h⟩ := Rust.bind_eq_ok h
-    have w1 := wres_pre (o0.table.trans ht) (o0.strong.trans hs) (o0.mm.trans k.mm)
+    have w1 := wres_pre (o0.table.trans ht) (o0.strong.trans hs) (o0.mm.trans k.mm) (o0.pid.trans hp)
       (wait_child_life hk0 hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted h1)
     have k1 := wait_child_uk k0 hk0 hProcess_parent hProcess_status hdrop_FdTable hEXITED_block hEXITED_interrupted h1
     refine res_cases h (fun e h => by cases h; exact w1) (fun x h => ?_)
@@ -938,9 +949,9 @@ theorem sys_wait_life {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64}
         have u3 := copy_out_uk E1 u2 h3
         refine res_cases h (fun e h => ?_) (fun _ h => ?_)
         · cases h
-          exact wres_post w1 u3.table u3.strong u3.mm
+          exact wres_post w1 u3.table u3.strong u3.mm u3.pid
         · cases h
-          exact wres_post w1 u3.table u3.strong u3.mm
+          exact wres_post w1 u3.table u3.strong u3.mm u3.pid
       · cases h
         exact w1
     · cases hy
@@ -955,8 +966,8 @@ theorem sys_wait_life {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64}
     · obtain ⟨t4, h4, h⟩ := Rust.bind_eq_ok h
       have e4 := check_uk h4
       refine res_cases h (fun e h => by cases h; rw [e4]; exact wres_refl st) (fun _ h => ?_)
-      exact j1 t4.2 x r (by rw [e4]; exact ukw_refl σ q st) (by rw [e4]) (by rw [e4]) h
-    · exact j1 st x r (ukw_refl σ q st) rfl rfl h
+      exact j1 t4.2 x r (by rw [e4]; exact ukw_refl σ q st) (by rw [e4]) (by rw [e4]) (by rw [e4]) h
+    · exact j1 st x r (ukw_refl σ q st) rfl rfl rfl h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
   · exact jj _ _ h
   rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
@@ -987,14 +998,46 @@ theorem occ_remove (a : UInt64) (k : UInt32) : ∀ (l : List (UInt32 × UInt64))
         (if (Rust.mapRemove k l).1 = .some a then 1 else 0) = (if v = a then 1 else 0) + occ a (Rust.mapValues l)
       omega
 
+/-- An entry left after a removal was there (the keys distinct). -/
+theorem mapGet_remove_some (j k : UInt32) (a : UInt64) :
+    ∀ (l : List (UInt32 × UInt64)), KeysNodup l → Rust.mapGet j (Rust.mapRemove k l).2 = .some a → Rust.mapGet j l = .some a
+  | [], _, h => by cases h
+  | ⟨k', v⟩ :: l, hl, h => by
+    obtain ⟨h1, h2⟩ := hl
+    by_cases hk : decide (k' = k) = true
+    · have e1 : Rust.mapRemove k ((k', v) :: l) = (Option.some v, l) := if_pos hk
+      rw [e1] at h
+      by_cases hj : decide (k' = j) = true
+      · have e2 : k' = j := of_decide_eq_true hj
+        rw [← e2] at h
+        have h1' : Rust.mapGet k' l = .none := h1
+        rw [h1'] at h
+        cases h
+      · show (if decide (k' = j) = true then Option.some v else Rust.mapGet j l) = .some a
+        rw [if_neg hj]
+        exact h
+    · have e1 : Rust.mapRemove k ((k', v) :: l) = ((Rust.mapRemove k l).1, (k', v) :: (Rust.mapRemove k l).2) := if_neg hk
+      rw [e1] at h
+      show (if decide (k' = j) = true then Option.some v else Rust.mapGet j l) = .some a
+      by_cases hj : decide (k' = j) = true
+      · have h' : (if decide (k' = j) = true then Option.some v else Rust.mapGet j (Rust.mapRemove k l).2) = .some a := h
+        rw [if_pos hj] at h'
+        rw [if_pos hj]
+        exact h'
+      · have h' : (if decide (k' = j) = true then Option.some v else Rust.mapGet j (Rust.mapRemove k l).2) = .some a := h
+        rw [if_neg hj] at h'
+        rw [if_neg hj]
+        exact mapGet_remove_some j k a l h2 h'
+
 theorem lifeW_wres {p : UInt64} {st st' : Mm.St} (h : WRes st st') (hp : ∃ m, st.Process_mm p = .some m) :
     LifeW p st st' .none := by
-  rcases h with ⟨ht, hs, hm⟩ | ⟨pid, z, hz, ht, hs, hn, hm, hmz⟩
-  · exact lifeW_same ht hs hm
+  rcases h with ⟨ht, hs, hm, hpd⟩ | ⟨pid, z, hz, ht, hs, hn, hm, hmz, hpd⟩
+  · exact lifeW_same ht hs hm hpd
   · have ho := fun a => occ_remove a pid st.TABLE
     rw [hz] at ho
     refine ⟨fun k => by rw [ht]; exact keysNodup_remove pid _ k, fun a => ?_, fun a e => ?_, fun a e => by cases e,
-      fun a _ _ => Or.inl (by rw [hm]), fun h => by rw [hm]; exact h⟩
+      fun a _ _ => Or.inl (by rw [hm]), fun h => by rw [hm]; exact h, fun a _ => by rw [hpd],
+      fun hk k a e => Or.inl (mapGet_remove_some k pid a st.TABLE hk (by rw [← ht]; exact e))⟩
     · have hoa := ho a
       rw [ht, hs]
       show (if a = z then st.Process_strong z - 1 else st.Process_strong a) + occ a (Rust.mapValues st.TABLE) =
@@ -1020,7 +1063,7 @@ theorem lifeW_wres {p : UInt64} {st st' : Mm.St} (h : WRes st st') (hp : ∃ m, 
 /-- What `Mm::sbrk` leaves alone besides the page-table code's state. -/
 def SF (st x : Mm.St) : Prop :=
   x.TABLE = st.TABLE ∧ x.Process_strong = st.Process_strong ∧ x.Process_mm = st.Process_mm ∧
-    x.stack.addr = st.stack.addr ∧ x.bufs.addr = st.bufs.addr
+    x.stack.addr = st.stack.addr ∧ x.bufs.addr = st.bufs.addr ∧ x.Process_pid = st.Process_pid
 
 theorem sbrk_j_sf {c : Mm.Ctx} {self : Mm.Mm} {old new ot nt : UInt64} {st0 st : Mm.St}
     {r : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St} (h0 : SF st0 st)
@@ -1092,7 +1135,7 @@ theorem sbrk_sf {c : Mm.Ctx} {σ : Sys} {mpp : Mm.St → Rust.Out (UInt64 × Mm.
     {ufa : UInt64 → Mm.St → Rust.Out (Bool × Mm.St)} (hmpp : KOnly σ mpp) (hufa : ∀ n, KOnly σ (ufa n)) {m : Mm.Mm}
     {incr : UInt64} {st : Mm.St} {r : Rust.Result UInt64 Mm.Errno × Mm.Mm × Mm.St}
     (h : Mm.Mm.sbrk c mpp ufa m incr st = .ok r) : SF st r.2.2 := by
-  have s0 : SF st st := ⟨rfl, rfl, rfl, rfl, rfl⟩
+  have s0 : SF st st := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   unfold Mm.Mm.sbrk at h
   rcases res_ok h with ⟨nw, _, h⟩ | ⟨e, _, h⟩
   · rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
@@ -1107,7 +1150,7 @@ theorem sbrk_sf {c : Mm.Ctx} {σ : Sys} {mpp : Mm.St → Rust.Out (UInt64 × Mm.
       obtain ⟨t18, _, h⟩ := Rust.bind_eq_ok h
       obtain ⟨t19, h19, h⟩ := Rust.bind_eq_ok h
       have o19 := hmpp _ _ h19
-      have s19 : SF st t19.2 := ⟨o19.table, o19.strong, o19.mm, o19.stack, o19.bufs⟩
+      have s19 : SF st t19.2 := ⟨o19.table, o19.strong, o19.mm, o19.stack, o19.bufs, o19.pid⟩
       obtain ⟨t21, h21, h⟩ := Rust.bind_eq_ok h
       have s21 : SF st t21.2 := by
         rcases ite_ok h21 with ⟨_, h21⟩ | ⟨_, h21⟩
@@ -1117,7 +1160,7 @@ theorem sbrk_sf {c : Mm.Ctx} {σ : Sys} {mpp : Mm.St → Rust.Out (UInt64 × Mm.
           cases h21
           have o20 := hufa _ _ _ h20
           exact ⟨o20.table.trans s19.1, o20.strong.trans s19.2.1, o20.mm.trans s19.2.2.1, o20.stack.trans s19.2.2.2.1,
-            o20.bufs.trans s19.2.2.2.2⟩
+            o20.bufs.trans s19.2.2.2.2.1, o20.pid.trans s19.2.2.2.2.2⟩
       rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
       · cases h
         exact s21
@@ -1180,7 +1223,7 @@ theorem pre_reach {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st
   · show KernelBuf σ' ⟨st'.stack.addr i, 256⟩
     rw [sf.2.2.2.1]
     exact kernelBuf_others ho (E.stack i)
-  · exact bufsK_others ho (bufsK_addr sf.2.2.2.2 E.bufs)
+  · exact bufsK_others ho (bufsK_addr sf.2.2.2.2.1 E.bufs)
   · by_cases ea : a = p
     · subst ea
       have eb : b ≠ a := Ne.symm hab
@@ -1230,7 +1273,9 @@ theorem sbrk_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : St
   have sf := sbrk_sf hmppK hufaK h
   obtain ⟨σ', s', hs, E'⟩ := pre_reach E hR sf
   refine ⟨σ', s', hs, E', ⟨fun k => by show KeysNodup st'.TABLE; rw [sf.1]; exact k, fun a => ?_, fun a e => ?_,
-    fun a e => by cases e, fun a ha _ => Or.inl ?_, fun _ => ⟨m', Rust.Field.set_same _ _ _⟩⟩⟩
+    fun a e => by cases e, fun a ha _ => Or.inl ?_, fun _ => ⟨m', Rust.Field.set_same _ _ _⟩,
+    fun a _ => by show st'.Process_pid a = _; rw [sf.2.2.2.2.2],
+    fun _ k a e => Or.inl (by rw [← sf.1]; exact e)⟩⟩
   · show st'.Process_strong a + _ = st.Process_strong a + occ a (Rust.mapValues st'.TABLE) + 0
     rw [sf.1, sf.2.1]
     rfl
@@ -1263,7 +1308,7 @@ theorem spawn_post {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {c
     (hself : 2 ≤ cur.Process_strong p) (hmmp : ∃ m, cur.Process_mm p = .some m) (h : SpEnd c σ s cur pn st') :
     ∃ σ' s' new, Steps σ s σ' s' ∧ Post c σ' s' q p st' ∧ LifeW p cur st' new := by
   obtain ⟨new, fr, hcase⟩ := h
-  obtain ⟨hk, hc, hg, hfz, hm⟩ := fr
+  obtain ⟨hk, hc, hg, hfz, hm, hpd, htb⟩ := fr
   have run : ∃ σ' s', Steps σ s σ' s' ∧ Mmu.Rel c.mmu σ' (mmuSt st') s' ∧ s'.sys.TTBR0_EL1 = s.sys.TTBR0_EL1 ∧
       Grow σ σ' pn ∧ (c.mmu.BOOT_L1.toNat ≠ 0 → FL c cur → FL c st') ∧
       (∀ a m, new = .some a → st'.Process_mm a = .some m → ∃ P, Mmu.Handle σ' pn P m.space) := by
@@ -1338,7 +1383,7 @@ theorem spawn_post {c : Mm.Ctx} {σ : Sys} {s : State} {q : Nat} {p : UInt64} {c
           cases this
         exact Or.inl ⟨r, P, hr', hh, e'⟩
   refine ⟨σ', s', new, hs, ⟨hr, fun m hm' => ?_, ⟨fun a ma ha hma => ?_, fun a b ma mb r P R hab ha hb h1 h2 => ?_⟩, ?_,
-    hf hb E.fl⟩, ⟨hk, hc, fun a e => ?_, hfz, fun a ha hn => hm a hn, fun _ => ⟨mp, by rw [hpm]; exact hmp⟩⟩⟩
+    hf hb E.fl⟩, ⟨hk, hc, fun a e => ?_, hfz, fun a ha hn => hm a hn, fun _ => ⟨mp, by rw [hpm]; exact hmp⟩, hpd, htb⟩⟩
   · rw [hpm, hmp] at hm'
     injection hm' with e
     subst e
@@ -1458,9 +1503,9 @@ theorem sys_spawn_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s
       ⟨mp, by rw [k.mm]; exact hmp⟩ hend
     rw [e]
     refine ⟨σ', s', new, Mmu.steps_trans hs1 hs2, P2, ?_⟩
-    obtain ⟨l1, l2, l3, l4, l5, l6⟩ := L2
+    obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := L2
     refine ⟨fun hk => l1 (by rw [k.table]; exact hk), fun a => ?_, fun a ha => ?_, fun a ha => ?_, fun a h1 h2 => ?_,
-      fun _ => l6 ⟨mp, by rw [k.mm]; exact hmp⟩⟩
+      fun _ => l6 ⟨mp, by rw [k.mm]; exact hmp⟩, fun a ha => ?_, fun hk k' a ha => ?_⟩
     · rw [← k.table, ← k.strong]
       exact l2 a
     · rw [← k.table] at ha
@@ -1470,6 +1515,10 @@ theorem sys_spawn_life {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s
       exact l4 a ha
     · rw [← k.mm]
       exact l5 a h1 h2
+    · rw [← k.pid]
+      exact l7 a (by rw [k.strong]; exact ha)
+    · rw [← k.table]
+      exact l8 (by rw [k.table]; exact hk) k' a ha
 
 /-! ## `dispatch` -/
 
