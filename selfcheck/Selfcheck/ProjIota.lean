@@ -7,7 +7,7 @@ shape of structures in replayed environments (`Env.StructShape`,
 `Env.StructCtor`).
 
 * `HasType.inv_spine`: a constant applied to arguments, whose type is a
-  telescope ending in an inert spine: each argument has the telescope's
+  telescope ending in a spine of an inductive type: each argument has the telescope's
   domain at its position, instantiated by the arguments before it, and
   the application's type is the end instantiated by all of them. By
   induction on the arguments, comparing at each step the head's type with
@@ -215,10 +215,11 @@ theorem pj_telDrop_pis_end {E : Expr} (hE : Expr.isPi E = false) : (n : Nat) →
     | nil => exact pj_telDrop_nonpi (n + 1) E hE
     | cons D ds => exact ih ds h
 
-/-- A telescope whose every end is an inert spine. -/
+/-- A telescope whose every end is a spine of an inert inductive type. -/
 def TeleEnd (env : Env) (Z : Expr) : Prop :=
   ∀ (n : Nat), Expr.isPi (Expr.telDrop n Z) = false →
-    ∃ (S : Nat) (us : List Level) (ys : List Expr), Expr.telDrop n Z = Expr.apps (.const S us) ys ∧ Inert env S
+    ∃ (S : Nat) (us : List Level) (ys : List Expr), Expr.telDrop n Z = Expr.apps (.const S us) ys ∧ Inert env S ∧
+      IndHead env S
 
 theorem pj_isPi_apps : (ys : List Expr) → (f : Expr) → Expr.isPi f = false → Expr.isPi (Expr.apps f ys) = false := by
   intro ys
@@ -230,10 +231,10 @@ theorem pj_isPi_apps_const (S : Nat) (us : List Level) (ys : List Expr) :
     Expr.isPi (Expr.apps (.const S us) ys) = false :=
   pj_isPi_apps ys _ rfl
 
-theorem pj_teleEnd_pis {env : Env} {S : Nat} (hS : Inert env S) (us : List Level) (ys : List Expr) (ds : List Expr) :
-    TeleEnd env (Expr.pis ds (Expr.apps (.const S us) ys)) := by
+theorem pj_teleEnd_pis {env : Env} {S : Nat} (hS : Inert env S) (hSi : IndHead env S) (us : List Level)
+    (ys : List Expr) (ds : List Expr) : TeleEnd env (Expr.pis ds (Expr.apps (.const S us) ys)) := by
   intro n h
-  exact ⟨S, us, ys, pj_telDrop_pis_end (pj_isPi_apps_const S us ys) n ds h, hS⟩
+  exact ⟨S, us, ys, pj_telDrop_pis_end (pj_isPi_apps_const S us ys) n ds h, hS, hSi⟩
 
 /-! ## Instantiation -/
 
@@ -674,11 +675,11 @@ theorem HasType.inv_spine_gen {env : Env} {U : Nat} (hc : Env.Closed env) (hI : 
           exact ⟨A, B, hd, hy⟩
     | _ =>
       have hp : Expr.isPi (Expr.telDrop (List.length pre) Z) = false := by rw [hT]; rfl
-      obtain ⟨S', us, ys, hE, hS'⟩ := hZ _ hp
+      obtain ⟨S', us, ys, hE, hS', hSi'⟩ := hZ _ hp
       rw [hE, Expr.instL_apps, pj_instSeqAt_apps] at u
       rw [show Expr.instL ls (.const S' us) = .const S' (List.map (Level.inst ls) us) from rfl,
         pj_instSeqAt_const] at u
-      exact absurd (hI.spinePi Γ hΓ S' _ _ A1 B1 hS' u) (fun h => h)
+      exact absurd (hI.spinePi Γ hΓ S' _ _ A1 B1 hS' hSi' u) (fun h => h)
 
 /-- Inversion of a constant applied to arguments, when the constant's type
 is a telescope whose ends are inert spines: each argument has its domain,
@@ -769,13 +770,14 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
   -- the constructor's spine
   have hZ : TeleEnd env ci.type := by
     rw [hty]
-    exact pj_teleEnd_pis hS _ _ doms
+    exact pj_teleEnd_pis hS (Env.structInfo_indHead g2) _ _ doms
   obtain ⟨hlen_ls, r1, r2⟩ := HasType.inv_spine hc hI hsh hΓ g3 hZ g1
   rw [hty, hlen, ← hdl, pj_telDrop_pis, Expr.instL_apps, pj_map_instL_vars, pj_instSeqAt_apps,
     show Expr.instL ls (.const S (BlockD.lv ci.lparams)) = .const S (List.map (Level.inst ls) (BlockD.lv ci.lparams)) from rfl,
     pj_instSeqAt_const, ← hlen_ls, pj_map_inst_lv,
     pj_instSeqAt_vars np args nf (by rw [hlen])] at r1
-  obtain ⟨_, hll, hps⟩ := hI.spine Γ hΓ S S ls ls' (ltake np args) ps hS hS r1
+  obtain ⟨_, hll, hps⟩ := hI.spine Γ hΓ S S ls ls' (ltake np args) ps hS hS (Env.structInfo_indHead g2)
+    (Env.structInfo_indHead g2) r1
   -- the field's type
   obtain ⟨Aa, Ba, hda, hat⟩ := r2 (np + i) a ha
   have q1 := instParams_seq (ls := ls') ps .nil ci.type t hz g5
