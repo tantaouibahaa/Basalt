@@ -325,10 +325,11 @@ theorem sb_dpi {Γ : Ctx} {X X' B B' : Expr} (_ : IsDefEq env U Γ X X')
       (Expr.instN a (k + 1) B') := ih2 (k + 1) _ (CtxInst.cons _ hs)
   exact IsDefEq.pi (ih1 k Γ' hs) h2
 
-theorem sb_beta {Γ : Ctx} {X b x : Expr} : SbD env U a A Γ0 Γ (.app (.lam X b) x) (Expr.inst b x) := by
-  intro k Γ' _
+theorem sb_beta {Γ : Ctx} {X b x : Expr} (_ : HasType env U Γ x X) (ih : SbT env U a A Γ0 Γ x X) :
+    SbD env U a A Γ0 Γ (.app (.lam X b) x) (Expr.inst b x) := by
+  intro k Γ' hs
   rw [instN_inst]
-  exact IsDefEq.beta
+  exact IsDefEq.beta (ih k Γ' hs)
 
 theorem sb_zeta {Γ : Ctx} {T v b : Expr} : SbD env U a A Γ0 Γ (.letE T v b) (Expr.inst b v) := by
   intro k Γ' _
@@ -698,11 +699,12 @@ theorem il_dpi {Γ : Ctx} {A A' B B' : Expr} (_ : IsDefEq env U Γ A A')
     (_ : IsDefEq env U (LocalDecl.mk A .none :: Γ) B B')
     (ih1 : IlD env U' ls Γ A A') (ih2 : IlD env U' ls (LocalDecl.mk A .none :: Γ) B B') :
     IlD env U' ls Γ (.pi A B) (.pi A' B') := IsDefEq.pi ih1 ih2
-theorem il_beta {Γ : Ctx} {A b a : Expr} : IlD env U' ls Γ (.app (.lam A b) a) (Expr.inst b a) := by
+theorem il_beta {Γ : Ctx} {A b a : Expr} (_ : HasType env U Γ a A) (ih : IlT env U' ls Γ a A) :
+    IlD env U' ls Γ (.app (.lam A b) a) (Expr.inst b a) := by
   show IsDefEq env U' (instCtx ls Γ) (.app (.lam (Expr.instL ls A) (Expr.instL ls b)) (Expr.instL ls a))
     (Expr.instL ls (Expr.instN a 0 b))
   rw [Expr.instL_instN]
-  exact IsDefEq.beta
+  exact IsDefEq.beta ih
 theorem il_zeta {Γ : Ctx} {T v b : Expr} : IlD env U' ls Γ (.letE T v b) (Expr.inst b v) := by
   show IsDefEq env U' (instCtx ls Γ) (.letE (Expr.instL ls T) (Expr.instL ls v) (Expr.instL ls b))
     (Expr.instL ls (Expr.instN v 0 b))
@@ -834,7 +836,7 @@ theorem HasType.instL {env : Env} {U U' : Nat} {ls : List Level} (hls : Level.al
     (@il_proj env U U' ls hP) (@il_str env U U' ls) (@il_conv env U U' ls)
     (@il_refl env U' ls) (@il_symm env U U' ls) (@il_trans env U U' ls) (@il_dsort env U' ls)
     (@il_dconst env U' ls) (@il_dapp env U U' ls) (@il_dlam env U U' ls) (@il_dpi env U U' ls)
-    (@il_beta env U' ls) (@il_zeta env U' ls) (@il_zetaDelta env U' ls) (@il_delta env U' ls)
+    (@il_beta env U U' ls) (@il_zeta env U' ls) (@il_zetaDelta env U' ls) (@il_delta env U' ls)
     (@il_eta env U U' ls) (@il_proofIrrel env U U' ls) (@il_dproj env U U' ls) (@il_iota env U U' ls)
     (@il_projIota env U U' ls) (@il_structEta env U U' ls) (@il_litZero env U' ls) (@il_litSucc env U' ls)
     (@il_strLit env U' ls) (@il_quotLift env U' ls) (@il_quotInd env U' ls) Γ e T h
@@ -849,7 +851,7 @@ theorem IsDefEq.instL {env : Env} {U U' : Nat} {ls : List Level} (hls : Level.al
     (@il_proj env U U' ls hP) (@il_str env U U' ls) (@il_conv env U U' ls)
     (@il_refl env U' ls) (@il_symm env U U' ls) (@il_trans env U U' ls) (@il_dsort env U' ls)
     (@il_dconst env U' ls) (@il_dapp env U U' ls) (@il_dlam env U U' ls) (@il_dpi env U U' ls)
-    (@il_beta env U' ls) (@il_zeta env U' ls) (@il_zetaDelta env U' ls) (@il_delta env U' ls)
+    (@il_beta env U U' ls) (@il_zeta env U' ls) (@il_zetaDelta env U' ls) (@il_delta env U' ls)
     (@il_eta env U U' ls) (@il_proofIrrel env U U' ls) (@il_dproj env U U' ls) (@il_iota env U U' ls)
     (@il_projIota env U U' ls) (@il_structEta env U U' ls) (@il_litZero env U' ls) (@il_litSucc env U' ls)
     (@il_strLit env U' ls) (@il_quotLift env U' ls) (@il_quotInd env U' ls) Γ a b h

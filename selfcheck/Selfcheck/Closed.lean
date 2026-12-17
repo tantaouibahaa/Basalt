@@ -149,7 +149,7 @@ theorem HasType.closed {env : Env} {U : Nat} {Γ : Ctx} {e T : Expr} (h : HasTyp
     (@cl_pi env U) (@cl_letE env U) (fun _ => rfl) (@cl_proj env U) (fun _ _ => rfl)
     (fun _ _ ih _ => ih)
     (fun _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial)
-    (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) trivial trivial
+    (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ => trivial) trivial
     (fun _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
     (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
     (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ => trivial)

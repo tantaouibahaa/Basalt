@@ -114,9 +114,11 @@ explicit, justified assumption.
    - Subject reduction, and the injectivity it needs, for the full
      judgment, including function eta, structure eta and proof
      irrelevance. Uniqueness of types and subject reduction for beta and
-     projections are proved given injectivity (`InjWF`); injectivity
-     itself, iota and `ProjInstOK` remain (`selfcheck/README.md`,
-     "Injectivity of the full judgment").
+     projections are proved given injectivity (`InjWF`). Beta is typed:
+     with untyped beta the formal judgment related every two terms, so
+     `InjWF` was false and the judgment inconsistent (`selfcheck/README.md`,
+     "The judgment collapsed under untyped beta"). Injectivity itself, iota
+     and `ProjInstOK` remain ("Injectivity of the full judgment").
    - A sound checker that runs on real exports: the proved reference
      checker, extracted to executable code and run in CI next to the
      kernel and `checker2`.

@@ -171,8 +171,9 @@ theorem cv_dpi {Γ : Ctx} {A A' B B' : Expr} (_ : IsDefEq env U Γ A A')
     (ih1 : CvD env U Γ A A') (ih2 : CvD env U (LocalDecl.mk A .none :: Γ) B B') :
     CvD env U Γ (.pi A B) (.pi A' B') :=
   fun Δ hΔ => IsDefEq.pi (ih1 Δ hΔ) (ih2 _ (CtxConv.cons hΔ (IsDefEq.refl A) ValConv.none))
-theorem cv_beta {Γ : Ctx} {A b a : Expr} : CvD env U Γ (.app (.lam A b) a) (Expr.inst b a) :=
-  fun _ _ => IsDefEq.beta
+theorem cv_beta {Γ : Ctx} {A b a : Expr} (_ : HasType env U Γ a A) (ih : CvT env U Γ a A) :
+    CvD env U Γ (.app (.lam A b) a) (Expr.inst b a) :=
+  fun Δ hΔ => IsDefEq.beta (ih Δ hΔ)
 theorem cv_zeta {Γ : Ctx} {T v b : Expr} : CvD env U Γ (.letE T v b) (Expr.inst b v) :=
   fun _ _ => IsDefEq.zeta
 theorem cv_zetaDelta (hc : Env.Closed env) {Γ : Ctx} {i : Nat} {T v : Expr}

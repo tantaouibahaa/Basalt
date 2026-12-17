@@ -14,10 +14,12 @@ Each rule names the place in DESIGN.md it formalizes. See
 to Lean's and MetaCoq's presentations; the main choices are:
 
 * **Conversion is untyped, as in MetaCoq**, except for the rules that need
-  types in the kernel too (function eta, proof irrelevance): `IsDefEq`
-  relates terms, not terms at a type. Beta, zeta and delta are stated for
-  any terms, which is what the kernel's `whnf` does (DESIGN.md §7: it
-  reduces without looking at types).
+  types in the kernel too (function eta, proof irrelevance), for iota and
+  projection reduction on types that may be propositions, and for beta,
+  whose argument must have the binder's type: `IsDefEq` relates terms,
+  not terms at a type. Zeta and delta are stated for any terms. Beta
+  cannot be: with proof irrelevance and congruence, untyped beta equates
+  every two terms (`Collapse.lean`).
 * **The conversion rule has no premise that the new type is a type.** The
   kernel never checks that the result of `whnf` on a type is a type: it
   relies on subject reduction. The rule `HasType.conv` records exactly that
@@ -327,8 +329,15 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   | pi {Γ : Ctx} {A A' B B' : Expr} :
       IsDefEq env U Γ A A' → IsDefEq env U (LocalDecl.mk A .none :: Γ) B B' →
       IsDefEq env U Γ (.pi A B) (.pi A' B')
-  /-- Beta (DESIGN.md §7, `whnf_core`). -/
-  | beta {Γ : Ctx} {A b a : Expr} : IsDefEq env U Γ (.app (.lam A b) a) (Expr.inst b a)
+  /-- Beta (DESIGN.md §7, `whnf_core`), for an argument of the binder's
+  type. Untyped beta would make the judgment collapse with proof
+  irrelevance and the congruence rules: `fun (x : Prop) (y z : x) => y`
+  and `fun x y z => z` are equal (`y`, `z` are proofs of `x`), and
+  applied to `Prop`, `a` and `b` they would give `a ≡ b` for every two
+  terms (`Collapse.lean`). The kernel only contracts redexes of terms it
+  has typed. -/
+  | beta {Γ : Ctx} {A b a : Expr} :
+      HasType env U Γ a A → IsDefEq env U Γ (.app (.lam A b) a) (Expr.inst b a)
   /-- Zeta: `let` is its body with the value substituted (DESIGN.md §7). -/
   | zeta {Γ : Ctx} {T v b : Expr} : IsDefEq env U Γ (.letE T v b) (Expr.inst b v)
   /-- Zeta-delta: a let-bound local is its value (DESIGN.md §7). -/

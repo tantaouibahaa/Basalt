@@ -371,11 +371,47 @@ def whnfRed (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
   | .some e => r.whnf Γ e
   | .none => .app f' a
 
+/-- A cheap, structural type for the arguments beta usually meets
+(literals, locals, constants without universe levels, and applications of
+those whose argument types match syntactically): no reduction and no
+definitional equality, so it costs one pass over the term. -/
+def quickType (env : Env) (Γ : Ctx) : Expr → Option Expr
+  | .lit _ => if natStd env then .some (.const WK.nat .nil) else .none
+  | .bvar i =>
+    (match List.get? Γ i with
+     | .some d => .some (Expr.liftN (i + 1) 0 d.type)
+     | .none => .none)
+  | .const c ls =>
+    (match ls with
+     | .nil =>
+       (match Env.find env c with
+        | .some ci => if Nat.beq ci.lparams 0 then .some (Expr.instL .nil ci.type) else .none
+        | .none => .none)
+     | .cons _ _ => .none)
+  | .app f a =>
+    (match quickType env Γ f with
+     | .some F =>
+       (match F with
+        | .pi A B =>
+          (match quickType env Γ a with
+           | .some A' => if Expr.beq A' A then .some (Expr.inst B a) else .none
+           | .none => .none)
+        | _ => .none)
+     | .none => .none)
+  | _ => .none
+
+/-- `a : A`, by `quickType` when it applies, else by the checker. -/
+def argOK (env : Env) (r : Fns) (Γ : Ctx) (a A : Expr) : Bool :=
+  (match quickType env Γ a with
+   | .some T => Expr.beq T A
+   | .none => false) || r.check Γ a A
+
 /-- Beta-reduce `f' a` if `f'` (already in weak head normal form) is an
-abstraction; else try iota and quotient reduction. -/
+abstraction and `a` has its binder's type (beta is typed, see
+`IsDefEq.beta`); else try iota and quotient reduction. -/
 def whnfApp (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
   match f' with
-  | .lam _ b => r.whnf Γ (Expr.inst b a)
+  | .lam A b => if argOK env r Γ a A then r.whnf Γ (Expr.inst b a) else .app f' a
   | _ => whnfRed env r Γ f' a
 
 /-- Projection of a constructor application (DESIGN.md §7). -/

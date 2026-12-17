@@ -656,10 +656,97 @@ theorem whnfRed_sound (hr : Sound env U r) (Γ : Ctx) (f' a : Expr) :
   | none => exact IsDefEq.refl _
   | some e => exact IsDefEq.trans (reduceApp_sound hr hi) (hr.whnf Γ e)
 
+theorem quickType_sound {Γ : Ctx} : (e : Expr) → {T : Expr} → quickType env Γ e = .some T →
+    HasType env U Γ e T := by
+  intro e
+  induction e with
+  | lit n =>
+    intro T h
+    unfold quickType at h
+    by_cases hn : natStd env = true
+    · rw [if_pos hn] at h
+      cases h
+      exact HasType.lit hn
+    · rw [if_neg hn] at h
+      cases h
+  | bvar i =>
+    intro T h
+    unfold quickType at h
+    cases hg : List.get? Γ i with
+    | none => rw [hg] at h; cases h
+    | some d =>
+      rw [hg] at h
+      cases h
+      exact HasType.bvar hg
+  | const c ls =>
+    intro T h
+    cases ls with
+    | cons _ _ => cases h
+    | nil =>
+      unfold quickType at h
+      try dsimp only at h
+      cases hf : Env.find env c with
+      | none => rw [hf] at h; cases h
+      | some ci =>
+        rw [hf] at h
+        try dsimp only at h
+        by_cases hl : Nat.beq ci.lparams 0 = true
+        · rw [if_pos hl] at h
+          cases h
+          exact HasType.const hf (Nat.eq_of_beq_eq_true _ _ hl).symm rfl
+        · rw [if_neg hl] at h
+          cases h
+  | app f a ihf iha =>
+    intro T h
+    unfold quickType at h
+    cases hf : quickType env Γ f with
+    | none => rw [hf] at h; cases h
+    | some F =>
+      rw [hf] at h
+      try dsimp only at h
+      cases F with
+      | pi A B =>
+        try dsimp only at h
+        cases ha : quickType env Γ a with
+        | none => rw [ha] at h; cases h
+        | some A' =>
+          rw [ha] at h
+          try dsimp only at h
+          by_cases hb : Expr.beq A' A = true
+          · rw [if_pos hb] at h
+            cases h
+            have h1 := iha ha
+            rw [Expr.beq_eq _ _ hb] at h1
+            exact HasType.app (ihf hf) h1
+          · rw [if_neg hb] at h
+            cases h
+      | _ => cases h
+  | _ => intro T h; cases h
+
+theorem argOK_sound (hr : Sound env U r) {Γ : Ctx} {a A : Expr} (h : argOK env r Γ a A = true) :
+    HasType env U Γ a A := by
+  unfold argOK at h
+  cases bor_true h with
+  | inl hq =>
+    cases hk : quickType env Γ a with
+    | none => rw [hk] at hq; cases hq
+    | some T =>
+      rw [hk] at hq
+      try dsimp only at hq
+      have ht := quickType_sound (U := U) a hk
+      rw [Expr.beq_eq _ _ hq] at ht
+      exact ht
+  | inr hc => exact hr.check hc
+
 theorem whnfApp_sound (hr : Sound env U r) (Γ : Ctx) (f' a : Expr) :
     IsDefEq env U Γ (.app f' a) (whnfApp env r Γ f' a) := by
   cases f' with
-  | lam A b => exact IsDefEq.trans IsDefEq.beta (hr.whnf Γ (Expr.inst b a))
+  | lam A b =>
+    show IsDefEq env U Γ (.app (.lam A b) a)
+      (if argOK env r Γ a A then r.whnf Γ (Expr.inst b a) else .app (.lam A b) a)
+    cases hk : argOK env r Γ a A with
+    | true => exact IsDefEq.trans (IsDefEq.beta (argOK_sound hr hk)) (hr.whnf Γ (Expr.inst b a))
+    | false => exact IsDefEq.refl _
   | _ => exact whnfRed_sound hr Γ _ a
 
 theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}

@@ -67,9 +67,10 @@ inductive types (fourth). It contains:
   `Selfcheck/ProjIota.lean` (subject reduction for projection reduction),
   `Selfcheck/CtorShape.lean` (the shape of structures in replayed
   environments) and `Selfcheck/InjReplay.lean` (the results in replayed
-  environments); and `Selfcheck/Collapse.lean`, which refutes `InjWF`:
-  as the rules stand, `IsDefEq` relates every two terms (see "The
-  judgment collapses").
+  environments); and `Selfcheck/Collapse.lean`, the record of how
+  `IsDefEq` related every two terms while beta was untyped, and of why
+  typed beta stops it (see "The judgment collapsed under untyped
+  beta").
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
@@ -154,14 +155,21 @@ operation and every operation its body mentions (`NatOp.closure`) are
 definitions without universe parameters whose values are *exactly* the
 reference bodies (`NatOps.lean`, written out from DESIGN.md §9a); and
 `Bool` has the standard shape when a body mentions it. It also checks
-that `Nat.rec` and `Bool.rec` have the generated recursor info and iota
-rules, which holds in every valid replay, so it changes no verdict.
+that `Nat.rec` and `Bool.rec` have the generated recursor info, types and
+iota rules (binder types included), which holds in every valid replay,
+and that each operation's constant has its reference type (`NatOp.type`),
+which holds for the Prelude and the corpus; `checker2` does not check the
+last, and an environment that failed it would only lose acceleration, not
+change a verdict. Beta is typed, so the derivation types every argument it
+contracts, which is what these checks are for.
 
 The proof is by induction, following the reference bodies: each body is a
 `Nat.rec` loop (on the second argument for `add`, `sub`, `mul`, `pow`; on
 a fuel argument for `mod`, `div`, `gcd`, `log2` and the bitwise
 operations), and each step is one delta, beta and iota step plus
-`litSucc`. The Prelude defines its `Nat` operations by the same loops, so
+`litSucc`; each beta step comes with the typing of its argument (literals,
+the motives, the reference bodies' minors and the recursive calls:
+`recT`, `iteT` and the `_ty` lemmas). The Prelude defines its `Nat` operations by the same loops, so
 every step of the induction closes by `rfl`: no arithmetic lemma is
 needed, and the theorem relates the formal terms to Basalt's `Nat`
 functions directly. Where the reference uses fuel (`mod`, `div`, `gcd`,
@@ -589,19 +597,18 @@ and 3 (`ProjInstOK`, see below).
 
 Π-injectivity, sort injectivity, `sort ≢ pi` and injectivity of inert
 spines for full `IsDefEq` (proof irrelevance, function eta and structure
-eta included) are **false as the rules stand**: `IsDefEq` relates every
-two terms (`IsDefEq.total`, "The judgment collapses" below), so `InjWF`
-fails in every environment (`not_injWF`). Everything below that takes
-`InjWF` as a hypothesis is still proved, and stays meaningful once beta
-is typed (the proposed fix, below), which leaves the proofs downstream of
-`InjWF` unchanged. What is proved is everything this
+eta included) are **not proved**. Until beta was typed they were false:
+`IsDefEq` related every two terms ("The judgment collapsed under untyped
+beta" below). With typed beta they are open again, and everything below
+that takes `InjWF` as a hypothesis is proved unchanged (the beta cases
+take the new premise). What is proved is everything this
 development needs from them, with injectivity as one hypothesis, and a
 formal reason why the confluence proved above cannot give it.
 
 ```lean
 -- InstSeq.lean: the hypothesis. DefEqU has all five fields
 -- (DefEqU.pi_inj, sort_inj, sort_ne_pi, spine_inj, spine_ne_pi); for IsDefEq it is
--- false as the rules stand (Collapse.lean: not_injWF).
+-- open (it was false while beta was untyped: Collapse.lean).
 structure InjWF (env : Env) (U : Nat) : Prop where
   pi : ∀ Γ, CtxWF env U Γ → ∀ A B A' B', IsDefEq env U Γ (.pi A B) (.pi A' B') →
     IsDefEq env U Γ A A' ∧ IsDefEq env U (LocalDecl.mk A .none :: Γ) B B'
@@ -755,9 +762,9 @@ exactly `InjWF` and the rest of subject reduction does not wait for it;
 and record the obstruction formally. `InjWF` is stated for well-formed
 contexts, which is all its uses need.
 
-**Findings about the rules.** The rules need a change before
-self-verification can close: see "The judgment collapses" below. The two
-points recorded here before that finding stand.
+**Findings about the rules.** Untyped beta made the judgment collapse,
+and beta is now typed: see "The judgment collapsed under untyped beta"
+below. The two points recorded here before that finding stand.
 
 - `IsDefEq.lam` and `IsDefEq.pi` compare bodies under the left-hand
   binder type, which nothing requires to be a type, so the subderivations
@@ -776,120 +783,135 @@ points recorded here before that finding stand.
   `HasType.unique` and the spine inversion of `ProjIota.lean` are the
   pieces.
 
-### The judgment collapses (`Collapse.lean`)
+### The judgment collapsed under untyped beta (`Collapse.lean`)
 
-Beta and application congruence are untyped, and binder congruence
-compares bodies under a local. Together they instantiate an equation
-proved under a binder with *any* term, typed or not:
+Until beta was typed, `IsDefEq` related every two terms, in every
+environment, context and number of universe parameters: `InjWF` was false
+everywhere, `Prop` was a closed proof of `∀ p : Prop, p`, and replay
+accepted that as a theorem (PR 39: `IsDefEq.total`, `not_injWF`,
+`hasType_false`, `replays_bad`). Two derivations were found independently:
 
-```lean
-theorem IsDefEq.inst_any (a : Expr) (h : IsDefEq env U (LocalDecl.mk A .none :: Γ) b b') :
-    IsDefEq env U Γ (Expr.inst b a) (Expr.inst b' a)
-```
+- *Binder congruence.* Beta and application congruence were untyped, so an
+  equation proved under a binder held for *any* instance of it:
+  `b ≡ b'` under `x : A` gives `(fun x : A => b) a ≡ (fun x : A => b') a`
+  by `lam` and `app`, hence `b[a] ≡ b'[a]` by beta on both sides, for `a`
+  of any type or none. Proof irrelevance proves equations under binders:
+  under `x : Prop`, `y : x`, `z : x`, the variables `y` and `z` are two
+  proofs of `x`, so `kFst := fun (x : Prop) (y z : x) => y` and
+  `kSnd := fun x y z => z` are equal (`kFst_kSnd`), and
+  `kFst Prop a b ≡ kSnd Prop a b` contracted to `a ≡ b`. Every context
+  this passes through is well formed (`ctxXYZ_wf`), so typed binder
+  congruence, or well-formed contexts as an invariant, would not block it.
+- *A probe.* For `a b : A`, `fun (x : A → ∀ p : Prop, p) => x a` and
+  `fun x => x b` are proofs of `(A → ∀ p, p) → ∀ p, p`, so proof
+  irrelevance equates them; untyped congruence applies both to the
+  identity on `A`, which does not have the domain type, and beta
+  contracts them to `a` and `b`. So any two terms of a common type were
+  equal (`Prop ≡ Prop → Prop` at `Type`; `∀ p, p → p ≡ ∀ p, p` at `Prop`,
+  so `fun p h => h` proved `∀ p : Prop, p`).
 
-(`(fun x : A => b) a ≡ (fun x : A => b') a` by `lam` and `app`, then
-`beta` on both sides). `IsDefEq.subst1` asks for `a : A`; this does not.
-Proof irrelevance proves equations under binders: under `x : Prop`,
-`y : x`, `z : x`, the variables `y` and `z` are two proofs of `x`. So
-`kFst := fun (x : Prop) (y z : x) => y` and `kSnd := fun x y z => z` are
-equal, and `kFst Prop a b ≡ kSnd Prop a b` contracts to `a ≡ b`:
+Both are the failure the typed iota rule guards against (`Or.inl h ≡
+Or.inr h'`, then an ill-typed `Or.rec` computes `0 ≡ 1`; see "Why iota on
+propositions is typed"): two proofs equated by proof irrelevance, placed by
+untyped congruence where an untyped reduction makes them compute. There
+the proof is eliminated by a recursor; here it is a function (or a binder
+body), eliminated by beta. The reference checker always rejected the bad
+theorem (`reference_checker_rejects_bad` in `tests/selfcheck.rs`), and the
+kernels never compare the ill-typed applications the collapse needs: the
+bug was in the rules, not in the checkers.
 
-```lean
-theorem kFst_kSnd (Γ : Ctx) : IsDefEq env U Γ kFst kSnd
-theorem IsDefEq.total (Γ : Ctx) (a b : Expr) : IsDefEq env U Γ a b
-theorem HasType.any_type (T' : Expr) (h : HasType env U Γ e T) : HasType env U Γ e T'
-theorem not_injWF (env : Env) (U : Nat) : ¬ InjWF env U
-theorem not_injWF_sortPi (env : Env) (U : Nat) :
-    ¬ (∀ Γ, CtxWF env U Γ → ∀ l A B, IsDefEq env U Γ (.sort l) (.pi A B) → False)
-theorem hasType_false (env : Env) (U : Nat) :
-    HasType env U .nil (.sort .zero) (.pi (.sort .zero) (.bvar 0)) ∧
-    HasType env U .nil (.pi (.sort .zero) (.bvar 0)) (.sort .zero)
-theorem replays_bad :
-    Replays .nil [Decl.thm 0 0 (.pi (.sort .zero) (.bvar 0)) (.sort .zero)]
-      [(0, ConstInfo.mk 0 (.pi (.sort .zero) (.bvar 0)) (.some (.sort .zero)) .thm)]
-```
-
-This holds in every environment (the empty one included, which is
-closed, orthogonal and replayed), every context and every number of
-universe parameters. Every context the derivation passes through
-(`x : Prop`, `y : x`, `z : x` on top of `Γ`) is well formed
-(`ctxXYZ_wf`), so the suspicious point recorded before, that `lam`/`pi`
-congruence compares bodies under possibly ill-typed binder types, is not
-what goes wrong: typed binder congruence, or `CtxWF` as an invariant,
-would not block this. The field `pi` of `InjWF` holds, vacuously (its
-conclusions are equations); `sort`, `sortPi`, `spine` and `spinePi`
-fail.
-
-So the judgment is inconsistent: `Prop` is a closed proof of
-`∀ p : Prop, p`, and replay accepts it as a theorem (`replays_bad`).
-`checkDecls_sound` is still true, but says nothing about the values the
-checker accepts beyond the shape checks of replay. The reference checker
-itself rejects `bad` (`reference_checker_rejects_bad` in
-`tests/selfcheck.rs`, by `decide`): its `whnf` contracts only redexes it
-reaches from typed terms, and the kernels never compare the ill-typed
-applications the collapse goes through. The bug is in the rules, not in
-the checkers.
-
-**Attacks that were not needed.** The other suspicious points (iota
-typed only on propositions, structure eta and unit-like types,
-`ProjInstOK` and `alwaysZero` under universe instantiation, literals,
-quotients) were not pursued once this was found: every one of them is
-subsumed, and each should be revisited once beta is typed.
-
-**Proposed fix: typed beta.** Give `IsDefEq.beta` the premise that the
-argument has the binder's type:
+**The fix: typed beta.** `IsDefEq.beta` asks for the argument to have the
+binder's type:
 
 ```lean
 | beta {Γ : Ctx} {A b a : Expr} : HasType env U Γ a A →
     IsDefEq env U Γ (.app (.lam A b) a) (Expr.inst b a)
 ```
 
-Then `IsDefEq.inst_any` becomes `IsDefEq.subst1` (which needs `a : A`),
-and `kFst x y z` contracts only for `x : Prop`, `y z : x`, where
-`y ≡ z` holds anyway. Beta was the only rule that instantiates a binder
-whose body may have been rewritten by congruence: `zeta` substitutes
-untyped too, but `IsDefEq` has no `let` congruence, so the body of a
-`let` cannot be rewritten under its binder; iota, projection reduction
-and the quotient rules apply user terms to arguments, they do not
-instantiate user binders (and the right-hand side of an iota rule is a
-closed lambda, whose contraction now goes through typed beta); delta and
-universe instantiation substitute no terms. Lean's own presentation
-(Carneiro's typed judgmental equality, lean4lean) has typed beta.
+This is the only rule change. Why it stops both derivations: beta is the
+only rule that consumes a λ, so the only rule through which a proof that
+is a function, or a binder body rewritten by congruence, can compute. The
+other rules through which a proof could compute are typed already (iota
+and projection reduction on propositions, eta, structure eta) or only move
+terms: `zeta` substitutes untyped, but `IsDefEq` has no `let` congruence,
+so a `let` body cannot be rewritten under its binder; iota and projection
+reduction on data, and the quotient rules, apply user terms to arguments
+without instantiating user binders (an iota rule's right-hand side is a
+closed λ, whose contraction now goes through typed beta); delta and
+universe instantiation substitute no terms. With the premise, an equation
+under a binder is instantiated only with typed arguments
+(`IsDefEq.inst_typed`, the one-variable substitution lemma), and
+`kFst x a b` contracts only for `x : Prop`, `a b : x`, where `a ≡ b` is
+proof irrelevance anyway. Lean's own presentation (Carneiro's typed
+judgmental equality, lean4lean) has typed beta. Typing premises on
+`IsDefEq.app` would also block the collapse, but they break every
+congruence argument over arbitrary terms (`IsDefEq.instSeq_congr`, the
+acceleration proof) and make the checker's spine comparison depend on
+subject reduction.
 
-The alternative, typing premises on `IsDefEq.app` (both sides typed),
-also blocks this, but it breaks every congruence argument over arbitrary
-terms (`IsDefEq.instSeq_congr`, the acceleration proof) and the
-checker's spine comparison; typed beta touches one rule.
+`Collapse.lean` is now the regression record:
 
-What it costs, measured on a prototype (not part of this change; the
-rules are unchanged here):
+```lean
+theorem IsDefEq.inst_typed (ha : HasType env U Γ a A) (h : IsDefEq env U (LocalDecl.mk A .none :: Γ) b b') :
+    IsDefEq env U Γ (Expr.inst b a) (Expr.inst b' a)
+theorem kFst_kSnd (Γ : Ctx) : IsDefEq env U Γ kFst kSnd          -- still holds
+theorem ctxXYZ_wf (hΓ : CtxWF env U Γ) : CtxWF env U (ctxXYZ Γ)
+theorem kFst_beta (hx : HasType env U Γ x (.sort .zero)) (ha : HasType env U Γ a x) (hb : HasType env U Γ b x) :
+    IsDefEq env U Γ (Expr.apps kFst [x, a, b]) a                   -- kSnd_beta likewise
+theorem attack_typed (hx : HasType env U Γ x (.sort .zero)) (ha : HasType env U Γ a x)
+    (hb : HasType env U Γ b x) : IsDefEq env U Γ a b                -- only proof irrelevance
+```
+
+`IsDefEq.total`, `not_injWF`, `hasType_false` and `replays_bad` are
+removed: their proofs contracted `kFst Prop a b` with `a`, `b` arbitrary,
+which is no longer a step of the judgment. That they are now false, i.e.
+that the fixed judgment is consistent and injective, is not proved (the
+first needs a model, the second is `InjWF`).
+
+**What the fix changed.**
 
 - *Metatheory*: weakening, environment extension, substitution, universe
-  instantiation, context conversion, inversion, closedness, uniqueness
-  and the rest of the development up to `InjReplay.lean` go through with
-  eight local edits (the `beta` cases take the new premise and its
-  induction hypothesis, as `eta` already does). Only `Collapse.lean`
-  breaks, at its four beta steps.
+  instantiation and context conversion take the premise through their
+  induction hypotheses (the `beta` cases, as `eta` already did);
+  inversion, closedness and uniqueness only see one more argument.
 - *Reference checker*: `whnfApp` contracts `(fun x : A => b) a` only if
-  `r.check Γ a A`; its soundness case is `IsDefEq.beta (hr.check hc)`, a
-  six-line change in `SoundCore.lean`. With it, the corpus still agrees
-  with `checker2` (all cases, as before), and `corpus_agrees_with_checker2`
-  takes about 114 s instead of 61 s.
-- *Acceleration* (`NatSound.lean`): its beta steps (eight direct, and the
-  helpers `beta2`…`beta4`, used 29 times) need typing derivations for
-  their arguments. The literals are typed (`natStd`), but the betas into
-  the right-hand sides of `Nat.rec`'s rules need the arguments to have
-  those lambdas' binder types, and `natRecStd` checks the rules' arities
-  and bodies, not their binder types or `Nat.rec`'s type. So either the
-  gate checks them too, or iota states its reduct as the rule body
-  instantiated with the arguments (an untyped substitution into a fixed,
-  closed body, which is not an instance of the collapse: no user binder is
-  instantiated). This is the one piece of `checkDecls_sound` the
-  prototype did not redo.
+  `argOK`: `a`'s structural type (`quickType`: literals, locals,
+  constants without universe levels and applications of those whose
+  argument types match syntactically, one pass and no reduction) is
+  `A`, or else `r.check Γ a A`, the pattern `projStep` already used for
+  propositions. `whnfApp_sound` gets the premise from `quickType_sound`
+  or `Sound r` (`IsDefEq.beta (argOK_sound hr hk)`). No metatheory, so
+  `checkDecls_sound` keeps its one-level-at-a-time proof.
+- *Acceleration* (`NatSound.lean`): every beta step of the derivation
+  carries a typing of its argument at the binder's type. The arguments
+  are literals, the motives `fun _ => T` (`T` among `Nat`, `Bool`,
+  `Nat → Nat`, `Nat → Bool`, `Nat → Nat → Nat`), the reference bodies'
+  minors and the recursive calls `Nat.rec (fun _ => T) z s k`, all typed
+  (`recT`, `iteT`, `addS_ty` … `bitStep_ty`). That needs the types of
+  `Nat.rec`, `Bool.rec`, their rules' binders and the operations'
+  constants, so the gate checks them: `Nat.rec` and `Bool.rec` have
+  exactly the types and rule right-hand sides `BlockD.recType` and
+  `BlockD.ruleOf` generate for the standard blocks (`natRecType`,
+  `natZeroRhs`, …, in `NatOps.lean`), and each operation's constant has
+  its reference type (`NatOp.type`: `Nat → Nat → Nat`, `Nat → Nat → Bool`
+  for `beq`/`ble`, `Nat → Nat` for `pred`/`log2`). Every environment a
+  valid replay builds satisfies the first; the second holds for the
+  Prelude and for every corpus file (`checker2`'s gate does not check it:
+  a definition whose value is a reference body has that type up to
+  conversion, but could be declared at a convertible, syntactically
+  different type, and would then be unfolded instead of accelerated by
+  the reference checker, which changes speed, not verdicts).
+- *Corpus*: see "Corpus results"; the agreement counts are unchanged.
 
-Whether typed beta makes `InjWF` true is the open question again: it
-removes every derivation of the shape above, but the routes and
-obstructions recorded in this section are unchanged by it.
+**Whether typed beta makes `InjWF` true** is the open question again: it
+removes every derivation of the two shapes above, and the routes and
+obstructions recorded in "Injectivity of the full judgment" are unchanged
+by it. The other suspicious points listed when the collapse was found
+(iota typed only on propositions, structure eta and unit-like types,
+`ProjInstOK` and `alwaysZero` under universe instantiation, literals,
+quotients) were subsumed by it then and are to be revisited now. The plan
+for `InjWF` (Church–Rosser modulo proof irrelevance and eta, with the
+consuming steps typed, by fragments) is the next milestone.
 
 ## The rules
 
@@ -919,7 +941,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `sort` | `l ≈ l'` (equal under every assignment) `→ sort l ≡ sort l'` | §3, §8 step 1 |
 | `const` | pointwise equivalent levels `→ const c ls ≡ const c ls'` | §8 step 5 |
 | `app`, `lam`, `pi` | congruence; binder bodies under one local | §8 steps 1, 6 |
-| `beta` | `app (lam A b) a ≡ b[a]` | §7 `whnf_core` |
+| `beta` | `a : A → app (lam A b) a ≡ b[a]` (**typed**: untyped beta collapses the judgment) | §7 `whnf_core` |
 | `zeta` | `letE T v b ≡ b[v]` | §7 |
 | `zetaDelta` | `Γ[i] = (x : T := v) → bvar i ≡ lift (i+1) v` | §7 |
 | `delta` | definitions and theorems unfold, with the level count matching | §5, §7 |
@@ -1079,10 +1101,11 @@ Opaque constants and axioms are never unfolded; theorems are.
 
 - **Conversion is untyped, as in MetaCoq**, except where the kernel itself
   needs types (function eta, proof irrelevance, structure eta) and for
-  iota and projection reduction on types that may be propositions. Beta,
-  zeta and delta hold for any terms; the kernel's `whnf` reduces without
-  looking at types either. Lean4lean instead uses a typed
-  `IsDefEq Γ a b A`.
+  iota and projection reduction on types that may be propositions, and
+  for beta, whose argument must have the binder's type (untyped beta made
+  the judgment collapse with proof irrelevance and congruence: "The
+  judgment collapsed under untyped beta"). Zeta and delta hold for any
+  terms. Lean4lean instead uses a typed `IsDefEq Γ a b A`.
 - **Why iota on propositions is typed.** Untyped iota together with proof
   irrelevance and congruence is inconsistent: `Or.inl h ≡ Or.inr h'` (two
   proofs of `a ∨ b`), so `Or.rec (fun _ => Nat) (fun _ => 0) (fun _ => 1)`
@@ -1112,7 +1135,8 @@ form:
 
 - type inference is the kernel's checking mode (there is no infer-only
   mode: every type it infers must come with a derivation);
-- `whnf` does beta, zeta, zeta-delta and delta, unfolding definitions
+- `whnf` does beta (after checking the argument against the binder's
+  type, `argOK`, since beta is typed), zeta, zeta-delta and delta, unfolding definitions
   eagerly (no reducibility hints, no lazy delta, no caches), iota (with a
   Nat literal, K-like and structure-eta major premise turned into a
   constructor application first), projections of constructor
@@ -1195,8 +1219,9 @@ corpus is `corpus/Nested.lean`, the 22 generated cases (the shapes of
 `kernel/tests/nested.rs`) and `checker2`'s 48 `nested_*` cases and 5
 `lean_nested_*` exports of `difftest/nested/*.lean`:
 
-- by default, 104 files agree in full, none is checked only up to a
-  prefix, 8 of them nested ones (also agreeing with the kernel, as does
+- by default, 106 files agree in full (with typed beta; the counts below
+  predate two cases added since, one of them nested), none is checked
+  only up to a prefix, 9 of them nested ones (also agreeing with the kernel, as does
   `lex_feat_after_body`): from `tests/nested`, `nested_tree_iota`, a tree
   of `List` children whose size is computed through `Tree.rec` and
   `Tree.rec_1`, accepted; `nested_tree_wrong`, a wrong size,
@@ -1230,8 +1255,10 @@ corpus is `corpus/Nested.lean`, the 22 generated cases (the shapes of
   `Nat.add` that is not the reference), `nat_accel_opaque_add`,
   `nat_accel_dep_not_reference` (a reference body over a non-reference
   dependency), all rejected where `checker2` rejects them;
-- with `SELFCHECK_HEAVY=1`, 188 files agree, 75 of them nested ones
-  (with `checker2` and the kernel): the other 49 nested cases of
+- with `SELFCHECK_HEAVY=1`, 186 files agree with typed beta (the Prelude
+  and `corpus/Nested.lean` exceed the kernel's memory budget, below;
+  before typed beta and the budget, 188 agreed, 75 of them nested ones,
+  with `checker2` and the kernel): the other 49 nested cases of
   `checker2` (1 to 6 s each; trees, options of pairs, structures and
   rose trees elaborated by `basalt` or written by hand, nesting through
   a mutual block or an indexed family, two levels, tampered recursor
@@ -1249,17 +1276,27 @@ corpus is `corpus/Nested.lean`, the 22 generated cases (the shapes of
   unknown auxiliary name, `T.rec_1` as a constructor name; accepted: a
   user constant named `_nested.List_1`, a nested proposition, two nested
   blocks), the other twelve `nat_wrong_*` (under a
-  second each) and `nat_accel_bool_swapped`, `nat_accel_symbolic`,
-  `whnf_cache_shared_states` and `whnf_cache_wrong` (these four take 10
-  to 30 s each: the
-  checker has no `whnf` cache, so `whnf_cache_*`'s shared states and
-  `nat_accel_symbolic`'s chain of 60 symbolic additions are re-reduced
-  many times, and `nat_accel_bool_swapped` evaluates `Nat.mod` by
-  unfolding because the gate is off), and the Prelude (413
+  second each) and `whnf_cache_shared_states` and `whnf_cache_wrong`
+  (about 10 s each: the checker has no `whnf` cache, so their shared
+  states are re-reduced many times), and the Prelude (413
   declarations) is accepted in full (about 100 s idle, 180 to 240 s on a
-  loaded machine; the whole heavy run took 8 to 11 minutes there);
-- 4 files are out of reach and counted, not compared (`BLOCKED` in the
-  test, with the reason): `nat_accel_user_add` (its `300 + 200` passes,
+  loaded machine; the whole heavy run took 8 to 11 minutes there). That
+  was before the kernel's memory budget (4194304 units, PR 37): since
+  then the kernel's re-check of the Prelude's `decide` proof exceeds it,
+  with untyped beta already, and since beta is typed so does
+  `corpus/Nested.lean`'s (the reference checker's answers are right: with
+  a budget of 8388608 units the file passes, and the round trip of the
+  corpus theorems through `export::replay` then exceeds that kernel's
+  default budget). Every other heavy case agrees with typed beta;
+- 6 files are out of reach and counted, not compared (`BLOCKED` in the
+  test, with the reason): since beta is typed, `nat_accel_bool_swapped`
+  (the gate is off, so `Nat.mod 7 3` unfolds, and the checker now infers
+  every argument it contracts, without caches: the kernel's re-check of
+  the `decide` proof exceeds its memory budget, and at four times the
+  budget it did not finish in 15 minutes) and `nat_accel_symbolic` (a
+  chain of 60 symbolic additions re-reduced without a `whnf` cache, each
+  contracted argument inferred: it did not finish in 30 minutes); both
+  agreed, in 10 to 30 s, while beta was untyped; `nat_accel_user_add` (its `300 + 200` passes,
   but `Nat.mul 30 20` over a user `Nat.add` that recurses on its first
   argument nests 20 reductions of a major premise, each inside the
   previous one, and the kernel's re-check of the `decide` proof exceeds
@@ -1285,19 +1322,23 @@ workspace run); the eight default nested cases add about 9 s (64 s for
 the selfcheck tests on an idle machine), the other nested ones run with
 `SELFCHECK_HEAVY=1`. The eight acceleration files
 are about a third of the per-file time, and `string_literals` runs in
-parallel with the corpus. The checker re-infers
+parallel with the corpus. Typed beta costs nothing measurable by default:
+the corpus test took 49 s with it and 52 s without, back to back on the
+same machine, because most contracted arguments get their type from
+`quickType` without reduction; checking every argument by inference
+alone had doubled it. The checker re-infers
 types inside definitional equality (proof irrelevance, eta, typed iota
 need derivations), unfolds definitions eagerly and has no caches of its
 own, so it is far slower than `checker2`.
 
 ## What is not proved
 
-- **Consistency of the judgment.** As the rules stand, the judgment is
-  *inconsistent*: `Prop : ∀ p : Prop, p` in every environment
-  (`hasType_false`, "The judgment collapses"); typed beta is the proposed
-  fix. Even with it, consistency needs a model, which is Phase 3 (and, by
-  Gödel, a stronger metatheory). The soundness theorem holds either way,
-  which is why it cannot detect a too-permissive judgment.
+- **Consistency of the judgment.** While beta was untyped the judgment
+  was *inconsistent* (`Prop : ∀ p : Prop, p` in every environment; "The
+  judgment collapsed under untyped beta"). With typed beta, consistency
+  needs a model, which is Phase 3 (and, by Gödel, a stronger
+  metatheory). The soundness theorem holds either way, which is why it
+  cannot detect a too-permissive judgment.
 - **Agreement with DESIGN.md is by inspection.** Each rule cites the
   section it formalizes; nothing checks that the Rust kernel's behaviour
   matches the rules.
@@ -1317,8 +1358,8 @@ own, so it is far slower than `checker2`.
   for them, `Replays.ortho_nil`), so the untyped fragment of `IsDefEq` is
   Π-, sort- and spine-injective there ("Confluence" above). Not proved:
   Π-, sort and spine injectivity of `IsDefEq` with eta, proof
-  irrelevance and structure eta (`InjWF`; false as the rules stand,
-  `not_injWF`, and open with typed beta, as in lean4lean; `PiInj` needs
+  irrelevance and structure eta (`InjWF`; false while beta was untyped,
+  open with typed beta, as in lean4lean; `PiInj` needs
   well-formed contexts; see "Injectivity of the full
   judgment" for why confluence of untyped reduction cannot give it,
   `isDefEq_not_pconv`). Given `InjWF`, uniqueness of types and subject
