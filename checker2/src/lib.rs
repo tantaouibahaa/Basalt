@@ -80,8 +80,17 @@ const STACK: usize = 1 << 30;
 
 /// Replay an export file and return the verdict with its summary.
 pub fn check_export_report(text: &str) -> Report {
+    check_export_report_with(text, tc::MEMORY)
+}
+
+/// `check_export_report` with each checker's memory budget set to `memory`
+/// units instead of `tc::MEMORY` (DESIGN.md §7a). A larger budget can only
+/// turn a `RESOURCE` verdict into another verdict, never change an
+/// `ACCEPT` or a `REJECT`; tests use it for exports whose proofs are
+/// legitimately large.
+pub fn check_export_report_with(text: &str, memory: u64) -> Report {
     let owned = text.to_owned();
-    let handle = std::thread::Builder::new().stack_size(STACK).spawn(move || replay::run(&owned));
+    let handle = std::thread::Builder::new().stack_size(STACK).spawn(move || replay::run(&owned, memory.max(1)));
     match handle.map(|h| h.join()) {
         Ok(Ok(r)) => r,
         _ => Report {
@@ -96,14 +105,19 @@ pub fn check_export_report(text: &str) -> Report {
 /// Replay raw bytes: invalid UTF-8 is malformed at the line that contains it,
 /// unless an earlier line already decides the verdict.
 pub fn check_export_bytes(bytes: &[u8]) -> Report {
+    check_export_bytes_with(bytes, tc::MEMORY)
+}
+
+/// `check_export_bytes` with the memory budget of `check_export_report_with`.
+pub fn check_export_bytes_with(bytes: &[u8], memory: u64) -> Report {
     match std::str::from_utf8(bytes) {
-        Ok(text) => check_export_report(text),
+        Ok(text) => check_export_report_with(text, memory),
         Err(e) => {
             let good = &bytes[..e.valid_up_to()];
             let line = good.iter().filter(|b| **b == b'\n').count() + 1;
             let cut = good.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
             let prefix = std::str::from_utf8(&bytes[..cut]).expect("valid prefix");
-            let mut r = check_export_report(prefix);
+            let mut r = check_export_report_with(prefix, memory);
             if matches!(r.verdict, Verdict::Reject { line: l, .. } if l == line) || r.verdict == Verdict::Accept {
                 r.verdict = Verdict::Reject { line, decl_name: None, reason: "malformed: invalid UTF-8".into() };
                 r.expected_mismatches.clear();

@@ -17,6 +17,10 @@ pub struct Options {
     /// Do not compare the `EXPECTED` section (it is still read and
     /// validated).
     pub skip_expected: bool,
+    /// The kernel's memory budget per checker, in units
+    /// (`Environment::set_max_memory`; 0 keeps the kernel's default,
+    /// DESIGN.md §7a). Raising it can only turn `RESOURCE` into a verdict.
+    pub max_memory: u64,
 }
 
 /// The verdict class (§9.1).
@@ -140,6 +144,9 @@ fn read_outcome(e: ReadError) -> Outcome {
 pub fn replay_with(text: &str, opts: &Options) -> (Verdict, Environment) {
     let (export, read_err) = read_partial(text);
     let mut env = Environment::new();
+    if opts.max_memory != 0 {
+        env.set_max_memory(opts.max_memory);
+    }
     let mut v = Verdict { outcome: Outcome::Accept, decls_checked: 0, axioms: Vec::new(), mismatches: Vec::new() };
     for (d, &line) in export.decls.iter().zip(&export.decl_lines) {
         if uses_str_lit(d) {

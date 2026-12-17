@@ -552,6 +552,7 @@ theorem checkDecl_sound {n : Nat} {env env' : Env} {d : Decl} (h : checkDecl n e
   cases d with
   | ax c U T =>
     unfold checkDecl at h
+    rw [Env.findC_eq] at h
     obtain ⟨g, h⟩ := oguard_some h
     cases h
     obtain ⟨h1, h2⟩ := band_true g
@@ -559,6 +560,7 @@ theorem checkDecl_sound {n : Nat} {env env' : Env} {d : Decl} (h : checkDecl n e
     exact DeclOK.ax (isNone_eq h1) ((fns_sound env U n).inferSort hu)
   | defn c U T v =>
     unfold checkDecl at h
+    rw [Env.findC_eq] at h
     obtain ⟨g, h⟩ := oguard_some h
     cases h
     obtain ⟨h12, h3⟩ := band_true g
@@ -567,6 +569,7 @@ theorem checkDecl_sound {n : Nat} {env env' : Env} {d : Decl} (h : checkDecl n e
     exact DeclOK.defn (isNone_eq h1) ((fns_sound env U n).inferSort hu) ((fns_sound env U n).check h3)
   | thm c U T v =>
     unfold checkDecl at h
+    rw [Env.findC_eq] at h
     obtain ⟨g, h⟩ := oguard_some h
     cases h
     obtain ⟨h12, h3⟩ := band_true g
@@ -577,6 +580,7 @@ theorem checkDecl_sound {n : Nat} {env env' : Env} {d : Decl} (h : checkDecl n e
     exact DeclOK.thm (isNone_eq h1) hT ((fns_sound env U n).check h3)
   | opq c U T v =>
     unfold checkDecl at h
+    rw [Env.findC_eq] at h
     obtain ⟨g, h⟩ := oguard_some h
     cases h
     obtain ⟨h12, h3⟩ := band_true g

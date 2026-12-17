@@ -94,9 +94,17 @@ pub struct Env {
     /// Accelerated Nat operations (DESIGN.md §9a).
     pub accel: HashMap<Name, Op>,
     pub quot: bool,
+    /// Memory budget of each checker (`tc::MEMORY` when 0): a test may
+    /// raise it for one run (`check_export_report_with`).
+    pub memory: u64,
 }
 
 impl Env {
+    /// An empty environment whose checkers have `memory` units of memory.
+    pub fn with_memory(memory: u64) -> Env {
+        Env { memory, ..Env::default() }
+    }
+
     pub fn get(&self, n: &Name) -> Option<&Rc<Const>> {
         self.consts.get(n)
     }

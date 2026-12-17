@@ -18,8 +18,9 @@ form:
 * inference is the kernel's checking-mode `infer`; there is no
   infer-only mode, since every inferred type must come with a derivation;
 * `whnf` does beta, zeta, zeta-delta and delta, unfolding definitions
-  eagerly (no reducibility hints, no lazy delta);
-* `isDefEq` tries alpha-equality, then compares weak head normal forms
+  eagerly (no reducibility hints);
+* `isDefEq` tries alpha-equality, then lazy delta for two applications of
+  definitions (`lazyDelta`), then compares weak head normal forms
   structurally (sorts by level equivalence, binders, application
   congruence, constants with equivalent levels), then function eta, then
   proof irrelevance.
@@ -88,6 +89,19 @@ def equivs : List Level → List Level → Bool
   | _, _ => false
 
 end Level
+
+/-! ## Environment lookup -/
+
+/-- `Env.find` with a `match` on `Nat.beq` where `Env.find` has an `if`:
+the kernel's evaluation (`decide`) then does not unfold the `Decidable`
+instance of `if` at every entry it passes, which was most of its work on
+the Prelude. `Env.findC_eq` shows the two equal. -/
+def Env.findC : Env → Nat → Option ConstInfo
+  | .nil, _ => .none
+  | .cons p env, c =>
+    (match Nat.beq p.1 c with
+     | true => .some p.2
+     | false => Env.findC env c)
 
 /-! ## Option helpers -/
 
@@ -198,7 +212,7 @@ def inferApp (r : Fns) (Γ : Ctx) (F a : Expr) : Option Expr :=
 
 /-- Inference of a constant (DESIGN.md §6, `Const`). -/
 def inferConst (env : Env) (U : Nat) (c : Nat) (ls : List Level) : Option Expr :=
-  match Env.find env c with
+  match Env.findC env c with
   | .some ci =>
     if Nat.beq (List.length ls) ci.lparams && Level.allWf U ls then .some (Expr.instL ls ci.type) else .none
   | .none => .none
@@ -211,7 +225,7 @@ def inferProj (env : Env) (r : Fns) (Γ : Ctx) (S i : Nat) (e : Expr) : Option E
       oguard (Nat.beq h.1 S) (
         obind (Env.structInfo env S) (fun si =>
           oguard (Nat.beq (List.length (Expr.spine W).2) si.1) (
-            obind (Env.find env si.2.1) (fun ci =>
+            obind (Env.findC env si.2.1) (fun ci =>
               obind (instParams (Expr.instL h.2 ci.type) (Expr.spine W).2) (fun t =>
                 obind (projWalk S e 0 i t) (fun Tn =>
                   obind (r.inferSort Γ W) (fun l =>
@@ -262,7 +276,7 @@ def stepInfer (env : Env) (U : Nat) (r : Fns) (Γ : Ctx) : Expr → Option Expr
 
 /-- The first constructor of an inductive type. -/
 def Env.firstCtor (env : Env) (I : Nat) : Option Nat :=
-  match Env.find env I with
+  match Env.findC env I with
   | .some ci =>
     (match ci.kind with
      | .induct _ _ _ (.cons c _) _ _ => .some c
@@ -314,7 +328,7 @@ def toCtor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Expr :=
 and `a` its major premise. -/
 def iotaStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (pre : List Expr) (a : Expr) :
     Option Expr :=
-  obind (Env.find env c) (fun ci =>
+  obind (Env.findC env c) (fun ci =>
     obind (match ci.kind with
            | .recursor ri => .some ri
            | _ => .none) (fun ri =>
@@ -371,47 +385,126 @@ def whnfRed (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
   | .some e => r.whnf Γ e
   | .none => .app f' a
 
-/-- A cheap, structural type for the arguments beta usually meets
-(literals, locals, constants without universe levels, and applications of
-those whose argument types match syntactically): no reduction and no
-definitional equality, so it costs one pass over the term. -/
-def quickType (env : Env) (Γ : Ctx) : Expr → Option Expr
-  | .lit _ => if natStd env then .some (.const WK.nat .nil) else .none
-  | .bvar i =>
+/-- `S` as a sort: syntactically, or after `whnf`. -/
+def sortOf (r : Fns) (Γ : Ctx) (S : Expr) : Option Level :=
+  match S with
+  | .sort u => .some u
+  | _ =>
+    (match r.whnf Γ S with
+     | .sort u => .some u
+     | _ => .none)
+
+/-- `F` as a function type: syntactically, or after `whnf`. -/
+def piOf (r : Fns) (Γ : Ctx) (F : Expr) : Option (Prod Expr Expr) :=
+  match F with
+  | .pi A B => .some (A, B)
+  | _ =>
+    (match r.whnf Γ F with
+     | .pi A B => .some (A, B)
+     | _ => .none)
+
+/-- A cheap type for the arguments beta usually meets (literals, locals,
+constants, sorts, applications, abstractions and function types built from
+those): inference by structure at this level, without re-inferring an
+argument whose type already matches syntactically, so it costs about one
+pass over the term. Leaves the checker handles in one step (constants with
+universe levels, sorts) and conversions of argument types go to `r`. -/
+def quickType (env : Env) (r : Fns) : Expr → Ctx → Option Expr
+  | .lit _, Γ => if natStd env then .some (.const WK.nat .nil) else .none
+  | .bvar i, Γ =>
     (match List.get? Γ i with
      | .some d => .some (Expr.liftN (i + 1) 0 d.type)
      | .none => .none)
-  | .const c ls =>
+  | .const c ls, Γ =>
     (match ls with
      | .nil =>
-       (match Env.find env c with
+       (match Env.findC env c with
         | .some ci => if Nat.beq ci.lparams 0 then .some (Expr.instL .nil ci.type) else .none
         | .none => .none)
-     | .cons _ _ => .none)
-  | .app f a =>
-    (match quickType env Γ f with
+     | .cons _ _ => r.infer Γ (.const c ls))
+  | .sort l, Γ => r.infer Γ (.sort l)
+  | .app f a, Γ =>
+    (match quickType env r f Γ with
      | .some F =>
-       (match F with
-        | .pi A B =>
-          (match quickType env Γ a with
-           | .some A' => if Expr.beq A' A then .some (Expr.inst B a) else .none
+       (match piOf r Γ F with
+        | .some p =>
+          (match quickType env r a Γ with
+           | .some A' => if Expr.beq A' p.1 || r.isDefEq Γ A' p.1 then .some (Expr.inst p.2 a) else .none
            | .none => .none)
-        | _ => .none)
+        | .none => .none)
      | .none => .none)
-  | _ => .none
+  | .lam A b, Γ =>
+    (match quickType env r A Γ with
+     | .some S =>
+       (match sortOf r Γ S with
+        | .some _ =>
+          (match quickType env r b (LocalDecl.mk A .none :: Γ) with
+           | .some B => .some (.pi A B)
+           | .none => .none)
+        | .none => .none)
+     | .none => .none)
+  | .pi A B, Γ =>
+    (match quickType env r A Γ with
+     | .some S =>
+       (match sortOf r Γ S with
+        | .some u =>
+          (match quickType env r B (LocalDecl.mk A .none :: Γ) with
+           | .some S' =>
+             (match sortOf r (LocalDecl.mk A .none :: Γ) S' with
+              | .some v => .some (.sort (.imax u v))
+              | .none => .none)
+           | .none => .none)
+        | .none => .none)
+     | .none => .none)
+  | _, _ => .none
 
 /-- `a : A`, by `quickType` when it applies, else by the checker. -/
 def argOK (env : Env) (r : Fns) (Γ : Ctx) (a A : Expr) : Bool :=
-  (match quickType env Γ a with
-   | .some T => Expr.beq T A
+  (match quickType env r a Γ with
+   | .some T => Expr.beq T A || r.isDefEq Γ T A
    | .none => false) || r.check Γ a A
+
+/-- The value of a numeral: a literal, `Nat.zero`, or `Nat.succ` of a
+numeral (syntactically: the argument of `Nat.succ` is not reduced, see
+`natAccel`). -/
+def numVal : Expr → Option Nat
+  | .lit n => .some n
+  | .const c .nil => if Nat.beq c WK.natZero then .some 0 else .none
+  | .app (.const c .nil) x => if Nat.beq c WK.natSucc then obind (numVal x) (fun n => .some (n + 1)) else .none
+  | _ => .none
+
+/-- No local below `k` occurs in the term (a cheap syntactic test). -/
+def closedE (k : Nat) : Expr → Bool
+  | .bvar i => Nat.ble (i + 1) k
+  | .sort _ => true
+  | .const _ _ => true
+  | .app f a => closedE k f && closedE k a
+  | .lam A b => closedE k A && closedE (k + 1) b
+  | .pi A b => closedE k A && closedE (k + 1) b
+  | .letE T v b => closedE k T && closedE k v && closedE (k + 1) b
+  | .lit _ => true
+  | .str _ => true
+  | .proj _ _ e => closedE k e
+
+/-- The value of a closed argument for a binder of type `Nat` whose weak
+head normal form is a numeral: beta then substitutes the literal (call by
+value for numerals), so a unary loop does not re-reduce its loop variable
+at every step. Open arguments (a function's own parameters, which are
+rarely numerals) are left alone: reducing them would be wasted work. -/
+def numArg (env : Env) (r : Fns) (Γ : Ctx) (A a : Expr) : Option Nat :=
+  match A with
+  | .const c .nil => if Nat.beq c WK.nat && closedE 0 a && natStd env then numVal (r.whnf Γ a) else .none
+  | _ => .none
 
 /-- Beta-reduce `f' a` if `f'` (already in weak head normal form) is an
 abstraction and `a` has its binder's type (beta is typed, see
 `IsDefEq.beta`); else try iota and quotient reduction. -/
 def whnfApp (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
   match f' with
-  | .lam A b => if argOK env r Γ a A then r.whnf Γ (Expr.inst b a) else .app f' a
+  | .lam A b =>
+    (match numArg env r Γ A a with
+     | .some n => r.whnf Γ (Expr.inst b (.lit n))
+     | .none => if argOK env r Γ a A then r.whnf Γ (Expr.inst b a) else .app f' a)
   | _ => whnfRed env r Γ f' a
 
 /-- Projection of a constructor application (DESIGN.md §7). -/
@@ -444,7 +537,7 @@ def whnfBVar (r : Fns) (Γ : Ctx) (i : Nat) : Expr :=
 
 /-- Unfold a definition or theorem (delta). -/
 def whnfConst (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) : Expr :=
-  match Env.find env c with
+  match Env.findC env c with
   | .some ci =>
     (match ci.value with
      | .some v => if Nat.beq (List.length ls) ci.lparams then r.whnf Γ (Expr.instL ls v) else .const c ls
@@ -452,15 +545,6 @@ def whnfConst (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) : Exp
   | .none => .const c ls
 
 /-! ### Nat literal acceleration (DESIGN.md §9a) -/
-
-/-- The value of a numeral: a literal, `Nat.zero`, or `Nat.succ` of a
-numeral (syntactically: the argument of `Nat.succ` is not reduced, see
-`natAccel`). -/
-def numVal : Expr → Option Nat
-  | .lit n => .some n
-  | .const c .nil => if Nat.beq c WK.natZero then .some 0 else .none
-  | .app (.const c .nil) x => if Nat.beq c WK.natSucc then obind (numVal x) (fun n => .some (n + 1)) else .none
-  | _ => .none
 
 /-- The values of terms whose weak head normal forms are numerals. -/
 def numerals (r : Fns) (Γ : Ctx) : List Expr → Option (List Nat)
@@ -575,6 +659,62 @@ def allDefEq (r : Fns) (Γ : Ctx) : List Expr → List Expr → Bool
   | .cons a as, .cons b bs => r.isDefEq Γ a b && allDefEq r Γ as bs
   | _, _ => false
 
+/-! ### Lazy delta -/
+
+/-- `c` is a definition or theorem (it has a value to unfold). -/
+def isDefn (env : Env) (c : Nat) : Bool :=
+  match Env.findC env c with
+  | .some ci => Option.isSome ci.value
+  | .none => false
+
+/-- `f a₁ … aₙ` with the leading abstractions of `f` contracted against
+the arguments, as long as each argument has its binder's type (typed beta,
+`argOK`). -/
+def betaApps (env : Env) (r : Fns) (Γ : Ctx) : List Expr → Expr → Expr
+  | .cons a as, .lam A b => if argOK env r Γ a A then betaApps env r Γ as (Expr.inst b a) else Expr.apps (.lam A b) (.cons a as)
+  | as, f => Expr.apps f as
+
+/-- Unfold the head constant of an application once (delta), then contract
+the beta redexes that exposes. -/
+def unfoldHead (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
+  match (Expr.spine e).1 with
+  | .const c ls =>
+    (match Env.findC env c with
+     | .some ci =>
+       (match ci.value with
+        | .some v =>
+          if Nat.beq (List.length ls) ci.lparams then .some (betaApps env r Γ (Expr.spine e).2 (Expr.instL ls v))
+          else .none
+        | .none => .none)
+     | .none => .none)
+  | _ => .none
+
+/-- Lazy delta (DESIGN.md §8 steps 4–5), for two applications of
+definitions: Nat acceleration first; then, when the heads are the same
+constant, its arguments are compared before anything is unfolded (by `sc`,
+a checker with little fuel, so that a comparison that would go deep is
+abandoned and both sides unfolded instead, as the kernels bound their
+same-head shortcut), and otherwise the head declared later is unfolded
+first. Constants are numbered
+in declaration order and a definition only mentions earlier ones, so the
+later head cannot appear in the unfolding of the other one: unfolding it
+first is what reducibility heights achieve in the kernel. -/
+def lazyDelta (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
+  obool (Expr.asConst (Expr.spine a).1) (fun h =>
+    obool (Expr.asConst (Expr.spine b).1) (fun h' =>
+      isDefn env h.1 && isDefn env h'.1 &&
+        (match natStep env r Γ a with
+         | .some v => r.isDefEq Γ v b
+         | .none =>
+           (match natStep env r Γ b with
+            | .some v => r.isDefEq Γ a v
+            | .none =>
+              if Nat.beq h.1 h'.1 then
+                (Level.equivs h.2 h'.2 && allDefEq sc Γ (Expr.spine a).2 (Expr.spine b).2) ||
+                  obool (unfoldHead env r Γ a) (fun a' => obool (unfoldHead env r Γ b) (fun b' => r.isDefEq Γ a' b'))
+              else if Nat.ble h.1 h'.1 then obool (unfoldHead env r Γ b) (fun b' => r.isDefEq Γ a b')
+              else obool (unfoldHead env r Γ a) (fun a' => r.isDefEq Γ a' b)))))
+
 /-- Structure eta (DESIGN.md §8 step 9): `s = S.mk ps a₁ … aₙ`, `t : S ps`
 and `t.i ≡ aᵢ`. -/
 def etaStruct (env : Env) (r : Fns) (Γ : Ctx) (t s : Expr) : Bool :=
@@ -601,20 +741,32 @@ def unitLike (env : Env) (r : Fns) (Γ : Ctx) (t s : Expr) : Bool :=
           obool (r.infer Γ s) (fun T' => r.isDefEq Γ T' W))))
 
 /-- Definitional equality (DESIGN.md §8, simplified). -/
-def stepDefEq (env : Env) (r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
+def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
   if Expr.beq a b then true
   else
-    defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
+    lazyDelta env sc r Γ a b || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
       etaStruct env r Γ (r.whnf Γ a) (r.whnf Γ b) || etaStruct env r Γ (r.whnf Γ b) (r.whnf Γ a) ||
       unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)
 
-def step (env : Env) (U : Nat) (r : Fns) : Fns :=
-  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env r)
+/-- One level of the checker, with `sc` for the arguments of lazy delta's
+same-head shortcut. -/
+def step (env : Env) (U : Nat) (sc r : Fns) : Fns :=
+  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r)
+
+/-- The checker for the same-head shortcut: `k` levels, whose own
+shortcut is the level below. It is the same term at every level of `fns`,
+so its results are shared between them. -/
+def shortcut (env : Env) (U : Nat) : Nat → Fns
+  | 0 => bot
+  | k + 1 => step env U (shortcut env U k) (shortcut env U k)
+
+/-- The fuel of the same-head shortcut. -/
+def SHORTCUT : Nat := 20
 
 /-- The checker with `n` units of fuel. -/
 def fns (env : Env) (U : Nat) : Nat → Fns
   | 0 => bot
-  | n + 1 => step env U (fns env U n)
+  | n + 1 => step env U (shortcut env U SHORTCUT) (fns env U n)
 
 /-! ## Inductive blocks (DESIGN.md §10) -/
 
@@ -821,18 +973,18 @@ def checkQuot (n : Nat) (env : Env) : Option Env :=
 the environment it adds. -/
 def checkDecl (n : Nat) (env : Env) : Decl → Option Env
   | .ax c U T =>
-    oguard (isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T))
+    oguard (isNone (Env.findC env c) && Option.isSome ((fns env U n).inferSort .nil T))
       (.some (.cons (c, ConstInfo.mk U T .none .ax) env))
   | .defn c U T v =>
-    oguard (isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T) &&
+    oguard (isNone (Env.findC env c) && Option.isSome ((fns env U n).inferSort .nil T) &&
         (fns env U n).check .nil v T)
       (.some (.cons (c, ConstInfo.mk U T (.some v) .defn) env))
   | .thm c U T v =>
-    oguard (isNone (Env.find env c) && obool ((fns env U n).inferSort .nil T) Level.alwaysZero &&
+    oguard (isNone (Env.findC env c) && obool ((fns env U n).inferSort .nil T) Level.alwaysZero &&
         (fns env U n).check .nil v T)
       (.some (.cons (c, ConstInfo.mk U T (.some v) .thm) env))
   | .opq c U T v =>
-    oguard (isNone (Env.find env c) && Option.isSome ((fns env U n).inferSort .nil T) &&
+    oguard (isNone (Env.findC env c) && Option.isSome ((fns env U n).inferSort .nil T) &&
         (fns env U n).check .nil v T)
       (.some (.cons (c, ConstInfo.mk U T .none .opq) env))
   | .ind L np ts => checkInd n env L np ts

@@ -39,6 +39,9 @@ inductive types (fourth). It contains:
   `natStep_sound`) and `isDefEq`; declarations, nested blocks included).
 - `Selfcheck/NestedSound.lean`: restoration preserves the iota rules
   (`restore_iota`).
+- `Selfcheck/Chunks.lean`: deciding a long file in parts (`envAfter`,
+  `checkDecls_env`, `accepts_append`), which the corpus uses for the
+  Prelude and `corpus/Nested.lean` (see "Corpus results").
 - The metatheory of the judgment (see "Metatheory" below):
   `Selfcheck/Subst.lean` (the algebra of lifting, instantiation and
   universe instantiation), `Selfcheck/Weakening.lean` (context and
@@ -125,7 +128,13 @@ procedures are the fields of a structure `Fns`, and `step` builds one level
 from the previous one, so `Sound r` (everything `r` infers is a type,
 everything its `whnf` returns is definitionally equal, everything its
 `isDefEq` accepts is definitionally equal) is preserved by `step`
-(`fns_sound`). The declaration checks are then proved against `Sound`
+(`fns_sound`); `step` also takes the checker that lazy delta's
+same-head shortcut uses (`shortcut`, a fixed number of levels of the
+same construction, sound by the same induction: `shortcut_sound`), and
+the optimizations are proved inside this induction (`lazyDelta_sound`,
+`unfoldHead_sound`, `quickType_sound`, `numArg_sound`,
+`Env.findC_eq`), so `checkDecls_sound` has no new hypotheses. The
+declaration checks are then proved against `Sound`
 (`checkInd_sound`, `checkNested_sound`, `checkQuot_sound`, `checkDecl_sound`). The proof uses no
 metatheory of the judgment (no weakening, substitution lemma, subject
 reduction or confluence): every step the checker takes is an instance of a
@@ -1137,11 +1146,28 @@ form:
   mode: every type it infers must come with a derivation);
 - `whnf` does beta (after checking the argument against the binder's
   type, `argOK`, since beta is typed), zeta, zeta-delta and delta, unfolding definitions
-  eagerly (no reducibility hints, no lazy delta, no caches), iota (with a
+  eagerly (no reducibility hints, no caches), iota (with a
   Nat literal, K-like and structure-eta major premise turned into a
   constructor application first), projections of constructor
-  applications, and `Quot.lift`/`Quot.ind` on `Quot.mk`;
-- `isDefEq` tries alpha-equality, then compares weak head normal forms
+  applications, and `Quot.lift`/`Quot.ind` on `Quot.mk`. An argument
+  for a binder of type `Nat` whose weak head normal form is a numeral is
+  substituted as that literal (`numArg`: call by value for numerals, so
+  a unary loop does not re-reduce its loop variable at every step);
+- `argOK` types the argument with `quickType` when it can: inference by
+  structure for literals, locals, constants, sorts, applications,
+  abstractions and function types, which compares an argument's type
+  with the binder's syntactically before falling back to `isDefEq`,
+  so it costs about one pass over the term; only what it cannot type
+  goes to the checker's inference;
+- `isDefEq` tries alpha-equality, then lazy delta when both sides are
+  applications of definitions (`lazyDelta`: Nat acceleration first; the
+  same head's arguments compared before anything is unfolded, by a
+  checker with 16 levels of fuel, `shortcut`, so that a comparison that
+  would go deep is abandoned and both sides unfolded, as the kernels
+  bound their same-head shortcut; otherwise the head declared later is
+  unfolded first, since the converter numbers constants in order and a
+  definition only mentions earlier ones, which is what reducibility
+  heights do in the kernels), then compares weak head normal forms
   structurally (sorts by level equivalence, binders, application and
   projection congruence, constants with equivalent levels, a Nat literal
   against its constructor form, a string literal against its expansion), then function eta, proof irrelevance,
@@ -1217,10 +1243,30 @@ kernel only); no file of `stdlib/`, `tests/lean/`, `tactic/tests/`,
 `elab/tests/` or `ptos-spec/` uses a nested inductive type, so the nested
 corpus is `corpus/Nested.lean`, the 22 generated cases (the shapes of
 `kernel/tests/nested.rs`) and `checker2`'s 48 `nested_*` cases and 5
-`lean_nested_*` exports of `difftest/nested/*.lean`:
+`lean_nested_*` exports of `difftest/nested/*.lean`.
 
-- by default, 106 files agree in full (with typed beta; the counts below
-  predate two cases added since, one of them nested), none is checked
+The kernel re-checks each `decide` proof as one declaration, within its
+memory budget (DESIGN.md §7a). Long files are decided in parts
+(`PARTS` in the test; `Chunks.lean`): the Prelude, `corpus/Nested.lean`
+and `nat_accel_matches_unfolding` in parts of 10, 10 and 20
+declarations, each part a theorem decided in the environment the parts
+before it build (`envAfter`, which rebuilds that environment without
+re-checking the axioms, definitions and theorems before, only the
+inductive blocks and `QUOT`), joined into `accepts … = true` by
+`accepts_append`. Each part then has the kernel's caches and budget to
+itself. One part of the Prelude, with `List.length_take` and
+`List.length_zipWith` (structural recursion on two arguments against
+`Nat.min`), still needs more than the default 2^22 units, so the
+Prelude is checked with 2^23 (`BUDGETS`; the round trip of the corpus
+theorems then gives `export::replay` the same budget and `checker2`
+twice its default). A larger budget can only turn a resource error into
+a verdict, never change one.
+
+- by default, 108 files agree in full (the itemized counts below
+  predate two cases added since, one of them nested, and do not count
+  `hint_abbrev_first`, an abbreviation compared by lazy delta before
+  `Nat.land x c` would unfold into a 2^64-step loop, and
+  `nat_accel_bool_swapped`, both out of reach before), none is checked
   only up to a prefix, 9 of them nested ones (also agreeing with the kernel, as does
   `lex_feat_after_body`): from `tests/nested`, `nested_tree_iota`, a tree
   of `List` children whose size is computed through `Tree.rec` and
@@ -1255,16 +1301,14 @@ corpus is `corpus/Nested.lean`, the 22 generated cases (the shapes of
   `Nat.add` that is not the reference), `nat_accel_opaque_add`,
   `nat_accel_dep_not_reference` (a reference body over a non-reference
   dependency), all rejected where `checker2` rejects them;
-- with `SELFCHECK_HEAVY=1`, 186 files agree with typed beta (the Prelude
-  and `corpus/Nested.lean` exceed the kernel's memory budget, below;
-  before typed beta and the budget, 188 agreed, 75 of them nested ones,
-  with `checker2` and the kernel): the other 49 nested cases of
-  `checker2` (1 to 6 s each; trees, options of pairs, structures and
+- with `SELFCHECK_HEAVY=1`, 191 files agree, 76 of them nested ones
+  (with `checker2` and the kernel): the other 49 nested cases of
+  `checker2` (1 to 7 s each; trees, options of pairs, structures and
   rose trees elaborated by `basalt` or written by hand, nesting through
   a mutual block or an indexed family, two levels, tampered recursor
   types, missing auxiliary recursors, parameters mentioning binders,
   defeq but different parameters, …), the other 18 nested cases
-  (`corpus/Nested.lean`, about 10 to 15 s: `Tree`/`L` with `Tree.rec_1`,
+  (`corpus/Nested.lean`, 23 s in 6 parts: `Tree`/`L` with `Tree.rec_1`,
   `R` nested in `Opt (Pair R R)` with structure eta through `R.rec_2` on a
   variable, two levels `L (L T2)`, a nested mutual block, nesting through
   the mutual `EvenL`/`OddL`, a universe-polymorphic `PTree`, a reflexive
@@ -1275,61 +1319,65 @@ corpus is `corpus/Nested.lean`, the 22 generated cases (the shapes of
   ill-typed or non-uniform dropped parameter, a universe mismatch, an
   unknown auxiliary name, `T.rec_1` as a constructor name; accepted: a
   user constant named `_nested.List_1`, a nested proposition, two nested
-  blocks), the other twelve `nat_wrong_*` (under a
-  second each) and `whnf_cache_shared_states` and `whnf_cache_wrong`
-  (about 10 s each: the checker has no `whnf` cache, so their shared
-  states are re-reduced many times), and the Prelude (413
-  declarations) is accepted in full (about 100 s idle, 180 to 240 s on a
-  loaded machine; the whole heavy run took 8 to 11 minutes there). That
-  was before the kernel's memory budget (4194304 units, PR 37): since
-  then the kernel's re-check of the Prelude's `decide` proof exceeds it,
-  with untyped beta already, and since beta is typed so does
-  `corpus/Nested.lean`'s (the reference checker's answers are right: with
-  a budget of 8388608 units the file passes, and the round trip of the
-  corpus theorems through `export::replay` then exceeds that kernel's
-  default budget). Every other heavy case agrees with typed beta;
-- 6 files are out of reach and counted, not compared (`BLOCKED` in the
-  test, with the reason): since beta is typed, `nat_accel_bool_swapped`
-  (the gate is off, so `Nat.mod 7 3` unfolds, and the checker now infers
-  every argument it contracts, without caches: the kernel's re-check of
-  the `decide` proof exceeds its memory budget, and at four times the
-  budget it did not finish in 15 minutes) and `nat_accel_symbolic` (a
-  chain of 60 symbolic additions re-reduced without a `whnf` cache, each
-  contracted argument inferred: it did not finish in 30 minutes); both
-  agreed, in 10 to 30 s, while beta was untyped; `nat_accel_user_add` (its `300 + 200` passes,
-  but `Nat.mul 30 20` over a user `Nat.add` that recurses on its first
-  argument nests 20 reductions of a major premise, each inside the
-  previous one, and the kernel's re-check of the `decide` proof exceeds
-  its recursion limit: with `Nat.mul 30 10` it passes, with `30 15` it
-  does not; see "Basalt findings"),
-  `hint_abbrev_first` (needs lazy delta: the checker unfolds `Nat.land x
-  c`, with `x` a variable, into a 2^64-step loop before the abbreviation
-  that would expose the same term on both sides),
-  `nat_accel_matches_unfolding` (160 comparisons with unaccelerated
-  copies, whose unary `mod` loop is exponential without a `whnf` cache;
-  it did not finish in 25 minutes), and `checker2`'s
+  blocks), the other twelve `nat_wrong_*` (under a second each),
+  `whnf_cache_shared_states` and `whnf_cache_wrong` (4 to 6 s),
+  `nat_accel_matches_unfolding` (39 s in 10 parts; it was out of reach,
+  exponential without call by value for numerals, `numArg`), and the
+  Prelude (517 declarations, accepted in full in 206 s, 47 parts);
+- 3 files are out of reach and counted, not compared (`BLOCKED` in the
+  test, with the reason): `nat_accel_symbolic` (a chain of 60 symbolic
+  additions `Nat.add (… (Nat.add c 1) …) 1` against `Nat.succ^60 c`:
+  each level is reduced again through copies of the same term, which
+  the kernel's caches compare structurally (`Expr` equality has no memo
+  for shared subterms), so the cost is exponential in the length: 12
+  additions take about 3 s and every 2 more about 2.5 times as long; the
+  same happens in the elaborator's evaluation), `nat_accel_user_add`
+  (`Nat.mul 30 20` over a user `Nat.add` that recurses on its first
+  argument nests 20 reductions of a major premise; it used to exceed the
+  kernel's recursion limit, and since numerals are passed by value it
+  exceeds the memory budget instead, even at twice the default, with
+  10 GB resident; see "Basalt findings"), and `checker2`'s
   `nested_too_many_aux` (2049 nested levels of `List`, rejected by both
   kernels for exceeding the auxiliary-type limit; the reference checker
-  did not finish in 3 minutes);
+  did not finish in 3 minutes). `hint_abbrev_first` (lazy delta),
+  `nat_accel_bool_swapped` (the gate is off, so `Nat.mod 7 3` unfolds;
+  3 s now, with numerals passed by value) and
+  `nat_accel_matches_unfolding` were on this list and are compared now;
 - 5 are `UNSUPPORTED` for `checker2` (string literals, format version 2,
   unknown features and line kinds).
 
 There are no disagreements.
 
-**Performance.** The default run of the selfcheck tests took 46 s of
-wall time (41 s of CPU) on a loaded machine (52 s inside the whole
-workspace run); the eight default nested cases add about 9 s (64 s for
-the selfcheck tests on an idle machine), the other nested ones run with
-`SELFCHECK_HEAVY=1`. The eight acceleration files
-are about a third of the per-file time, and `string_literals` runs in
-parallel with the corpus. Typed beta costs nothing measurable by default:
-the corpus test took 49 s with it and 52 s without, back to back on the
-same machine, because most contracted arguments get their type from
-`quickType` without reduction; checking every argument by inference
-alone had doubled it. The checker re-infers
-types inside definitional equality (proof irrelevance, eta, typed iota
-need derivations), unfolds definitions eagerly and has no caches of its
-own, so it is far slower than `checker2`.
+**Performance.** With `SELFCHECK_HEAVY=1` the selfcheck tests took
+9.5 minutes of wall time on an Apple-silicon laptop (581 s of CPU, 5.1 GB
+resident at most): 371 s deciding the corpus (Prelude 206 s,
+`nat_accel_matches_unfolding` 39 s, `corpus/Nested.lean` 23 s, every
+other file under 7 s) and 197 s for the round trip of all the corpus
+theorems through both kernels. The default run took 57 s (it was 44 s
+before: the 20-level shortcut costs a few seconds on `shortcut_work`). Before
+this the heavy run did not finish: the Prelude's and
+`corpus/Nested.lean`'s `decide` proofs exceeded the kernel's memory
+budget, and raising it let the Prelude use more memory than the machine
+had. What made it fit, measured on `List.length_take` (one declaration of
+the Prelude, decided alone in the Prelude's environment): the original
+checker took 31 s and 9 GB; lazy delta and `quickType` bring that to
+7 s and 2 GB, mostly because comparing two applications of the same
+definition no longer unfolds both, and inference of contracted
+arguments (typed beta) mostly goes through `quickType` (3.5 times fewer
+inference steps); the same-head shortcut needs nested levels of its own
+(with a flat 16-level shortcut the declaration took 27 s again), but a
+deeper one is exponential when it fails (`shortcut_work`: 4 s at 20
+levels, 20 s at 32), hence 20. Splitting into parts gives each part the
+budget; `Env.findC` cuts a fifth of the kernel's unfoldings of `ite`.
+Passing numerals by value (`numArg`) is what decides
+`nat_accel_bool_swapped` and `nat_accel_matches_unfolding`, and halves
+`nat_arith`; applied to open arguments it made `List.length_take` four
+times slower (they are rarely numerals), so it only applies to closed
+ones. The checker still has no caches of its own: the kernel memoizes
+its evaluation within one level of fuel, and the same question asked at
+different levels is answered again (on `List.length_take`, 121k `whnf`
+calls for 45k distinct ones); a cache would have to be threaded through
+every procedure as state, with its invariant in `Sound`.
 
 ## What is not proved
 
@@ -1417,8 +1465,27 @@ and `<;>`/`first` combinators. Things worth knowing:
   The reference checker meets this when its evaluation nests: a literal
   compared with a unary `Nat.succ` chain one nested `isDefEq` call per
   layer (`nat_arith`, fixed by comparing in a loop) or reductions of
-  major premises nested inside each other (`nat_accel_user_add`, still
-  blocked). The kernel's limit is not raised.
+  major premises nested inside each other (`nat_accel_user_add`, which
+  since numerals are passed by value exceeds the memory budget instead;
+  still blocked). The kernel's limit is not raised.
+- The kernel's `Expr` equality (`kernel/src/expr.rs`, `expr_eq`) stops
+  early on pointer-equal nodes but has no memo for pairs of shared nodes,
+  so comparing two equal terms built separately visits them as trees.
+  The reference checker's data is evaluated lazily, so its terms are
+  chains of unevaluated substitutions (`Expr.rec` applications hundreds
+  of levels deep), and every cache lookup that finds an equal but
+  separately built one pays for the whole tree. On `nat_accel_symbolic`
+  almost all of the kernel's time goes there, and the number of nodes
+  visited grows by about 3.5 times for every two more additions in the
+  chain, while the number of unfoldings grows by a third (measured on
+  chains of 8 to 12). A memo for shared pairs in `expr_eq` (as Lean's
+  kernel's `eqv_manager` does for definitional equality) would very
+  likely make it feasible; changing the kernel was out of scope here.
+- In proofs about a function whose recursive calls change an argument
+  that comes before the matched one (like `quickType`'s context), `unfold`
+  leaves the calls as `(fun Γ => quickType env r e Γ) Γ`, which `rw` does
+  not see through and `dsimp only`/`simp only []` do not reduce;
+  equation lemmas proved by `rfl` (`quickType_app`) work.
 - The elaborator declares nested inductive types (with `T.rec_1`, …) but
   does not compile pattern matching or structural recursion on them
   ("pattern matching on mutual or nested inductive `T` is not supported
