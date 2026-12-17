@@ -352,7 +352,8 @@ impl Frontend {
                 self.error(span, format!("`{}` commands are not supported yet", o.keyword))
             }
             CommandKind::Check(t) => self.check_cmd(t, span),
-            CommandKind::Reduce(t) | CommandKind::Eval(t) => self.reduce_cmd(t, span),
+            CommandKind::Reduce(t) => self.reduce_cmd(t, span, false),
+            CommandKind::Eval(t) => self.reduce_cmd(t, span, true),
             CommandKind::Print(n) => {
                 let k = kname(n);
                 match self.env.get(&k) {
@@ -1210,12 +1211,19 @@ impl Frontend {
         }
     }
 
-    fn reduce_cmd(&mut self, t: &Term, span: Span) {
+    /// `#reduce` and `#eval`. `#eval` unfolds the definitions that have
+    /// unfolding equations (well-founded recursion) by those equations
+    /// (`Meta::set_eval_unfoldings`); it builds no proof term, so this
+    /// is outside the trusted base.
+    fn reduce_cmd(&mut self, t: &Term, span: Span, eval: bool) {
         let r = {
             let mut el = Elab::new(&self.env, &self.st);
             el.auto_bound_levels = true;
             match elab_closed_term(&mut el, t, span) {
                 Ok(e) => {
+                    if eval {
+                        el.meta.set_eval_unfoldings(&self.st.eqn_lemmas);
+                    }
                     let mut fuel = 100_000usize;
                     let r = reduce(&mut el, &e, &mut fuel);
                     if fuel == 0 { Err(vec![ElabError::new(span, "#reduce: out of fuel")]) } else { Ok(format!("{r}")) }

@@ -63,7 +63,7 @@ prints the type of a declaration.
 
 ```console
 $ basalt first.lean
-first.lean:13:1: info: and_swap : ∀ (p : Prop) (q : Prop), p ∧ q → q ∧ p
+first.lean:13:1: info: and_swap : ∀ (p q : Prop), p ∧ q → q ∧ p
 ```
 
 `basalt` prints errors and the output of commands like `#check` as
@@ -117,7 +117,7 @@ environment, checking each declaration again:
 
 ```console
 $ basalt first.lean --export first.export
-first.lean:13:1: info: and_swap : ∀ (p : Prop) (q : Prop), p ∧ q → q ∧ p
+first.lean:13:1: info: and_swap : ∀ (p q : Prop), p ∧ q → q ∧ p
 $ basalt-replay first.export
 ACCEPT
 declarations: ...
@@ -249,19 +249,31 @@ When the argument does not get structurally smaller, give a measure with
 `termination_by` and prove it decreases with `decreasing_by` (well-founded
 recursion):
 
-```lean
+```lean log2.lean
 def log2 (n : Nat) : Nat :=
   if n < 2 then 0 else 1 + log2 (n / 2)
 termination_by n
 decreasing_by omega
 
-#eval log2 8
+#eval log2 (2 ^ 60)
+
+example : log2 8 = 3 := by simp [log2]
+```
+
+```console
+$ basalt log2.lean
+log2.lean:6:1: info: 60
 ```
 
 `#eval` in Basalt evaluates by reduction, like `#reduce`: there is no
-compiler. Functions defined by well-founded recursion reduce slowly (each
-step goes through the proof of termination), so keep `#eval` on them to
-small inputs, and prefer structural recursion where it fits.
+compiler. A function defined by well-founded recursion is evaluated through
+its unfolding equation (here `log2.eq_def`, which the definition
+generates), with each recursive call evaluated as a call, rather than
+through the proof of termination. `#eval` builds no proof term, so its
+results are not checked by the kernels: they are outside the trusted base.
+In proofs, such a function does not reduce by evaluation (`decide` and
+`rfl` do not compute `log2 8`); unfold it with its equation instead
+(`simp [log2]`, `rw [log2.eq_def]`).
 
 ## 7. Tactics
 
@@ -382,7 +394,8 @@ things Lean users reach for are missing:
 - **No macros or syntax extensions.** `macro`, `syntax`, `elab` and their
   relatives are parsed but rejected; `notation` and `infix` work.
 - **`#eval` evaluates by reduction** (see section 6); there is no compiler,
-  and `partial` and `unsafe` definitions are not supported.
+  its results are not checked by the kernels, and `partial` and `unsafe`
+  definitions are not supported.
 
 And from the README's "Known limitations":
 

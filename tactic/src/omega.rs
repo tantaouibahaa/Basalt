@@ -674,7 +674,7 @@ impl<'e, 'a> TacM<'e, 'a> {
     fn omega_fail(&mut self, st: &mut Omega, facts: &[Fact]) -> EResult<Expr> {
         let mut lines = Vec::new();
         for f in facts {
-            let (a, b) = (self.el.pp(&f.l), self.el.pp(&f.r));
+            let (a, b) = (self.el.pp(&surface(&f.l)), self.el.pp(&surface(&f.r)));
             lines.push(format!("  {a} ≤ {b}"));
         }
         let _ = st;
@@ -688,3 +688,34 @@ impl<'e, 'a> TacM<'e, 'a> {
     }
 }
 
+
+/// `e` with the `Nat` operations the normalizer produces (`Nat.add a b`,
+/// `Nat.succ a`, ...) written back as the arithmetic operators (`a + b`,
+/// `a + 1`, ...), for messages.
+pub(crate) fn surface(e: &Expr) -> Expr {
+    e.replace(&mut |s, _| {
+        let (f, args) = s.get_app_fn_args();
+        let (n, _) = f.as_const()?;
+        let ops = [
+            ("Nat.add", "HAdd.hAdd", "instHAdd", "instAddNat"),
+            ("Nat.sub", "HSub.hSub", "instHSub", "instSubNat"),
+            ("Nat.mul", "HMul.hMul", "instHMul", "instMulNat"),
+            ("Nat.div", "HDiv.hDiv", "instHDiv", "instDivNat"),
+            ("Nat.mod", "HMod.hMod", "instHMod", "instModNat"),
+        ];
+        let binop = |op: &str, inst: &str, nat_inst: &str, a: Expr, b: Expr| {
+            let z = Level::zero();
+            let inst = Expr::apps(Expr::cnst(Name::from_dotted(inst), vec![z.clone()]), [nat(), c0(nat_inst)]);
+            Expr::apps(Expr::cnst(Name::from_dotted(op), vec![z.clone(), z.clone(), z]), [nat(), nat(), nat(), inst, a, b])
+        };
+        let ns = n.to_string();
+        if ns == "Nat.succ" && args.len() == 1 {
+            return Some(binop("HAdd.hAdd", "instHAdd", "instAddNat", surface(&args[0]), Expr::nat_lit(BigUint::one())));
+        }
+        let &(_, op, inst, nat_inst) = ops.iter().find(|(m, ..)| *m == ns)?;
+        if args.len() != 2 {
+            return None;
+        }
+        Some(binop(op, inst, nat_inst, surface(&args[0]), surface(&args[1])))
+    })
+}

@@ -240,6 +240,11 @@ not run in CI.
   functions at once (no split into components, and each function needs a
   measure: its `termination_by`, else its first `Nat` argument; Lean's
   `GuessLex` search over argument combinations is not implemented).
+- **`#eval` is not checked by the kernels.** There is no compiler:
+  `#eval` evaluates by the elaborator's reduction, unfolding a definition
+  by well-founded recursion through its unfolding equation (`f.eq_def`)
+  rather than through the proof of termination. It builds no proof term,
+  so its results are outside the trusted base.
 - **Large literals and `omega` in `checker2`.** `omega`'s proofs only do
   closed arithmetic on literals, which both kernels evaluate, but very
   large ones (around `2 ^ 64`) make `checker2` slow.

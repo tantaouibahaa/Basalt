@@ -126,6 +126,9 @@ pub struct Meta<'a> {
     /// Open Nat applications whose evaluation ran out of its budget
     /// (`whnf.rs`, `reduce_nat`; `depth::enter_open_nat`): not tried again.
     pub(crate) open_nat_failed: rustc_hash::FxHashSet<(Transparency, Expr)>,
+    /// Replacement values used by `unfold_definition` (empty except under
+    /// `#eval`, see [`Meta::set_eval_unfoldings`]): `f ↦ (lparams, value)`.
+    pub(crate) eval_unfold: FxHashMap<Name, (Vec<Name>, Expr)>,
 }
 
 impl<'a> Meta<'a> {
@@ -141,6 +144,7 @@ impl<'a> Meta<'a> {
             whnf_cache: FxHashMap::default(),
             defeq_cache: FxHashMap::default(),
             open_nat_failed: Default::default(),
+            eval_unfold: FxHashMap::default(),
         }
     }
 

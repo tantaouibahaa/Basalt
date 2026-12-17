@@ -65,6 +65,37 @@ impl<'a> Printer<'a> {
         s
     }
 
+    /// The leading binders of the `fun` or `∀` `e` that are printed as one
+    /// group, as Lean does: consecutive binders of the same kind with the
+    /// same binder info and the same type (not mentioning the earlier
+    /// binders of the group), e.g. `∀ (p q : Prop), …`; instance binders
+    /// are never grouped, nor (in a `∀`) a binder the body does not use,
+    /// which is printed as an arrow. Returns the names (pushed on
+    /// `self.names`), the binder info, the printed type and the rest.
+    fn binder_group(&mut self, e: &Expr, depth: usize) -> (Vec<String>, BinderInfo, String, Expr) {
+        let is_pi = e.is_pi();
+        let (n, bi, t, b) = e.binding().expect("binder");
+        let mut ty = String::new();
+        self.go(t, 0, depth + 1, &mut ty);
+        let x = self.fresh(n);
+        self.names.push(x.clone());
+        let mut xs = vec![x];
+        let mut cur = b.clone();
+        while bi != BinderInfo::InstImplicit && cur.is_pi() == is_pi {
+            let Some((n2, bi2, t2, b2)) = cur.binding() else { break };
+            let k = xs.len() as u32;
+            let same_ty = !(0..k).any(|i| t2.has_loose_bvar(i)) && t2.lower_loose_bvars(k, k) == *t;
+            if bi2 != bi || !same_ty || (is_pi && !b2.has_loose_bvar(0)) {
+                break;
+            }
+            let x = self.fresh(n2);
+            self.names.push(x.clone());
+            xs.push(x);
+            cur = b2.clone();
+        }
+        (xs, bi, ty, cur)
+    }
+
     /// Binder infos of the head's type, for hiding implicit arguments.
     fn head_infos(&self, f: &Expr) -> Vec<BinderInfo> {
         let ty = match f.kind() {
@@ -231,14 +262,11 @@ impl<'a> Printer<'a> {
                 out.push_str("fun");
                 let mut cur = e.clone();
                 let mut pushed = 0;
-                while let ExprKind::Lam(n, _, t, b) = cur.kind() {
-                    let x = self.fresh(n);
-                    out.push_str(&format!(" ({x} : "));
-                    self.go(t, 0, depth + 1, out);
-                    out.push(')');
-                    self.names.push(x);
-                    pushed += 1;
-                    cur = b.clone();
+                while cur.is_lambda() {
+                    let (xs, _, ty, rest) = self.binder_group(&cur, depth);
+                    out.push_str(&format!(" ({} : {ty})", xs.join(" ")));
+                    pushed += xs.len();
+                    cur = rest;
                 }
                 out.push_str(" => ");
                 self.go(&cur, 0, depth + 1, out);
@@ -261,23 +289,20 @@ impl<'a> Printer<'a> {
                 out.push('∀');
                 let mut cur = e.clone();
                 let mut pushed = 0;
-                while let ExprKind::Pi(n, bi, t, b) = cur.kind() {
+                while let ExprKind::Pi(_, _, _, b) = cur.kind() {
                     if !b.has_loose_bvar(0) {
                         break;
                     }
-                    let x = self.fresh(n);
+                    let (xs, bi, ty, rest) = self.binder_group(&cur, depth);
                     let (l, r) = match bi {
                         BinderInfo::Implicit => ("{", "}"),
                         BinderInfo::StrictImplicit => ("⦃", "⦄"),
                         BinderInfo::InstImplicit => ("[", "]"),
                         BinderInfo::Default => ("(", ")"),
                     };
-                    out.push_str(&format!(" {l}{x} : "));
-                    self.go(t, 0, depth + 1, out);
-                    out.push_str(r);
-                    self.names.push(x);
-                    pushed += 1;
-                    cur = b.clone();
+                    out.push_str(&format!(" {l}{} : {ty}{r}", xs.join(" ")));
+                    pushed += xs.len();
+                    cur = rest;
                 }
                 out.push_str(", ");
                 self.go(&cur, 0, depth + 1, out);

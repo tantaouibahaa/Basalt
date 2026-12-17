@@ -199,12 +199,36 @@ impl<'a> Meta<'a> {
     pub fn unfold_definition(&mut self, e: &Expr) -> Option<Expr> {
         let (f, args) = e.get_app_fn_args();
         let (n, ls) = f.as_const()?;
+        if let Some((lps, v)) = self.eval_unfold.get(n)
+            && lps.len() == ls.len()
+        {
+            return Some(Expr::apps(v.instantiate_lparams(lps, ls), args));
+        }
         let c = self.env.get(n)?;
         let v = c.unfoldable_value()?;
         if c.lparams().len() != ls.len() || !self.can_unfold(n, c) {
             return None;
         }
         Some(Expr::apps(v.instantiate_lparams(c.lparams(), ls), args))
+    }
+
+    /// Unfold each definition `f` of `eqns` (`f ↦ f.eq_def`) by its
+    /// unfolding equation `∀ xs, f xs = rhs`, i.e. to `fun xs => rhs`,
+    /// instead of by its value. For `#eval` only: a definition by
+    /// well-founded recursion is `WellFounded.fix` of a proof of
+    /// accessibility, and reducing it goes through that proof (time
+    /// exponential in the recursion depth), whereas `rhs` calls `f` again
+    /// directly. The equation is a theorem, so the result is equal to the
+    /// value, but not necessarily by the kernel's definitional unfolding:
+    /// no proof term may be built on this reduction.
+    pub fn set_eval_unfoldings<'n>(&mut self, eqns: impl IntoIterator<Item = (&'n Name, &'n Name)>) {
+        self.whnf_cache.clear();
+        self.defeq_cache.clear();
+        for (f, eqn) in eqns {
+            if let Some(v) = unfolding_of(self.env, f, eqn) {
+                self.eval_unfold.insert(f.clone(), v);
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -499,6 +523,43 @@ impl<'a> Meta<'a> {
 }
 
 /// `Some(n)` for a Nat literal or `Nat.zero`.
+/// `fun xs => rhs` for `eqn : ∀ xs, f xs = rhs` (`f` applied to exactly
+/// the bound variables, at the theorem's universe parameters), with the
+/// theorem's universe parameters.
+fn unfolding_of(env: &kernel::Environment, f: &Name, eqn: &Name) -> Option<(Vec<Name>, Expr)> {
+    let c = env.get(eqn)?;
+    let lps = c.lparams().to_vec();
+    if env.get(f)?.lparams().len() != lps.len() {
+        return None;
+    }
+    let mut binders = Vec::new();
+    let mut t = c.ty().clone();
+    while let ExprKind::Pi(n, bi, d, b) = t.kind() {
+        binders.push((n.clone(), *bi, d.clone()));
+        t = b.clone();
+    }
+    let (eq, args) = t.get_app_fn_args();
+    if !eq.is_const_named(&Name::from("Eq")) || args.len() != 3 {
+        return None;
+    }
+    let (h, xs) = args[1].get_app_fn_args();
+    let (hn, hls) = h.as_const()?;
+    let k = binders.len();
+    let lhs_ok = hn == f
+        && xs.len() == k
+        && xs.iter().enumerate().all(|(i, x)| matches!(x.kind(), ExprKind::BVar(j) if *j as usize == k - 1 - i))
+        && hls.len() == lps.len()
+        && hls.iter().zip(&lps).all(|(l, p)| *l == Level::param(p.clone()));
+    if !lhs_ok {
+        return None;
+    }
+    let mut v = args[2].clone();
+    for (n, bi, d) in binders.into_iter().rev() {
+        v = Expr::lam(n, bi, d, v);
+    }
+    Some((lps, v))
+}
+
 pub(crate) fn numeral(e: &Expr) -> Option<BigUint> {
     match e.kind() {
         ExprKind::Lit(Literal::Nat(n)) => Some((**n).clone()),
