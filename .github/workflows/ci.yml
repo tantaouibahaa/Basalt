@@ -12,15 +12,16 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # The default test suite (`cargo test --release --workspace`) runs in seven
+  # The default test suite (`cargo test --release --workspace`) runs in eight
   # shards with cargo-nextest. A runner's four vCPUs give about two tests'
   # worth of parallelism, and building every test binary takes about two
-  # minutes, so shards 1 to 5 build and run only the slowest test binaries
+  # minutes, so shards 1 to 6 build and run only the slowest test binaries
   # (`package::test`), balanced by hand on their times alone. The longest is
   # `arm64_model` (about 80 s), alone in shard 1. `ptos_life` peaks at about
-  # 7 GB, so it is alone in shard 5: next to another heavy test it exhausts
-  # a runner's memory. Shard 6 runs the rest of `basalt-tactic` and shard 7
-  # the rest of the workspace, so a new test always runs somewhere.
+  # 7 GB, so it is alone in shard 5, and `ptos_total` (about 6.8 GB) alone in
+  # shard 6: next to another heavy test either exhausts a runner's memory.
+  # Shard 7 runs the rest of `basalt-tactic` and shard 8 the rest of the
+  # workspace, so a new test always runs somewhere.
   SHARD_1: >-
     basalt-tactic::arm64_model
   SHARD_2: >-
@@ -35,16 +36,18 @@ env:
     basalt-tactic::ptos_frame basalt-tactic::ptos_spec
   SHARD_5: >-
     basalt-tactic::ptos_life
+  SHARD_6: >-
+    basalt-tactic::ptos_total
 
 jobs:
   shard:
-    name: Test (${{ matrix.shard }}/7)
+    name: Test (${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
       # The workspace uses edition 2024 and let chains: a recent stable toolchain.
@@ -54,7 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-tests
-          save-if: ${{ matrix.shard == 7 }}
+          save-if: ${{ matrix.shard == 8 }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -69,12 +72,12 @@ jobs:
             for t in $1; do echo "--test ${t##*::}"; done | sort -u
           }
           filterset() { for t in $1; do echo "binary_id($t)"; done | paste -sd'|' -; }
-          assigned="not ($(filterset "$SHARD_1 $SHARD_2 $SHARD_3 $SHARD_4 $SHARD_5"))"
+          assigned="not ($(filterset "$SHARD_1 $SHARD_2 $SHARD_3 $SHARD_4 $SHARD_5 $SHARD_6"))"
           case $SHARD in
-            [1-5]) list="$(printenv "SHARD_$SHARD")"
+            [1-6]) list="$(printenv "SHARD_$SHARD")"
                    select="$(build_args "$list")"; filter="$(filterset "$list")" ;;
-            6) select="-p basalt-tactic"; filter="$assigned" ;;
-            7) select="--workspace --exclude basalt-tactic"; filter="$assigned" ;;
+            7) select="-p basalt-tactic"; filter="$assigned" ;;
+            8) select="--workspace --exclude basalt-tactic"; filter="$assigned" ;;
           esac
           select="$(echo $select)"
           echo "cargo selection: $select"

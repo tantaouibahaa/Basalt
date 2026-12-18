@@ -165,9 +165,9 @@ On every pull request and push to `main`
 
 - **Build and test**, which passes only when all of the following pass:
   the default test suite (everything `cargo test --release --workspace`
-  runs), split over seven parallel jobs with
-  [cargo-nextest](https://nexte.st) (`Test (1/7)` to `Test (7/7)`: the
-  first five build and run only the slowest or most memory-hungry test
+  runs), split over eight parallel jobs with
+  [cargo-nextest](https://nexte.st) (`Test (1/8)` to `Test (8/8)`: the
+  first six build and run only the slowest or most memory-hungry test
   binaries, listed in `ci.yml`, and the last two every other test of
   `basalt-tactic` and of the rest of the workspace), and a job that runs
   `cargo build --release --locked`, the doctests, and installs `basalt`
