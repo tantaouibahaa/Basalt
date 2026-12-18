@@ -130,9 +130,10 @@ explicit, justified assumption.
      planned induction does not close, and the route left,
      normalization, is research of many months that covers F2 and F3
      only in environments without `Eq`: Lean's theory with `Eq` is not
-     normalizing, and no route to F4 is known ("F2: the route"). Until
-     one is, `InjWF` stays a stated hypothesis; whether v1 needs it
-     discharged is open.
+     normalizing, and no route to F4 is known ("F2: the route"). Version 1
+     therefore ships with `InjWF` as its one stated hypothesis, as
+     lean4lean does: everything downstream of it is proved, and both
+     collapses of the rules are fixed.
    - A sound checker that runs on real exports: the proved reference
      checker, extracted to executable code and run in CI next to the
      kernel and `checker2`.
