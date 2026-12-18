@@ -143,16 +143,18 @@ the functions not translated, and others).
   of the system calls (#41), the ELF loader and `spawn`'s rollback (#43),
   the system call layer `dispatch` and every `sys_*` (#46), process
   creation and reaping (#51), the Rust boot code from `boot_primary` to
-  `kernel_main` composed with the assembly boot path (#42), and the process
-  lifecycle (#54).
+  `kernel_main` composed with the assembly boot path (#42), the process
+  lifecycle (#54), and the fatal-exception handler, composed with the
+  fatal vector stubs on their bytes: it never returns and writes nothing
+  the isolation theorem sees.
 - The v1 statement `ptos_v1_isolation` (#54): from reset, every state
   reachable by system calls, process starts and exits, interrupts and
   switches is related to a model state satisfying the isolation
   invariant, under the assumptions listed in `ASSUMPTIONS.md`.
 - Still open for version 1 (`ROADMAP.md`): the UART interrupt handler, the
-  fatal-exception handler, the boot code after `kernel_main`, a functional
-  simulation of the scheduler's compiled code against its translation,
-  and freedom from panics for the rest of the system call layer.
+  boot code after `kernel_main`, a functional simulation of the
+  scheduler's compiled code against its translation, and freedom from
+  panics for the rest of the system call layer.
 
 ### Self-verification
 

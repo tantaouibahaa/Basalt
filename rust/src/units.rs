@@ -1,7 +1,7 @@
 //! The pt-os translation units.
 
 use crate::translate::{
-    Board, DEVICE_MEASURE, Dep, ExternConst, ExternFn, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, Record,
+    Board, DEVICE_MEASURE, Dep, ExternConst, ExternFn, ExternOpaque, FmtWriter, LoopHint, Object, Opaque, OpaqueDrop, Prim, Record,
     Skip, SysReg, THREAD_MEASURE, TypeHint, Unit, UnitFile,
 };
 
@@ -50,6 +50,7 @@ pub const PTOS_FRAME: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// pt-os's page tables, ASIDs and TLB maintenance, `src/arch/mmu.rs`.
@@ -102,6 +103,7 @@ pub const PTOS_MMU: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// The units below translate a few items of larger files (`Unit::only`).
@@ -142,6 +144,7 @@ pub const PTOS_ARCH: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// The per-core state, `src/sched/percpu.rs`: `this_cpu`, `irq_stack_top`.
@@ -180,6 +183,7 @@ pub const PTOS_PERCPU: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// The scheduler's entry points on the exception paths, `src/sched/mod.rs`.
@@ -225,6 +229,7 @@ pub const PTOS_SCHED: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// The scheduler core, `schedule_impl` (`src/sched/mod.rs`), with the
@@ -372,6 +377,7 @@ pub const PTOS_SCHEDULE: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// `el0_irq_leave`, called by the EL0 IRQ vector, `src/arch/user.rs`.
@@ -409,6 +415,7 @@ pub const PTOS_USER: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// `irq_exit`, called by the IRQ vectors, `src/kernel.rs`.
@@ -446,6 +453,7 @@ pub const PTOS_KERNEL: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// The interrupt dispatch, `irq_dispatch` (`src/kernel.rs`), with what it
@@ -589,6 +597,7 @@ pub const PTOS_IRQ: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// A process's memory map (`os/src/mm.rs`, in pt-os's `os` crate): the
@@ -1108,6 +1117,7 @@ pub const PTOS_MM: Unit = Unit {
         // `process_main`'s `let status = loop { .. break v .. };`.
         TypeHint { func: "process_main", var: "status", ty: "i32" },
     ],
+    fmt_writers: &[],
 };
 
 /// pt-os's boot-time initialisation on the boot core, from `boot_primary`
@@ -1222,6 +1232,79 @@ pub const PTOS_INIT: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
+};
+
+/// pt-os's fatal-exception handler, `fatal_exception` (`src/arch/vectors.rs`),
+/// with what it calls on the `virt` board: `exception_class`, `cpu_id`,
+/// `fatal_stop` and `panic_blink`; `core::fmt` is a parameter of the
+/// translation (the formatter), the console's `PanicWriter::write_str` and
+/// `arch::halt` are opaque.
+pub const PTOS_FATAL: Unit = Unit {
+    name: "ptos-fatal",
+    file: "src/arch/vectors.rs",
+    namespace: "PtOs.Fatal",
+    output: "ptos-spec/PtOs/Generated/Fatal.lean",
+    extern_consts: &[],
+    extern_fns: &[],
+    boards: &[],
+    mutex_type: "",
+    lock_type: "crate::sync::spin::IrqSpinLock",
+    revision: REVISION,
+    copies: "rust/tests/ptos-src",
+    module: "PtOs.Generated.Fatal",
+    test: "rust/tests/ptos_fatal.rs",
+    deps: &[],
+    ignored_imports: &[],
+    skip: &[],
+    loop_hints: &[],
+    sys_regs: &[
+        SysReg { reg: "esr_el1", field: "ESR_EL1" },
+        SysReg { reg: "far_el1", field: "FAR_EL1" },
+        SysReg { reg: "tpidr_el1", field: "TPIDR_EL1" },
+        SysReg { reg: "mpidr_el1", field: "MPIDR_EL1" },
+    ],
+    rust_module: "crate::arch::vectors",
+    only: &[
+        "TRAP_FRAME_SIZE",
+        "KINDS",
+        "exception_class",
+        "src/arch/mod.rs:cpu_id",
+        "src/platform/virt.rs:panic_blink",
+        "src/kernel.rs:fatal_stop",
+        "fatal_exception",
+    ],
+    objects: &[
+        Object { name: "TrapFrame", fields: &["x", "elr", "spsr"] },
+        Object { name: "PerCpu", fields: &["id", "current_tid", "ttbr0"] },
+    ],
+    opaque: &[],
+    files: &[
+        UnitFile { file: "src/arch/mod.rs", rust_module: "crate::arch" },
+        UnitFile { file: "src/kernel.rs", rust_module: "crate::kernel" },
+        UnitFile { file: "src/platform/mod.rs", rust_module: "crate::platform" },
+        UnitFile { file: "src/platform/virt.rs", rust_module: "crate::platform::virt" },
+        UnitFile { file: "src/sched/percpu.rs", rust_module: "crate::sched::percpu" },
+        UnitFile { file: "src/console.rs", rust_module: "crate::console" },
+    ],
+    features: &["qemu-virt"],
+    prims: &[],
+    extern_opaque: &[ExternOpaque {
+        path: "crate::arch::halt",
+        sig: "fn halt() -> !",
+        reason: "`msr daifset, #0xf`, then `wfe` for ever: the core stops",
+    }],
+    heap: false,
+    arcs: &[],
+    mmio: &[],
+    dev_regs: &[],
+    opaque_drops: &[],
+    records: &[],
+    type_hints: &[],
+    fmt_writers: &[FmtWriter {
+        path: "crate::console::PanicWriter",
+        reason: "`UART.puts(s)`, the PL011's polled transmit (MMIO), without the console's lock; then `Ok(())`",
+    }],
 };
 
 /// Every unit, by command-line name.
@@ -1237,4 +1320,5 @@ pub const UNITS: &[&Unit] = &[
     &PTOS_IRQ,
     &PTOS_MM,
     &PTOS_INIT,
+    &PTOS_FATAL,
 ];

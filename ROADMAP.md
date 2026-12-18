@@ -30,6 +30,9 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
     allocator, `map`, `unmap`, `AddressSpace::new`, `Drop`, `map_region`
     and `sbrk` never panic, and `schedule_impl` returns under stated
     conditions;
+  - the fatal-exception handler from its Rust source, composed with the
+    fatal vector stubs on their bytes: a fault in the kernel stops it,
+    through the Rust code too, writing nothing the isolation theorem sees;
   - the Rust boot code from `boot_primary` to `kernel_main`, composed
     with the assembly boot path: from reset to `Mmu.Rel` for the initial
     system state (the console breadcrumbs, the heap's `init` and the idle
@@ -80,7 +83,13 @@ explicit, justified assumption.
      holds through `dispatch` (`ptos_v1_isolation`); the untranslated
      functions' contracts and the atomicity of each system call remain
      assumptions;
-   - the fatal-exception handler;
+   - the fatal-exception handler: done (`fatal_exception` with
+     `fatal_stop` and `panic_blink` proved from its Rust source to print
+     its report and end in `arch::halt`, never returning, writing no
+     memory and no `TTBR0`, and composed with the fatal vector stubs on
+     their bytes, `Mmu.RelF` and `Good` kept up to the stop:
+     `fatal_vector_stops`); its console's `write_str` (`ConsoleOk`) and
+     `core::fmt` (a parameter) remain;
    - the Rust boot code up to the first address-space operation: proved
      from `boot_primary` to `kernel_main`; the boot breadcrumbs, the
      heap's `init` and the idle thread (assumed by a contract) and the

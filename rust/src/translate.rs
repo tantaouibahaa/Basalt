@@ -18,6 +18,7 @@ use syn::{BinOp, Block, Expr, Fields, FnArg, ImplItem, Item, Lit, Member, Pat, R
 
 pub type R<T> = Result<T, String>;
 
+mod fmt;
 mod os;
 mod procs;
 
@@ -206,6 +207,19 @@ pub struct Unit {
     /// translator does not follow (`let mut pgid = None;`): checked by the
     /// translation of those uses.
     pub type_hints: &'static [TypeHint],
+    /// Unit structs of other modules that implement `core::fmt::Write`
+    /// (`crate::console::PanicWriter`): a local of one is the writer of
+    /// `write!`/`writeln!`, whose formatting (`core::fmt`) and `write_str`
+    /// are parameters (`Rust.writeFmt`).
+    pub fmt_writers: &'static [FmtWriter],
+}
+
+/// A writer of `write!`/`writeln!` (`Unit::fmt_writers`).
+pub struct FmtWriter {
+    /// The full path of the unit struct (`crate::console::PanicWriter`).
+    pub path: &'static str,
+    /// What its `write_str` does, for the generated documentation.
+    pub reason: &'static str,
 }
 
 /// The type of a local of a function (`Unit::type_hints`).
@@ -339,6 +353,15 @@ pub fn translate_unit(unit: &Unit, root: &std::path::Path) -> R<String> {
         }
         for o in unit.extern_opaque {
             let _ = writeln!(header, "* `{}`: {}", o.path, o.reason);
+        }
+    }
+    if !unit.fmt_writers.is_empty() {
+        header.push_str(
+            "\n`write!`/`writeln!` into these writers is `Rust.writeFmt` with two parameters: `core_fmt`, the formatter (`core::fmt`: the strings it passes to `write_str`), and the writer's `write_str`:\n",
+        );
+        for w in unit.fmt_writers {
+            let name = w.path.rsplit("::").next().unwrap_or(w.path);
+            let _ = writeln!(header, "* `{}` (`{name}_write_str`): {}", w.path, w.reason);
         }
     }
     if !unit.prims.is_empty() {
@@ -517,6 +540,33 @@ fn translate_multi(
         cx.scopes[i].child_mods = cx.child_mods.clone();
         cx.scan_static_muts(&parsed[i])?;
         cx.scan_const_ctors(&parsed[i]);
+    }
+    // Each writer of `write!` is a unit struct of a file of the unit with an
+    // `impl core::fmt::Write` that defines `write_str`.
+    for w in unit.fmt_writers {
+        let (module, name) = w.path.rsplit_once("::").unwrap_or(("", w.path));
+        let Some(fi) = files.iter().position(|(_, m, _)| *m == module) else {
+            return Err(format!("{}: the writer `{}` is not in a file of the unit", unit.file, w.path));
+        };
+        cx.enter(fi);
+        let unit_struct = parsed[fi]
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Struct(st) if st.ident == name && matches!(st.fields, Fields::Unit) && st.generics.params.is_empty()));
+        let writes = parsed[fi].items.iter().any(|i| match i {
+            Item::Impl(im) => {
+                matches!(&*im.self_ty, Type::Path(p) if p.path.is_ident(name))
+                    && im.trait_.as_ref().is_some_and(|(tp, _)| {
+                        let t: Vec<String> = tp.segments.iter().map(|s| s.ident.to_string()).collect();
+                        cx.resolve(&t.join("::")) == "core::fmt::Write"
+                    })
+                    && im.items.iter().any(|it| matches!(it, ImplItem::Fn(f) if f.sig.ident == "write_str"))
+            }
+            _ => false,
+        });
+        if !unit_struct || !writes {
+            return Err(format!("{}: the writer `{}` must be a unit struct with an `impl core::fmt::Write` defining `write_str`", files[fi].0, w.path));
+        }
     }
     cx.enter(0);
     cx.parse_hints()?;
@@ -954,6 +1004,10 @@ enum Ty {
     /// Not determined (`None` without context); only for values whose type
     /// Lean infers.
     Infer,
+    /// A unit struct of `Unit::fmt_writers` (`crate::console::PanicWriter`),
+    /// by its full path: the writer of `write!`/`writeln!`, of no data
+    /// (`()`).
+    Writer(String),
 }
 
 impl Ty {
@@ -1661,8 +1715,13 @@ impl<'s> Cx<'s> {
             Ty::U64 | Ty::U8 | Ty::Bool => Ok(ty),
             // A `u32` (in the `os` crate: `Process::pid`), read only.
             Ty::U32 if !self.unit.mutex_type.is_empty() => Ok(ty),
-            // An array of integers (in the `os` crate: `TrapFrame::x`), read only.
-            Ty::Array(e, _) if !self.unit.mutex_type.is_empty() && matches!(**e, Ty::U64) => Ok(ty),
+            // An array of integers (in the `os` crate and in a unit with a
+            // writer of `write!`: `TrapFrame::x`), read only.
+            Ty::Array(e, _)
+                if (!self.unit.mutex_type.is_empty() || !self.unit.fmt_writers.is_empty()) && matches!(**e, Ty::U64) =>
+            {
+                Ok(ty)
+            }
             Ty::Option(a) if matches!(**a, Ty::U64 | Ty::U8 | Ty::Bool) => Ok(ty),
             // A struct of the unit (read only).
             Ty::Adt(n) if self.multi && self.structs.contains_key(n) => Ok(ty),
@@ -2114,10 +2173,11 @@ impl<'s> Cx<'s> {
             {
                 Ok(t)
             }
-            // `&str` (in a unit with a `Mutex` type): its bytes.
+            // `&str` (in a unit with a `Mutex` type, or with a writer of
+            // `write!`): its bytes.
             Type::Reference(r)
                 if r.mutability.is_none()
-                    && !self.unit.mutex_type.is_empty()
+                    && (!self.unit.mutex_type.is_empty() || !self.unit.fmt_writers.is_empty())
                     && matches!(&*r.elem, Type::Path(p) if p.qself.is_none() && p.path.is_ident("str")) =>
             {
                 Ok(Ty::Str)
@@ -2192,7 +2252,7 @@ impl<'s> Cx<'s> {
             Ty::FieldPtr(..) => "UInt64".into(),
             Ty::Layout => "Rust.Layout".into(),
             Ty::Bool => "Bool".into(),
-            Ty::Unit => "Unit".into(),
+            Ty::Unit | Ty::Writer(_) => "Unit".into(),
             Ty::Tuple(ts) => format!("({})", ts.iter().map(|t| self.lean_ty(t)).collect::<Vec<_>>().join(" × ")),
             Ty::Adt(n) => n.clone(),
             Ty::Option(t) => format!("(Option {})", self.lean_ty(t)),
@@ -2216,6 +2276,21 @@ impl<'s> Cx<'s> {
     /// The object a type names (a path of one segment).
     fn object_name(&self, t: &Type) -> Option<String> {
         let Type::Path(p) = t else { return None };
+        // `crate::sched::percpu::PerCpu` (in a unit with a writer of
+        // `write!`): an object of the unit named by the path of its
+        // module, a file of the unit.
+        if !self.unit.fmt_writers.is_empty()
+            && p.qself.is_none()
+            && p.path.segments.len() > 1
+            && p.path.segments.iter().all(|s| s.arguments.is_none())
+        {
+            let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let (n, m) = segs.split_last().expect("segments");
+            if self.unit_module(&self.resolve(&m.join("::"))) && self.objects.contains_key(n) {
+                return Some(n.clone());
+            }
+            return None;
+        }
         if p.qself.is_some() || p.path.segments.len() != 1 || !p.path.segments[0].arguments.is_none() {
             return None;
         }
@@ -2242,6 +2317,11 @@ impl<'s> Cx<'s> {
     fn const_val_self(&self, e: &Expr, exp: Option<&Ty>, self_ty: Option<&str>) -> R<(String, Ty)> {
         let f = self.file();
         match e {
+            // A string literal (in a unit with a writer of `write!`): its
+            // UTF-8 bytes.
+            Expr::Lit(syn::ExprLit { lit: Lit::Str(l), .. }) if !self.unit.fmt_writers.is_empty() => {
+                Ok((bytes_list(l.value().as_bytes()), Ty::Str))
+            }
             Expr::Lit(l) => lit(&l.lit, exp, f),
             Expr::Paren(p) => self.const_val_self(&p.expr, exp, self_ty),
             Expr::Group(g) => self.const_val_self(&g.expr, exp, self_ty),
@@ -2285,6 +2365,7 @@ impl<'s> Cx<'s> {
                 let d = match ety {
                     Ty::U64 => "(0 : UInt64)",
                     Ty::U8 => "(0 : UInt8)",
+                    Ty::Str if !self.unit.fmt_writers.is_empty() => "([] : List UInt8)",
                     _ => return err(e.span(), f, "unsupported array element"),
                 };
                 Ok((format!("(Rust.Arr.ofList {d} [{}])", vs.join(", ")), Ty::Array(Box::new(ety), format!("({} : UInt64)", a.elems.len()))))
@@ -3378,6 +3459,11 @@ fn check_attrs_with(attrs: &[syn::Attribute], file: &str, extra: &[&str]) -> R<(
         if p.is_ident("cfg") && cfg_holds(a)? {
             continue;
         }
+        // `cfg_attr(feature = "f", allow(..))`: a lint attribute, whichever
+        // way the condition goes.
+        if p.is_ident("cfg_attr") && cfg_attr_lint(a)? {
+            continue;
+        }
         return err(a.span(), file, "unsupported attribute");
     }
     Ok(())
@@ -3408,6 +3494,27 @@ fn cfg_holds(a: &syn::Attribute) -> R<bool> {
     }
     let m: syn::Meta = a.parse_args().map_err(|e| format!("`cfg`: {e}"))?;
     eval(&m)
+}
+
+/// Whether `#[cfg_attr(c, allow(..), ..)]` only adds lint attributes: `c`
+/// is a condition `cfg_holds` decides and every attribute it adds is
+/// `allow(..)`.
+fn cfg_attr_lint(a: &syn::Attribute) -> R<bool> {
+    let ms = a
+        .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .map_err(|e| format!("`cfg_attr`: {e}"))?;
+    let mut it = ms.iter();
+    let Some(cond) = it.next() else { return Ok(false) };
+    let probe: syn::Attribute = syn::parse_quote!(#[cfg(#cond)]);
+    cfg_holds(&probe)?;
+    let mut any = false;
+    for m in it {
+        if !matches!(m, syn::Meta::List(l) if l.path.is_ident("allow")) {
+            return Ok(false);
+        }
+        any = true;
+    }
+    Ok(any)
 }
 
 /// The outer attributes of a statement.
@@ -3958,11 +4065,13 @@ impl<'a> Fcx<'a> {
     /// here (single core, or a lock: `rust/README.md`), but it must be one.
     fn ordering(&self, e: &Expr) -> R<()> {
         let f = self.file();
+        // `Ordering::Relaxed`, or the full path `core::sync::atomic::Ordering::Relaxed`.
         if let Expr::Path(p) = e
             && p.qself.is_none()
-            && p.path.segments.len() == 2
-            && self.cx.is_std(&p.path.segments[0].ident.to_string(), "core::sync::atomic::Ordering")
-            && ["Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"].contains(&p.path.segments[1].ident.to_string().as_str())
+            && p.path.segments.len() >= 2
+            && let Some((last, prefix)) = p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().split_last()
+            && self.cx.is_std(&prefix.join("::"), "core::sync::atomic::Ordering")
+            && ["Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"].contains(&last.as_str())
         {
             return Ok(());
         }
@@ -5126,6 +5235,19 @@ impl<'a> Fcx<'a> {
                 }
                 self.stmts(rest, env, exp, k)
             }
+            // `use core::fmt::Write;` (in a unit with a writer of `write!`):
+            // the trait `write!` calls, which the translation of `write!`
+            // stands for.
+            Stmt::Item(Item::Use(u)) if !self.cx.unit.fmt_writers.is_empty() && u.attrs.is_empty() => {
+                let mut paths = Vec::new();
+                flatten_use(&u.tree, String::new(), &mut paths);
+                for (path, sp) in paths {
+                    if self.cx.resolve(&path) != "core::fmt::Write" {
+                        return err(sp, f, "a `use` of `core::fmt::Write` only");
+                    }
+                }
+                self.stmts(rest, env, exp, k)
+            }
             Stmt::Item(i) => err(i.span(), f, "items inside functions"),
         }
     }
@@ -5148,6 +5270,23 @@ impl<'a> Fcx<'a> {
                 (Pat::Ident(pi), Some(Ty::U64)) if pi.by_ref.is_none() && pi.mutability.is_none() && pi.subpat.is_none() => {
                     let mut env = env;
                     env.vars.push(Var::new(pi.ident.to_string(), String::new(), Ty::U64));
+                    k(self, env, Val::unit())
+                }
+                // `let (a, b): (u64, u64);` (in a unit with a writer of
+                // `write!`): each name as `let a: u64;`.
+                (Pat::Tuple(pt), Some(Ty::Tuple(ts)))
+                    if !self.cx.unit.fmt_writers.is_empty()
+                        && ts.iter().all(|t| *t == Ty::U64)
+                        && pt.elems.len() == ts.len()
+                        && pt.elems.iter().all(|p| {
+                            matches!(p, Pat::Ident(pi) if pi.by_ref.is_none() && pi.mutability.is_none() && pi.subpat.is_none())
+                        }) =>
+                {
+                    let mut env = env;
+                    for p in &pt.elems {
+                        let Pat::Ident(pi) = p else { unreachable!() };
+                        env.vars.push(Var::new(pi.ident.to_string(), String::new(), Ty::U64));
+                    }
                     k(self, env, Val::unit())
                 }
                 _ => err(l.span(), f, "`let` without an initializer (only `let x: u64;` set by an `asm!` output)"),
@@ -5553,7 +5692,7 @@ impl<'a> Fcx<'a> {
                 Lit::Int(i) if i.suffix() == "u32" && self.os() => Some(Ty::U32),
                 Lit::Int(i) if !i.suffix().is_empty() => Some(Ty::U64),
                 Lit::Bool(_) => Some(Ty::Bool),
-                Lit::Str(_) if self.os() => Some(Ty::Str),
+                Lit::Str(_) if self.strs() => Some(Ty::Str),
                 _ => None,
             },
             Expr::Path(p) => {
@@ -5778,8 +5917,9 @@ impl<'a> Fcx<'a> {
             return self.os_list_expr(e, env, exp, k);
         }
         match e {
-            // A string literal (in the `os` crate): its UTF-8 bytes.
-            Expr::Lit(l) if self.os() && matches!(l.lit, Lit::Str(_)) => {
+            // A string literal (in the `os` crate, or in a unit with a
+            // writer of `write!`): its UTF-8 bytes.
+            Expr::Lit(l) if self.strs() && matches!(l.lit, Lit::Str(_)) => {
                 let Lit::Str(sl) = &l.lit else { unreachable!() };
                 k(self, env, Val { t: bytes_list(sl.value().as_bytes()), ty: Ty::Str })
             }
@@ -5887,6 +6027,30 @@ impl<'a> Fcx<'a> {
                 )
             }
             Expr::Cast(c) if let Some(r) = self.os_cast(c, env.clone(), k.clone()) => r,
+            // `r as *const _ as usize` (or `*const T`) for a reference `r` to
+            // an object `T` (in a unit with a writer of `write!`): the
+            // object's address.
+            Expr::Cast(c)
+                if !self.cx.unit.fmt_writers.is_empty()
+                    && let Expr::Cast(inner) = &*c.expr
+                    && let Type::Ptr(pt) = &*inner.ty
+                    && matches!(pt.mutability, syn::PointerMutability::Const(_))
+                    && let Some(Ty::Obj(o)) = self.ty_of(&inner.expr, &env)
+                    && (matches!(&*pt.elem, Type::Infer(_)) || self.cx.object_name(&pt.elem).as_deref() == Some(o.as_str()))
+                    && self.cx.ty(&c.ty, self.self_ty).is_ok_and(|t| t == Ty::U64) =>
+            {
+                self.expr(
+                    &inner.expr,
+                    env,
+                    None,
+                    Rc::new(move |fx: &mut Fcx<'a>, env: Env, v: Val| {
+                        if !matches!(v.ty, Ty::Obj(_)) {
+                            return err(c.span(), fx.file(), "unsupported cast");
+                        }
+                        k(fx, env, Val { t: v.t, ty: Ty::U64 })
+                    }),
+                )
+            }
             Expr::Cast(c) => {
                 // Between `usize`/`u64` and raw pointers (all addresses
                 // here), `u8` to `u64`, `u64` to `u8` (truncation).
@@ -6717,23 +6881,31 @@ impl<'a> Fcx<'a> {
                 return err(fl.expr.span(), f, "`step_by` only in a unit of several files");
             }
             let body = &fl.body;
+            // Over `usize` (in a unit with a writer of `write!`) when the body
+            // indexes with the variable (`a[i]`), which fixes its type, as
+            // rustc's inference does; `Rust.forRangeStep`.
+            let (ety, lean_t, def) = if !self.cx.unit.fmt_writers.is_empty() && indexes_with(body, &name) {
+                (Ty::U64, "UInt64", "Rust.forRangeStep")
+            } else {
+                (Ty::U32, "UInt32", "Rust.forRangeStep32")
+            };
             return self.exprs(
-                vec![(&**lo, Some(Ty::U32)), (&**hi, Some(Ty::U32))],
+                vec![(&**lo, Some(ety.clone())), (&**hi, Some(ety.clone()))],
                 env,
                 Rc::new(move |fx: &mut Fcx<'a>, env: Env, vs: Vec<Val>| {
-                    if vs[0].ty != Ty::U32 || vs[1].ty != Ty::U32 {
-                        return err(range.span(), fx.file(), "`step_by` over a range of `u32` only");
+                    if vs[0].ty != ety || vs[1].ty != ety {
+                        return err(range.span(), fx.file(), "`step_by` over a range of `u32` (or of `usize`, indexing) only");
                     }
                     let (lo, hi) = (vs[0].p(), vs[1].p());
                     fx.loop_common(
                         body,
                         None,
                         env,
-                        Some((name.clone(), Ty::U32)),
+                        Some((name.clone(), ety.clone())),
                         None,
                         move |_fx, sty, rty, init, lam| {
                             Ok(format!(
-                                "@Rust.forRangeStep32 {} {} {lo} {hi} ({k_lit} : UInt32) {} {lam}",
+                                "@{def} {} {} {lo} {hi} ({k_lit} : {lean_t}) {} {lam}",
                                 paren(&sty),
                                 paren(&rty),
                                 paren(&init)
@@ -6892,6 +7064,12 @@ impl<'a> Fcx<'a> {
         }
         if let Some((t, ty)) = self.mod_const(&segs, env) {
             return Ok(Val { t, ty });
+        }
+        // A writer of `write!` (`Unit::fmt_writers`), a unit struct.
+        if segs.len() > 1
+            && let Some(w) = self.cx.unit.fmt_writers.iter().find(|w| w.path == self.cx.resolve(&segs.join("::")))
+        {
+            return Ok(Val { t: "()".into(), ty: Ty::Writer(w.path.to_string()) });
         }
         match segs.as_slice() {
             [n] => {
@@ -7842,6 +8020,8 @@ impl<'a> Fcx<'a> {
             // `format!("..{}..", x, ..)` (in the `os` crate) of integers: the
             // text with each `{}` the argument in decimal (`Rust.decimal`).
             "format" if self.os() => self.os_format(m, args, env, k),
+            // `write!`/`writeln!` into a writer of `Unit::fmt_writers`.
+            "write" | "writeln" if !self.cx.unit.fmt_writers.is_empty() => self.write_macro(m, name == "writeln", args, env, k),
             "assert" => {
                 let Some((cond, msg)) = args.split_first() else { return err(m.span(), f, "`assert!` without a condition") };
                 check_msg(msg)?;
@@ -8100,6 +8280,27 @@ impl<'a> Fcx<'a> {
             [a, rest @ ..] if a == "isb" => (true, rest),
             _ => (false, lines),
         };
+        // Several reads of fixed system registers, one output each, in order
+        // (in a unit with a writer of `write!`: `ESR_EL1` and `FAR_EL1`).
+        if !isb && lines.len() > 1 && !self.cx.unit.fmt_writers.is_empty() {
+            if !ins.is_empty() || outs.len() != lines.len() {
+                return err(m.span(), f, "`asm!`: one output per `mrs {}, <register>`, and no input");
+            }
+            if !env.loops.is_empty() {
+                return err(m.span(), f, "`asm!` with an output operand inside a loop");
+            }
+            let mut writes = Vec::new();
+            for (line, out) in lines.iter().zip(outs) {
+                let Some(reg) = line.strip_prefix("mrs {}, ") else {
+                    return err(m.span(), f, "`asm!`: several outputs only for `mrs {}, <register>` lines");
+                };
+                let Some(sr) = self.cx.unit.sys_regs.iter().find(|r| r.reg == reg) else {
+                    return err(m.span(), f, format!("`asm!`: `{reg}` is not a system register of the unit"));
+                };
+                writes.push((out, sr.field));
+            }
+            return self.write_regs(writes, env, k);
+        }
         let ([line], [], [out]) = (lines, ins, outs) else {
             return err(m.span(), f, "`asm!`: an output operand or `nomem` only on a lone `mrs {}, <register>` (after an `isb`)");
         };
@@ -8143,6 +8344,25 @@ impl<'a> Fcx<'a> {
             return Ok(format!("let {st2} := {{ {st} with asm := {st}.asm ++ [Rust.Arm.Insn.isb] }}\n{rest}"));
         }
         self.write_place(&place, format!("c.{}", sr.field), env, k)
+    }
+
+    /// The outputs of reads of fixed system registers (`asm_read`), in
+    /// order: each a `u64` local set to the register's `Ctx` field.
+    fn write_regs(&mut self, mut writes: Vec<(&'a Expr, &'static str)>, env: Env, k: K<'a>) -> R<String> {
+        if writes.is_empty() {
+            return k(self, env, Val::unit());
+        }
+        let (out, field) = writes.remove(0);
+        let place = self.place(out, &env)?;
+        if !place.steps.is_empty() || place.ty != Ty::U64 {
+            return err(out.span(), self.file(), "`asm!`: the output must be a local of type `u64`/`usize`");
+        }
+        self.write_place(
+            &place,
+            format!("c.{field}"),
+            env,
+            Rc::new(move |fx: &mut Fcx<'a>, env: Env, _v: Val| fx.write_regs(writes.clone(), env, k.clone())),
+        )
     }
 
     fn method_call(&mut self, m: &'a syn::ExprMethodCall, env: Env, exp: Option<Ty>, k: K<'a>) -> R<String> {
@@ -10299,6 +10519,30 @@ fn raw_ptr<'e>(e: &'e Expr, pointee: &str) -> Option<(&'e Expr, bool)> {
         return None;
     }
     Some((&c.expr, matches!(p.mutability, syn::PointerMutability::Mut(_))))
+}
+
+/// Whether `b` indexes with the variable `x` (`a[x]`).
+fn indexes_with(b: &Block, x: &str) -> bool {
+    struct V<'x>(&'x str, bool);
+    impl<'ast> syn::visit::Visit<'ast> for V<'_> {
+        fn visit_expr_index(&mut self, e: &'ast syn::ExprIndex) {
+            if path_string(&e.index).as_deref() == Some(self.0) {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_index(self, e);
+        }
+        // The arguments of a macro (`writeln!(w, "..", a[x])`).
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            if let Ok(es) = m.parse_body_with(Punctuated::<Expr, syn::Token![,]>::parse_terminated) {
+                for e in &es {
+                    syn::visit::Visit::visit_expr(self, e);
+                }
+            }
+        }
+    }
+    let mut v = V(x, false);
+    syn::visit::Visit::visit_block(&mut v, b);
+    v.1
 }
 
 /// A signature as tokens, for comparison.

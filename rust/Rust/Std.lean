@@ -176,6 +176,40 @@ def sendReschedIpi (_cpu : UInt64) : Out Unit := .ok ()
 ever. The core stops; like a panic (pt-os aborts), the run ends here. -/
 def halt : Out Unit := .panic
 
+/-! ## Formatted output -/
+
+/-- An argument of `format_args!`: an integer (its value) or a string
+(`&str`: its UTF-8 bytes). -/
+inductive FmtArg where
+  | int (n : Nat)
+  | str (s : List UInt8)
+
+/-- `format_args!(template, args..)`: the format string as written (its
+escapes processed, with `writeln!`'s newline at the end) and the
+arguments, in order. -/
+structure Fmt where
+  template : List UInt8
+  args : List FmtArg
+
+/-- The strings `core::fmt` passes to a writer's `write_str`, in order, each
+call's `fmt::Result` checked: the first error ends the output and is the
+result. -/
+def writeAll {σ : Type} (ws : List UInt8 → σ → Out (Result Unit Unit × σ)) : List (List UInt8) → σ → Out (Result Unit Unit × σ)
+  | [], st => .ok (.ok (), st)
+  | p :: ps, st => bind (ws p st) (fun r =>
+      match r.1 with
+      | .ok _ => writeAll ws ps r.2
+      | .err e => .ok (.err e, r.2))
+
+/-- `w.write_fmt(a)` (`write!(w, ..)`, `writeln!(w, ..)`) for a writer
+whose `write_str` is `ws`: the formatter `fmt` (`core::fmt`, a parameter
+of the translation: a theorem holds for every formatter) turns `a` into
+the strings it hands to `write_str`, in order, and the first error stops
+it. -/
+def writeFmt {σ : Type} (fmt : Fmt → List (List UInt8)) (ws : List UInt8 → σ → Out (Result Unit Unit × σ)) (a : Fmt)
+    (st : σ) : Out (Result Unit Unit × σ) :=
+  writeAll ws (fmt a) st
+
 /-- A device access, as `Dev.log` records it. -/
 inductive DevAccess where
   /-- A 32-bit MMIO read at address `a` that returned `v`. -/
@@ -278,6 +312,19 @@ literal: the body runs for `i = lo, lo + step, …` while `i < hi`, that is
 matters (the iterator adds `step` only to yield the next element). -/
 def forRangeStep32 {σ ρ : Type} (lo hi step : UInt32) (s : σ) (body : UInt32 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
   forStep32N ((hi.toNat - lo.toNat + (step.toNat - 1)) / step.toNat) lo step s body
+
+/-- At most `n` iterations from index `i`, by `step`, on `usize`;
+structural on `n`. -/
+def forStepN {σ ρ : Type} : Nat → UInt64 → UInt64 → σ → (UInt64 → σ → Out (Ctl σ ρ)) → Out (Ctl σ ρ)
+  | 0, _, _, s, _ => .ok (.next s)
+  | n + 1, i, step, s, body => bind (body i s) (fun c => match c with
+    | .next s' => forStepN n (i + step) step s' body
+    | .brk s' => .ok (.brk s')
+    | .ret r => .ok (.ret r))
+
+/-- `for i in (lo..hi).step_by(step)` over `usize`, as `forRangeStep32`. -/
+def forRangeStep {σ ρ : Type} (lo hi step : UInt64) (s : σ) (body : UInt64 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
+  forStepN ((hi.toNat - lo.toNat + (step.toNat - 1)) / step.toNat) lo step s body
 
 /-! ## `Result`, `Option` and lists, as the interrupt path uses them -/
 
