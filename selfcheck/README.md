@@ -1885,8 +1885,12 @@ does not depend on it.
 
 **Agreement with `decide`.** `tests/selfcheck.rs` runs the extracted
 checker on every file it decides and requires the answer `decide` proves
-(`accepts … = true`, or `firstReject … = .some k`): EXTRACTED_AGREE files by
-default, EXTRACTED_AGREE_HEAVY with `SELFCHECK_HEAVY=1`, no difference.
+(`accepts … = true`, or `firstReject … = .some k`): 108 files by
+default (1.5 s in all for the extracted checker, 42 s for `decide`),
+191 with `SELFCHECK_HEAVY=1` (13 s against 427 s, apart from
+`nested_updates` and `nested_updates_wrong`, where `decide` takes 4 s
+each, its kernel substituting with sharing, and the extracted checker 76
+to 115 s), no difference.
 
 **Real exports.** `refcheck/tests/corpus.rs` compares `basalt-refcheck`
 with `checker2` and the kernel (`export::replay`) on the whole corpus and
@@ -1914,12 +1918,13 @@ it must give the kernels' verdict whenever they agree.
 | `nat_accel_user_add` | out of reach | 1.1 s | |
 | `nat_accel_symbolic` | out of reach | 22 s, 1.1 GB | |
 | `Selfcheck.Checker` with the Prelude (42,000 lines) | | 12–17 s, 1.2 GB | 0.1 s |
-| `nested_updates` | | 45–70 s, 3 GB | |
+| `nested_updates` | 4.4 s | 45–115 s, 3 GB | |
 | `Selfcheck/Chunks.lean` with what it imports, `checkDecls_sound` included (228,000 lines; by hand, once) | | 398 s, 7.4 GB | 0.4 s |
 
-The extracted checker is about thirty to sixty times faster than `decide`,
-and one to two orders of magnitude slower than `checker2`, which caches
-and shares what the reference checker recomputes.
+Apart from `nested_updates`, the extracted checker is about thirty to
+sixty times faster than `decide`, and one to two orders of magnitude
+slower than `checker2`, which caches and shares what the reference
+checker recomputes.
 
 ## What is not proved
 
