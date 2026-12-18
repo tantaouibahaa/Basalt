@@ -74,8 +74,9 @@ inductive types (fourth). It contains:
   `IsDefEq` related every two terms while beta was untyped, and of why
   typed beta stops it (see "The judgment collapsed under untyped
   beta"); and `tests/NestedCollapse.lean`, the record of how the untyped
-  iota of an auxiliary recursor still makes the judgment inconsistent
-  (see "The judgment collapses through auxiliary recursors").
+  iota of an auxiliary recursor made the judgment inconsistent, and of
+  why typing it stops that (see "The judgment collapsed through
+  auxiliary recursors").
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
@@ -610,21 +611,20 @@ and 3 (`ProjInstOK`, see below).
 inductive-type spines for full `IsDefEq` (proof irrelevance, function eta and structure
 eta included) are **not proved**. Until beta was typed they were false:
 `IsDefEq` related every two terms ("The judgment collapsed under untyped
-beta" below). With typed beta they are still false in an environment
+beta" below). With typed beta they were still false in an environment
 with a nested block through an inductive type that may be a proposition
-and has two constructors ("The judgment collapses through auxiliary
-recursors"), which replay accepts; the rule fix proposed there is not
-made, since rule changes need approval. Everything below that takes
-`InjWF` as a hypothesis is proved unchanged (the beta cases take the new
-premise). What is proved is everything this
+and has two constructors, until auxiliary recursors took that type's
+flag ("The judgment collapsed through auxiliary recursors"). Everything
+below that takes `InjWF` as a hypothesis is proved unchanged (the beta
+cases take the new premise). What is proved is everything this
 development needs from them, with injectivity as one hypothesis, and a
 formal reason why the confluence proved above cannot give it.
 
 ```lean
 -- InstSeq.lean: the hypothesis. DefEqU has all five fields
 -- (DefEqU.pi_inj, sort_inj, sort_ne_pi, spine_inj, spine_ne_pi); for IsDefEq it is
--- open (it was false while beta was untyped: Collapse.lean; it is false in the
--- environment of NestedCollapse.lean). The spine fields are for inductive types:
+-- open (it was false while beta was untyped: Collapse.lean; and in the environment
+-- of NestedCollapse.lean while auxiliary iota was untyped). The spine fields are for inductive types:
 def IndHead (env : Env) (c : Nat) : Prop :=
   ∃ ci np ni all cs r p, Env.find env c = .some ci ∧ ci.kind = .induct np ni all cs r p
 structure InjWF (env : Env) (U : Nat) : Prop where
@@ -789,8 +789,9 @@ contexts, which is all its uses need.
 
 **Findings about the rules.** Untyped beta made the judgment collapse,
 and beta is now typed: see "The judgment collapsed under untyped beta"
-below. The untyped iota of auxiliary recursors still does: see "The
-judgment collapses through auxiliary recursors". The two points recorded
+below. So did the untyped iota of auxiliary recursors, which is now
+typed when their external inductive type may be a proposition: see "The
+judgment collapsed through auxiliary recursors". The two points recorded
 here before those findings stand.
 
 - `IsDefEq.lam` and `IsDefEq.pi` compare bodies under the left-hand
@@ -931,13 +932,14 @@ first needs a model, the second is `InjWF`).
 - *Corpus*: see "Corpus results"; the agreement counts are unchanged.
 
 **Whether typed beta makes `InjWF` true**: it removes every derivation of
-the two shapes above, but not the one of the next section.
+the two shapes above, but not the one of the next section, which needed
+its own fix.
 
-### The judgment collapses through auxiliary recursors (`tests/NestedCollapse.lean`)
+### The judgment collapsed through auxiliary recursors (`tests/NestedCollapse.lean`)
 
-With typed beta, the judgment is still inconsistent: replay accepts a
-closed proof of `∀ p : Prop, p` after a nested inductive block that both
-kernels and the reference checker accept.
+With typed beta, the judgment was still inconsistent (PR 58): replay
+accepted a closed proof of `∀ p : Prop, p` after a nested inductive
+block that both kernels and the reference checker accept.
 
 ```lean
 inductive Two (α : Sort u) : Sort u where   -- may be a proposition
@@ -954,8 +956,8 @@ def MB : M2 (@Two.b T) := (p : Prop) → p
 
 `IsDefEq.iota` is typed only when the recursor's `RecInfo.prop` is set,
 that is when its block's level may be zero. `T`'s block has level 1, so
-its auxiliary recursor `T.rec_1` (for `Two.{1} T`) has `prop = false`
-(`restoreKind` keeps the block's flag, while setting the recursor's
+its auxiliary recursor `T.rec_1` (for `Two.{1} T`) had `prop = false`
+(`restoreKind` kept the block's flag, while setting the recursor's
 inductive to `Two`), and its rules fire on `Two.a` and `Two.b`. The iota
 rule does not look at the major premise's constructor levels or
 parameters, and `Two.{0} P` is a proposition (`P := ∀ p : Prop, p`), so:
@@ -963,53 +965,93 @@ parameters, and `Two.{0} P` is a proposition (`P := ∀ p : Prop, p`), so:
 1. `Two.a.{0} P ≡ Two.b.{0} P` by proof irrelevance, in the empty context
    (`majA_majB`);
 2. `T.rec_1.{1} M1 M2 MK MA MB` applied to each is equal, by congruence;
-3. iota, untyped, takes each side to its rule's right-hand side applied
+3. iota, untyped, took each side to its rule's right-hand side applied
    to `M1 M2 MK MA MB`, and five typed beta steps (each argument has its
-   binder's type exactly) give `MA` and `MB` (`minors_eq`);
-4. delta gives `(∀ p : Prop, p → p) ≡ ∀ p : Prop, p` (`idProp_falseP`),
-   so `fun p h => h : ∀ p : Prop, p` (`idProof_false`), and replay
-   accepts it as a theorem (`replays_bad`).
-
-```lean
--- tests/NestedCollapse.lean (decls: the block and definitions above, exported
--- and converted by the test; env: what the reference checker builds from them)
-theorem decls_replay : Replays .nil decls env
-theorem minors_eq : IsDefEq env 0 .nil (.const 114 []) (.const 115 [])
-theorem idProp_falseP : IsDefEq env 0 .nil idProp falseP
-theorem replays_bad :
-    Replays .nil (decls ++ [.thm 116 0 falseP idProof]) ((116, ConstInfo.mk 0 falseP (.some idProof) .thm) :: env)
-theorem checker_rejects_bad : accepts F .nil badDecls = false
-```
+   binder's type exactly) give `MA` and `MB`;
+4. delta gives `(∀ p : Prop, p → p) ≡ ∀ p : Prop, p`, so
+   `fun p h => h : ∀ p : Prop, p`, and replay accepted it as a theorem.
 
 It is the shape of the `Or.rec` example ("Why iota on propositions is
 typed"), with the recursor's flag describing the wrong inductive type:
 the major premise is a proof because `Two` may be a proposition, while
-`T.rec_1`'s flag says `T` cannot be. The reference checker rejects `bad`,
+`T.rec_1`'s flag said `T` cannot be. The reference checker rejects `bad`,
 and the kernels never compare such terms: they only reduce redexes of
 terms they have typed, and a typed major premise of `T.rec_1` has type
-`Two.{1} T`, which is not a proposition. So the checkers are right and
-the rules are wrong. `InjWF` fails in this environment, and the plan for
-it below assumes the fix.
+`Two.{1} T`, which is not a proposition. So the checkers were right and
+the rules were wrong.
 
-**Proposed fix (not made: it changes a rule).** Type iota also when the
-major premise's constructor belongs to an inductive type that may be a
-proposition. In `IsDefEq.iota`, the premise
+**The fix: an auxiliary recursor takes `J`'s flag.** `restoreKind`
+(`Nested.lean`) gives the auxiliary recursor of an auxiliary type copying
+`J'` the flag
 
 ```lean
-(ri.prop = true ∨ Env.ctorProp env k = true) → HasType env U Γ (redex) T
--- Env.ctorProp env k: Env.indProp env I if Env.ctorOf env k = .some (I, _), else true
+ri.prop || auxProp R ri.induct   -- auxProp: J' may be a proposition (its `induct` flag)
 ```
 
-replaces `ri.prop = true → ...`. For an ordinary recursor the two flags
-agree (its rules fire on its own block's constructors), so only auxiliary
-recursors through a `J` that may be a proposition change, and none of
-the corpus's (`L`, `Opt`, `Pair` have level `≥ 1`). An equivalent fix
-that leaves `Typing.lean` alone gives an auxiliary recursor `J`'s flag in
-`restoreKind` (`ri.prop || J may be a proposition`, which is what
-`RecInfo.prop`'s documentation says, since `restoreKind` already sets
-`ri.induct` to `J`). Either way the reference checker's `iotaStep` checks
-the redex in the new cases (as it does for propositions), and
-`restore_iota` takes the typing premise for them.
+which is what `RecInfo.prop`'s documentation says ("the inductive type
+may be a proposition"), since `restoreKind` already sets `ri.induct` to
+`J'`. `elimNested` records `J'`'s flag when it creates the auxiliary type
+(`AuxD.prop`, carried into the restorer's table as `AuxName.prop`). This
+is the only change to the rules, and `IsDefEq.iota` is untouched: the
+existing premise (`ri.prop = true →` the redex is typed) now applies to
+these recursors. For an ordinary recursor, and for an auxiliary recursor
+through a `J'` whose level is never zero, the flag is unchanged.
+
+`tests/NestedCollapse.lean` is now the regression record:
+
+```lean
+-- decls: the block and definitions above, exported and converted by the test;
+-- env: what the reference checker builds from them
+theorem decls_ok : accepts 1000000 .nil decls = true        -- still accepted
+theorem rec1_prop : ∃ ci ri, Env.find env 77 = .some ci ∧ ci.kind = .recursor ri ∧ ri.prop = true
+theorem majA_majB : IsDefEq env 0 .nil majA majB             -- still holds
+theorem iota_rec1 (h : recOK env 77 1 0 2 3 0 k 1 0 (rhsOf body) = true)
+    (ht : HasType env 0 .nil (redex (.app (.const k [.zero]) falseP)) T) : IsDefEq env 0 .nil (redex ...) ...
+theorem minors_eq_typed (hA : HasType env 0 .nil (redex majA) TA) (hB : HasType env 0 .nil (redex majB) TB) :
+    IsDefEq env 0 .nil (.const 114 []) (.const 115 [])
+theorem replays_bad_typed (hA : ...) (hB : ...) :
+    Replays .nil badDecls ((116, ConstInfo.mk 0 falseP (.some idProof) .thm) :: env)
+theorem attack_blocked (hI : InjWF env 0) :
+    ¬ HasType env 0 .nil (redex majA) TA ∧ ¬ HasType env 0 .nil (redex majB) TB
+theorem checker_rejects_bad : accepts F .nil badDecls = false
+```
+
+The attack now goes through only for typed redexes (`minors_eq_typed`,
+`replays_bad_typed`), as the beta attack does only for typed arguments
+(`attack_typed`). And given injectivity those typings do not exist
+(`attack_blocked`): inverting a typing of `T.rec_1.{1} M1 M2 MK MA MB
+(Two.a.{0} P)` against `T.rec_1`'s telescope (`inv_spine_pis`, the
+spine inversion of `ProjIota.lean` without its condition on the
+telescope's end, which a recursor's type does not meet) types the major
+premise at `Two.{1} T`; uniqueness of types gives `Two.{0} P ≡ Two.{1}
+T`, and spine injectivity `0 ≈ 1`. `minors_eq`, `idProp_falseP`,
+`idProof_false` and `replays_bad` are removed: their proofs used iota on
+an untyped redex, which is no longer a step of the judgment. That they
+are now false needs `InjWF` (or a model), which is open.
+
+**What the fix changed.**
+
+- *Rules*: `restoreKind` only; `IsDefEq.iota` and every other rule are
+  unchanged.
+- *Reference checker*: no code change. `iotaStep` already checks the
+  redex (`r.infer`) when the recursor's flag in its environment is set,
+  and the environment it builds for a nested block is `nestedEnv`, so it
+  now checks the redexes of auxiliary recursors through a `J'` that may
+  be a proposition. `checkDecls_sound` keeps its statement and proof (no
+  new hypotheses).
+- *`restore_iota`*: its typing premise is now for the translated
+  recursor's flag, `(restoreRecInfo R ri).prop = true → HasType ...`
+  (`restoreRecInfo` mirrors `restoreKind`).
+- *Metatheory*: nothing beyond the new field of `AuxName` in the proofs
+  that build table entries (`CtorShape.lean`, `Ortho.lean`,
+  `NestedSound.lean`). Weakening, substitution, context conversion,
+  inversion and closedness are over the rules, which did not change, and
+  the replay invariants (`Env.OrthoInv`, `Env.Closed`, `StructShape`,
+  `StructCtor`) do not look at a recursor's flag.
+- *Corpus*: no file changes verdict (see "Corpus results"). No
+  auxiliary recursor of the corpus is affected (`L`, `Opt`, `Pair`,
+  `List` and the other `J`s of the nested cases have level `≥ 1`), and
+  where one would be, the checker types the redex, as the kernels do.
 
 **`InjWF`'s spine fields were misstated.** As first written they covered
 every inert head, but two constructors of a proposition, or two axioms
@@ -1029,10 +1071,13 @@ reduces to a case of the injectivity proof, not to a derivation:
   complete), which is stable under instantiation, so the block's
   constructors at any levels have types whose sort is not zero; proof
   irrelevance relates two of them only if such a type is convertible to
-  a proposition, which sort injectivity excludes.
+  a proposition, which sort injectivity excludes. For an auxiliary
+  recursor, `prop = false` now means that both the block's level and
+  `J`'s are never zero, so the same argument applies to `J`'s
+  constructors, on which its rules fire.
 - *Projection reduction* is typed when the constructor's own inductive
   type may be a proposition (`Env.ctorOf`, then `Env.indProp`), the test
-  iota lacks for auxiliary recursors.
+  iota lacked for auxiliary recursors.
 - *Structure eta and unit-like types* are typed (`t : S ps`). For a
   proposition with a data field (`Ex : Prop` with `intro : Nat → Ex`),
   `t ≡ Ex.intro (proj Ex 0 t)` holds with a projection that has no type,
@@ -1092,7 +1137,7 @@ Each rule is documented in `Typing.lean` with its DESIGN.md section.
 | `eta` | `f : pi A B → lam A (app (lift f) (bvar 0)) ≡ f` | §8 step 7 |
 | `proofIrrel` | `p : sort 0 → h : p → h' : p → h ≡ h'` | §8 step 2 |
 | `proj` | congruence | §8 step 5 |
-| `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching, `ps` the constructor's own parameters (the rule records how many: for an auxiliary recursor of a nested block they are `J`'s, not the block's); **typed when the inductive may be a proposition** | §7 |
+| `iota` | `rec.{ls} params motives minors indices (c ps fields) ≡ rhs[ls] params motives minors fields` for the recursor's rule for `c`, level count matching, `ps` the constructor's own parameters (the rule records how many: for an auxiliary recursor of a nested block they are `J`'s, not the block's); **typed when the inductive may be a proposition** (for an auxiliary recursor, when the block or `J` may be one) | §7 |
 | `projIota` | `proj S i (c ps fields) ≡ fields[i]`; typed when `S` may be a proposition | §7 |
 | `structEta` | `t : S ps`, `S` structure-like (not recursive) `→ t ≡ S.mk ps (proj S 0 t) …` | §8 steps 9, 10 |
 | `litZero`, `litSucc` | `lit 0 ≡ Nat.zero`, `lit (n+1) ≡ Nat.succ (lit n)` (standard `Nat` only); acceleration (§9a) is derived from these, not a rule | §9, §9a, EXPORT.md §7.2 |
@@ -1176,7 +1221,10 @@ translations as functions:
   every recursor of the eliminated block, auxiliary ones included, with
   types and rules translated: an auxiliary recursor's major premise is
   `J Ds[As]`, and its rule for `aux.c` becomes the rule for `J.c`, with
-  `J`'s parameter count (hence the parameter count in `RecRule`).
+  `J`'s parameter count (hence the parameter count in `RecRule`); its
+  inductive is `J`, and it may be a proposition when the block or `J`
+  may be one, so its iota is typed when `J`'s constructors may be proofs
+  ("The judgment collapsed through auxiliary recursors").
 
 `NestedOK env L np ts rs E b` is the admission rule. The judgment for a
 nested block is the mutual judgment of its elimination plus the
@@ -1219,8 +1267,9 @@ an iota step of the eliminated block (recursor `c`, constructor `k` with
 the block's parameters and the rule's fields), translated, is an iota
 step of the final environment, given that the final environment holds the
 translated recursor (`restoreKind`, `restoreRecInfo`) with the translated
-rule for the translated constructor (`restoreRule`), and, for a recursor
-that may be a proposition, that the translated redex is typed. When `k`
+rule for the translated constructor (`restoreRule`), and, when the
+translated recursor's flag is set (the block or, for an auxiliary
+recursor, `J` may be a proposition), that the translated redex is typed. When `k`
 is an auxiliary constructor, `aux.c As fields` becomes `J.c Ds[As] fields`
 with `J`'s parameter count, and the rule's reduct is unchanged up to
 translation (`restore_ctorApp`; `restorerOf_table` discharges the table
@@ -1257,7 +1306,9 @@ Opaque constants and axioms are never unfolded; theorems are.
   eliminates only into `Prop`). The same holds for `Exists.rec` and for
   projections out of propositional structures. So `iota` requires the
   redex to have a type when the recursor's inductive may be a proposition
-  (`RecInfo.prop`: its level is not never-zero), and `projIota` when the
+  (`RecInfo.prop`: its level is not never-zero; for an auxiliary
+  recursor of a nested block, whose rules fire on the constructors of an
+  external `J`, also when `J`'s is not), and `projIota` when the
   structure may be one. The reference checker infers that type before
   reducing.
 - **`conv` has no premise that the new type is a type.** MetaCoq and
@@ -1518,8 +1569,11 @@ every procedure as state, with its invariant in `Sound`.
 
 - **Consistency of the judgment.** While beta was untyped the judgment
   was *inconsistent* (`Prop : ∀ p : Prop, p` in every environment; "The
-  judgment collapsed under untyped beta"). With typed beta, consistency
-  needs a model, which is Phase 3 (and, by Gödel, a stronger
+  judgment collapsed under untyped beta"), and so it was, with typed
+  beta, after a nested block through an inductive type that may be a
+  proposition, while auxiliary recursors kept their block's flag ("The
+  judgment collapsed through auxiliary recursors"). With both fixed,
+  consistency needs a model, which is Phase 3 (and, by Gödel, a stronger
   metatheory). The soundness theorem holds either way, which is why it
   cannot detect a too-permissive judgment.
 - **Agreement with DESIGN.md is by inspection.** Each rule cites the

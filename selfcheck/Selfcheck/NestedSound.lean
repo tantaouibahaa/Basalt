@@ -180,7 +180,7 @@ theorem lookupAux_append {c : Nat} : (as bs : List AuxName) → {x : AuxName} �
 /-- An entry for constructor copies, `(name, J'.c)` of `ctors`. -/
 theorem get?_ctorEntries (a : AuxD) : (cs : List (Prod Nat Nat)) → (k : Nat) → {x : AuxName} →
     List.get? (List.map (fun (p : Prod Nat Nat) =>
-        AuxName.mk p.1 (Expr.apps (.const p.2 a.lvls) a.ds) p.2 (List.length a.ds)) cs) k = .some x →
+        AuxName.mk p.1 (Expr.apps (.const p.2 a.lvls) a.ds) p.2 (List.length a.ds) a.prop) cs) k = .some x →
     x.tpl = Expr.apps (.const x.target a.lvls) a.ds ∧ x.jnp = List.length a.ds := by
   intro cs k x h
   rw [List.get?_map] at h
@@ -220,7 +220,8 @@ def restoreRecInfo (R : Restorer) (ri : RecInfo) : RecInfo :=
     (match lookupAux ri.induct R.table with
      | .some a => a.target
      | .none => ri.induct)
-    ri.nparams ri.nmotives ri.nminors ri.nindices ri.k ri.prop (List.map (restoreRule R) ri.rules)
+    ri.nparams ri.nmotives ri.nminors ri.nindices ri.k (ri.prop || auxProp R ri.induct)
+    (List.map (restoreRule R) ri.rules)
 
 theorem restoreKind_recursor (R : Restorer) (orig : List Nat) (ri : RecInfo) :
     restoreKind R orig (.recursor ri) = .recursor (restoreRecInfo R ri) := rfl
@@ -304,7 +305,7 @@ theorem restore_iota {env' : Env} {U : Nat} {Γ : Ctx} (R : Restorer) {c k : Nat
     (hls : List.length ls = ci'.lparams)
     (hrule : ∀ k', (restoreRule R rule).ctor = k' →
       findRule (restoreRecInfo R ri).rules k' = .some (restoreRule R rule))
-    (htyped : ri.prop = true →
+    (htyped : (restoreRecInfo R ri).prop = true →
       HasType env' U Γ (restore R (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))) T) :
     IsDefEq env' U Γ (restore R (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)))
       (restore R (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))) := by

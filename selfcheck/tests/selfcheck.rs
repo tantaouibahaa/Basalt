@@ -289,13 +289,17 @@ fn infos(src: &str, msgs: &[elab::Message]) -> Vec<String> {
 
 /// A tactic frontend with the Prelude and the formalization loaded.
 fn selfcheck_frontend() -> Frontend {
+    frontend_importing("import Selfcheck.Chunks\n")
+}
+
+/// A tactic frontend with the Prelude and the given imports loaded.
+fn frontend_importing(src: &str) -> Frontend {
     let mut fe = tactic::frontend();
     let prelude = std::fs::read_to_string(root().join("stdlib/Prelude.lean")).expect("Prelude");
     let errs = errors(&prelude, &fe.process_source(&prelude));
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Chunks\n";
     let errs = errors(src, &fe.process_source(src));
     assert!(errs.is_empty(), "Selfcheck:\n{}", errs.join("\n"));
     fe
@@ -661,12 +665,14 @@ fn reference_checker_rejects_bad() {
     });
 }
 
-/// The judgment is inconsistent through the untyped iota of an auxiliary
+/// The judgment was inconsistent through the untyped iota of an auxiliary
 /// recursor (`NestedCollapse.lean`): a nested block of level 1 through an
 /// inductive `Two : Sort u → Sort u` with two constructors. Both kernels
-/// accept the declarations; the converted file is accepted by the reference
-/// checker, replay then accepts a closed proof of `∀ p : Prop, p`, and the
-/// reference checker rejects that theorem.
+/// accept the declarations, and so does the reference checker on the
+/// converted file; the auxiliary recursor's iota is now typed, so replay
+/// accepts a closed proof of `∀ p : Prop, p` only given types for the two
+/// redexes the attack contracts, which injectivity (`InjWF`) refutes, and
+/// the reference checker rejects it.
 #[test]
 fn nested_aux_iota_collapse() {
     big_stack(|| {
@@ -689,7 +695,9 @@ fn nested_aux_iota_collapse() {
         );
         let conv = selfcheck::convert(&text, "NCBase");
         assert!(conv.stop.is_none(), "{:?}", conv.stop);
-        let mut fe = selfcheck_frontend();
+        // The record uses the checker's soundness and the consequences of
+        // injectivity (`InjReplay`), not `NestedSound`.
+        let mut fe = frontend_importing("import Selfcheck.Sound\nimport Selfcheck.InjReplay\n");
         let lean = conv.lean.replace("import Selfcheck.Decls\n", "");
         let errs = errors(&lean, &fe.process_source(&lean));
         assert!(errs.is_empty(), "{}", errs.join("\n"));
@@ -697,8 +705,10 @@ fn nested_aux_iota_collapse() {
         let errs = errors(src, &fe.process_source(src));
         assert!(errs.is_empty(), "{}", errs.join("\n"));
         for n in [
-            "NestedCollapse.minors_eq",
-            "NestedCollapse.replays_bad",
+            "NestedCollapse.rec1_prop",
+            "NestedCollapse.minors_eq_typed",
+            "NestedCollapse.replays_bad_typed",
+            "NestedCollapse.attack_blocked",
             "NestedCollapse.checker_rejects_bad",
         ] {
             assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");

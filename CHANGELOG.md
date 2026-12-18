@@ -182,15 +182,19 @@ the functions not translated, and others).
   with eight local edits and kept the reference checker in agreement with
   `checker2`; the proof that `Nat` acceleration is derivable still has to
   be redone for it.
-- **The formal rules are still inconsistent with typed beta.** The
-  auxiliary recursor of a nested block through an inductive type that
-  may be a proposition (`Two : Sort u → Sort u` with two constructors)
-  has untyped iota, since its block cannot be a proposition, yet its
-  rules fire on `Two`'s constructors at level 0, which are proofs; proof
-  irrelevance then makes the replay rules accept a closed proof of
-  `∀ p : Prop, p` (`selfcheck/tests/NestedCollapse.lean`). The reference
-  checker and the Rust kernels reject it. A one-premise fix to the iota
-  rule is proposed in `selfcheck/README.md` and awaits approval.
+- **The formal rules were still inconsistent with typed beta (#58).**
+  The auxiliary recursor of a nested block through an inductive type
+  that may be a proposition (`Two : Sort u → Sort u` with two
+  constructors) had untyped iota, since its block cannot be a
+  proposition, yet its rules fire on `Two`'s constructors at level 0,
+  which are proofs; proof irrelevance then made the replay rules accept
+  a closed proof of `∀ p : Prop, p`. The reference checker and the Rust
+  kernels reject it. Fixed: an auxiliary recursor may be a proposition
+  when its block or the inductive type it eliminates may be one, so its
+  iota is typed then (`restoreKind`; the iota rule itself is unchanged).
+  `selfcheck/tests/NestedCollapse.lean` records that the attack now
+  needs typed redexes and that, given injectivity, they have none; no
+  corpus verdict changed.
 - Still open: injectivity of definitional equality for the full judgment
   (and with it subject reduction for iota and `ProjInstOK`), and an
   extracted, proved-sound checker run on real exports in CI.

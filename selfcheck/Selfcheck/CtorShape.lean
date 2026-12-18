@@ -656,14 +656,14 @@ theorem auxTable_type_entry : (as : List AuxD) → (k : Nat) → (a : AuxD) → 
   | cons a0 as ih =>
     intro k a ha
     cases k with
-    | zero => cases ha; exact ⟨0, AuxName.mk a0.name a0.occ a0.induct (List.length a0.ds), rfl, rfl⟩
+    | zero => cases ha; exact ⟨0, AuxName.mk a0.name a0.occ a0.induct (List.length a0.ds) a0.prop, rfl, rfl⟩
     | succ k =>
       obtain ⟨i, e, hi, he⟩ := ih k a ha
       have h' := get?_append_length (List.map (fun (p : Prod Nat Nat) =>
-          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds)) a0.ctors) (auxTable as) i
+          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds) a0.prop) a0.ctors) (auxTable as) i
       rw [hi] at h'
       exact ⟨i + List.length (List.map (fun (p : Prod Nat Nat) =>
-          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds)) a0.ctors) + 1, e, h', he⟩
+          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds) a0.prop) a0.ctors) + 1, e, h', he⟩
 
 theorem restoreKind_induct {R : Restorer} {orig : List Nat} {k : ConstKind} {np ni : Nat} {all cs : List Nat}
     {r p : Bool} (h : restoreKind R orig k = .induct np ni all cs r p) :

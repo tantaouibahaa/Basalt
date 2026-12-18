@@ -828,15 +828,15 @@ theorem auxTable_ctor_entry : (as : List AuxD) → (j : Nat) → (a : AuxD) → 
     cases j with
     | zero =>
       cases ha
-      refine ⟨m + 1, AuxName.mk q.1 (Expr.apps (.const q.2 a0.lvls) a0.ds) q.2 (List.length a0.ds),
+      refine ⟨m + 1, AuxName.mk q.1 (Expr.apps (.const q.2 a0.lvls) a0.ds) q.2 (List.length a0.ds) a0.prop,
         get?_append_left _ _ m _ (by rw [List.get?_map, hq]; rfl), rfl⟩
     | succ j =>
       obtain ⟨i, e, hi, he⟩ := ih j a ha m q hq
       have h' := get?_append_length (List.map (fun (p : Prod Nat Nat) =>
-          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds)) a0.ctors) (auxTable as) i
+          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds) a0.prop) a0.ctors) (auxTable as) i
       rw [hi] at h'
       exact ⟨i + List.length (List.map (fun (p : Prod Nat Nat) =>
-          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds)) a0.ctors) + 1, e, h', he⟩
+          AuxName.mk p.1 (Expr.apps (.const p.2 a0.lvls) a0.ds) p.2 (List.length a0.ds) a0.prop) a0.ctors) + 1, e, h', he⟩
 
 theorem map_fst_ctorInput : (cs : List CtorD) →
     List.map Prod.fst (List.map BlockD.ctorInput cs) = List.map CtorD.name cs := by
