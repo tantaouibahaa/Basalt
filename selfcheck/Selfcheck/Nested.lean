@@ -114,7 +114,8 @@ def maxAux : Nat := 2048
 nested occurrence `J'.{lvls} ds` it copies (`ds` over the block's
 parameters); its constructors with the constructors of `J'` they copy;
 `fun params => J'.{lvls} ds`, which must be well typed in the final
-environment (DESIGN.md §10 "Parameters that disappear"). -/
+environment (DESIGN.md §10 "Parameters that disappear"); and whether `J'`
+may be a proposition (its `induct` flag). -/
 structure AuxD where
   name : Nat
   recName : Nat
@@ -123,6 +124,7 @@ structure AuxD where
   ds : List Expr
   ctors : List (Prod Nat Nat)
   closed : Expr
+  prop : Bool
 
 /-- `J'.{lvls} ds`. -/
 def AuxD.occ (a : AuxD) : Expr := Expr.apps (.const a.induct a.lvls) a.ds
@@ -183,7 +185,7 @@ def addAux (env : Env) (ls : List Level) (jnp nlp : Nat) (ds pbs : List Expr) (s
     (match Env.find env j with
      | .some cj =>
        (match cj.kind with
-        | .induct jnp' _ _ jcs _ _ =>
+        | .induct jnp' _ _ jcs _ jp =>
           if Nat.beq jnp' jnp && Nat.beq cj.lparams nlp then
             (match instParams (Expr.instL ls cj.type) ds, copyCtors env ls ds pbs jcs with
              | .some ty, .some ctys =>
@@ -191,7 +193,7 @@ def addAux (env : Env) (ls : List Level) (jnp nlp : Nat) (ds pbs : List Expr) (s
                  (st.todo ++ .cons (IndType.mk st.next (Expr.pis pbs ty)
                    (zipWith' (List.map Prod.fst (numberFrom (st.next + 2) jcs)) ctys) (st.next + 1)) .nil)
                  (st.aux ++ .cons (AuxD.mk st.next (st.next + 1) j ls ds (numberFrom (st.next + 2) jcs)
-                   (Expr.lams pbs (Expr.apps (.const j ls) ds))) .nil)
+                   (Expr.lams pbs (Expr.apps (.const j ls) ds)) jp) .nil)
                  (st.next + 2 + List.length jcs))
              | _, _ => .none)
           else .none
@@ -348,20 +350,22 @@ def elimNested (env : Env) (L np : Nat) (ts : List IndType) : Option Elim :=
 
 /-- What an auxiliary type or constructor stands for: `tpl`, which is
 `J'.{lvls} ds` or `J'.c.{lvls} ds` (over the block's parameters), whose
-head is `target`, with `jnp` parameters. -/
+head is `target`, with `jnp` parameters; `prop` is set when `J'` may be a
+proposition. -/
 structure AuxName where
   name : Nat
   tpl : Expr
   target : Nat
   jnp : Nat
+  prop : Bool
 
 /-- The auxiliary types and constructors. -/
 def auxTable : List AuxD → List AuxName
   | .nil => .nil
   | .cons a as =>
-    .cons (AuxName.mk a.name a.occ a.induct (List.length a.ds))
+    .cons (AuxName.mk a.name a.occ a.induct (List.length a.ds) a.prop)
       (List.map (fun (p : Prod Nat Nat) =>
-          AuxName.mk p.1 (Expr.apps (.const p.2 a.lvls) a.ds) p.2 (List.length a.ds)) a.ctors ++
+          AuxName.mk p.1 (Expr.apps (.const p.2 a.lvls) a.ds) p.2 (List.length a.ds) a.prop) a.ctors ++
         auxTable as)
 
 /-- Internal names of the auxiliary recursors and their final names. -/
@@ -421,8 +425,22 @@ def restoreRule (R : Restorer) (r : RecRule) : RecRule :=
   | .some a => RecRule.mk a.target a.jnp r.nfields (restore R r.rhs)
   | .none => RecRule.mk r.ctor r.nparams r.nfields (restore R r.rhs)
 
+/-- Whether the inductive type `c` of a recursor of the eliminated block
+stands for an external inductive type that may be a proposition: `J'`'s
+flag for an auxiliary type, `false` for a type of the block. -/
+def auxProp (R : Restorer) (c : Nat) : Bool :=
+  match lookupAux c R.table with
+  | .some a => a.prop
+  | .none => false
+
 /-- A constant's kind: the original types' blocks list the original types
-only; an auxiliary recursor's inductive type is `J'`. -/
+only; an auxiliary recursor's inductive type is `J'`, and it may be a
+proposition when the block or `J'` may be one. Its rules fire on `J'`'s
+constructors at any levels, so when `J'` may be a proposition the major
+premise may be a proof even though the block is not, and iota must be
+typed (`IsDefEq.iota`); with the block's flag alone, proof irrelevance
+and untyped iota made the judgment inconsistent
+(`tests/NestedCollapse.lean`). -/
 def restoreKind (R : Restorer) (orig : List Nat) : ConstKind → ConstKind
   | .induct np ni _ cs r p => .induct np ni orig cs r p
   | .recursor ri =>
@@ -430,7 +448,8 @@ def restoreKind (R : Restorer) (orig : List Nat) : ConstKind → ConstKind
       (match lookupAux ri.induct R.table with
        | .some a => a.target
        | .none => ri.induct)
-      ri.nparams ri.nmotives ri.nminors ri.nindices ri.k ri.prop (List.map (restoreRule R) ri.rules))
+      ri.nparams ri.nmotives ri.nminors ri.nindices ri.k (ri.prop || auxProp R ri.induct)
+      (List.map (restoreRule R) ri.rules))
   | k => k
 
 /-- The constants of the eliminated block, translated: auxiliary types

@@ -118,11 +118,12 @@ explicit, justified assumption.
      with untyped beta the formal judgment related every two terms, so
      `InjWF` was false and the judgment inconsistent (`selfcheck/README.md`,
      "The judgment collapsed under untyped beta"). The untyped iota of
-     auxiliary recursors of nested blocks still makes it inconsistent
-     ("The judgment collapses through auxiliary recursors"); the proposed
-     one-premise fix to the iota rule awaits approval. Injectivity
-     itself, iota and `ProjInstOK` remain ("Injectivity of the full
-     judgment").
+     auxiliary recursors of nested blocks made it inconsistent too; an
+     auxiliary recursor now takes the flag of the inductive type it
+     eliminates, so its iota is typed when that type may be a
+     proposition ("The judgment collapsed through auxiliary recursors").
+     Injectivity itself, iota and `ProjInstOK` remain ("Injectivity of
+     the full judgment").
    - A sound checker that runs on real exports: the proved reference
      checker, extracted to executable code and run in CI next to the
      kernel and `checker2`.
