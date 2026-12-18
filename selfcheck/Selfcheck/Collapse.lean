@@ -124,4 +124,30 @@ theorem attack_typed {Γ : Ctx} {x a b : Expr} (hx : HasType env U Γ x (.sort .
 
 end
 
+/-- `spine` with every inert head, as `InjWF` first stated it, fails: the
+two constructors of `P : Prop` (`orEnv`, the shape of `Or`) are equal by
+proof irrelevance in the empty context, and are different constants. The
+same holds for two axioms of one proposition. So `InjWF.spine` and
+`InjWF.spinePi` are stated for inductive types only, which is all their
+uses need (the structure's type in `HasType.unique` and
+`HasType.projIota_sr`, and the end of a constructor's telescope in
+`HasType.inv_spine`). -/
+theorem injWF_spine_inert_false :
+    ¬ (∀ (Γ : Ctx), CtxWF orEnv 0 Γ → ∀ (c c' : Nat) (ls ls' : List Level) (xs ys : List Expr),
+      Inert orEnv c → Inert orEnv c' →
+      IsDefEq orEnv 0 Γ (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys) →
+      c = c' ∧ Level.Equivs ls ls' ∧ IsDefEqs orEnv 0 Γ xs ys) := by
+  intro h
+  have hP : HasType orEnv 0 .nil (.const 100 []) (.sort .zero) := HasType.const (ci := orP) rfl rfl rfl
+  have h1 : HasType orEnv 0 .nil (.const 101 []) (.const 100 []) := HasType.const (ci := orK1) rfl rfl rfl
+  have h2 : HasType orEnv 0 .nil (.const 102 []) (.const 100 []) := HasType.const (ci := orK2) rfl rfl rfl
+  have i1 : Inert orEnv 101 := orEnv_inert (fun ci hf e => by
+    have e1 : Env.find orEnv 101 = .some orK1 := rfl
+    rw [e1] at hf; cases hf; cases e)
+  have i2 : Inert orEnv 102 := orEnv_inert (fun ci hf e => by
+    have e1 : Env.find orEnv 102 = .some orK2 := rfl
+    rw [e1] at hf; cases hf; cases e)
+  obtain ⟨e, _⟩ := h .nil CtxWF.nil 101 102 [] [] [] [] i1 i2 (IsDefEq.proofIrrel hP h1 h2)
+  cases e
+
 end Selfcheck

@@ -124,6 +124,8 @@ fn metatheory_round_trip() {
                 "Selfcheck.kFst_beta",
                 "Selfcheck.kSnd_beta",
                 "Selfcheck.attack_typed",
+                "Selfcheck.Env.structInfo_indHead",
+                "Selfcheck.injWF_spine_inert_false",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }
