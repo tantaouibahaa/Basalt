@@ -200,6 +200,12 @@ the functions not translated, and others).
   typed iota included (`selfcheck/Selfcheck/DefEqT.lean`: it maps into
   the untyped fragment, where Church–Rosser holds), the first of four
   fragments in `selfcheck/README.md`.
+- For the second fragment, proof irrelevance, the planned induction on
+  consuming steps does not survive substitution, and the reduction of a
+  Church–Rosser argument must type beta as well as iota
+  (`selfcheck/Selfcheck/DefEqP.lean`, `defEqP_untypedBeta`); the route
+  left is normalization, which cannot reach the full theory
+  (`selfcheck/README.md`, "F2: the route").
 - Still open: injectivity of definitional equality for the full judgment
   (and with it subject reduction for iota and `ProjInstOK`), and an
   extracted, proved-sound checker run on real exports in CI.
