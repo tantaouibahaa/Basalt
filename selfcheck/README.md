@@ -70,7 +70,9 @@ inductive types (fourth). It contains:
   `Selfcheck/ProjIota.lean` (subject reduction for projection reduction),
   `Selfcheck/CtorShape.lean` (the shape of structures in replayed
   environments) and `Selfcheck/InjReplay.lean` (the results in replayed
-  environments); and `Selfcheck/Collapse.lean`, the record of how
+  environments); `Selfcheck/DefEqT.lean`, the first fragment of
+  injectivity (see "Injectivity fragment by fragment");
+  and `Selfcheck/Collapse.lean`, the record of how
   `IsDefEq` related every two terms while beta was untyped, and of why
   typed beta stops it (see "The judgment collapsed under untyped
   beta"); and `tests/NestedCollapse.lean`, the record of how the untyped
@@ -810,6 +812,65 @@ here before those findings stand.
   the structure's spine against its constructor's type, for which
   `HasType.unique` and the spine inversion of `ProjIota.lean` are the
   pieces.
+
+### Injectivity fragment by fragment
+
+`InjWF` is approached through fragments of `IsDefEq`, each adding rules
+to the previous one, each with its own statements:
+
+1. **F1** (`DefEqT.lean`, done): every rule but function eta, proof
+   irrelevance and structure eta, with typed beta and the typing
+   premises of iota and projection reduction as `IsDefEq` states them.
+2. **F2**: plus proof irrelevance, with no large elimination from
+   `Prop`. Church–Rosser modulo proof irrelevance: `a ≡ b` gives
+   `a ⇛ₜ* a'`, `b ⇛ₜ* b'` and `a'`, `b'` equal up to proofs of a common
+   proposition, where `⇛ₜ` is the parallel reduction whose iota and
+   projection reduction on possible propositions (auxiliary recursors
+   through such a `J` included) keep their typing premises; the
+   induction is on the number of consuming steps, not on derivation
+   height (route 1 above fails on height).
+3. **F3**: plus function eta and structure eta.
+4. **F4**: the full theory: `InjWF` for replayed environments, then
+   `PiInj` in well-formed contexts, `ProjInstOK`, subject reduction for
+   iota, and that restoration preserves typing.
+
+**F1.** `DefEqT` is `IsDefEq` without `eta`, `proofIrrel` and
+`structEta`, every other rule stated as in `IsDefEq` (typing premises
+included), so it is a fragment of it (`DefEqT.isDefEq`). Forgetting its
+typing premises maps it into the untyped fragment, which is the
+convertibility of parallel reduction, so Church–Rosser gives every
+field of `InjWF` for it, in every context, well formed or not:
+
+```lean
+theorem DefEqT.isDefEq (h : DefEqT env U Γ a b) : IsDefEq env U Γ a b
+theorem DefEqT.defEqU (h : DefEqT env U Γ a b) : DefEqU env (lctx Γ) a b
+theorem DefEqT.church_rosser (hc : Env.Closed env) (ho : Env.Ortho env) (h : DefEqT env U Γ a b) :
+    ∃ d, PRedStar env (lctx Γ) a d ∧ PRedStar env (lctx Γ) b d
+theorem DefEqT.pi_inj (hc) (ho) (h : DefEqT env U Γ (.pi A B) (.pi A' B')) :
+    DefEqU env (lctx Γ) A A' ∧ DefEqU env (lctx (LocalDecl.mk A .none :: Γ)) B B'
+theorem DefEqT.sort_inj (hc) (ho) (h : DefEqT env U Γ (.sort l) (.sort l')) : Level.Equiv l l'
+theorem DefEqT.sort_ne_pi (hc) (ho) (h : DefEqT env U Γ (.sort l) (.pi A B)) : False
+theorem DefEqT.spine_inj (hc) (ho) (hi : Inert env c) (hi' : Inert env c')
+    (h : DefEqT env U Γ (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys)) :
+    c = c' ∧ Level.Equivs ls ls' ∧ List.length xs = List.length ys ∧
+      ∀ i x y, List.get? xs i = .some x → List.get? ys i = .some y → DefEqU env (lctx Γ) x y
+theorem DefEqT.spine_ne_pi (hc) (ho) (hi : Inert env c)
+    (h : DefEqT env U Γ (Expr.apps (.const c ls) xs) (.pi A B)) : False
+-- and, in replayed environments, without hypotheses, with IndHead for the spine fields:
+theorem Replays.defEqT_pi_inj (hr : Replays .nil ds env) ...   -- likewise defEqT_sort_inj,
+theorem Replays.defEqT_spine_inj (hr) (hi : IndHead env c) (hi' : IndHead env c') ...
+    -- defEqT_sort_ne_pi, defEqT_spine_ne_pi
+```
+
+The conclusions of `sort_inj`, `sort_ne_pi` and `spine_ne_pi`, and the
+heads and levels of `spine_inj`, are those of `InjWF`. The domains and
+codomains of `pi_inj` and the arguments of `spine_inj` come out as
+`DefEqU`, not `DefEqT`: the common reduct of Church–Rosser is reached by
+untyped steps, and an untyped beta or iota step is not a step of
+`IsDefEq`. Getting them back as typed equalities is what the later
+fragments need subject reduction for. Spine injectivity holds for
+constructors too here, since without proof irrelevance two constructors
+of a proposition are not equal.
 
 ### The judgment collapsed under untyped beta (`Collapse.lean`)
 
@@ -1601,7 +1662,10 @@ every procedure as state, with its invariant in `Sound`.
   judgment" for why confluence of untyped reduction cannot give it,
   `isDefEq_not_pconv`). Given `InjWF`, uniqueness of types and subject
   reduction for beta and projection reduction are proved
-  (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`); zeta is
+  (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`). For the
+  fragment without eta, proof irrelevance and structure eta (`DefEqT`,
+  typed beta and typed iota included) every field of `InjWF` holds, with
+  `DefEqU` conclusions ("Injectivity fragment by fragment", F1); zeta is
   proved outright and delta given `ProjInstOK`. Still open: subject
   reduction for iota (the pieces are listed under "Iota and projection
   reduction"), discharging `ProjInstOK` (it quantifies over every

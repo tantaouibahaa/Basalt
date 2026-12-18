@@ -4,8 +4,9 @@
 //! `Injectivity.lean`, `Ortho.lean`, `SubjectReduction.lean`, the
 //! consequences of injectivity: `InstSeq.lean`, `Congr.lean`, `Walk.lean`,
 //! `Obstruction.lean`, `Unique.lean`, `ProjIota.lean`, `CtorShape.lean`,
-//! `InjReplay.lean`, and the record of the collapse typed beta stops,
-//! `Collapse.lean`) elaborates and round trips through both kernels with
+//! `InjReplay.lean`, the record of the collapse typed beta stops,
+//! `Collapse.lean`, and the first fragment of injectivity, `DefEqT.lean`)
+//! elaborates and round trips through both kernels with
 //! standard axioms only.
 //!
 //! It is kept apart from `selfcheck.rs`, whose frontends import the
@@ -38,9 +39,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Collapse\n";
+    let src = "import Selfcheck.Collapse\nimport Selfcheck.DefEqT\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.Collapse:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.Collapse, Selfcheck.DefEqT:\n{}", errs.join("\n"));
     fe
 }
 
@@ -126,6 +127,19 @@ fn metatheory_round_trip() {
                 "Selfcheck.attack_typed",
                 "Selfcheck.Env.structInfo_indHead",
                 "Selfcheck.injWF_spine_inert_false",
+                "Selfcheck.DefEqT.isDefEq",
+                "Selfcheck.DefEqT.defEqU",
+                "Selfcheck.DefEqT.church_rosser",
+                "Selfcheck.DefEqT.pi_inj",
+                "Selfcheck.DefEqT.sort_inj",
+                "Selfcheck.DefEqT.sort_ne_pi",
+                "Selfcheck.DefEqT.spine_inj",
+                "Selfcheck.DefEqT.spine_ne_pi",
+                "Selfcheck.Replays.defEqT_pi_inj",
+                "Selfcheck.Replays.defEqT_sort_inj",
+                "Selfcheck.Replays.defEqT_sort_ne_pi",
+                "Selfcheck.Replays.defEqT_spine_inj",
+                "Selfcheck.Replays.defEqT_spine_ne_pi",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }
