@@ -58,7 +58,17 @@ so that properties of Rust code can be proved in Basalt. Its units:
   GICv2's `init_distributor` and `init_cpu`, and the frame allocator's
   `init` (a call into `ptos-frame`), from seven files (unit `ptos-init`,
   `ptos-spec/PtOs/Generated/Init.lean`), proved to return and to
-  establish `Mmu.Rel` from reset in `ptos-spec/PtOs/Init{Rust,Main}.lean`.
+  establish `Mmu.Rel` from reset in `ptos-spec/PtOs/Init{Rust,Main}.lean`;
+- pt-os's fatal-exception handler, `fatal_exception`
+  (`src/arch/vectors.rs`) with what it calls on the `virt` board:
+  `exception_class` and the table `KINDS`, `arch::cpu_id`,
+  `kernel::fatal_stop` and `platform::panic_blink`, from seven files (unit
+  `ptos-fatal`, `ptos-spec/PtOs/Generated/Fatal.lean`); its `writeln!`s
+  into the console's `PanicWriter` are `Rust.writeFmt` with `core::fmt`
+  and `PanicWriter::write_str` as parameters, and `arch::halt` is opaque.
+  Proved to print its report and stop, writing nothing the isolation
+  theorem sees, and composed with the fatal vector stubs' byte-level
+  proofs, in `ptos-spec/PtOs/FatalRust.lean`.
 
 ```
 basalt-rust ptos-frame --root PT_OS_CHECKOUT --out ptos-spec/PtOs/Generated/Frame.lean
@@ -86,7 +96,8 @@ work.
   copied alongside).
 - `rust/tests/ptos_frame.rs`, `rust/tests/ptos_mmu.rs`,
   `rust/tests/ptos_kernel.rs`, `rust/tests/ptos_schedule.rs`,
-  `rust/tests/ptos_irq.rs`, `rust/tests/ptos_mm.rs` and `rust/tests/ptos_init.rs` check
+  `rust/tests/ptos_irq.rs`, `rust/tests/ptos_mm.rs`, `rust/tests/ptos_init.rs`
+  and `rust/tests/ptos_fatal.rs` check
   three things:
   - the copies have the recorded hashes;
   - translating the copies again gives the checked-in file byte for byte;
@@ -715,6 +726,47 @@ translation claims nothing (`ub`).
   `ram_end()`): the caller takes them as its own parameters and passes
   them on, each called once in the run.
 
+**Formatted output** (`Unit::fmt_writers`: unit structs of other files
+of the unit with an `impl core::fmt::Write` defining `write_str`, which the
+translator checks; for pt-os's `fatal_exception`, the console's
+`PanicWriter`; `src/translate/fmt.rs`):
+- `let mut w = path::W;` for a writer `W` is a local of no data (`()`);
+  `use core::fmt::Write;` inside a function (and no other `use`) is the
+  trait `write!` calls;
+- `write!(w, "..", a, ..)` and `writeln!(w, "..", a, ..)` into such a local
+  evaluate the arguments in order, then are `Rust.writeFmt core_fmt
+  W_write_str { template, args } st`, a `fmt::Result` (`Rust.Result Unit
+  Unit`): `template` is the format string's bytes as written (with
+  `writeln!`'s newline), `args` the values (`Rust.FmtArg.int` of an
+  integer, `Rust.FmtArg.str` of a `&str`). `core_fmt : Rust.Fmt → List
+  (List UInt8)` (the formatter: the strings `core::fmt` hands to
+  `write_str`, in order) and `W_write_str : List UInt8 → St → Rust.Out
+  (Rust.Result Unit Unit × St)` are parameters of the function and of its
+  callers; `writeFmt` calls `write_str` on each string in turn and stops at
+  the first error, as `core::fmt::write` does. Every placeholder must be
+  `{}` or `{:spec}` whose spec has only fill, alignment, sign, `#`, `0`, a
+  literal width and precision and a type among `x`, `X`, `b`, `o` (no
+  position, name, `$`, `*` or `?`), one per argument, and no argument may
+  be named: anything else would read something other than the next
+  argument, and is refused;
+- `&str` values: string literals (their UTF-8 bytes, `List UInt8`), `const`
+  arrays of them (`const KINDS: [&str; 16]`, `Rust.Arr`), indexing, results
+  of functions and arguments of `write!`; no other operation;
+- `let (a, b): (u64, u64);` set by one `asm!` of several `mrs {}, <reg>`
+  lines, one `out(reg)` each, in order (`ESR_EL1` and `FAR_EL1`), each
+  register in `sys_regs`;
+- an object of the unit named by its module's path (`*const
+  crate::sched::percpu::PerCpu`), `r as *const _ as usize` (or `*const T`)
+  for a reference `r` to an object `T` (its address), an object field that
+  is an array of integers (`TrapFrame::x`, read only), the full path
+  `core::sync::atomic::Ordering::Relaxed`;
+- `for i in (lo..hi).step_by(k)` over `usize` when the body indexes with
+  `i` (`a[i]`, also inside a macro's arguments), which fixes its type, as
+  rustc's inference does (`Rust.forRangeStep`; over `u32` otherwise, as
+  before);
+- `#[cfg_attr(cond, allow(..))]` (in every unit): a lint attribute whichever
+  way the condition goes.
+
 **Join points.** In a unit of several files, when every branch of an
 `if`/`match` reaches the code after it with the same variables, that code
 is translated once, as a definition `f.j_n` of the variables it uses (and
@@ -1017,6 +1069,25 @@ function only if all of the following hold.
     `dispatch` borrows it); `dispatch` reads only its `x` through the
     object's field. `fence` orders memory between cores, which the
     single-core model does not need.
+31. **Formatted output.** `write!(w, ..)` is `w.write_fmt(format_args!(..))`,
+    and `core::fmt` hands the formatted text to the writer's `write_str` as
+    a sequence of strings, which depends only on the template and the
+    arguments' values (integers and strings: formatting them cannot fail or
+    panic), and stops at the first `write_str` error: `Rust.writeFmt` with
+    the formatter `core_fmt` a parameter, so the theorems hold for every
+    formatter, `core::fmt` included. The writer's `write_str` is a
+    parameter too, under what the theorem states (for pt-os's `PanicWriter`,
+    `PtOs.FatalRust.ConsoleOk`: `UART.puts`, MMIO to the PL011, which
+    writes no memory of the model, item 17). In `fatal_exception`, the
+    registers read with `mrs` are fixed for the run: `ESR_EL1` and
+    `FAR_EL1` are set by the exception and change only at another one
+    (the handler runs with interrupts masked, and a fault inside it
+    re-enters the vector rather than continuing the run), `MPIDR_EL1` is
+    read-only and `TPIDR_EL1` is set once at boot (item 16). The trap frame
+    is an object (`TrapFrame`: `x`, `elr`, `spsr`, read only), as in the
+    `os` crate; the fatal stubs' proof says what its bytes hold
+    (`PtOs.El1.fatal_path`). `fatal_stop` is translated without the
+    `semihosting` feature (which pt-os's test kernels use to exit QEMU).
 
 The kernel, `export::replay` and `checker2` check the proofs about the
 translation as they check every other proof. No axioms beyond the

@@ -187,6 +187,16 @@ PR #2), which the model follows.
   process owns, translated through its own tables, or fail with `EFAULT`;
   `Mm::new` is `new_refines`; the exit sequence frees exactly the address
   space's frames and ASID and leaves no thread pointing at it.
+* `PtOs.FatalRust.fatal_exception_stops`, `fatal_exception_no_return`,
+  `fatal_vector_stops` (`PtOs/FatalRust.lean`, section "The
+  fatal-exception handler" below): pt-os's `fatal_exception`, translated
+  with `fatal_stop` and `panic_blink`, prints its report and ends in
+  `arch::halt` with no panic and no undefined behaviour before it, writing
+  no memory and no TTBR0 (for every formatter, given a console that writes
+  only its device registers); its outcome is the end of the run, never a
+  return. Composed with the fatal vector stubs on their bytes: from a
+  fatal vector entry, the run to the stopping point is `Steps` with the
+  same abstract state, keeping `Mmu.RelF` and `Good`.
 * `PtOs.Examples`: concrete walks, and the negative example: without the
   `TLBI VAE1` in `unmap`, an allowed translator lets the old owner write a
   frame now mapped by another process.
@@ -504,9 +514,12 @@ PR #2), which the model follows.
     that keep `Mmu.Rel`. So are the memory functions of the system call
     layer (`os/src/mm.rs`: `map_region`, `sbrk`, the user copies,
     `Mm::new`, and the exit sequence; `PtOs/MmRust.lean`, section "The
-    memory system calls"). What remains assumed is listed there; for
-    `schedule_impl` it includes this item for the threads that run while
-    the caller is switched out (`SwitchOk`).
+    memory system calls"), and `fatal_exception` up to its call of
+    `arch::halt` (`PtOs/FatalRust.lean`, section "The fatal-exception
+    handler", with the console's `write_str` as a hypothesis). What
+    remains assumed is listed there; for `schedule_impl` it includes this
+    item for the threads that run while the caller is switched out
+    (`SwitchOk`).
 
 ## Hardware assumptions
 
@@ -589,6 +602,28 @@ PR #2), which the model follows.
 * Fixed on the same branch: `free_frame` could not detect a double free;
   it now panics on one (item 2), so the "no double free" half of the
   allocator assumption is checked at run time instead of assumed.
+* Multicore: `fatal_exception` (`src/arch/vectors.rs:468-539`) ends in
+  `fatal_stop(3)` without `stop_other_cpus()`, which the panic handler
+  (`src/lib.rs:75`) calls first. After a fatal exception on one core the
+  other cores keep scheduling threads, user code included, while the
+  report is printed and the core halts. On one core, version 1's scope,
+  it is irrelevant (the faulting core is the only one, and it stops:
+  `fatal_vector_stops`); on several, the system keeps running past a
+  kernel fault and the other cores' output interleaves with the report.
+  Reported, not fixed.
+* `fatal_exception` reads `TPIDR_EL1` and, if it is not 0, dereferences
+  it as this core's `PerCpu` ("`TPIDR_EL1` is 0 before the per-core data
+  is set up"). `TPIDR_EL1` is architecturally UNKNOWN at reset, and
+  nothing zeroes it: the boot path installs `VBAR_EL1` in the assembly
+  (`boot.rs:236`) and sets `TPIDR_EL1` only in `init_this_cpu`, the first
+  thing `boot_primary` does. A fatal exception in between, on hardware
+  that leaves a nonzero value there (pt-os's own `garbage-reset` test
+  feature randomizes it), dereferences that value: undefined behaviour,
+  and in practice a nested data abort into the same vector, 800 bytes
+  lower on the stack, instead of the report. Not an isolation break (the
+  core does not return to EL0 either way), but the report is lost; the
+  proof takes `TPIDR_EL1` 8-aligned (0, or a `PerCpu`) as a hypothesis.
+  Reported, not fixed.
 * Boot path (`virt` ELF): no bug found. The run reaches `boot_primary`
   with the tables, control registers, vector base, stack and `.bss` as
   intended (also observed under QEMU, with all 1,536 table entries equal
@@ -610,8 +645,9 @@ PR #2), which the model follows.
   proved to be accepted steps, on their translation (`PtOs/El1Rust.lean`),
   and so are the `schedule_impl` `irq_exit` may call, under the switch
   contract (`PtOs/SchedRust.lean`), and `irq_dispatch`, given the UART's
-  handler (`PtOs/IrqRust.lean`). Not translated: `console::uart_irq`,
-  `fatal_exception`; `syscall::dispatch` is translated and proved (section
+  handler (`PtOs/IrqRust.lean`), and `fatal_exception`, given the
+  console's `write_str` (`PtOs/FatalRust.lean`). Not translated:
+  `console::uart_irq`; `syscall::dispatch` is translated and proved (section
   "The system call layer"), with the VFS, pipes, the console and the
   process table's accessors as parameters under stated contracts
   (`process::spawn`, `setup_stack` and `wait_child` translated too:
@@ -925,8 +961,10 @@ The proofs assume:
   Rust source is now translated and proved to return under stated
   conditions, `irq_dispatch_total`; that the compiled code returns per
   AAPCS64 is the part still assumed.)
-* **`fatal_exception` does not return** (a Rust `-> !`); `fatal_spin`
-  shows what happens if it did.
+* **`fatal_exception` does not return**: now proved of its translation
+  (`FatalRust.fatal_exception_no_return`, composed with `fatal_path` in
+  `fatal_vector_stops`, section "The fatal-exception handler"); `fatal_spin`
+  shows what would happen if it did.
 * **Unreachable entries.** The model has no SError and no AArch32 state,
   so entries 3, 7, 11, 15 (SError) and 12–15 (lower EL, AArch32) are
   never taken in the model; they are proved from their first word all the
@@ -1269,7 +1307,7 @@ steps the isolation theorem accepts. The call graph from the vectors:
 | both | `irq_dispatch` (`kernel.rs`) | `PANICKED`, `platform::dispatch_irqs` (GIC driver), `on_tick` (timer, `wake_expired`, `wake`, `make_ready`, `select_cpu`, `kick`), `heartbeat`, `console::uart_irq` | translated (unit `ptos-irq`, `PtOs/IrqRust.lean`) but `console::uart_irq`, a parameter |
 | both | `irq_exit` (`kernel.rs`) | `sched::irq_exit`: `this_cpu`, `schedule_impl(true)` | translated; `schedule_impl` translated separately (next section) |
 | `__pt_el0_irq` | `el0_irq_leave` (`arch/user.rs`) | `take_user_interrupt`: `with_current`, `irq_save`, `irq_restore` | translated |
-| `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `core::fmt`, `PanicWriter`, `fatal_stop` | not translated |
+| `__pt_fatal_*` | `fatal_exception` (`arch/vectors.rs`) | `exception_class`, `cpu_id`, `core::fmt` (a parameter), `PanicWriter::write_str` (a parameter), `fatal_stop`: `panic_blink`, `arch::halt` (a parameter) | translated (unit `ptos-fatal`, `PtOs/FatalRust.lean`) |
 | `process_main` (after `LEAVE_SYNC`) | `syscall::dispatch` (`os/src/syscall.rs`) | the whole `os` crate (`Arc<Process>`, `Vec`, `String`, VFS, pipes) | translated (unit `ptos-mm`: `os/src/syscall.rs` and `os/src/mm.rs`; `PtOs/Syscall*.lean`, `PtOs/MmRust.lean`); `process::spawn`, `setup_stack`, `wait_child` and the drop of an `Arc<Process>` are translated too (`PtOs/ProcDrop.lean`, `WaitRust.lean`, `SpawnRust.lean`); the VFS, pipes, console and the rest of the process table are parameters (`KOnly` and the process table's contracts) |
 | `process_main` | `set_address_space` (`sched/mod.rs`) | `load_ttbr0`, `mmu::kernel_ttbr0`, `mmu::set_ttbr0` | translated |
 
@@ -1339,10 +1377,11 @@ now includes objects and atomics, items 11 and 12):
   assumed `Kept` (`UartOk`: no TTBR0 write, no memory written, device
   accesses below RAM, `need_resched` not cleared, the cores' ids and
   current threads unchanged).
-* **`fatal_exception`** (not translated: `core::fmt` through a `dyn`
-  writer) is assumed to write only the console and kernel objects and
-  never return (its type is `-> !`; `fatal_spin` covers the hardware
-  side).
+* **`fatal_exception`** is no longer assumed: it is translated and proved
+  to stop without writing memory or `TTBR0` (section "The fatal-exception
+  handler"). What remains is its console, `PanicWriter::write_str`
+  (`ConsoleOk`), and that `core::fmt` hands it the formatted text (any
+  formatter: a parameter).
 * **`syscall::dispatch`**: it is translated and proved a run of accepted
   steps keeping `Mmu.Rel` (`dispatch_done`, section "The system call
   layer"), and its memory functions too (section "The memory system calls"): `Mm::map_region`/`sbrk`
@@ -1363,19 +1402,101 @@ now includes objects and atomics, items 11 and 12):
 
 Findings:
 
-* `fatal_exception` (`src/arch/vectors.rs:468-538`) ends in
-  `fatal_stop(3)` without `stop_other_cpus()`, which the panic handler
-  (`src/lib.rs:75`) calls first. After a fatal exception on one core the
-  other cores keep scheduling threads, including user code, while the
-  report is printed and the core blinks. Not an isolation break (the
-  failing core stops), but inconsistent with the panic path, and the
-  other cores' output interleaves with the report. Reported, not fixed.
+* `fatal_exception` does not call `stop_other_cpus()`: a multicore
+  concern, recorded under "Findings about pt-os" (and the handler's use of
+  an unset `TPIDR_EL1` there too).
 * No other bug in the translated code. `load_ttbr0` skips the write when
   the core's cached `ttbr0` is the value asked for; that is right because
   `mmu::set_ttbr0` is called only from `load_ttbr0`, which updates the
   cache with it, and boot loads the kernel tables, which the initial
   cache value 0 stands for: the cache always names what the register
   holds.
+
+## The fatal-exception handler (`PtOs/FatalRust.lean`)
+
+`fatal_exception` (`src/arch/vectors.rs:468-539`), the Rust function
+the twelve `__pt_fatal_*` handlers call, is translated by `basalt-rust`
+from its SHA-256-pinned source with what it calls on `virt` (unit
+`ptos-fatal`, `PtOs/Generated/Fatal.lean`, from `arch/vectors.rs`,
+`arch/mod.rs`, `kernel.rs`, `platform/mod.rs`, `platform/virt.rs`,
+`sched/percpu.rs` and `console.rs`): `exception_class` and `KINDS`,
+`arch::cpu_id` (`mrs mpidr_el1`), `kernel::fatal_stop` (without the
+`semihosting` feature) and `platform::panic_blink`, which calls
+`arch::halt`. Its nine `writeln!`s into `console::PanicWriter` are
+`Rust.writeFmt` (`rust/README.md`, "Formatted output"): `core::fmt` is a
+parameter, the formatter `core_fmt` (any function from the format string
+and the arguments to the strings handed to `write_str`), and so is
+`PanicWriter::write_str` (`UART.puts`: the PL011's polled transmit,
+without the console's lock). `arch::halt` (`msr daifset, #0xf`, then `wfe`
+for ever) is a parameter too, which the theorems instantiate with
+`Rust.halt` (`haltSt`). The trap frame and `PerCpu` are objects, read only.
+
+Proved (`σ` the abstract state):
+
+* `writeFmt_quiet`: a `writeln!` into a console whose `write_str` is
+  quiet (`ConsoleOk`: every call returns, writes no memory of the
+  translation and executes no `msr ttbr0_el1`) is quiet, whatever the
+  formatter.
+* **`fatal_exception_stops`**: for every formatter, every quiet console
+  and every `halt`, `fatal_exception(frame, kind)` is `halt` run on a state
+  `Quiet` from the one it started in (`Tail`): every path through it
+  (every exception class and kind, the SError syndrome's branches, with
+  and without `TPIDR_EL1`, the 16 lines of the register dump) returns to
+  the call of `halt` in `panic_blink`, with no panic and no undefined
+  behaviour, writing no memory of the translation and no `TTBR0`; its own
+  code changes no object either (it only reads the frame, `ESR_EL1`, `FAR_EL1`,
+  `MPIDR_EL1`, `TPIDR_EL1` and this core's `PerCpu`). Its hypotheses:
+  `TPIDR_EL1` 8-aligned (0, or the core's `PerCpu`) and the frame's 800
+  bytes not wrapping (only the debug build's overflow check of
+  `frame + TRAP_FRAME_SIZE` needs it).
+* **`fatal_exception_no_return`**: with `arch::halt` as it is, the outcome
+  of `fatal_exception` is `.panic`, the end of the run: it never returns to
+  the stub's `bl` (and `fatal_exception_returns`: for any `halt`, it
+  returns only if `halt` does).
+* `fatal_stub_relF`: the stub's only memory writes are the trap frame's
+  800 bytes; on a kernel stack (no protected frame, no frame the model has
+  free) the stub is one `KStep.other` and keeps `Mmu.RelF`, with the
+  page-table code's memory updated by the frame's bytes (`frameSt`).
+  `quiet_relF`: a `Quiet` run from a machine state whose memory is the
+  translation's is `Steps` with the same abstract state keeping
+  `Mmu.RelF`.
+* **`fatal_vector_stops`**: from the first instruction of any fatal
+  vector entry (`FatalEntry e`, the entries but 5, 8 and 9), at EL1 with
+  the frame on a kernel stack and `Mmu.RelF` holding: the stub (on its
+  bytes, `fatal_path`) reaches the call of `fatal_exception(SP - 800, e)`
+  by `Steps` with the same abstract state, keeping `Mmu.RelF` (so `Good`);
+  `fatal_exception`, with the context the machine gives (`Link`: the
+  `ESR_EL1`, `FAR_EL1`, `TPIDR_EL1` and `MPIDR_EL1` the stub left), runs
+  from there to `halt` by `Steps` with the same abstract state, keeping
+  `Mmu.RelF`; with `arch::halt` its outcome is `.panic`. A fault inside the
+  kernel (`el1_sync_fatal`: any synchronous exception at EL1 enters such
+  an entry) stops it rather than returning to user code, through the Rust
+  code too.
+
+Assumed, beyond the translator's trusted base (`rust/README.md`, items 11,
+17 and 31):
+
+* **The console** (`ConsoleOk`): `PanicWriter::write_str` returns, writes
+  no memory of the model and no `TTBR0` (its accesses are the PL011's MMIO
+  registers, hardware assumption 8). A console that never drains (`putc`
+  waits for room in the transmit FIFO) does not return either, which is
+  still a stop; the theorem covers the console that does.
+* **The formatter** is a parameter: the theorems hold for every function
+  from the format string and the arguments to the strings `write_str` is
+  given, `core::fmt` included (which formats integers and strings without
+  failing or panicking).
+* **`TPIDR_EL1` is 8-aligned** when the handler runs: 0 or this core's
+  `PerCpu` (see "Findings about pt-os" for the window at boot where pt-os
+  does not guarantee it), and `ESR_EL1`, `FAR_EL1`, `MPIDR_EL1` fixed for
+  the run (item 31 of the trusted base).
+* **`arch::halt` stops the core** (`Rust.halt`), and the stack frames of
+  the compiled `fatal_exception` (below the trap frame, on the same kernel
+  stack) are what item 11 says of every translated call: outside the
+  protected frames.
+
+Findings: `fatal_exception` does not call `stop_other_cpus()` (a multicore
+concern), and it trusts `TPIDR_EL1` to be 0 before `init_this_cpu`, which
+nothing guarantees ("Findings about pt-os"). No other bug.
 
 ## The scheduler core (`PtOs/SchedRust.lean`)
 
@@ -2432,9 +2553,12 @@ the proof covers.
    `StatusOk`, `AllocOkR`, `PureB`); `process_main`'s own calls
    (`MainOk`: `run_user` confined to the process's frames,
    `set_address_space` loading the given tables); `Builder::spawn`; the
-   boot path's breadcrumbs, heap `init` and idle thread (`Calls`).
-4. **Kernel code between process steps**: the UART handler,
-   `fatal_exception`, the scheduler and kernel threads write no protected
+   boot path's breadcrumbs, heap `init` and idle thread (`Calls`); the
+   fatal-exception handler's console, `PanicWriter::write_str`
+   (`ConsoleOk`: it returns, writes no memory, no `TTBR0`), and
+   `core::fmt` (a parameter: any formatter).
+4. **Kernel code between process steps**: the UART handler, the
+   scheduler and kernel threads write no protected
    or free frame, no `TTBR0_EL1` but a switch's load of the incoming
    thread's tables, and change neither allocator nor any process object
    (the switch contract for `guardFree σ`).

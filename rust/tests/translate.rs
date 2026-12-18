@@ -2,7 +2,8 @@
 //! subset, and that it refuses what is outside it.
 
 use basalt_rust::translate::{
-    DEVICE_MEASURE, Dep, ExternOpaque, LoopHint, Object, Opaque, OpaqueDrop, Prim, SysReg, THREAD_MEASURE, Unit, UnitFile,
+    DEVICE_MEASURE, Dep, ExternOpaque, FmtWriter, LoopHint, Object, Opaque, OpaqueDrop, Prim, SysReg, THREAD_MEASURE, Unit,
+    UnitFile,
     translate_files, translate_source,
 };
 
@@ -40,6 +41,7 @@ const T: Unit = Unit {
     opaque_drops: &[],
     records: &[],
     type_hints: &[],
+    fmt_writers: &[],
 };
 
 /// `T` with a measure for the `loop` of `f`.
@@ -1348,4 +1350,101 @@ fn process_exit_constructs() {
     thr_refused(&["g"], &f("pub fn g(x: u64) -> String { format!(\"{:#o}\", x) }"), "`{}` and `{:#x}`");
     thr_refused(&["g"], &f("pub fn g(k: K) -> String { format!(\"{}\", k) }"), "without its `Display`");
     thr_refused(&["g"], &f("pub fn g(p: &Arc<P>) { let o = p.files.lock().take(); }"), "unknown method `T2::take`");
+}
+
+/// A unit with a writer of `write!` (`Unit::fmt_writers`): `crate::con::W`
+/// in a second file, an object `O`, two system registers and an opaque
+/// `halt`.
+const CON_FILE: UnitFile = UnitFile { file: "src/con.rs", rust_module: "crate::con" };
+const FMT: Unit = Unit {
+    objects: &[Object { name: "O", fields: &["x", "a"] }],
+    files: &[CON_FILE],
+    sys_regs: &[SysReg { reg: "esr_el1", field: "ESR_EL1" }, SysReg { reg: "far_el1", field: "FAR_EL1" }],
+    extern_opaque: &[ExternOpaque { path: "crate::h::halt", sig: "fn halt() -> !", reason: "a test" }],
+    features: &["on"],
+    only: &["f"],
+    fmt_writers: &[FmtWriter { path: "crate::con::W", reason: "a test" }],
+    ..T
+};
+const CON: &str = "use core::fmt::{self, Write};\npub struct W;\nimpl Write for W { fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) } }\n";
+const FMT_H: &str = "pub struct O { pub x: [u64; 31], pub a: u64 }\n";
+
+fn fmtw_with(con: &str, src: &str) -> Result<String, String> {
+    translate_files(&FMT, &format!("{FMT_H}{src}"), &[(&CON_FILE, con.to_string())], &[], &[])
+}
+
+fn fmtw_ok(src: &str) -> String {
+    fmtw_with(CON, src).unwrap_or_else(|e| panic!("{e}\n{src}"))
+}
+
+fn fmtw_refused(src: &str, msg: &str) {
+    match fmtw_with(CON, src) {
+        Ok(t) => panic!("translated:\n{t}"),
+        Err(e) => assert!(e.contains(msg), "{e}"),
+    }
+}
+
+#[test]
+fn formatted_output() {
+    // `writeln!` into the writer: the arguments in order, then
+    // `Rust.writeFmt` with the formatter and `write_str` as parameters; the
+    // template is the format string with `writeln!`'s newline.
+    let t = fmtw_ok(
+        "pub fn f(o: &O, k: u64) { let mut w = crate::con::W; use core::fmt::Write; \
+         let s: &str = \"ab\"; let _ = writeln!(w, \"{} {:#018x} {:<2} {{}}\", k, o.a, s); let _ = write!(w, \"x\"); }",
+    );
+    assert!(t.contains("(core_fmt : Rust.Fmt → List (List UInt8))"), "{t}");
+    assert!(t.contains("(W_write_str : List UInt8 → St → Rust.Out (Rust.Result Unit Unit × St))"), "{t}");
+    assert!(t.contains("Rust.writeFmt core_fmt W_write_str ({ template := ([(123 : UInt8), (125 : UInt8), (32 : UInt8)"), "{t}");
+    assert!(t.contains("(125 : UInt8), (10 : UInt8)] : List UInt8), args := [Rust.FmtArg.int k.toNat, Rust.FmtArg.int (st.O_a o).toNat, Rust.FmtArg.str s] } : Rust.Fmt)"), "{t}");
+    assert!(t.contains("template := ([(120 : UInt8)] : List UInt8), args := []"), "{t}");
+    // Several `mrs` reads in one block; `let (a, b): (u64, u64);`.
+    let t = fmtw_ok(
+        "pub fn f() -> u64 { let (a, b): (u64, u64); unsafe { core::arch::asm!(\"mrs {}, esr_el1\", \"mrs {}, far_el1\", out(reg) a, out(reg) b) } a ^ b }",
+    );
+    assert!(t.contains("let a := c.ESR_EL1\nlet b := c.FAR_EL1"), "{t}");
+    // `(lo..hi).step_by(k)` over `usize` when the body indexes with the
+    // variable; an object reference's address; a `-> !` function ending in
+    // the opaque `halt`; `cfg_attr` adding a lint attribute.
+    let t = fmtw_ok(
+        "#[cfg_attr(feature = \"on\", allow(dead_code))]\npub fn f(o: &O) -> ! { let mut w = crate::con::W; \
+         for i in (0..31).step_by(2) { let _ = writeln!(w, \"{}\", o.x[i]); } \
+         let _ = writeln!(w, \"{:#x}\", o as *const _ as usize + 8); crate::h::halt() }",
+    );
+    assert!(t.contains("@Rust.forRangeStep St (Unit × St) (0 : UInt64) (31 : UInt64) (2 : UInt64)"), "{t}");
+    assert!(t.contains("Rust.index (31 : UInt64).toNat (st_1.O_x o) i"), "{t}");
+    assert!(t.contains("Rust.add c.ov o (8 : UInt64)") && t.contains("Rust.bind (halt st_"), "{t}");
+    // Refused: placeholders other than the next argument's, a named
+    // argument, a count that does not match, a writer that is not one,
+    // arguments other than integers and strings, other imports, other
+    // attributes, a register outside `sys_regs`.
+    let w = |fmt: &str| format!("pub fn f(k: u64) {{ let mut w = crate::con::W; let _ = writeln!(w, {fmt}); }}");
+    fmtw_refused(&w("\"{0}\", k"), "placeholders");
+    fmtw_refused(&w("\"{k}\""), "placeholders");
+    fmtw_refused(&w("\"{:?}\", k"), "placeholders");
+    fmtw_refused(&w("\"{:1$}\", k, k"), "placeholders");
+    fmtw_refused(&w("\"{:.*}\", k, k"), "placeholders");
+    fmtw_refused(&w("\"{} {}\", k"), "placeholders");
+    fmtw_refused(&w("\"{\", k"), "placeholders");
+    fmtw_refused(&w("\"{a}\", a = k"), "placeholders");
+    fmtw_refused(&w("\"{}\", k == 0"), "integers and strings only");
+    fmtw_refused("pub fn f(k: u64) { let _ = writeln!(k, \"x\"); }", "into a local writer");
+    fmtw_refused("pub fn f(k: u64) { let mut w = crate::con::W; let f = \"{}\"; let _ = writeln!(w, f, k); }", "format string literal");
+    fmtw_refused("pub fn f() { use core::fmt::Debug; }", "`core::fmt::Write` only");
+    fmtw_refused("#[cfg_attr(feature = \"on\", inline)]\npub fn f() {}", "unsupported attribute");
+    fmtw_refused(
+        "pub fn f() -> u64 { let (a, b): (u64, u64); unsafe { core::arch::asm!(\"mrs {}, esr_el1\", \"mrs {}, sctlr_el1\", out(reg) a, out(reg) b) } a }",
+        "not a system register of the unit",
+    );
+    for con in [
+        "use core::fmt::{self, Write};\npub struct W { a: u64 }\nimpl Write for W { fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) } }\n",
+        "pub struct W;\n",
+    ] {
+        match fmtw_with(con, "pub fn f() {}") {
+            Ok(t) => panic!("translated:\n{t}"),
+            Err(e) => assert!(e.contains("must be a unit struct with an `impl core::fmt::Write`"), "{e}"),
+        }
+    }
+    // Without a writer, `write!` stays outside the subset.
+    refused("pub fn f(k: u64) { let _ = writeln!(k, \"{}\", k); }", "unsupported macro `writeln!`");
 }

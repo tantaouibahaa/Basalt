@@ -10,6 +10,13 @@ impl<'a> Fcx<'a> {
         !self.cx.unit.mutex_type.is_empty()
     }
 
+    /// `&str` values and string literals: in the `os` crate, and in a unit
+    /// with a writer of `write!` (`Unit::fmt_writers`), where they are only
+    /// constants, results and arguments of `write!`.
+    pub(super) fn strs(&self) -> bool {
+        self.os() || !self.cx.unit.fmt_writers.is_empty()
+    }
+
     /// Library calls of the system call layer; `None` for any other call.
     pub(super) fn os_call(&mut self, c: &'a syn::ExprCall, full: &str, args: &[&'a Expr], env: Env, k: K<'a>) -> Option<R<String>> {
         if !self.os() {
