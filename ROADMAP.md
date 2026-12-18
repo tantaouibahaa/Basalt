@@ -122,8 +122,11 @@ explicit, justified assumption.
      auxiliary recursor now takes the flag of the inductive type it
      eliminates, so its iota is typed when that type may be a
      proposition ("The judgment collapsed through auxiliary recursors").
-     Injectivity itself, iota and `ProjInstOK` remain ("Injectivity of
-     the full judgment").
+     Injectivity is being proved fragment by fragment
+     (`selfcheck/README.md`, "Injectivity fragment by fragment"): it
+     holds for the judgment without eta, proof irrelevance and structure
+     eta (F1); proof irrelevance (F2), eta and structure eta (F3) and the
+     full theory with iota and `ProjInstOK` (F4) remain.
    - A sound checker that runs on real exports: the proved reference
      checker, extracted to executable code and run in CI next to the
      kernel and `checker2`.

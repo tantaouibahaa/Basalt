@@ -195,6 +195,11 @@ the functions not translated, and others).
   `selfcheck/tests/NestedCollapse.lean` records that the attack now
   needs typed redexes and that, given injectivity, they have none; no
   corpus verdict changed.
+- Injectivity is proved for the fragment of the judgment without
+  function eta, proof irrelevance and structure eta, typed beta and
+  typed iota included (`selfcheck/Selfcheck/DefEqT.lean`: it maps into
+  the untyped fragment, where Church–Rosser holds), the first of four
+  fragments in `selfcheck/README.md`.
 - Still open: injectivity of definitional equality for the full judgment
   (and with it subject reduction for iota and `ProjInstOK`), and an
   extracted, proved-sound checker run on real exports in CI.
