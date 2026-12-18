@@ -5,7 +5,8 @@
 //! consequences of injectivity: `InstSeq.lean`, `Congr.lean`, `Walk.lean`,
 //! `Obstruction.lean`, `Unique.lean`, `ProjIota.lean`, `CtorShape.lean`,
 //! `InjReplay.lean`, the record of the collapse typed beta stops,
-//! `Collapse.lean`, and the first fragment of injectivity, `DefEqT.lean`)
+//! `Collapse.lean`, and the first two fragments of injectivity,
+//! `DefEqT.lean` and `DefEqP.lean`)
 //! elaborates and round trips through both kernels with
 //! standard axioms only.
 //!
@@ -39,9 +40,9 @@ fn frontend() -> Frontend {
     assert!(errs.is_empty(), "Prelude:\n{}", errs.join("\n"));
     fe.search_path = vec![root().join("stdlib"), root().join("selfcheck")];
     fe.mark_loaded(&root().join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Collapse\nimport Selfcheck.DefEqT\n";
+    let src = "import Selfcheck.Collapse\nimport Selfcheck.DefEqP\n";
     let errs = errors(src, &fe.process_source(src));
-    assert!(errs.is_empty(), "Selfcheck.Collapse, Selfcheck.DefEqT:\n{}", errs.join("\n"));
+    assert!(errs.is_empty(), "Selfcheck.Collapse, Selfcheck.DefEqP:\n{}", errs.join("\n"));
     fe
 }
 
@@ -140,6 +141,12 @@ fn metatheory_round_trip() {
                 "Selfcheck.Replays.defEqT_sort_ne_pi",
                 "Selfcheck.Replays.defEqT_spine_inj",
                 "Selfcheck.Replays.defEqT_spine_ne_pi",
+                "Selfcheck.DefEqP.isDefEq",
+                "Selfcheck.DefEqT.defEqP",
+                "Selfcheck.ctxP_wf",
+                "Selfcheck.probes_defEqP",
+                "Selfcheck.defEqP_untypedBeta",
+                "Selfcheck.isDefEq_untypedBeta",
             ] {
                 assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
             }

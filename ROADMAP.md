@@ -126,7 +126,13 @@ explicit, justified assumption.
      (`selfcheck/README.md`, "Injectivity fragment by fragment"): it
      holds for the judgment without eta, proof irrelevance and structure
      eta (F1); proof irrelevance (F2), eta and structure eta (F3) and the
-     full theory with iota and `ProjInstOK` (F4) remain.
+     full theory with iota and `ProjInstOK` (F4) remain. For F2 the
+     planned induction does not close, and the route left,
+     normalization, is research of many months that covers F2 and F3
+     only in environments without `Eq`: Lean's theory with `Eq` is not
+     normalizing, and no route to F4 is known ("F2: the route"). Until
+     one is, `InjWF` stays a stated hypothesis; whether v1 needs it
+     discharged is open.
    - A sound checker that runs on real exports: the proved reference
      checker, extracted to executable code and run in CI next to the
      kernel and `checker2`.

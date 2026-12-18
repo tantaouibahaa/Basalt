@@ -71,7 +71,9 @@ inductive types (fourth). It contains:
   `Selfcheck/CtorShape.lean` (the shape of structures in replayed
   environments) and `Selfcheck/InjReplay.lean` (the results in replayed
   environments); `Selfcheck/DefEqT.lean`, the first fragment of
-  injectivity (see "Injectivity fragment by fragment");
+  injectivity, and `Selfcheck/DefEqP.lean`, the second one and why its
+  planned proof does not go through (see "Injectivity fragment by
+  fragment" and "F2: the route");
   and `Selfcheck/Collapse.lean`, the record of how
   `IsDefEq` related every two terms while beta was untyped, and of why
   typed beta stops it (see "The judgment collapsed under untyped
@@ -755,14 +757,20 @@ through replay invariants in the style of `Env.OrthoInv`).
    preserving sorts contains `IsDefEq`. The reduction has to leave out
    iota and projection reduction on propositions (as `IsDefEq` does
    unless the redex is typed), and they join proof irrelevance, eta and
-   structure eta as typed steps. Confluence of the smaller reduction is
-   engineering (the proofs above with a flag); commuting the typed steps
-   with it is not: from `h ≡ h'` by proof irrelevance and `h ⇛ h₁` one
-   needs `h₁` to be a proof of the same proposition, which is subject
-   reduction, which needs Π- and spine injectivity (`beta_sr_inj`,
+   structure eta as typed steps. It has to leave out untyped beta too
+   (`defEqP_untypedBeta`, see "F2: the route"), so every consuming step
+   of the reduction keeps its typing premise. This was first thought to
+   leave a smaller untyped reduction whose confluence is engineering; it
+   does not: with typed beta, already the confluence of the reduction
+   needs subject reduction (a redex whose argument the other step
+   reduces must still have a typed argument), and so does commuting the
+   typed steps with it: from `h ≡ h'` by proof irrelevance and `h ⇛ h₁`
+   one needs `h₁` to be a proof of the same proposition. Subject
+   reduction needs Π- and spine injectivity (`beta_sr_inj`,
    `projIota_sr` take them as hypotheses). The circle closes only with
    an induction that both the confluence and the subject reduction
-   respect, which is the open part.
+   respect, which is the open part; "F2: the route" shows that counting
+   consuming steps is not such an induction.
 3. *Erasure* (proofs to one irrelevant constant, β/δ/ι/ζ plus η on the
    erased terms): erasure is defined by typing, the middle terms of a
    `trans` chain are untyped, and "the erasure of a redex reduces to the
@@ -821,18 +829,24 @@ to the previous one, each with its own statements:
 1. **F1** (`DefEqT.lean`, done): every rule but function eta, proof
    irrelevance and structure eta, with typed beta and the typing
    premises of iota and projection reduction as `IsDefEq` states them.
-2. **F2**: plus proof irrelevance, with no large elimination from
-   `Prop`. Church–Rosser modulo proof irrelevance: `a ≡ b` gives
-   `a ⇛ₜ* a'`, `b ⇛ₜ* b'` and `a'`, `b'` equal up to proofs of a common
-   proposition, where `⇛ₜ` is the parallel reduction whose iota and
-   projection reduction on possible propositions (auxiliary recursors
-   through such a `J` included) keep their typing premises; the
-   induction is on the number of consuming steps, not on derivation
-   height (route 1 above fails on height).
+2. **F2** (`DefEqP.lean`): plus proof irrelevance, with no large
+   elimination from `Prop`. The plan was Church–Rosser modulo proof
+   irrelevance: `a ≡ b` gives `a ⇛ₜ* a'`, `b ⇛ₜ* b'` and `a'`, `b'`
+   equal up to proofs of a common proposition, where `⇛ₜ` is the
+   parallel reduction whose iota and projection reduction on possible
+   propositions (auxiliary recursors through such a `J` included) keep
+   their typing premises, by induction on the number of consuming steps
+   rather than on derivation height (route 1 above fails on height).
+   That induction does not close, `⇛ₜ` has to type beta as well, and
+   the fragment has to exclude large elimination from quotients of
+   propositions; the remaining route is normalization: see "F2: the
+   route", which records the decision. Not proved.
 3. **F3**: plus function eta and structure eta.
 4. **F4**: the full theory: `InjWF` for replayed environments, then
    `PiInj` in well-formed contexts, `ProjInstOK`, subject reduction for
-   iota, and that restoration preserves typing.
+   iota, and that restoration preserves typing. Lean's theory, with
+   `Eq` eliminating into types, is not normalizing, so the route chosen
+   for F2 cannot reach it ("F2: the route").
 
 **F1.** `DefEqT` is `IsDefEq` without `eta`, `proofIrrel` and
 `structEta`, every other rule stated as in `IsDefEq` (typing premises
@@ -871,6 +885,146 @@ untyped steps, and an untyped beta or iota step is not a step of
 fragments need subject reduction for. Spine injectivity holds for
 constructors too here, since without proof irrelevance two constructors
 of a proposition are not equal.
+
+### F2: the route
+
+The plan for F2 left one risk to settle before any proof: whether an
+induction on the number of consuming steps (beta, and iota and
+projection reduction on possible propositions) survives subject
+reduction, which copies an argument's derivation through
+`HasType.subst`. It does not, and the fallback, normalization, is the
+only route left. This section records why, and the decision.
+
+**Why the reduction must type beta.** `DefEqP` (`DefEqP.lean`) is
+`IsDefEq` without function eta and structure eta. Under `P : Prop` (a
+well-formed context, and no constant is needed), the bodies of
+`fun x : (Type → P) => x Prop` and `fun x => x (Prop → Prop)` are two
+proofs of `P`, so the functions are equal, and by congruence so are
+their applications to the identity on `Type`, which does not have type
+`Type → P`. Untyped beta takes these to `Prop` and to `Prop → Prop`:
+
+```lean
+theorem DefEqP.isDefEq (h : DefEqP env U Γ a b) : IsDefEq env U Γ a b
+theorem DefEqT.defEqP (h : DefEqT env U Γ a b) : DefEqP env U Γ a b
+theorem defEqP_untypedBeta (hc : Env.Closed env) (ho : Env.Ortho env) :
+    ∃ Γ a b, CtxWF env U Γ ∧ DefEqP env U Γ a b ∧ ¬ PConv env (lctx Γ) a b ∧
+      PRedStar env (lctx Γ) a (.sort .zero) ∧ PRedStar env (lctx Γ) b propToProp
+theorem isDefEq_untypedBeta  -- the same for IsDefEq
+```
+
+So no equivalence containing untyped beta and `DefEqP` keeps sorts
+apart from Π-types, as `isDefEq_not_pconv` showed for untyped iota: the
+reduction `⇛ₜ` of a Church–Rosser argument has to type every consuming
+step, beta included (beta's premise is on an arbitrary argument, not
+only on proofs). Then already the *confluence* of `⇛ₜ` needs subject
+reduction: in the diamond, when one step contracts `(fun x : A => b) a`
+and the other reduces `A` and `a`, contracting the second result needs
+the reduced argument to have the reduced type. Route 2 above assumed
+the reduction could stay untyped outside iota; it cannot.
+
+**The induction on consuming steps does not close.** Commuting `⇛ₜ`
+with the proof-irrelevance pairs, and confluence of `⇛ₜ`, both need
+subject reduction for the typing premises they carry. Subject reduction
+for a beta step inverts the typing of the redex and applies Π-injectivity
+to a conversion *inside* that typing derivation, which is itself a
+premise (of a `proofIrrel` step, or of a typed step of `⇛ₜ`). So the
+induction has to go from a conversion into the conversions nested in its
+premises, and it has to apply again to the typings that subject
+reduction produces, since a Church–Rosser proof reduces the same proofs
+repeatedly. Counting steps:
+
+- *What survives.* `IsDefEq.subst` sends each step of a conversion to
+  one step of the same rule (a beta step stays one beta step, its
+  premise substituted), so the number of consuming steps of each single
+  conversion is preserved by `HasType.subst`.
+- *What does not.* That count does not decrease into premises: a
+  conversion nested in a premise can have more steps than the one
+  containing it, so it cannot be the measure. A measure that does
+  decrease into premises (height, nesting depth of conversions, or the
+  count summed over the whole derivation) is increased by substitution,
+  because `HasType.subst` grafts the argument's derivation, conversions
+  included, under every typing premise of the body's derivation that
+  mentions the variable. Example: under `P : Prop`, `A : Type`,
+  `g : (z : A) → (fun w : A => P) z` and `k : (fun _ : Type => A) Prop`,
+  `k : A` needs one conversion (a beta step with premise `Prop : Type`),
+  and `g x : P` for `x : A` needs one (a beta step with premise `x : A`,
+  a leaf). In `(fun x : A => g x) k : P` the two conversions sit side by
+  side; in the reduct `g k : P`, built by substitution, the premise of
+  `g`'s beta step is `k : A`, so a conversion now sits inside a
+  conversion's premise. Each reduction can deepen the nesting by the
+  argument's, and duplicate it (`fun x => h (g x) (g x)`): the subject
+  reduction a later step needs is about derivations above the bound.
+
+No measure on derivations both decreases into premises and is stable
+under that grafting; this is why subject reduction and Church–Rosser for
+dependent types with typed conversion are proved through normalization,
+or, for pure type systems without proof irrelevance, through annotated
+syntax (Adams, "Pure type systems with judgemental equality", 2006;
+Siles and Herbelin, "Pure type system conversion is always typable",
+2012), whose first step (typed equality implies untyped conversion)
+proof irrelevance breaks. Two variants were checked and fail the same
+way: replacing a typing premise of `⇛ₜ` by "a reduct of a typed term"
+makes the diamond go through without subject reduction, but not the
+substitution lemma the triangle needs (substituting a reduct of
+`u₀ : A₀` for `x : A` needs `A₀ ≡ A`, which is subject reduction again),
+and closing it under substitution as well moves the whole problem into
+"no such reduct of a proof is a type", which is subject reduction and
+uniqueness.
+
+**The fragment needs a second restriction.** "No large elimination
+from `Prop`" must exclude `Quot.lift` on a quotient of a proposition
+into a type, not only recursors. With `α : Prop`, `r`, `q : Quot r` and
+`a : α` in a well-formed context, `q ≡ Quot.mk r a` by proof
+irrelevance, so `Quot.lift (fun _ : α => Prop) h q ≡ Prop` (untyped
+`quotLift`, then typed beta), though `Quot.lift … q` is stuck and not a
+proof: Church–Rosser modulo proof irrelevance fails for it (it would
+make `Prop` a proof). This is K-like large elimination, the case
+normalization proofs exclude; it is a restriction on terms, not on
+environments, so the simplest F2 has no `QUOT`.
+
+**Normalization.** A logical relation for the theory without large
+elimination from `Prop` is plausible: Coq's `SProp` (Gilbert, Cockx,
+Sozeau and Tabareau, "Definitional proof-irrelevance without K", 2019)
+has definitional proof irrelevance and no such elimination, and its
+metatheory goes through a logical relation in which propositions get
+the trivial relation; Abel and Coquand's non-normalization ("Failure of
+normalization in impredicative type theory with proof-irrelevant
+propositional equality", 2020) needs an equality in an impredicative,
+proof-irrelevant `Prop` that eliminates into types. It would give `InjWF`
+directly, for full `IsDefEq` (a logical relation handles function and
+structure eta as well), so it covers F2 and F3 at once. Its cost:
+
+- *Impredicativity.* The formalized relation for `SProp` is
+  predicative. With an impredicative `Prop`, a proposition
+  `(A : Type 5) → B` quantifies over a higher universe, so a relation
+  defined by recursion on levels is not well founded, and the known fix
+  is reducibility candidates, as in the normalization proofs of the
+  Calculus of Constructions and of CIC (Werner, 1994). On top of that:
+  universe parameters (levels are not numbers), mutual, nested and
+  indexed inductive types, structure eta, literals. No formalization of
+  this exists for a Lean-like theory; it is a project of many months.
+- *Reach.* It cannot give F4. Lean's `Eq` eliminates into every sort
+  (one constructor, no fields), and Lean's theory with it is not
+  normalizing (Abel and Coquand's counterexample uses exactly
+  impredicative `Prop`, definitional proof irrelevance and such an
+  equality), so no normalizing logical relation exists for it. The
+  Prelude and every corpus file with `Eq` (every one with `QUOT`, which
+  needs it) are outside the fragment.
+
+**Decision.** The induction on consuming steps is refuted as a proof
+method; normalization is the only route left, so it is the route for F2
+and F3: `InjWF env U` for environments without large elimination from
+`Prop` and without `QUOT`. It is not started here: it is research of
+many months, and its result covers no real export. For F4 no route is
+known: the full theory is not normalizing, and the syntactic route needs
+subject reduction, which needs F4's own injectivity. `InjWF` stays the
+single, stated hypothesis of everything downstream of injectivity
+("Injectivity of the full judgment"); whether closing self-verification
+means discharging it is a scope decision, not a proof step. A change of
+syntax would make proof irrelevance syntactic (Coq marks binders and
+case expressions with their relevance), and with it Church–Rosser of
+erased terms; that is a change of the export format and of the kernels,
+and is not proposed here.
 
 ### The judgment collapsed under untyped beta (`Collapse.lean`)
 
@@ -1665,8 +1819,11 @@ every procedure as state, with its invariant in `Sound`.
   (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`). For the
   fragment without eta, proof irrelevance and structure eta (`DefEqT`,
   typed beta and typed iota included) every field of `InjWF` holds, with
-  `DefEqU` conclusions ("Injectivity fragment by fragment", F1); zeta is
-  proved outright and delta given `ProjInstOK`. Still open: subject
+  `DefEqU` conclusions ("Injectivity fragment by fragment", F1); for
+  the fragment with proof irrelevance (F2) the planned induction does
+  not close and the only route left, normalization, is not started
+  ("F2: the route"); zeta is proved outright and delta given
+  `ProjInstOK`. Still open: subject
   reduction for iota (the pieces are listed under "Iota and projection
   reduction"), discharging `ProjInstOK` (it quantifies over every
   context, so `InjWF` alone does not give it), and that restoration
