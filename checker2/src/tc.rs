@@ -126,16 +126,17 @@ fn has_loose(e: &Expr, k: u32) -> bool {
 
 impl<'e> TC<'e> {
     pub fn new(env: &'e Env, lparams: Vec<Name>) -> Self {
+        let memory = if env.memory == 0 { MEMORY } else { env.memory };
         TC {
             env,
             ctx: Vec::new(),
             last_id: 0,
             lparams,
             fuel: FUEL,
-            mem: MEMORY,
+            mem: memory,
             depth: 0,
             in_shortcut: false,
-            open_room: MEMORY / OPEN_SHARE,
+            open_room: memory / OPEN_SHARE,
             infer_cache: FxHashMap::default(),
             numeral_cache: HashMap::new(),
             whnf_cache: FxHashMap::default(),

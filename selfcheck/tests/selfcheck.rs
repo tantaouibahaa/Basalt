@@ -26,7 +26,10 @@
 //! counted, not compared. The Prelude (`stdlib/Prelude.lean`, exported and
 //! checked in full) and the slow cases (`HEAVY_CASES`) run only with
 //! `SELFCHECK_HEAVY=1`. `SELFCHECK_ONLY=a,b` restricts the run to the cases
-//! whose names start with `a` or `b`.
+//! whose names start with `a` or `b`; `SELFCHECK_BLOCKED=1` tries the
+//! `BLOCKED` cases too, and `SELFCHECK_MEMORY=n` and `SELFCHECK_PART=n` set
+//! the kernel's memory budget and the size of the parts (see `BUDGETS` and
+//! `PARTS`) for every case, for measurements.
 
 #[path = "../../checker2/tests/common/mod.rs"]
 mod c2b;
@@ -49,34 +52,18 @@ const BLOCKED: &[(&str, &str)] = &[
          3 minutes",
     ),
     (
-        "nat_accel_bool_swapped",
-        "the gate is off, so `Nat.mod 7 3` unfolds, and beta is typed: the \
-         reference checker infers every argument it contracts, with no caches; \
-         the kernel's re-check of the `decide` proof exceeds its memory budget \
-         (at four times the budget it did not finish in 15 minutes)",
-    ),
-    (
         "nat_accel_symbolic",
-        "a chain of 60 symbolic additions, re-reduced without a `whnf` cache, \
-         now with every contracted argument inferred (beta is typed): did not \
-         finish in 30 minutes",
-    ),
-    (
-        "hint_abbrev_first",
-        "needs lazy delta: unfolding `Nat.land x c` (`x` a variable) before \
-         the abbreviation follows a 2^64-step loop",
+        "a chain of 60 symbolic additions: every level of the chain is \
+         re-reduced through copies of the same term that the kernel's caches \
+         compare structurally, so the cost grows exponentially with the length \
+         (12 additions take about 3 s, each 2 more about 2.5 times as long)",
     ),
     (
         "nat_accel_user_add",
         "`Nat.mul 30 20` over a user `Nat.add` that recurses on its first \
          argument nests 20 reductions of a major premise; the kernel's \
-         re-check of the `decide` proof exceeds its recursion limit (10 \
-         levels pass, 15 do not)",
-    ),
-    (
-        "nat_accel_matches_unfolding",
-        "160 comparisons with unaccelerated copies whose unary `mod` loop is \
-         exponential without a `whnf` cache: did not finish in 25 minutes",
+         re-check of the `decide` proof exceeds its memory budget even at \
+         twice the default (10 GB resident)",
     ),
 ];
 
@@ -86,9 +73,10 @@ const BLOCKED: &[(&str, &str)] = &[
 /// `nat_accel_big` evaluates every operation) and five of the generated
 /// nested cases (`tests/nested`: an accepted tree with `Tree.rec_1`, a
 /// wrong computation, a negative occurrence, dropped parameters, a taken
-/// auxiliary recursor name); `corpus/Nested.lean` takes about 15 s.
+/// auxiliary recursor name); `corpus/Nested.lean` takes about 23 s.
 const HEAVY_CASES: &[&str] = &[
     "whnf_cache_",
+    "nat_accel_matches_unfolding",
     "nat_wrong_beq",
     "nat_wrong_ble",
     "nat_wrong_div",
@@ -152,6 +140,117 @@ const HEAVY_CASES: &[&str] = &[
     "nested_under_lambda",
 ];
 
+/// Kernel memory budgets (DESIGN.md §7a) for the cases whose `decide`
+/// proofs are legitimately larger than the default
+/// (`kernel::tc::DEFAULT_MAX_MEMORY` = 2^22 units): the budget is raised
+/// while that case's theorems are elaborated, and the final round trip
+/// replays every corpus theorem with the largest budget used
+/// (`export::replay` with the same budget, `checker2` with its own default
+/// scaled by the same factor). A larger budget can only turn a resource
+/// error into a verdict, never change an acceptance or a rejection; no
+/// default is raised. The Prelude's part with `List.length_take` and
+/// `List.length_zipWith` needs it. `SELFCHECK_MEMORY=n` sets the budget of
+/// every case (for measurements).
+const BUDGETS: &[(&str, u64)] = &[("Prelude.lean", 1 << 23)];
+
+/// The kernel memory budget for a case.
+fn budget(stem: &str) -> u64 {
+    if let Some(n) = std::env::var("SELFCHECK_MEMORY").ok().and_then(|v| v.parse().ok()) {
+        return n;
+    }
+    BUDGETS
+        .iter()
+        .find(|(b, _)| stem.starts_with(b))
+        .map_or(kernel::tc::DEFAULT_MAX_MEMORY, |(_, n)| *n)
+}
+
+/// Accepted files decided in parts of this many declarations
+/// (`Selfcheck/Chunks.lean`): each part is its own theorem, decided in the
+/// environment the parts before it build (`envAfter`), so the kernel
+/// re-checks each evaluation as a separate declaration, with its own caches
+/// and memory budget, and no part re-evaluates the proofs before it. The
+/// parts are joined by `accepts_append`. `SELFCHECK_PART=n` sets the size
+/// for every accepted file (for measurements).
+const PARTS: &[(&str, usize)] = &[
+    ("Prelude.lean", 10),
+    ("Nested.lean", 10),
+    ("nat_accel_matches_unfolding", 20),
+];
+
+fn part_size(stem: &str) -> Option<usize> {
+    if let Some(n) = std::env::var("SELFCHECK_PART").ok().and_then(|v| v.parse().ok()) {
+        return Some(n);
+    }
+    PARTS.iter().find(|(b, _)| stem.starts_with(b)).map(|(_, n)| *n)
+}
+
+/// Split the converted file's `decls` into parts of `k` declarations:
+/// the new body and the theorems deciding each part and joining them into
+/// `verdict`, or `None` when there is only one part. With `n` parts:
+///
+/// ```text
+/// def part{j} : List Decl := [...]                       -- j < n
+/// def tail{n-1} := part{n-1}   def tail{j} := part{j} ++ tail{j+1}
+/// def decls : List Decl := tail0
+/// def env0 : Env := .nil       def env{j+1} : Env := envAfter F env{j} part{j}
+/// theorem part{j}_ok : isSome (checkDecls F env{j} part{j}) = true := by decide
+/// theorem tail{j}_ok : isSome (checkDecls F env{j} tail{j}) = true :=
+///   accepts_append part{j}_ok tail{j+1}_ok
+/// theorem verdict : accepts F .nil decls = true := tail0_ok
+/// ```
+///
+/// (definitions rather than nested terms, which would exceed the parser's
+/// nesting limit for the Prelude).
+fn split_decide(body: &str, k: usize) -> Option<(String, String)> {
+    const HEAD: &str = "\ndef decls : List Decl := [\n  ";
+    let at = body.find(HEAD)?;
+    let list = body[at + HEAD.len()..].trim_end().strip_suffix(']')?;
+    let items: Vec<&str> = list.split(",\n  ").collect();
+    if items.len() <= k {
+        return None;
+    }
+    let chunks: Vec<&[&str]> = items.chunks(k).collect();
+    let n = chunks.len();
+    let mut out = body[..at].to_string();
+    for (j, c) in chunks.iter().enumerate() {
+        let _ = write!(out, "\ndef part{j} : List Decl := [\n  {}]\n", c.join(",\n  "));
+    }
+    let _ = writeln!(out, "\ndef tail{} : List Decl := part{}", n - 1, n - 1);
+    for j in (0..n - 1).rev() {
+        let _ = writeln!(out, "def tail{j} : List Decl := part{j} ++ tail{}", j + 1);
+    }
+    let _ = writeln!(out, "def decls : List Decl := tail0");
+    let _ = writeln!(out, "def env0 : Env := .nil");
+    for j in 0..n - 1 {
+        let _ = writeln!(out, "def env{} : Env := Selfcheck.envAfter {FUEL} env{j} part{j}", j + 1);
+    }
+    let mut thms = String::new();
+    for j in 0..n {
+        let _ = writeln!(
+            thms,
+            "theorem part{j}_ok : Option.isSome (Selfcheck.checkDecls {FUEL} env{j} part{j}) = true := by decide"
+        );
+    }
+    let _ = writeln!(
+        thms,
+        "theorem tail{}_ok : Option.isSome (Selfcheck.checkDecls {FUEL} env{} tail{}) = true := part{}_ok",
+        n - 1,
+        n - 1,
+        n - 1,
+        n - 1
+    );
+    for j in (0..n - 1).rev() {
+        let _ = writeln!(
+            thms,
+            "theorem tail{j}_ok : Option.isSome (Selfcheck.checkDecls {FUEL} env{j} tail{j}) = true := \
+             Selfcheck.accepts_append part{j}_ok tail{}_ok",
+            j + 1
+        );
+    }
+    let _ = writeln!(thms, "theorem verdict : Selfcheck.accepts {FUEL} .nil decls = true := tail0_ok");
+    Some((out, thms))
+}
+
 fn heavy_enabled() -> bool {
     std::env::var_os("SELFCHECK_HEAVY").is_some_and(|v| v != "0")
 }
@@ -190,7 +289,7 @@ fn infos(src: &str, msgs: &[elab::Message]) -> Vec<String> {
 
 /// A tactic frontend with the Prelude and the formalization loaded.
 fn selfcheck_frontend() -> Frontend {
-    frontend_importing("import Selfcheck.NestedSound\n")
+    frontend_importing("import Selfcheck.Chunks\n")
 }
 
 /// A tactic frontend with the Prelude and the given imports loaded.
@@ -209,10 +308,19 @@ fn frontend_importing(src: &str) -> Frontend {
 /// `export::replay` and `checker2` both accept the frontend's
 /// declarations, with standard axioms only.
 fn round_trip(fe: &Frontend, what: &str) {
+    round_trip_with(fe, what, kernel::tc::DEFAULT_MAX_MEMORY);
+}
+
+/// `round_trip` with the kernel memory budget `memory` (see `BUDGETS`):
+/// `export::replay` gets it, and `checker2` its own default scaled by the
+/// same factor.
+fn round_trip_with(fe: &Frontend, what: &str, memory: u64) {
     let text = export::write(&fe.decls, Some(&fe.env));
-    let v = export::replay(&text);
+    let opts = export::Options { max_memory: memory, ..Default::default() };
+    let v = export::replay_with(&text, &opts).0;
     assert!(v.is_accept(), "{what}: export::replay: {v:?}");
-    let r = checker2::check_export_report(&text);
+    let factor = memory.div_ceil(kernel::tc::DEFAULT_MAX_MEMORY).max(1);
+    let r = checker2::check_export_report_with(&text, checker2::tc::MEMORY * factor);
     assert!(
         matches!(r.verdict, checker2::Verdict::Accept),
         "{what}: checker2: {:?}",
@@ -244,6 +352,8 @@ fn formalization_round_trip() {
             "Selfcheck.NestedOK",
             "Selfcheck.checkNested_sound",
             "Selfcheck.restore_iota",
+            "Selfcheck.lazyDelta_sound",
+            "Selfcheck.accepts_append",
         ] {
             assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
         }
@@ -377,12 +487,15 @@ fn corpus_agrees_with_checker2() {
         let mut failures = Vec::new();
         let heavy = heavy_enabled();
         let only = std::env::var("SELFCHECK_ONLY").ok();
+        let mut max_budget = kernel::tc::DEFAULT_MAX_MEMORY;
         for (i, case) in corpus(heavy).into_iter().enumerate() {
             let stem = case.name.rsplit('/').next().unwrap_or_default();
             if only.as_ref().is_some_and(|o| !o.split(',').any(|o| stem.starts_with(o))) {
                 continue;
             }
-            if let Some((_, why)) = BLOCKED.iter().find(|(b, _)| stem.starts_with(b)) {
+            if let Some((_, why)) = BLOCKED.iter().find(|(b, _)| stem.starts_with(b))
+                && std::env::var_os("SELFCHECK_BLOCKED").is_none()
+            {
                 skipped += 1;
                 let _ = writeln!(report, "skip {}: {why}", case.name);
                 continue;
@@ -442,8 +555,19 @@ fn corpus_agrees_with_checker2() {
                 .trim_end()
                 .strip_suffix(&format!("end {ns}"))
                 .expect("namespace end");
-            let src = format!("{body}\ntheorem verdict : {stmt} := by decide\n{proof}\nend {ns}\n");
+            let decide = match part_size(stem) {
+                Some(k) if accepted && conv.stop.is_none() => split_decide(body, k),
+                _ => None,
+            };
+            let src = match decide {
+                Some((body, parts)) => format!("{body}\n{parts}{proof}\nend {ns}\n"),
+                None => format!("{body}\ntheorem verdict : {stmt} := by decide\n{proof}\nend {ns}\n"),
+            };
+            let mem = budget(stem);
+            max_budget = max_budget.max(mem);
+            fe.env.set_max_memory(mem);
             let errs = errors(&src, &fe.process_source(&src));
+            fe.env.set_max_memory(kernel::tc::DEFAULT_MAX_MEMORY);
             let stop = conv
                 .stop
                 .as_ref()
@@ -477,7 +601,7 @@ fn corpus_agrees_with_checker2() {
                     case.name,
                     started.elapsed().as_secs_f64()
                 );
-                if only.is_some() {
+                if only.is_some() || heavy {
                     eprintln!("{line}");
                 }
                 let _ = writeln!(report, "{line}");
@@ -491,7 +615,9 @@ fn corpus_agrees_with_checker2() {
         );
         assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
         assert!(only.is_some() || agree >= 92, "only {agree} cases compared\n{report}");
-        round_trip(&fe, "corpus theorems");
+        let started = std::time::Instant::now();
+        round_trip_with(&fe, "corpus theorems", max_budget);
+        let _ = writeln!(report, "round trip of the corpus theorems: {:.1}s", started.elapsed().as_secs_f64());
         report
     });
     println!("{report}");

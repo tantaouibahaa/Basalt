@@ -10,6 +10,17 @@ namespace Selfcheck
 
 /-! ## Booleans and options -/
 
+theorem Env.findC_eq : (env : Env) → (c : Nat) → Env.findC env c = Env.find env c := by
+  intro env c
+  induction env with
+  | nil => rfl
+  | cons p env ih =>
+    unfold Env.findC
+    unfold Env.find
+    cases h : Nat.beq p.1 c with
+    | true => rfl
+    | false => exact ih
+
 theorem band_true {a b : Bool} (h : (a && b) = true) : a = true ∧ b = true := by
   cases a
   · cases h

@@ -220,7 +220,7 @@ fn tc_err(decl: &Name, e: Error) -> Stop {
 }
 
 impl Replay {
-    fn new() -> Self {
+    fn new(memory: u64) -> Self {
         Replay {
             state: State::Header,
             names: vec![Name::anon()],
@@ -228,7 +228,7 @@ impl Replay {
             level_depth: vec![1],
             exprs: vec![],
             expr_depth: vec![],
-            env: Env::default(),
+            env: Env::with_memory(memory),
             decls: 0,
             nonstandard: vec![],
             expected: vec![],
@@ -705,8 +705,8 @@ fn distinct(lps: &[Name]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(text: &str) -> Report {
-    let mut r = Replay::new();
+pub fn run(text: &str, memory: u64) -> Report {
+    let mut r = Replay::new(memory);
     let ends_lf = text.ends_with('\n');
     let mut pieces: Vec<&str> = text.split('\n').collect();
     if ends_lf {

@@ -281,7 +281,17 @@ are resource limits, not verdicts: export replay maps them to `RESOURCE`
   this repository's test suite (elaborated libraries, exports, case files,
   kernel tests) is 0.97M units (`ptos-spec`), a margin of 4.3×; the Nat
   tests that run thousands of unary evaluations through one checker
-  (3.8M units) raise the budget. It bounds memory, not time: the kernel
+  (3.8M units) raise the budget, as does the selfcheck corpus for the
+  `decide` proofs that evaluate its reference checker on the Prelude
+  (2^23 units for that file only; `selfcheck/tests/selfcheck.rs`,
+  `BUDGETS`), whose final round trip then gives `export::replay` the same
+  budget (`export::Options::max_memory`) and `checker2` its own default
+  scaled by the same factor (`checker2::check_export_report_with`, or
+  `checker2 --memory UNITS`; its default, `tc::MEMORY` = 2^20, is
+  unchanged). Raising a resource limit for one run can only turn a
+  `MemoryLimit`/`RESOURCE` outcome into a verdict, never change an
+  acceptance or a rejection, so it is a test-time setting and no default
+  is raised. It bounds memory, not time: the kernel
   has no work budget. **[soundness]** Exceeding it is an error, never a
   `false`, and the caches and the union-find still receive only completed
   results (a failed charge leaves an entry unwritten or drops a pending
