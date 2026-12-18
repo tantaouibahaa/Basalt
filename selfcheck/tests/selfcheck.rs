@@ -534,3 +534,49 @@ fn reference_checker_rejects_bad() {
         round_trip(&fe, "bad rejected");
     });
 }
+
+/// The judgment is inconsistent through the untyped iota of an auxiliary
+/// recursor (`NestedCollapse.lean`): a nested block of level 1 through an
+/// inductive `Two : Sort u → Sort u` with two constructors. Both kernels
+/// accept the declarations; the converted file is accepted by the reference
+/// checker, replay then accepts a closed proof of `∀ p : Prop, p`, and the
+/// reference checker rejects that theorem.
+#[test]
+fn nested_aux_iota_collapse() {
+    big_stack(|| {
+        let src = "universe u\n\
+            inductive Two (α : Sort u) : Sort u where\n  | a : Two α\n  | b : Two α\n\
+            inductive T where\n  | mk : Two T → T\n\
+            def M1 : T → Type := fun _ => Prop\n\
+            def M2 : Two T → Type := fun _ => Prop\n\
+            def MK : (x : Two T) → M2 x → M1 (T.mk x) := fun _ _ => ((p : Prop) → p → p)\n\
+            def MA : M2 (@Two.a T) := (p : Prop) → p → p\n\
+            def MB : M2 (@Two.b T) := (p : Prop) → p\n";
+        let mut base = tactic::frontend();
+        let errs = errors(src, &base.process_source(src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        let text = export::write(&base.decls, None);
+        assert!(export::replay(&text).is_accept(), "export::replay rejects the declarations");
+        assert!(
+            matches!(checker2::check_export_report(&text).verdict, checker2::Verdict::Accept),
+            "checker2 rejects the declarations"
+        );
+        let conv = selfcheck::convert(&text, "NCBase");
+        assert!(conv.stop.is_none(), "{:?}", conv.stop);
+        let mut fe = selfcheck_frontend();
+        let lean = conv.lean.replace("import Selfcheck.Decls\n", "");
+        let errs = errors(&lean, &fe.process_source(&lean));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        let src = include_str!("NestedCollapse.lean");
+        let errs = errors(src, &fe.process_source(src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        for n in [
+            "NestedCollapse.minors_eq",
+            "NestedCollapse.replays_bad",
+            "NestedCollapse.checker_rejects_bad",
+        ] {
+            assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
+        }
+        round_trip(&fe, "nested collapse");
+    });
+}

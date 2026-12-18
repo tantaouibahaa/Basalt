@@ -9,9 +9,9 @@
   telescope with its first binders dropped.
 * `IsDefEqs`: pointwise definitional equality of two lists.
 * `InjWF`: the injectivity statements of the full judgment in
-  well-formed contexts (Π, sorts, `sort ≢ pi`, inert spines). They are
-  hypotheses here: see `selfcheck/README.md`, "Injectivity of the full
-  judgment".
+  well-formed contexts (Π, sorts, `sort ≢ pi`, spines of inductive
+  types). They are hypotheses here: see `selfcheck/README.md`,
+  "Injectivity of the full judgment".
 * `Env.StructShape`: a structure is inert and its constructor's type is a
   Π-telescope that does not end in a variable, so walking it never enters
   a parameter.
@@ -56,12 +56,19 @@ inductive IsDefEqs (env : Env) (U : Nat) (Γ : Ctx) : List Expr → List Expr �
   | cons {a b : Expr} {as bs : List Expr} :
       IsDefEq env U Γ a b → IsDefEqs env U Γ as bs → IsDefEqs env U Γ (a :: as) (b :: bs)
 
+/-- An inductive type of the environment. -/
+def IndHead (env : Env) (c : Nat) : Prop :=
+  ∃ (ci : ConstInfo) (np ni : Nat) (all cs : List Nat) (r p : Bool),
+    Env.find env c = .some ci ∧ ci.kind = .induct np ni all cs r p
+
 /-- Injectivity of the full judgment in well-formed contexts: Π-types,
-sorts, sorts against Π-types, spines of inert constants (inductive types
-and constructors), and inert spines against Π-types. `DefEqU` has all
-five (`DefEqU.pi_inj`, `DefEqU.sort_inj`, `DefEqU.sort_ne_pi`,
+sorts, sorts against Π-types, spines of inductive types, and those
+spines against Π-types. `DefEqU` has all five, for every inert head
+(`DefEqU.pi_inj`, `DefEqU.sort_inj`, `DefEqU.sort_ne_pi`,
 `DefEqU.spine_inj`, and `PConv` for the last); for `IsDefEq` they are
-open. -/
+open. The spine fields are for inductive types only: for every inert
+head they fail, since two constructors (or axioms) of a proposition are
+equal by proof irrelevance (`injWF_spine_inert_false`, `Collapse.lean`). -/
 structure InjWF (env : Env) (U : Nat) : Prop where
   pi : ∀ (Γ : Ctx), CtxWF env U Γ → ∀ (A B A' B' : Expr), IsDefEq env U Γ (.pi A B) (.pi A' B') →
     IsDefEq env U Γ A A' ∧ IsDefEq env U (LocalDecl.mk A .none :: Γ) B B'
@@ -70,11 +77,24 @@ structure InjWF (env : Env) (U : Nat) : Prop where
   sortPi : ∀ (Γ : Ctx), CtxWF env U Γ → ∀ (l : Level) (A B : Expr),
     IsDefEq env U Γ (.sort l) (.pi A B) → False
   spine : ∀ (Γ : Ctx), CtxWF env U Γ → ∀ (c c' : Nat) (ls ls' : List Level) (xs ys : List Expr),
-    Inert env c → Inert env c' →
+    Inert env c → Inert env c' → IndHead env c → IndHead env c' →
     IsDefEq env U Γ (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys) →
     c = c' ∧ Level.Equivs ls ls' ∧ IsDefEqs env U Γ xs ys
   spinePi : ∀ (Γ : Ctx), CtxWF env U Γ → ∀ (c : Nat) (ls : List Level) (xs : List Expr) (A B : Expr),
-    Inert env c → IsDefEq env U Γ (Expr.apps (.const c ls) xs) (.pi A B) → False
+    Inert env c → IndHead env c → IsDefEq env U Γ (Expr.apps (.const c ls) xs) (.pi A B) → False
+
+/-- A structure is an inductive type. -/
+theorem Env.structInfo_indHead {env : Env} {S : Nat} {x : Prod Nat (Prod Nat Bool)}
+    (h : Env.structInfo env S = .some x) : IndHead env S := by
+  unfold Env.structInfo at h
+  cases hf : Env.find env S with
+  | none => rw [hf] at h; cases h
+  | some ci =>
+    rw [hf] at h
+    dsimp only at h
+    cases hk : ci.kind with
+    | induct np ni all cs r p => exact ⟨ci, np, ni, all, cs, r, p, hf, hk⟩
+    | _ => rw [hk] at h; cases h
 
 /-- Structures are inert, and their constructors' types are Π-telescopes
 that do not end in a variable (in a replayed environment they end in

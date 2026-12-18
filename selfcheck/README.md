@@ -70,14 +70,16 @@ inductive types (fourth). It contains:
   environments); and `Selfcheck/Collapse.lean`, the record of how
   `IsDefEq` related every two terms while beta was untyped, and of why
   typed beta stops it (see "The judgment collapsed under untyped
-  beta").
+  beta"); and `tests/NestedCollapse.lean`, the record of how the untyped
+  iota of an auxiliary recursor still makes the judgment inconsistent
+  (see "The judgment collapses through auxiliary recursors").
 - `src/lib.rs` (`selfcheck::convert`, and the `selfcheck-convert` binary):
   converts an export file into Basalt source in the formal syntax.
 - `tests/metatheory.rs`: the metatheory round trips through both
   kernels.
 - `tests/selfcheck.rs`: the formalization round trips through both kernels,
   and the reference checker, *evaluated inside Basalt by `decide`*, agrees
-  with `checker2` on a corpus.
+  with `checker2` on a corpus; it also runs `tests/NestedCollapse.lean`.
 - `corpus/`: Basalt files for the corpus (core features, and nested
   inductive types in `Nested.lean`; other inductive types come from
   `checker2`'s cases and the Prelude); `tests/nested/`: nested export
@@ -570,8 +572,8 @@ fields)` to the rule's reduct) still needs, in a well-formed context:
    spine against the recursor's type `Π params motives minors indices
    (t : I params indices), motive indices t` and against the
    constructor's type, so that each argument has the telescope's type;
-2. injectivity of inert spines for `IsDefEq` (the statement above with
-   `IsDefEq` for `DefEqU`), so that the major premise's type `I ps' idx'`
+2. injectivity of inductive-type spines for `IsDefEq` (the statement
+   above with `IsDefEq` for `DefEqU`), so that the major premise's type `I ps' idx'`
    (from the constructor's type) and the expected `I params idx` give
    `ps ≡ params` and `idx ≡ idx'`;
 3. universe instantiation for the recursor's levels (`ProjInstOK`);
@@ -595,30 +597,44 @@ and 3 (`ProjInstOK`, see below).
 
 ### Injectivity of the full judgment
 
-Π-injectivity, sort injectivity, `sort ≢ pi` and injectivity of inert
-spines for full `IsDefEq` (proof irrelevance, function eta and structure
+Π-injectivity, sort injectivity, `sort ≢ pi` and injectivity of
+inductive-type spines for full `IsDefEq` (proof irrelevance, function eta and structure
 eta included) are **not proved**. Until beta was typed they were false:
 `IsDefEq` related every two terms ("The judgment collapsed under untyped
-beta" below). With typed beta they are open again, and everything below
-that takes `InjWF` as a hypothesis is proved unchanged (the beta cases
-take the new premise). What is proved is everything this
+beta" below). With typed beta they are still false in an environment
+with a nested block through an inductive type that may be a proposition
+and has two constructors ("The judgment collapses through auxiliary
+recursors"), which replay accepts; the rule fix proposed there is not
+made, since rule changes need approval. Everything below that takes
+`InjWF` as a hypothesis is proved unchanged (the beta cases take the new
+premise). What is proved is everything this
 development needs from them, with injectivity as one hypothesis, and a
 formal reason why the confluence proved above cannot give it.
 
 ```lean
 -- InstSeq.lean: the hypothesis. DefEqU has all five fields
 -- (DefEqU.pi_inj, sort_inj, sort_ne_pi, spine_inj, spine_ne_pi); for IsDefEq it is
--- open (it was false while beta was untyped: Collapse.lean).
+-- open (it was false while beta was untyped: Collapse.lean; it is false in the
+-- environment of NestedCollapse.lean). The spine fields are for inductive types:
+def IndHead (env : Env) (c : Nat) : Prop :=
+  ∃ ci np ni all cs r p, Env.find env c = .some ci ∧ ci.kind = .induct np ni all cs r p
 structure InjWF (env : Env) (U : Nat) : Prop where
   pi : ∀ Γ, CtxWF env U Γ → ∀ A B A' B', IsDefEq env U Γ (.pi A B) (.pi A' B') →
     IsDefEq env U Γ A A' ∧ IsDefEq env U (LocalDecl.mk A .none :: Γ) B B'
   sort : ∀ Γ, CtxWF env U Γ → ∀ l l', IsDefEq env U Γ (.sort l) (.sort l') → Level.Equiv l l'
   sortPi : ∀ Γ, CtxWF env U Γ → ∀ l A B, IsDefEq env U Γ (.sort l) (.pi A B) → False
   spine : ∀ Γ, CtxWF env U Γ → ∀ c c' ls ls' xs ys, Inert env c → Inert env c' →
+    IndHead env c → IndHead env c' →
     IsDefEq env U Γ (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys) →
     c = c' ∧ Level.Equivs ls ls' ∧ IsDefEqs env U Γ xs ys
-  spinePi : ∀ Γ, CtxWF env U Γ → ∀ c ls xs A B, Inert env c →
+  spinePi : ∀ Γ, CtxWF env U Γ → ∀ c ls xs A B, Inert env c → IndHead env c →
     IsDefEq env U Γ (Expr.apps (.const c ls) xs) (.pi A B) → False
+
+-- Collapse.lean: spine for every inert head, as first stated, is false: the two
+-- constructors of `P : Prop` in `orEnv` are equal by proof irrelevance.
+theorem injWF_spine_inert_false : ¬ (∀ Γ, CtxWF orEnv 0 Γ → ∀ c c' ls ls' xs ys,
+    Inert orEnv c → Inert orEnv c' → IsDefEq orEnv 0 Γ (Expr.apps (.const c ls) xs) (Expr.apps (.const c' ls') ys) →
+    c = c' ∧ Level.Equivs ls ls' ∧ IsDefEqs orEnv 0 Γ xs ys)
 
 -- Unique.lean: uniqueness of types, and beta.
 theorem HasType.unique (hc : Env.Closed env) (hI : InjWF env U) (hsh : Env.StructShape env)
@@ -627,7 +643,7 @@ theorem HasType.beta_sr_inj (hc : Env.Closed env) (hI : InjWF env U) (hΓ : CtxW
     (h : HasType env U Γ (.app (.lam A b) a) T) : HasType env U Γ (Expr.inst b a) T
 
 -- ProjIota.lean: inverting an application spine against a constant's telescope
--- (its end an inert spine), and subject reduction for projection reduction.
+-- (its end a spine of an inductive type), and subject reduction for projection reduction.
 theorem HasType.inv_spine (hc) (hI : InjWF env U) (hsh : Env.StructShape env) (hΓ : CtxWF env U Γ)
     (hf : Env.find env c = .some ci) (hZ : TeleEnd env ci.type)
     (h : HasType env U Γ (Expr.apps (.const c ls) args) T) :
@@ -764,7 +780,9 @@ contexts, which is all its uses need.
 
 **Findings about the rules.** Untyped beta made the judgment collapse,
 and beta is now typed: see "The judgment collapsed under untyped beta"
-below. The two points recorded here before that finding stand.
+below. The untyped iota of auxiliary recursors still does: see "The
+judgment collapses through auxiliary recursors". The two points recorded
+here before those findings stand.
 
 - `IsDefEq.lam` and `IsDefEq.pi` compare bodies under the left-hand
   binder type, which nothing requires to be a type, so the subderivations
@@ -903,15 +921,132 @@ first needs a model, the second is `InjWF`).
   the reference checker, which changes speed, not verdicts).
 - *Corpus*: see "Corpus results"; the agreement counts are unchanged.
 
-**Whether typed beta makes `InjWF` true** is the open question again: it
-removes every derivation of the two shapes above, and the routes and
-obstructions recorded in "Injectivity of the full judgment" are unchanged
-by it. The other suspicious points listed when the collapse was found
-(iota typed only on propositions, structure eta and unit-like types,
-`ProjInstOK` and `alwaysZero` under universe instantiation, literals,
-quotients) were subsumed by it then and are to be revisited now. The plan
-for `InjWF` (Church–Rosser modulo proof irrelevance and eta, with the
-consuming steps typed, by fragments) is the next milestone.
+**Whether typed beta makes `InjWF` true**: it removes every derivation of
+the two shapes above, but not the one of the next section.
+
+### The judgment collapses through auxiliary recursors (`tests/NestedCollapse.lean`)
+
+With typed beta, the judgment is still inconsistent: replay accepts a
+closed proof of `∀ p : Prop, p` after a nested inductive block that both
+kernels and the reference checker accept.
+
+```lean
+inductive Two (α : Sort u) : Sort u where   -- may be a proposition
+  | a : Two α
+  | b : Two α
+inductive T where                            -- level 1
+  | mk : Two T → T
+def M1 : T → Type := fun _ => Prop
+def M2 : Two T → Type := fun _ => Prop
+def MK : (x : Two T) → M2 x → M1 (T.mk x) := fun _ _ => ((p : Prop) → p → p)
+def MA : M2 (@Two.a T) := (p : Prop) → p → p
+def MB : M2 (@Two.b T) := (p : Prop) → p
+```
+
+`IsDefEq.iota` is typed only when the recursor's `RecInfo.prop` is set,
+that is when its block's level may be zero. `T`'s block has level 1, so
+its auxiliary recursor `T.rec_1` (for `Two.{1} T`) has `prop = false`
+(`restoreKind` keeps the block's flag, while setting the recursor's
+inductive to `Two`), and its rules fire on `Two.a` and `Two.b`. The iota
+rule does not look at the major premise's constructor levels or
+parameters, and `Two.{0} P` is a proposition (`P := ∀ p : Prop, p`), so:
+
+1. `Two.a.{0} P ≡ Two.b.{0} P` by proof irrelevance, in the empty context
+   (`majA_majB`);
+2. `T.rec_1.{1} M1 M2 MK MA MB` applied to each is equal, by congruence;
+3. iota, untyped, takes each side to its rule's right-hand side applied
+   to `M1 M2 MK MA MB`, and five typed beta steps (each argument has its
+   binder's type exactly) give `MA` and `MB` (`minors_eq`);
+4. delta gives `(∀ p : Prop, p → p) ≡ ∀ p : Prop, p` (`idProp_falseP`),
+   so `fun p h => h : ∀ p : Prop, p` (`idProof_false`), and replay
+   accepts it as a theorem (`replays_bad`).
+
+```lean
+-- tests/NestedCollapse.lean (decls: the block and definitions above, exported
+-- and converted by the test; env: what the reference checker builds from them)
+theorem decls_replay : Replays .nil decls env
+theorem minors_eq : IsDefEq env 0 .nil (.const 114 []) (.const 115 [])
+theorem idProp_falseP : IsDefEq env 0 .nil idProp falseP
+theorem replays_bad :
+    Replays .nil (decls ++ [.thm 116 0 falseP idProof]) ((116, ConstInfo.mk 0 falseP (.some idProof) .thm) :: env)
+theorem checker_rejects_bad : accepts F .nil badDecls = false
+```
+
+It is the shape of the `Or.rec` example ("Why iota on propositions is
+typed"), with the recursor's flag describing the wrong inductive type:
+the major premise is a proof because `Two` may be a proposition, while
+`T.rec_1`'s flag says `T` cannot be. The reference checker rejects `bad`,
+and the kernels never compare such terms: they only reduce redexes of
+terms they have typed, and a typed major premise of `T.rec_1` has type
+`Two.{1} T`, which is not a proposition. So the checkers are right and
+the rules are wrong. `InjWF` fails in this environment, and the plan for
+it below assumes the fix.
+
+**Proposed fix (not made: it changes a rule).** Type iota also when the
+major premise's constructor belongs to an inductive type that may be a
+proposition. In `IsDefEq.iota`, the premise
+
+```lean
+(ri.prop = true ∨ Env.ctorProp env k = true) → HasType env U Γ (redex) T
+-- Env.ctorProp env k: Env.indProp env I if Env.ctorOf env k = .some (I, _), else true
+```
+
+replaces `ri.prop = true → ...`. For an ordinary recursor the two flags
+agree (its rules fire on its own block's constructors), so only auxiliary
+recursors through a `J` that may be a proposition change, and none of
+the corpus's (`L`, `Opt`, `Pair` have level `≥ 1`). An equivalent fix
+that leaves `Typing.lean` alone gives an auxiliary recursor `J`'s flag in
+`restoreKind` (`ri.prop || J may be a proposition`, which is what
+`RecInfo.prop`'s documentation says, since `restoreKind` already sets
+`ri.induct` to `J`). Either way the reference checker's `iotaStep` checks
+the redex in the new cases (as it does for propositions), and
+`restore_iota` takes the typing premise for them.
+
+**`InjWF`'s spine fields were misstated.** As first written they covered
+every inert head, but two constructors of a proposition, or two axioms
+of one, are equal by proof irrelevance in the empty context
+(`injWF_spine_inert_false`, on `orEnv`). They are now stated for
+inductive types (`IndHead`), which is all their uses need: the
+structure's type in `HasType.unique` and `HasType.projIota_sr`, and the
+end of a constructor's telescope (`TeleEnd`) in `HasType.inv_spine`. This
+corrects the hypothesis, not a rule.
+
+**The other suspicious points, re-examined under typed beta.** No other
+collapse, and no other counterexample to `InjWF`, was found; each point
+reduces to a case of the injectivity proof, not to a derivation:
+
+- *Iota typed only on propositions*, for ordinary recursors: `prop =
+  false` means the block's level is never zero (`Level.neverZero`,
+  complete), which is stable under instantiation, so the block's
+  constructors at any levels have types whose sort is not zero; proof
+  irrelevance relates two of them only if such a type is convertible to
+  a proposition, which sort injectivity excludes.
+- *Projection reduction* is typed when the constructor's own inductive
+  type may be a proposition (`Env.ctorOf`, then `Env.indProp`), the test
+  iota lacks for auxiliary recursors.
+- *Structure eta and unit-like types* are typed (`t : S ps`). For a
+  proposition with a data field (`Ex : Prop` with `intro : Nat → Ex`),
+  `t ≡ Ex.intro (proj Ex 0 t)` holds with a projection that has no type,
+  but projection reduction on `Ex` is typed, so the field is never
+  exposed.
+- *`ProjInstOK` and `alwaysZero`*: `alwaysZero` decides `l ≈ 0`, so the
+  `proj` premise holds for every sort a structure has up to
+  equivalence; after instantiation a field of a structure of level `u`
+  has a sort `≤ u` (`FieldsOK`), so it is a proposition when the
+  structure is. `ProjInstOK` should follow from sort injectivity in the
+  contexts binder congruence reaches.
+- *Literals*: `litZero`/`litSucc` relate closed terms of `Nat`, `strLit`
+  expands a literal, and `HasType.str` gives a literal its expansion's
+  types; no proof flows into them.
+- *Quotients*: `quotLift`/`quotInd` are untyped and ignore `Quot.mk`'s
+  levels, so `Quot.mk.{0} α r a` is a proof when `α : Prop`. But
+  `Quot.mk` is the only constructor and its argument is then itself a
+  proof, so two such proofs give `f a ≡ f a'` with `a ≡ a'` already (given
+  injectivity of the `Quot` spine, an obligation of the proof).
+- *`IsDefEq.lam`/`pi` under arbitrary binder types*: with typed beta an
+  equation proved under `x : A` reaches the outside only through typed
+  beta (an argument of type `A`) or typed eta; variables without values
+  do not reduce. Unchanged from "Findings about the rules".
 
 ## The rules
 

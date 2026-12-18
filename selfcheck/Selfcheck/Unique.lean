@@ -3,7 +3,8 @@
 
 The consequences of injectivity of the full judgment, with injectivity as
 one hypothesis (`InjWF`: Π-injectivity, sort injectivity, `sort ≢ pi`,
-injectivity of inert spines and `spine ≢ pi`, in well-formed contexts),
+injectivity of inductive-type spines and `spine ≢ pi`, in well-formed
+contexts),
 so that what stays open is exactly that hypothesis (see
 `selfcheck/README.md`, "Injectivity of the full judgment"):
 
@@ -164,7 +165,8 @@ theorem uq_proj (hc : Env.Closed env) (hI : InjWF env U) (hsh : Env.StructShape 
   rw [h3] at g3
   cases g3
   obtain ⟨hS, hz⟩ := hsh S np c r ci h2 h3
-  obtain ⟨_, hl, hps⟩ := hI.spine Γ hΓ S S ls ls' ps ps' hS hS (ih1 hΓ _ g1)
+  have hSi := Env.structInfo_indHead h2
+  obtain ⟨_, hl, hps⟩ := hI.spine Γ hΓ S S ls ls' ps ps' hS hS hSi hSi (ih1 hΓ _ g1)
   have q1 := instParams_seq (ls := ls) ps .nil ci.type t hz h5
   have q2 := instParams_seq (ls := ls') ps' .nil ci.type t' hz g5
   rw [h4] at q1
