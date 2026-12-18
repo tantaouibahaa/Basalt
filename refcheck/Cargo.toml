@@ -1,0 +1,26 @@
+[package]
+name = "basalt-refcheck"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The reference checker of selfcheck/, proved sound in Basalt, extracted to Rust and run on exports."
+
+[lib]
+name = "refcheck"
+
+[[bin]]
+name = "basalt-refcheck"
+path = "src/main.rs"
+
+[dependencies]
+basalt-selfcheck = { path = "../selfcheck" }
+num-bigint.workspace = true
+num-traits.workspace = true
+
+[dev-dependencies]
+basalt-kernel.workspace = true
+basalt-syntax = { path = "../syntax" }
+basalt-elab = { path = "../elab" }
+basalt-tactic = { path = "../tactic" }
+basalt-export = { path = "../export" }
+basalt-checker2 = { path = "../checker2" }

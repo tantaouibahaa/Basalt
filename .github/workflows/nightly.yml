@@ -31,6 +31,10 @@ jobs:
             env: SELFCHECK_HEAVY=1
             target: -p basalt-selfcheck --test selfcheck
             filter: ""
+          - name: Extracted checker (REFCHECK_HEAVY=1)
+            env: REFCHECK_HEAVY=1
+            target: -p basalt-refcheck --test corpus
+            filter: ""
           - name: Difftest mutations (DIFF_SCALE=20)
             env: DIFF_SCALE=20
             target: -p basalt-difftest --test mutation

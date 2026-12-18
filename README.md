@@ -69,6 +69,8 @@ QEMU clears NZCV on exception entry, and the architecture says it must not.
 |---|---|
 | `kernel/` | The trusted kernel: Lean-4-style dependent type theory with universes, inductive families (mutual and nested), quotients, proof irrelevance, eta, and big-integer Nat arithmetic. No `unsafe`. About 7k lines. |
 | `checker2/` | A second, independent kernel, written from the export spec alone without reading `kernel/`. Every proof is replayed through it. |
+| `refcheck/` | `basalt-refcheck`: a third checker, the reference checker of `selfcheck/` (proved sound against Basalt's type theory formalized in Basalt) extracted to Rust and run on exports. |
+| `extract/` | `basalt-extract`: translates the reference checker's definitions, as the kernel checked them, into `refcheck/src/extracted.rs`. |
 | `export/` | The proof export format (`EXPORT.md`), a writer, a reader, and `basalt-replay`. |
 | `difftest/` | Differential tests: both kernels must agree on every corpus file and on thousands of mutated proofs. |
 | `syntax/` | Lean-like parser with user notation, layout, error recovery and a round-tripping printer. |
@@ -177,7 +179,8 @@ On every pull request and push to `main`
 Every night on `main` (`.github/workflows/nightly.yml`, also started by
 hand from the Actions tab), the heavy runs, each in its own job:
 `SELFCHECK_HEAVY=1` (the selfcheck corpus with the whole Prelude and the
-slow cases), `DIFF_SCALE=20` (twenty times the difftest mutants) and
+slow cases), `REFCHECK_HEAVY=1` (the extracted checker's slow cases and its
+own source), `DIFF_SCALE=20` (twenty times the difftest mutants) and
 `ARM64_VECTORS=all` (every recorded ARM64 vector rather than a sample of
 each class). The validation against QEMU (`ARM64_FULL`) needs QEMU and is
 not run in CI.

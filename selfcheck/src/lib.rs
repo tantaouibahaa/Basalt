@@ -28,6 +28,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 /// Why a file could not be converted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,11 +58,41 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// A value of the formal syntax as data: a constructor of the inductive
+/// types of `Syntax.lean` and `Decls.lean` (or `List`, `Prod`) applied to
+/// its fields (parameters omitted), or a number in decimal. Built by the
+/// same code as [`Converted::lean`], node for node, and shared as the
+/// export's tables are.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Data {
+    Ctor(&'static str, Vec<Rc<Data>>),
+    Nat(String),
+}
+
+fn ctor(c: &'static str, fields: Vec<Rc<Data>>) -> Rc<Data> {
+    Rc::new(Data::Ctor(c, fields))
+}
+
+fn num(n: impl ToString) -> Rc<Data> {
+    Rc::new(Data::Nat(n.to_string()))
+}
+
+/// `[a, b, …]` as `List.cons a (List.cons b … List.nil)`.
+fn list(items: Vec<Rc<Data>>) -> Rc<Data> {
+    let mut l = ctor("List.nil", vec![]);
+    for x in items.into_iter().rev() {
+        l = ctor("List.cons", vec![x, l]);
+    }
+    l
+}
+
 /// The result of a conversion.
 #[derive(Clone, Debug)]
 pub struct Converted {
     /// Basalt source: the table definitions and `decls`.
     pub lean: String,
+    /// `decls` as data (a `List Decl`).
+    pub data: Rc<Data>,
     /// 1-based line number of each declaration, in order.
     pub decl_lines: Vec<usize>,
     /// The constant numbering: `names[i]` is constant `i`.
@@ -646,8 +677,8 @@ struct Emitter<'a> {
     out: String,
     /// Distinct parameter lists (as full names), numbered.
     ctxs: Vec<Vec<Vec<String>>>,
-    level_done: HashMap<(usize, usize), String>,
-    expr_done: HashMap<(usize, usize), String>,
+    level_done: HashMap<(usize, usize), (String, Rc<Data>)>,
+    expr_done: HashMap<(usize, usize), (String, Rc<Data>)>,
 }
 
 impl Emitter<'_> {
@@ -660,8 +691,9 @@ impl Emitter<'_> {
         self.ctxs.len() - 1
     }
 
-    /// The Lean name of level `id` under parameter list `ctx`.
-    fn level(&mut self, id: usize, ctx: usize) -> String {
+    /// The Lean name of level `id` under parameter list `ctx`, and the
+    /// level as data.
+    fn level(&mut self, id: usize, ctx: usize) -> (String, Rc<Data>) {
         let key = (
             id,
             if self.r.level_param[id] {
@@ -673,11 +705,20 @@ impl Emitter<'_> {
         if let Some(s) = self.level_done.get(&key) {
             return s.clone();
         }
-        let body = match self.r.levels[id].clone() {
-            Lvl::Zero => ".zero".to_string(),
-            Lvl::Succ(a) => format!(".succ {}", self.level(a, ctx)),
-            Lvl::Max(a, b) => format!(".max {} {}", self.level(a, ctx), self.level(b, ctx)),
-            Lvl::IMax(a, b) => format!(".imax {} {}", self.level(a, ctx), self.level(b, ctx)),
+        let (body, data) = match self.r.levels[id].clone() {
+            Lvl::Zero => (".zero".to_string(), ctor("Selfcheck.Level.zero", vec![])),
+            Lvl::Succ(a) => {
+                let (a, da) = self.level(a, ctx);
+                (format!(".succ {a}"), ctor("Selfcheck.Level.succ", vec![da]))
+            }
+            Lvl::Max(a, b) => {
+                let ((a, da), (b, db)) = (self.level(a, ctx), self.level(b, ctx));
+                (format!(".max {a} {b}"), ctor("Selfcheck.Level.max", vec![da, db]))
+            }
+            Lvl::IMax(a, b) => {
+                let ((a, da), (b, db)) = (self.level(a, ctx), self.level(b, ctx));
+                (format!(".imax {a} {b}"), ctor("Selfcheck.Level.imax", vec![da, db]))
+            }
             Lvl::Param(n) => {
                 let ps = &self.ctxs[ctx];
                 // An undeclared parameter gets a position past the list, so
@@ -686,7 +727,7 @@ impl Emitter<'_> {
                     .iter()
                     .position(|p| *p == self.r.names[n])
                     .unwrap_or(ps.len());
-                format!(".param {pos}")
+                (format!(".param {pos}"), ctor("Selfcheck.Level.param", vec![num(pos)]))
             }
         };
         let name = if key.1 == usize::MAX {
@@ -695,11 +736,13 @@ impl Emitter<'_> {
             format!("l{id}_{ctx}")
         };
         let _ = writeln!(self.out, "def {name} : Level := {body}");
-        self.level_done.insert(key, name.clone());
-        name
+        self.level_done.insert(key, (name.clone(), data.clone()));
+        (name, data)
     }
 
-    fn expr(&mut self, id: usize, ctx: usize) -> String {
+    /// The Lean name of expression `id` under parameter list `ctx`, and
+    /// the expression as data.
+    fn expr(&mut self, id: usize, ctx: usize) -> (String, Rc<Data>) {
         let key = (
             id,
             if self.r.expr_param[id] {
@@ -711,24 +754,46 @@ impl Emitter<'_> {
         if let Some(s) = self.expr_done.get(&key) {
             return s.clone();
         }
-        let body = match self.r.exprs[id].clone() {
-            Ex::BVar(i) => format!(".bvar {i}"),
-            Ex::Sort(l) => format!(".sort {}", self.level(l, ctx)),
-            Ex::Const(c, ls) => {
-                let ls: Vec<String> = ls.iter().map(|l| self.level(*l, ctx)).collect();
-                format!(".const {c} [{}]", ls.join(", "))
+        let (body, data) = match self.r.exprs[id].clone() {
+            Ex::BVar(i) => (format!(".bvar {i}"), ctor("Selfcheck.Expr.bvar", vec![num(i)])),
+            Ex::Sort(l) => {
+                let (l, dl) = self.level(l, ctx);
+                (format!(".sort {l}"), ctor("Selfcheck.Expr.sort", vec![dl]))
             }
-            Ex::App(f, a) => format!(".app {} {}", self.expr(f, ctx), self.expr(a, ctx)),
-            Ex::Lam(a, b) => format!(".lam {} {}", self.expr(a, ctx), self.expr(b, ctx)),
-            Ex::Pi(a, b) => format!(".pi {} {}", self.expr(a, ctx), self.expr(b, ctx)),
-            Ex::Let(t, v, b) => format!(
-                ".letE {} {} {}",
-                self.expr(t, ctx),
-                self.expr(v, ctx),
-                self.expr(b, ctx)
-            ),
-            Ex::Lit(v) => format!(".lit {v}"),
-            Ex::Proj(s, i, e) => format!(".proj {s} {i} {}", self.expr(e, ctx)),
+            Ex::Const(c, ls) => {
+                let (ls, dls): (Vec<String>, Vec<Rc<Data>>) =
+                    ls.iter().map(|l| self.level(*l, ctx)).unzip();
+                (
+                    format!(".const {c} [{}]", ls.join(", ")),
+                    ctor("Selfcheck.Expr.const", vec![num(c), list(dls)]),
+                )
+            }
+            Ex::App(f, a) => {
+                let ((f, df), (a, da)) = (self.expr(f, ctx), self.expr(a, ctx));
+                (format!(".app {f} {a}"), ctor("Selfcheck.Expr.app", vec![df, da]))
+            }
+            Ex::Lam(a, b) => {
+                let ((a, da), (b, db)) = (self.expr(a, ctx), self.expr(b, ctx));
+                (format!(".lam {a} {b}"), ctor("Selfcheck.Expr.lam", vec![da, db]))
+            }
+            Ex::Pi(a, b) => {
+                let ((a, da), (b, db)) = (self.expr(a, ctx), self.expr(b, ctx));
+                (format!(".pi {a} {b}"), ctor("Selfcheck.Expr.pi", vec![da, db]))
+            }
+            Ex::Let(t, v, b) => {
+                let (t, dt) = self.expr(t, ctx);
+                let (v, dv) = self.expr(v, ctx);
+                let (b, db) = self.expr(b, ctx);
+                (format!(".letE {t} {v} {b}"), ctor("Selfcheck.Expr.letE", vec![dt, dv, db]))
+            }
+            Ex::Lit(v) => (format!(".lit {v}"), ctor("Selfcheck.Expr.lit", vec![num(&v)])),
+            Ex::Proj(s, i, e) => {
+                let (e, de) = self.expr(e, ctx);
+                (
+                    format!(".proj {s} {i} {e}"),
+                    ctor("Selfcheck.Expr.proj", vec![num(s), num(&i), de]),
+                )
+            }
         };
         let name = if key.1 == usize::MAX {
             format!("e{id}")
@@ -736,8 +801,8 @@ impl Emitter<'_> {
             format!("e{id}_{ctx}")
         };
         let _ = writeln!(self.out, "def {name} : Expr := {body}");
-        self.expr_done.insert(key, name.clone());
-        name
+        self.expr_done.insert(key, (name.clone(), data.clone()));
+        (name, data)
     }
 }
 
@@ -1022,20 +1087,34 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
     }
     let _ = writeln!(em.out, "-/\n");
     let mut items = Vec::new();
+    let mut data = Vec::new();
     for d in &r.decls {
-        let item = match d {
+        let (item, dat) = match d {
             DeclOut::Simple {
-                ctor,
+                ctor: c,
                 name,
                 lparams,
                 ty,
                 val,
             } => {
                 let ctx = em.ctx(lparams);
-                let t = em.expr(*ty, ctx);
+                let (t, dt) = em.expr(*ty, ctx);
+                let dc = match *c {
+                    "ax" => "Selfcheck.Decl.ax",
+                    "defn" => "Selfcheck.Decl.defn",
+                    "thm" => "Selfcheck.Decl.thm",
+                    "opq" => "Selfcheck.Decl.opq",
+                    other => unreachable!("declaration kind {other}"),
+                };
                 match val.map(|v| em.expr(v, ctx)) {
-                    None => format!(".{ctor} {name} {} {t}", lparams.len()),
-                    Some(v) => format!(".{ctor} {name} {} {t} {v}", lparams.len()),
+                    None => (
+                        format!(".{c} {name} {} {t}", lparams.len()),
+                        ctor(dc, vec![num(name), num(lparams.len()), dt]),
+                    ),
+                    Some((v, dv)) => (
+                        format!(".{c} {name} {} {t} {v}", lparams.len()),
+                        ctor(dc, vec![num(name), num(lparams.len()), dt, dv]),
+                    ),
                 }
             }
             DeclOut::Ind {
@@ -1045,34 +1124,51 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
                 aux_recs,
             } => {
                 let ctx = em.ctx(lparams);
-                let ts: Vec<String> = types
+                let (ts, dts): (Vec<String>, Vec<Rc<Data>>) = types
                     .iter()
                     .map(|t| {
-                        let ty = em.expr(t.ty, ctx);
-                        let cs: Vec<String> = t
+                        let (ty, dty) = em.expr(t.ty, ctx);
+                        let (cs, dcs): (Vec<String>, Vec<Rc<Data>>) = t
                             .ctors
                             .iter()
-                            .map(|(c, ct)| format!("({c}, {})", em.expr(*ct, ctx)))
-                            .collect();
-                        format!("IndType.mk {} {ty} [{}] {}", t.name, cs.join(", "), t.rec)
+                            .map(|(c, ct)| {
+                                let (ct, dct) = em.expr(*ct, ctx);
+                                (format!("({c}, {ct})"), ctor("Prod.mk", vec![num(c), dct]))
+                            })
+                            .unzip();
+                        (
+                            format!("IndType.mk {} {ty} [{}] {}", t.name, cs.join(", "), t.rec),
+                            ctor("Selfcheck.IndType.mk", vec![num(t.name), dty, list(dcs), num(t.rec)]),
+                        )
                     })
-                    .collect();
+                    .unzip();
                 match aux_recs {
-                    None => format!(".ind {} {nparams} [{}]", lparams.len(), ts.join(", ")),
+                    None => (
+                        format!(".ind {} {nparams} [{}]", lparams.len(), ts.join(", ")),
+                        ctor("Selfcheck.Decl.ind", vec![num(lparams.len()), num(nparams), list(dts)]),
+                    ),
                     Some(rs) => {
+                        let drs = list(rs.iter().map(num).collect());
                         let rs: Vec<String> = rs.iter().map(|r| r.to_string()).collect();
-                        format!(
-                            ".nind {} {nparams} [{}] [{}]",
-                            lparams.len(),
-                            ts.join(", "),
-                            rs.join(", ")
+                        (
+                            format!(
+                                ".nind {} {nparams} [{}] [{}]",
+                                lparams.len(),
+                                ts.join(", "),
+                                rs.join(", ")
+                            ),
+                            ctor(
+                                "Selfcheck.Decl.nind",
+                                vec![num(lparams.len()), num(nparams), list(dts), drs],
+                            ),
                         )
                     }
                 }
             }
-            DeclOut::Quot => ".quot".to_string(),
+            DeclOut::Quot => (".quot".to_string(), ctor("Selfcheck.Decl.quot", vec![])),
         };
         items.push(item);
+        data.push(dat);
     }
     let _ = writeln!(
         em.out,
@@ -1081,6 +1177,7 @@ pub fn convert(text: &str, namespace: &str) -> Converted {
     );
     Converted {
         lean: em.out,
+        data: list(data),
         decl_lines: r.decl_lines.clone(),
         names: r.const_names.clone(),
         stop,

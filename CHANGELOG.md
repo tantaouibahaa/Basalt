@@ -208,9 +208,21 @@ the functions not translated, and others).
   (`selfcheck/Selfcheck/DefEqP.lean`, `defEqP_untypedBeta`); the route
   left is normalization, which cannot reach the full theory
   (`selfcheck/README.md`, "F2: the route").
+- The reference checker runs on real exports: `basalt-extract`
+  (`extract/`) translates its definitions, as the kernel checked them,
+  into Rust (call by need; recursors through the kernel's iota rules;
+  `Nat` as big integers with the kernel's accelerated operations; types
+  and proofs erased; anything else refused), and `basalt-refcheck FILE`
+  runs them. CI regenerates the code and requires it unchanged, checks
+  that it gives what `decide` proves on every corpus file, and that it
+  agrees with `checker2` and the kernel on the corpus and the Prelude
+  (about 4 s, against 206 s by `decide`); nightly, also on its own
+  source. It is a third checker in `difftest`. Its trusted base: the
+  extractor and its runtime, `rustc`, the converter from exports and
+  `num-bigint`.
 - Still open: injectivity of definitional equality for the full judgment
-  (and with it subject reduction for iota and `ProjInstOK`), and an
-  extracted, proved-sound checker run on real exports in CI.
+  (and with it subject reduction for iota and `ProjInstOK`), stated as the
+  hypothesis `InjWF`.
 
 ### Tooling and CI
 

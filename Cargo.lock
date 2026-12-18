@@ -44,6 +44,7 @@ dependencies = [
  "basalt-checker2",
  "basalt-export",
  "basalt-kernel",
+ "basalt-refcheck",
  "basalt-sexp",
  "basalt-tactic",
 ]
@@ -82,6 +83,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "basalt-extract"
+version = "0.0.1"
+dependencies = [
+ "basalt-elab",
+ "basalt-kernel",
+ "basalt-syntax",
+ "basalt-tactic",
+]
+
+[[package]]
 name = "basalt-kernel"
 version = "0.0.1"
 dependencies = [
@@ -106,6 +117,21 @@ name = "basalt-ptos-spec"
 version = "0.0.1"
 
 [[package]]
+name = "basalt-refcheck"
+version = "0.0.1"
+dependencies = [
+ "basalt-checker2",
+ "basalt-elab",
+ "basalt-export",
+ "basalt-kernel",
+ "basalt-selfcheck",
+ "basalt-syntax",
+ "basalt-tactic",
+ "num-bigint",
+ "num-traits",
+]
+
+[[package]]
 name = "basalt-rust"
 version = "0.0.1"
 dependencies = [
@@ -122,6 +148,7 @@ dependencies = [
  "basalt-elab",
  "basalt-export",
  "basalt-kernel",
+ "basalt-refcheck",
  "basalt-syntax",
  "basalt-tactic",
 ]

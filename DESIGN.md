@@ -26,6 +26,16 @@ declarations that the kernel re-checks from scratch.
 - **TCB dependencies.** `num-bigint` / `num-traits` (arbitrary-precision
   naturals for literals) and `rustc-hash` (hash maps). Both are widely used
   and pure Rust. The kernel itself is `#![forbid(unsafe_code)]`.
+- **A third checker with a proof.** `basalt-refcheck` (`refcheck/`) runs
+  the reference checker of `selfcheck/`, proved sound against the
+  formalized rules (`Selfcheck.checkDecls_sound`), extracted to Rust by
+  `basalt-extract` (`extract/`) from the definitions the kernel checked.
+  It is not part of the kernel's TCB and does not replace the kernel; its
+  verdicts rest on the proof plus their own trusted base: the extractor
+  and its runtime (`extract/src/lib.rs`, `refcheck/src/rt.rs`, the loader
+  in `refcheck/src/lib.rs`), `rustc`, the converter from exports to the
+  formal syntax (`selfcheck/src/lib.rs`) and `num-bigint`
+  (`selfcheck/README.md`, "The extracted checker").
 - **No unchecked insertion.** `Environment::add` is the only public way to
   extend an environment. The crate-private `insert` is used only after
   checking. **[soundness]**
