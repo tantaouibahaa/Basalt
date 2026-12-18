@@ -19,3 +19,4 @@ basalt-elab = { path = "../elab" }
 basalt-tactic = { path = "../tactic" }
 basalt-export = { path = "../export" }
 basalt-checker2 = { path = "../checker2" }
+basalt-refcheck = { path = "../refcheck" }

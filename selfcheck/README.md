@@ -1780,6 +1780,152 @@ different levels is answered again (on `List.length_take`, 121k `whnf`
 calls for 45k distinct ones); a cache would have to be threaded through
 every procedure as state, with its invariant in `Sound`.
 
+## The extracted checker (`refcheck/`)
+
+The reference checker also runs as Rust: `basalt-extract` (`extract/`)
+translates its definitions into `refcheck/src/extracted.rs`, and
+`basalt-refcheck FILE.export` runs them on an export.
+
+```sh
+cargo run --release -p basalt-extract            # regenerate refcheck/src/extracted.rs
+cargo run --release -p basalt-refcheck -- FILE.export   # ACCEPT, REJECT line N, or UNSUPPORTED line N
+```
+
+**What is extracted.** The extractor elaborates the Prelude and
+`Selfcheck.Checker` and reads the definitions from the kernel's
+environment, exactly as the kernel checked them (`match` compiled to
+recursors, structural recursion to `T.rec` and `T.brecOn`), from the roots
+`Selfcheck.checkDecls`, `Selfcheck.accepts` and `Selfcheck.firstReject`:
+about 480 definitions and recursors (`Checker.lean`, what it uses from
+`Syntax.lean` to `Strings.lean`, and the Prelude's `List`, `Option`, `Bool`,
+`Nat` and `Decidable` functions). Nothing of `Checker.lean` was changed:
+`checkDecls_sound` is about the same definitions. The translation is
+mechanical and call by need, the order in which the kernel evaluates by
+`decide`:
+
+- a definition `fun x₁ … xₖ => b` becomes a Rust function of `k` thunks
+  (`rt::Th`, evaluated at most once, when needed); a definition without
+  abstractions becomes a value computed once;
+- an application passes its arguments unevaluated; a constructor
+  application becomes a constructor value (its position in its type and
+  its fields; parameters are dropped); a projection evaluates its argument
+  and takes the field;
+- a recursor evaluates its major premise and continues with the
+  right-hand side of the kernel's iota rule for its constructor
+  (`RecursorRule::rhs`), translated like any other term, so `match`,
+  structural recursion and `brecOn` need no special case;
+- `Nat` values are numbers (`rt::N`, machine words or `num-bigint`
+  integers): `Nat.zero`, `Nat.succ` and literals build them, `Nat.rec`
+  takes them apart, and the sixteen accelerated operations are computed on
+  numbers exactly when the kernel accelerates them in this environment,
+  that is when their definitions are the reference bodies of DESIGN.md §9a
+  (`Extensions::nat_op`), whose values they compute;
+- types and proofs are erased: inductive types, theorems, axioms whose type
+  is a proposition, definitions whose type is a type former, sorts and
+  function types become one value that nothing inspects (evaluation that
+  reaches it in a computational position stops with an error, never with
+  a verdict). The recursor of an inductive proposition does not evaluate
+  its major premise: with one constructor (`Eq`, `And`, …) it continues
+  with that constructor, each field taken from the recursor's indices
+  where it occurs among them and erased otherwise (it is a proof, or the
+  motive is a proposition); with none (`False`) it is unreachable; with
+  several (`Or`) the motive is a proposition and the result is erased.
+
+Anything outside this subset is refused, naming the constant: quotients in
+computational positions (`Quot.mk`, `Quot.lift`), opaque constants, axioms
+whose type is not a proposition (`Classical.choice`), string literals,
+free variables and metavariables, over-applied constructors
+(`extract/tests/extract.rs` checks each refusal, and that a small program
+with structural recursion, a match, accelerated operations, a projection
+and an erased proof is translated). CI regenerates `extracted.rs` and
+requires it to be byte-identical to the checked-in file.
+
+**Sharing.** The kernel's `decide` shares evaluation through its caches;
+the extracted code shares it through a memo (`rt::memo`, the list
+`extract::MEMO`): the environment lookups and gates (`Env.find`,
+`Env.findC`, `natStd`, `strOn`, `quotOn`, `eqStd`, `accelOn`), keyed by
+their arguments' identity, and one level of `whnf` (`stepWhnf`), keyed by
+the structure of the term (constructor values are numbered in a table of
+distinct values, so equal terms get equal keys). The code is pure, so a
+memoized call returns what the call would; the tables are bounded and
+forgetting an entry only costs time. Without the lookups' memo
+`nat_accel_matches_unfolding` takes 22 s instead of 2 s; without the
+`whnf` memo the Fibonacci states of `whnf_cache_shared_states` are
+exponential. The checker's substitutions (`Expr.inst`, `Expr.liftN`) are
+structural recursions and do not keep sharing: `nested_updates`, seven
+nested structure updates each using its source six times, becomes a tree
+of 6^7 nodes, and takes about a minute and 3 GB (the kernels substitute
+with a cache, DESIGN.md §7a).
+
+**Trusted base.** A verdict of `basalt-refcheck` is the value of
+`Selfcheck.firstReject 1000000 .nil decls 0`, where `decls` is the
+converted export, and hence (by `checkDecls_sound`) a statement about the
+formal judgment, provided that
+
+1. the extractor (`extract/src/lib.rs`) translates faithfully, together
+   with the runtime it targets (`refcheck/src/rt.rs`: thunks, application,
+   constructors, the memo and the sixteen operations on numbers) and the
+   loader that turns the converter's output into values and reads the
+   answer (`refcheck/src/lib.rs`);
+2. `rustc` compiles the generated code correctly;
+3. the converter (`selfcheck/src/lib.rs`) translates the export into the
+   formal syntax faithfully: for `decide` on the corpus a bug there only
+   made the comparison meaningless, but for a verdict on a real export it
+   decides which declarations are checked. Its Basalt source and the data
+   `refcheck` loads are built by the same code, node for node
+   (`selfcheck::Data`);
+4. `num-bigint` computes the operations correctly, as the kernel already
+   trusts it for its own acceleration (DESIGN.md §1).
+
+The kernel that checked `checkDecls_sound` and the definitions is trusted
+as before; the elaborator is not (the extractor reads what the kernel
+accepted). As everywhere in `selfcheck/`, version 1 states one hypothesis
+of the metatheory, `InjWF`; soundness of the checker against the rules
+does not depend on it.
+
+**Agreement with `decide`.** `tests/selfcheck.rs` runs the extracted
+checker on every file it decides and requires the answer `decide` proves
+(`accepts … = true`, or `firstReject … = .some k`): 108 files by
+default (1.5 s in all for the extracted checker, 42 s for `decide`),
+191 with `SELFCHECK_HEAVY=1` (13 s against 427 s, apart from
+`nested_updates` and `nested_updates_wrong`, where `decide` takes 4 s
+each, its kernel substituting with sharing, and the extracted checker 76
+to 115 s), no difference.
+
+**Real exports.** `refcheck/tests/corpus.rs` compares `basalt-refcheck`
+with `checker2` and the kernel (`export::replay`) on the whole corpus and
+the Prelude: 190 files agree (12 s for the extracted checker in all); 6
+that neither checker decides (unsupported features or format versions, a
+resource limit) are not compared, and 4 are left to the heavy run. With `REFCHECK_HEAVY=1` (nightly) it adds
+`nat_accel_symbolic`, `nested_updates`, `nested_updates_wrong` and the
+export of `Selfcheck.Checker` itself (the reference checker checks its own
+source): 194 files agree (165 s in all, at most 5 GB), and
+`nested_too_many_aux` is not run (the 2049 auxiliary types are eliminated
+one by one; no answer in two minutes). pt-os's isolation proof (`PtOs.El0Step`
+and `PtOs.Examples` with what they import, 310,000 lines, which `checker2`
+accepts in 0.9 s) is out of reach so far: the extracted checker had no
+verdict after 13 minutes of computation and 7.7 GB, and is not run on it. `difftest` uses it as a
+third checker on mutants of real exports (`refcheck_agrees_on_mutants`):
+it must give the kernels' verdict whenever they agree.
+
+**Times** (Apple-silicon laptop, release build, under load):
+
+| file | `decide` | `basalt-refcheck` | `checker2` |
+|---|---|---|---|
+| the 108 corpus files `decide` checks by default | 42 s | 1.5 s | |
+| the Prelude (`stdlib/Prelude.lean`) | 206 s, in 47 parts | 3–4 s, 300 MB | 0.1 s |
+| `selfcheck/corpus/Nested.lean` | 23 s | 0.8 s | |
+| `nat_accel_user_add` | out of reach | 1.1 s | |
+| `nat_accel_symbolic` | out of reach | 22 s, 1.1 GB | |
+| `Selfcheck.Checker` with the Prelude (42,000 lines) | | 12–17 s, 1.2 GB | 0.1 s |
+| `nested_updates` | 4.4 s | 45–115 s, 3 GB | |
+| `Selfcheck/Chunks.lean` with what it imports, `checkDecls_sound` included (228,000 lines; by hand, once) | | 398 s, 7.4 GB | 0.4 s |
+
+Apart from `nested_updates`, the extracted checker is about thirty to
+sixty times faster than `decide`, and one to two orders of magnitude
+slower than `checker2`, which caches and shares what the reference
+checker recomputes.
+
 ## What is not proved
 
 - **Consistency of the judgment.** While beta was untyped the judgment
@@ -1801,7 +1947,9 @@ every procedure as state, with its invariant in `Sound`.
   re-checks the restored constants (`NestedGenOK`, `restored`), as the
   kernel does. What is proved about the translation is that it preserves
   the iota rules (`restore_iota`).
-- **The converter** (`src/lib.rs`) is trusted.
+- **The converter** (`src/lib.rs`) is trusted, and so, for
+  `basalt-refcheck`'s verdicts, are the extractor, its runtime, `rustc`
+  and `num-bigint` (see "The extracted checker").
 - **Metatheory**: weakening, substitution, universe instantiation,
   context conversion and inversion are proved ("Metatheory" above), under
   `Env.Closed` (proved for replayed environments) and, for universe

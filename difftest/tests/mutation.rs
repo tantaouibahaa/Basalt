@@ -239,3 +239,69 @@ fn checker2_case_mutants_get_the_same_verdict() {
     assert!(disagree.is_empty(), "{disagree:#?}");
     assert!(stats.1 > 50, "mutation produced too few rejections: {stats:?}");
 }
+
+/// The extracted reference checker (`refcheck/`, proved sound in Basalt) as
+/// a third checker on mutants of every corpus above: whenever the kernel and
+/// `checker2` agree, it must give their verdict. It is sound by proof, so
+/// an ACCEPT where both kernels reject would be a bug in a kernel or in the
+/// trusted base of the extraction. It is not complete (its universe level
+/// test is a sound but incomplete simplification, `selfcheck/README.md`),
+/// so a REJECT where both accept is counted and printed, not a failure:
+/// a mutated sort level such as `imax (u+1) (imax u u)` against
+/// `imax (u+1) u` is one.
+#[test]
+fn refcheck_agrees_on_mutants() {
+    let scale: usize = std::env::var("DIFF_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let (unsound, incomplete, stats) = refcheck::with_stack(move || {
+        let corpora = [
+            (exports(), 0x00c0_ffee_1234_5678_u64),
+            (checker2_accepted_cases(), 0x0bad_cafe_8765_4321),
+            (nested_accepted_cases(), 0x005e_ed0f_0e57_ed00),
+        ];
+        let (mut acc, mut rej, mut skipped) = (0, 0, 0);
+        let (mut unsound, mut incomplete) = (Vec::new(), Vec::new());
+        for (exps, seed) in corpora {
+            let mut r = Rng(seed ^ 0x5eed);
+            for _ in 0..(50 * scale) {
+                let (name, text) = &exps[r.below(exps.len())];
+                let Some(m) = mutate(text, &mut r) else { continue };
+                let (Some(a), Some(b)) = (decided_kernel(&m), decided_checker2(&m)) else {
+                    skipped += 1;
+                    continue;
+                };
+                if a != b {
+                    skipped += 1;
+                    continue;
+                }
+                match refcheck::check(&m, refcheck::FUEL) {
+                    refcheck::Verdict::Accept if a => acc += 1,
+                    refcheck::Verdict::Reject { .. } if !a => rej += 1,
+                    refcheck::Verdict::Unsupported { .. } => skipped += 1,
+                    v => {
+                        let path = std::env::temp_dir().join(format!(
+                            "basalt-refcheck-disagree-{}.export",
+                            unsound.len() + incomplete.len()
+                        ));
+                        let _ = std::fs::write(&path, &m);
+                        let msg = format!("{name}: kernels accept={a}, refcheck {v}; mutant saved to {}", path.display());
+                        if a { incomplete.push(msg) } else { unsound.push(msg) }
+                    }
+                }
+            }
+        }
+        (unsound, incomplete, (acc, rej, skipped))
+    });
+    eprintln!(
+        "refcheck on mutants: {} accepted by all three, {} rejected by all three, {} skipped, {} incomplete",
+        stats.0,
+        stats.1,
+        stats.2,
+        incomplete.len()
+    );
+    for m in &incomplete {
+        eprintln!("incomplete: {m}");
+    }
+    assert!(unsound.is_empty(), "{unsound:#?}");
+    assert!(stats.0 >= 5 && stats.1 > 50, "too few mutants compared: {stats:?}");
+    assert!(incomplete.len() * 20 <= stats.0 + stats.1, "too many incomplete answers: {incomplete:#?}");
+}

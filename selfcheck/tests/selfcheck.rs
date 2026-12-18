@@ -140,6 +140,11 @@ const HEAVY_CASES: &[&str] = &[
     "nested_under_lambda",
 ];
 
+/// Cases on which the extracted checker (`refcheck/`) takes a minute or
+/// more (see `refcheck/tests/corpus.rs`, `HEAVY`): it is compared with
+/// `decide` on them only with `SELFCHECK_HEAVY=1`.
+const EXTRACTED_SLOW: &[&str] = &["nested_updates"];
+
 /// Kernel memory budgets (DESIGN.md §7a) for the cases whose `decide`
 /// proofs are legitimately larger than the default
 /// (`kernel::tc::DEFAULT_MAX_MEMORY` = 2^22 units): the budget is raised
@@ -540,6 +545,28 @@ fn corpus_agrees_with_checker2() {
                     continue;
                 }
             };
+            // The extracted checker (`refcheck/`) must answer what `decide`
+            // proves: `firstReject … = .some k`, or no rejection.
+            let expected = stmt
+                .strip_prefix(&format!("Selfcheck.firstReject {FUEL} .nil decls 0 = .some "))
+                .map(|k| k.parse::<usize>().expect("position"));
+            let text = case.text.clone();
+            let started_ex = std::time::Instant::now();
+            let extracted = if !heavy && EXTRACTED_SLOW.iter().any(|h| stem.starts_with(h)) {
+                expected
+            } else {
+                refcheck::with_stack(move || {
+                    refcheck::first_reject(&selfcheck::convert(&text, "X").data, u64::from(FUEL))
+                })
+            };
+            let extracted_secs = started_ex.elapsed().as_secs_f64();
+            if extracted != expected {
+                failures.push(format!(
+                    "{}: decide is asked to prove {stmt}; the extracted checker answers {extracted:?}",
+                    case.name
+                ));
+                continue;
+            }
             let proof = if accepted {
                 format!(
                     "theorem valid : Selfcheck.Replays .nil decls \
@@ -597,7 +624,7 @@ fn corpus_agrees_with_checker2() {
                     agree_nested += 1;
                 }
                 let line = format!(
-                    "agree {}: {reference} {c2v:?}{stop} ({:.1}s)",
+                    "agree {}: {reference} {c2v:?}{stop} ({:.1}s; extracted checker {extracted_secs:.2}s)",
                     case.name,
                     started.elapsed().as_secs_f64()
                 );
