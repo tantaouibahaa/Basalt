@@ -44,13 +44,6 @@ impl Value {
         }
     }
 
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Value::Number(n) => Some(*n),
-            _ => None,
-        }
-    }
-
     /// An integral number that fits in an `i64`.
     pub fn as_i64(&self) -> Option<i64> {
         match self {

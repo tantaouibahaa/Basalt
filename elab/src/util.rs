@@ -43,32 +43,6 @@ pub fn head_beta(e: &Expr) -> Expr {
     beta(f, &args)
 }
 
-/// Instantiate a telescope of `fun` and `let` binders with `args`: each
-/// `fun` consumes one argument, each `let` is replaced by its value. Stops
-/// when the arguments run out (remaining `let`s are kept) or the body is
-/// neither; leftover arguments are applied.
-pub fn instantiate_lambda_lets(e: &Expr, args: &[Expr]) -> Expr {
-    let mut subst: Vec<Expr> = Vec::new();
-    let mut body = e;
-    let mut k = 0;
-    loop {
-        match body.kind() {
-            ExprKind::Lam(_, _, _, b) if k < args.len() => {
-                subst.push(args[k].clone());
-                k += 1;
-                body = b;
-            }
-            ExprKind::Let(_, _, v, b) if k < args.len() => {
-                subst.push(v.instantiate_rev(&subst));
-                body = b;
-            }
-            _ => break,
-        }
-    }
-    let r = body.instantiate_rev(&subst);
-    beta(&r, &args[k..])
-}
-
 /// Does `e` contain an expression metavariable (not just level ones)?
 pub fn has_expr_mvar(e: &Expr) -> bool {
     if !e.has_mvar() {

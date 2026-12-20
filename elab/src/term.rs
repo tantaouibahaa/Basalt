@@ -315,11 +315,6 @@ impl<'a> Elab<'a> {
         self.meta.lctx = lctx;
     }
 
-    /// Number of pending (postponed, instance, tactic) problems.
-    pub fn num_pending(&self) -> usize {
-        self.postponed.len() + self.inst_problems.len() + self.tactic_problems.len()
-    }
-
     // ------------------------------------------------------------------
     // Diagnostics helpers
 

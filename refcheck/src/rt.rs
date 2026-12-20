@@ -533,9 +533,3 @@ pub fn memo(id: usize, args: &[(&Th, bool)], f: impl FnOnce() -> V) -> V {
     });
     v
 }
-
-/// Forget every memoized result and the table of values.
-pub fn memo_clear() {
-    MEMO.with(|m| m.borrow_mut().clear());
-    TABLE.with(|t| t.borrow_mut().ids.clear());
-}

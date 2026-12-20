@@ -260,47 +260,6 @@ impl<'a> Meta<'a> {
         r
     }
 
-    /// Open the leading `Π`s (and `let`s) of `ty` (without reducing it) as
-    /// locals, and run `f` on them and the body.
-    pub fn forall_telescope<R>(&mut self, ty: &Expr, f: impl FnOnce(&mut Self, &[Expr], &Expr) -> R) -> R {
-        self.telescope(ty, true, f)
-    }
-
-    /// Open the leading `fun`s (and `let`s) of `e` as locals.
-    pub fn lambda_telescope<R>(&mut self, e: &Expr, f: impl FnOnce(&mut Self, &[Expr], &Expr) -> R) -> R {
-        self.telescope(e, false, f)
-    }
-
-    fn telescope<R>(&mut self, e: &Expr, pi: bool, f: impl FnOnce(&mut Self, &[Expr], &Expr) -> R) -> R {
-        let len = self.lctx.len();
-        let mut xs: Vec<Expr> = Vec::new();
-        let mut cur = e.clone();
-        loop {
-            match cur.kind() {
-                ExprKind::Pi(n, bi, d, b) if pi => {
-                    let x = self.push_local(n.clone(), *bi, d.instantiate_rev(&xs));
-                    xs.push(x);
-                    cur = b.clone();
-                }
-                ExprKind::Lam(n, bi, d, b) if !pi => {
-                    let x = self.push_local(n.clone(), *bi, d.instantiate_rev(&xs));
-                    xs.push(x);
-                    cur = b.clone();
-                }
-                ExprKind::Let(n, t, v, b) => {
-                    let x = self.push_let(n.clone(), t.instantiate_rev(&xs), v.instantiate_rev(&xs));
-                    xs.push(x);
-                    cur = b.clone();
-                }
-                _ => break,
-            }
-        }
-        let body = cur.instantiate_rev(&xs);
-        let r = f(self, &xs, &body);
-        self.pop_locals_to(len);
-        r
-    }
-
     /// Run `f` with another transparency mode.
     pub fn with_transparency<R>(&mut self, t: Transparency, f: impl FnOnce(&mut Self) -> R) -> R {
         let saved = self.config.transparency;

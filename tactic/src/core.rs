@@ -1883,10 +1883,6 @@ impl<'e, 'a> TacM<'e, 'a> {
             Ok(ng)
         })
     }
-
-    pub fn level_of(&mut self, ty: &Expr) -> EResult<Level> {
-        self.get_level(ty)
-    }
 }
 
 /// `R … a b` with its last two arguments replaced by `a`, `c`.

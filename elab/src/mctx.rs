@@ -219,14 +219,6 @@ impl MetaCtx {
     pub fn decl(&self, m: MVarId) -> Option<&MVarDecl> {
         self.decls.get(&m)
     }
-    pub fn level_decl(&self, u: LMVarId) -> Option<&LMVarDecl> {
-        self.ldecls.get(&u)
-    }
-    pub fn mvar_ids(&self) -> Vec<MVarId> {
-        let mut v: Vec<MVarId> = self.decls.keys().copied().collect();
-        v.sort();
-        v
-    }
 
     pub fn set_kind(&mut self, m: MVarId, kind: MVarKind) {
         if let Some(d) = self.decls.get_mut(&m) {
@@ -253,9 +245,6 @@ impl MetaCtx {
     }
     pub fn is_level_assigned(&self, u: LMVarId) -> bool {
         self.lassign.contains_key(&u)
-    }
-    pub fn level_assignment(&self, u: LMVarId) -> Option<&Level> {
-        self.lassign.get(&u)
     }
 
     /// Can unification assign `m`? (Declared at the current depth, not
@@ -540,11 +529,5 @@ impl MetaCtx {
             }
             LevelKind::Zero | LevelKind::Param(_) => false,
         }
-    }
-
-    /// Unassigned expression metavariables of `e` (after instantiation).
-    pub fn unassigned_mvars(&mut self, e: &Expr) -> Vec<MVarId> {
-        let e = self.instantiate_mvars(e);
-        crate::util::collect_mvars(&e)
     }
 }

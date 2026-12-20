@@ -26,7 +26,7 @@ use crate::mctx::PostponedLevelEq;
 use crate::meta::Meta;
 use crate::util::level_occurs;
 use kernel::Level;
-use kernel::level::{LMVarId, LevelKind};
+use kernel::level::LevelKind;
 
 impl<'a> Meta<'a> {
     /// Unify two levels. Assignments are rolled back on failure.
@@ -212,14 +212,6 @@ impl<'a> Meta<'a> {
             }
         }
         false
-    }
-
-    /// Level metavariable ids of `l` that are unassigned.
-    pub fn unassigned_level_mvars(&mut self, l: &Level) -> Vec<LMVarId> {
-        let l = self.instantiate_level_mvars(l);
-        let mut out = Vec::new();
-        crate::util::collect_level_mvars_in(&l, &mut out);
-        out
     }
 }
 

@@ -27,7 +27,6 @@ dependencies = [
  "basalt-syntax",
  "basalt-tactic",
  "num-bigint",
- "num-traits",
 ]
 
 [[package]]
@@ -43,7 +42,6 @@ version = "1.0.0"
 dependencies = [
  "basalt-checker2",
  "basalt-export",
- "basalt-kernel",
  "basalt-refcheck",
  "basalt-sexp",
  "basalt-tactic",
@@ -123,7 +121,6 @@ dependencies = [
  "basalt-checker2",
  "basalt-elab",
  "basalt-export",
- "basalt-kernel",
  "basalt-selfcheck",
  "basalt-syntax",
  "basalt-tactic",
