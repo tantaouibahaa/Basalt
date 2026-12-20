@@ -3,5 +3,8 @@ name = "basalt-arm64"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The formal ARM64 model used by pt-os's proofs, and the test oracle (QEMU, native and recorded vectors) that validates it."
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]

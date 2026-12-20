@@ -3,6 +3,8 @@ name = "basalt-export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
 description = "Writer, reader and replayer for the textual environment export format (EXPORT.md)."
 
 [lib]

@@ -6,8 +6,12 @@ This file lists everything that connects them to pt-os's Rust source
 (`src/arch/mmu.rs`, `src/mem/frame.rs`, `os/src/mm.rs`,
 `src/platform/{rpi,virt}.rs`, `src/arch/boot.rs`, the linker scripts
 `qemu_virt.ld`/`rpi0w2.ld`) and to real hardware that is assumed, not
-proved. Line numbers refer to pt-os commit d8c8d3b (on `main` since pt-os
-PR #2), which the model follows.
+proved. Line numbers in `src/` and `os/src/` refer to pt-os commit 95dd5b8
+(on `main` since pt-os PR #3), whose sources `basalt-rust` translates are
+copied in `rust/tests/ptos-src` and SHA-256-pinned in `rust/src/units.rs`;
+the byte-level proofs use one ELF built from it (SHA-256 `d1c66bf7…`,
+re-checked by `arm64/tests/extract.rs`). The section "What version 1
+assumes for pt-os" at the end lists every assumption in one place.
 
 ## What is proved
 
@@ -21,8 +25,9 @@ PR #2), which the model follows.
   switches (`Reach`), under the contracts of the untranslated functions as
   `Reach` states them, is related by `Mmu.RelF` to a state of the
   isolation model reached by accepted `Steps`, so satisfies `Good`, so
-  `el0_isolation` and `el1_fetch_text` hold there. The section "What v1
-  still assumes for pt-os" at the end of this file lists what it rests on.
+  `el0_isolation` and `el1_fetch_text` hold there. The section "What
+  version 1 assumes for pt-os" at the end of this file lists what it rests
+  on.
 * `PtOs.el0_isolation` (`PtOs/Isolation.lean`): in a state satisfying `Good σ s`, with
   address space `p` loaded in `TTBR0_EL1` and the CPU at EL0, every access
   (load, store, fetch) that any `AllowedTranslator` translates (any mix of
@@ -338,8 +343,11 @@ PR #2), which the model follows.
      (`ASIDS`, in `.data`), and the link-time constants (`Ctx.BOOT_L1 =
      0x40118000`, `__kernel_end`, `__heap_start`/`__heap_end`, checked
      against the ELF by `arm64/tests/extract.rs` when it is present).
-     From `kernel_main` to the first address-space operation (the `os`
-     crate's start-up: `Mm::init_heap`, `kernel::start`) is not covered.
+     From `kernel_main` to the first process (the `os` crate's
+     start-up) is not translated: `ptos_v1_isolation` starts from the
+     state the Rust boot path leaves at `kernel_main`, with no process, and
+     takes the start-up as kernel steps under their contract (items 8 and
+     12 of the last section).
    * **Panics: proved.** `map_ok` needs, for each `alloc_frame` call
      `map` makes (at most two), `AllocSafe` of the allocator state: the
      free list's head, if any, is a frame handed out and free, and in
@@ -425,7 +433,7 @@ PR #2), which the model follows.
    address space alone (`Local`: `map_region`, `write_unchecked`, ...)
    and the drop are accepted `Steps` back to `σ.destroy p` (which is `σ`
    if no frame was `p`'s, `destroy_unused`), with `TTBR0_EL1` unchanged.
-   On several cores (not modelled, "Not yet proved") the condition is
+   On several cores (not modelled, "Not proved") the condition is
    that no core has the address space loaded; a never-loaded address
    space satisfies it on every core.
 5. **`sbrk` and `map_region`** (`os/src/mm.rs:138-155`, `249-284`) are
@@ -452,7 +460,7 @@ PR #2), which the model follows.
    (`writeSlot`; proved of the translation's byte memory,
    `PtOs.MmuBits.writeUsize_slot`, and `readUsize_desc` for loads);
    zeroing a new frame (`frame.rs:138`; proved, `alloc_frame_table`) and
-   copying `BOOT_L1` (`mmu.rs:396-405`; proved, `new_copy_step`,
+   copying `BOOT_L1` (`mmu.rs:398-406`; proved, `new_copy_step`,
    `copyMem_full`) are one `writeTable`. Only the page-table
    writes of the operations, and arbitrary writes to frames that are not
    page tables (`KStep.other`), are allowed: the kernel is assumed never to
@@ -645,60 +653,39 @@ PR #2), which the model follows.
   the walk could see them. QEMU has no caches; on hardware this is the
   "no caches" assumption (3).
 
-## Not yet proved
+## Not proved
 
-* The kernel's own instructions (EL1) as model steps: they are abstracted
-  by the `KStep` operations (items 1, 7 and 11), except `__pt_switch`, the
-  EL0 exception paths and the EL1 vector entries and handlers, proved on
-  their bytes (sections below). Of the Rust functions those paths call,
-  `irq_stack_top`, `el0_irq_leave` and `irq_exit` are translated and
-  proved to be accepted steps, on their translation (`PtOs/El1Rust.lean`),
-  and so are the `schedule_impl` `irq_exit` may call, under the switch
-  contract (`PtOs/SchedRust.lean`), and `irq_dispatch`, given the UART's
-  handler (`PtOs/IrqRust.lean`), and `fatal_exception`, given the
-  console's `write_str` (`PtOs/FatalRust.lean`). Not translated:
-  `console::uart_irq`; `syscall::dispatch` is translated and proved (section
-  "The system call layer"), with the VFS, pipes, the console and the
-  process table's accessors as parameters under stated contracts
-  (`process::spawn`, `setup_stack` and `wait_child` translated too:
-  "Process creation and reaping").
-  `irq_stack_top`, `kernel::irq_exit` and `arch::user::el0_irq_leave` are
-  also proved on their compiled bytes and tied to their translation
-  (`PtOs/RustCalls.lean`, `PtOs/El0IrqBin.lean`, below), and so are the
-  glue words 44–48 of `__pt_el0_irq`: `el1_irq_round_trip_bin` and
-  `el0_irq_round_trip_bin` leave only `irq_dispatch`'s and
-  `schedule_impl`'s `Returns` (`Returns0` on the EL0 path) assumed. Those
-  two are now derived from their bytes as well, for every run that
-  returns, under A1, A2 and the contracts of their callees
-  (`irq_dispatch_returns`, `schedule_impl_returns`, `returns0_of_disc`,
-  section "The calling-convention discipline") and composed into both
-  round trips (`el1_irq_round_trip_disc`, `el0_irq_round_trip_disc`),
-  `Returns0`'s `TPIDR_EL1` and `PerCpu::current` facts included; and so
-  are the 14 functions they call (`el1_irq_round_trip_comp`,
-  `el0_irq_round_trip_comp`), whose contracts are discharged by their own
-  certificates, leaving the contracts of `__pt_switch`, the two indirect
-  calls (the UART handler, the entry closure's drop glue) and the panic
-  sinks. A functional simulation against the translation remains.
-* Total correctness beyond the section "Total correctness": the
-  conditions `SInv` of `schedule_impl_total` that are pt-os invariants
-  (this core's current and idle threads exist with nonzero strong counts,
-  its id is a core, IRQs masked in debug builds) and the switch contract
-  are stated, not proved; `irq_exit`, `irq_dispatch` in debug builds, the
-  user copies, `translate`, the ELF loader, the system call layer and the
-  boot path's untranslated calls are proved only for the runs that
-  return (`irq_dispatch` also totally in release builds, "The interrupt
-  dispatch"). That `RelF` holds through `syscall::dispatch` is now
-  composed (`SyscallLife.dispatch_life`, with `KOnly` excluding writes to
-  free frames; section "The process lifecycle and the v1 theorem").
-* Multi-core runs (each core's EL0 steps against a shared TLB invalidated
-  by broadcast `TLBI`s; hardware assumption 2).
-* Boot, beyond the section "Boot path": entry at EL2 or EL3
-  (`__pt_el_to_el1`'s `eret` paths; the model has EL0 and EL1 only), the
-  secondary cores' path (`_start` with `MPIDR_EL1.Aff0 ≠ 0`), the Pi
-  image, the untranslated calls of the Rust boot path (the console
-  breadcrumbs, the heap's `init`, `sched::init_idle_thread`: assumed by
-  `Calls`, section "The Rust boot path"), and the code from `kernel_main`
-  to the first address-space operation (the `os` crate's start-up).
+What version 1 does not cover, beyond the assumptions listed in the last
+section ("What version 1 assumes for pt-os"):
+
+* Several cores: each core's EL0 steps against a shared TLB invalidated by
+  broadcast `TLBI`s, under the Armv8 memory model (hardware assumption 2).
+* Boot other than the primary core of the `virt` image entered at EL1:
+  entry at EL2 or EL3 (`__pt_el_to_el1`'s `eret` paths; the model has EL0
+  and EL1 only), the secondary cores' path (`_start` with
+  `MPIDR_EL1.Aff0 ≠ 0`), and the Raspberry Pi image (its tables are
+  checked by evaluation only, item 8 of "Rust code vs. the model").
+* A functional simulation of the compiled Rust against its translation.
+  On the bytes, `irq_dispatch`, `schedule_impl` and the functions they
+  call are proved to keep the calling-convention discipline only;
+  `boot_primary`, the system call layer and the process lifecycle are
+  proved on their translation only.
+* The contracts of the untranslated code themselves (the UART handler,
+  the VFS, pipes, fd tables, the process table's accessors, the console,
+  the scheduler's blocking calls, `Builder::spawn`, the boot path's
+  breadcrumbs, heap `init` and idle thread, the `os` crate's start-up).
+* An invariant of the whole run saying what `TPIDR_EL1` holds (this core's
+  `PerCpu`, 8-aligned): it is proved 0 at boot (`BootPost.tpidr`) and set
+  by `init_this_cpu`, and the interrupt paths, the scheduler and the
+  fatal-exception handler take it as a hypothesis.
+* Total correctness beyond the section "Total correctness": the conditions
+  `SInv` of `schedule_impl_total` that are pt-os invariants and the switch
+  contract are stated, not proved; `irq_exit`, `irq_dispatch` in debug
+  builds, the user copies, `translate`, the ELF loader, the system call
+  layer and the boot path's untranslated calls are proved only for the
+  runs that return.
+* The rest of pt-os's `os` crate (the file system, pipes and the other
+  kernel-object code beyond the contracts above).
 
 ## Context switch (`PtOs/Switch*.lean`)
 
@@ -831,8 +818,10 @@ The proofs assume:
     irq_exit`, `bl el0_irq_leave`) and three of the four calls
     (`irq_stack_top`, `kernel::irq_exit`, `el0_irq_leave`) are now proved on
     the bytes (`PtOs/El0IrqBin.lean`, section "The compiled Rust calls on
-    their bytes"); what remains assumed of the Rust code on this path is
-    `Returns0` for `irq_dispatch` and `schedule_impl`. What their Rust
+    their bytes"), and `Returns0` for `irq_dispatch` and `schedule_impl`
+    is derived from their bytes for the runs that return, under A1, A2 and
+    the contracts of their remaining callees (section "The
+    calling-convention discipline"). What their Rust
     source does to the page tables, `TTBR0` and memory is proved on its
     translation, see below.
   * `__pt_run_user` is called per AAPCS64 by `run_user` (`x0` the frame,
@@ -901,8 +890,8 @@ tables in `TTBR0_EL1`, and one new layout assumption, `UserLayout`:
 `svc` is an EL0t `PSTATE` with `DAIF` and `IL` clear and only `NZCV`
 free (`userPState`). The state `run_user`'s `eret` enters is of this form;
 that EL0 code keeps it so (EL0 writes to `DAIF` trap while
-`SCTLR_EL1.UMA = 0`) is not proved and is carried as a hypothesis. As
-before, the Rust code between the halves is assumed.
+`SCTLR_EL1.UMA = 0`) is not proved and is carried as a hypothesis. The
+Rust code between the halves is covered as described above.
 
 ## EL1 vector entries and handlers (`PtOs/El1*.lean`)
 
@@ -966,11 +955,12 @@ The proofs assume:
   calls do to the state the isolation proof is about, not how the
   compiled code returns, so it does not discharge them. For
   `irq_stack_top` and `irq_exit` the compiled code is proved directly
-  (`el1_irq_round_trip_bin`, next section): what remains assumed is
-  `irq_dispatch`'s `Returns` and `schedule_impl`'s. (`irq_dispatch`'s
-  Rust source is now translated and proved to return under stated
-  conditions, `irq_dispatch_total`; that the compiled code returns per
-  AAPCS64 is the part still assumed.)
+  (`el1_irq_round_trip_bin`, next section), and `irq_dispatch`'s and
+  `schedule_impl`'s `Returns` are derived from their bytes for the runs
+  that return, under A1, A2 and the contracts of their remaining callees
+  (`el1_irq_round_trip_comp`, section "The calling-convention
+  discipline"). That the calls return at all is not proved on the bytes;
+  `irq_dispatch_total` proves it of `irq_dispatch`'s translation.
 * **`fatal_exception` does not return**: now proved of its translation
   (`FatalRust.fatal_exception_no_return`, composed with `fatal_path` in
   `fatal_vector_stops`, section "The fatal-exception handler"); `fatal_spin`
@@ -1640,8 +1630,10 @@ Assumed:
 
 Not proved:
 
-* **`schedule_impl`'s `Returns` on its bytes** (`el1_irq_round_trip_bin`
-  still assumes it when `need_resched` is set). `schedule_impl` is 2,536
+* **A functional simulation of `schedule_impl`'s bytes against its
+  translation.** Its `Returns` on the bytes, for the runs that return, is
+  now derived (section "The calling-convention discipline"), but not that
+  the bytes compute what the translation computes. `schedule_impl` is 2,536
   bytes (634 instructions) at `0x40089220`, with `pick_next`, `kick`,
   `reap` and the lock code inlined; it calls `finish_switch` (992 bytes
   at `0x40088d70`), the `pop_where` instance for `try_steal_work` (884
@@ -1650,9 +1642,7 @@ Not proved:
   the compiled layouts of `Tcb`, `PerCpu`, `RunQueue` and `StackPool`
   (to tie bytes to the translation's fields, as `RustCalls.lean` does
   for two `PerCpu` fields), the allocator on its bytes, and an argument
-  across the switch: the call returns only after other threads ran, so
-  its `Returns` is a statement about the whole system, not about this
-  thread's instructions.
+  across the switch: the call returns only after other threads ran.
 * That the other threads' code is accepted (`SwitchOk`'s second half,
   item 11).
 
@@ -1762,7 +1752,9 @@ Assumed, beyond the translator's trusted base (`rust/README.md`, items
 
 Not proved:
 
-* **`irq_dispatch`'s `Returns` on its bytes.** The compiled
+* **A functional simulation of `irq_dispatch`'s bytes against its
+  translation** (its `Returns`, for the runs that return, is derived in
+  "The calling-convention discipline"). The compiled
   `irq_dispatch` is 2,256 bytes (564 instructions) at `0x4008f330`: it
   inlines `dispatch_irqs`, the closure, `on_tick`, `wake_expired` (with
   `SLEEPERS`' spin lock, the allocator, `memmove` and `Arc::drop_slow`)
@@ -1770,8 +1762,7 @@ Not proved:
   the run queue's growth and `kick` inlined) and the UART handler through
   a function pointer (`blr`). Proving it would need the compiled
   layouts of `PerCpu`, `Tcb`, `RunQueue` and the sleep queue, the
-  allocator on its bytes, and the spin lock's loop. So
-  `el1_irq_round_trip_bin` still assumes it.
+  allocator on its bytes, and the spin lock's loop.
 * The UART path, and the `rpi` board's `dispatch_irqs` (BCM2836).
 
 Findings:
@@ -2465,7 +2456,7 @@ that the kernel-object calls write no free frame, and `RelF` through
 
 ## The process lifecycle and the v1 theorem (`PtOs/SyscallLife.lean`, `PtOs/Lifecycle.lean`)
 
-`process_main` and `exit_process` (`os/src/process.rs:357-411, 427-472`)
+`process_main` and `exit_process` (`os/src/process.rs:427-472, 474-502`)
 are translated as files of the `ptos-mm` unit (`rust/README.md`, item 30,
 "Process threads"): `process_main` is its prologue (`process_main.pre`:
 the thread published, `set_address_space` of the process's tables), at
@@ -2561,43 +2552,166 @@ Findings: no isolation bug. `exit_process` can reap its own process
 reference are then dropped in turn, the last with no memory map left, which
 the proof covers.
 
-## What v1 still assumes for pt-os
+## What version 1 assumes for pt-os
 
-`ptos_v1_isolation` rests on these, each detailed in the sections above:
+`PtOs.Life.ptos_v1_isolation` (`PtOs/Lifecycle.lean`) is proved over the
+ARM64 model. This is the complete list of what it rests on, each item once,
+with the reason it is believed; the sections above give the details and the
+theorems around each item. Nothing here is an axiom of the logic: the
+proofs use Lean's standard axioms only, and each item is a hypothesis of a
+theorem, part of the model, or the trusted base of a translation.
 
-1. **Hardware**: the ARM64 model (validated against QEMU and Apple M4),
-   one core, the hardware assumptions ("Hardware assumptions").
-2. **Translation**: `basalt-rust` and the `asm!` primitives
-   (`rust/README.md`, trusted base), and that the compiled code behaves as
-   its translation: on the bytes are proved only the boot path, the
-   context switch, the vectors and EL0 paths, and the calling-convention
-   discipline of `irq_dispatch`, `schedule_impl` and the functions they
-   call (under A1, A2 and the contracts of `__pt_switch`, the UART
-   handler, the entry closure's drop glue and the panic sinks); a
-   functional simulation of the compiled Rust against its translation
-   remains.
-3. **Untranslated functions under contracts**: the VFS, pipes, fd tables,
-   the process table's accessors, the console, the scheduler's blocking
-   calls and statistics (`KOnly`, `KOnlyR`, `FindOk`, `ListOk`,
-   `StatusOk`, `AllocOkR`, `PureB`); `process_main`'s own calls
-   (`MainOk`: `run_user` confined to the process's frames,
-   `set_address_space` loading the given tables); `Builder::spawn`; the
-   boot path's breadcrumbs, heap `init` and idle thread (`Calls`); the
-   fatal-exception handler's console, `PanicWriter::write_str`
-   (`ConsoleOk`: it returns, writes no memory, no `TTBR0`), and
-   `core::fmt` (a parameter: any formatter).
-4. **Kernel code between process steps**: the UART handler, the
-   scheduler and kernel threads write no protected
-   or free frame, no `TTBR0_EL1` but a switch's load of the incoming
-   thread's tables, and change neither allocator nor any process object
-   (the switch contract for `guardFree σ`).
-5. **Atomic steps**: each system call, `spawn`, `wait` and exit is one
-   step; preemption inside them only through the contracts.
-6. **Layout**: buffers in the heap or the boot stacks (rustc's and the
-   allocator's placement), the field offsets the binary ties read, the
-   identity map and `VBAR_EL1` after boot.
-7. **Boot**: entry at EL1 on the primary core of the `virt` image; the
-   `os` crate's start state at `kernel_main` is the Rust boot path's.
-8. **Runs that return**: the theorem is about runs that return (a panic
-   aborts); freedom from panics is proved only where "Total correctness"
-   says.
+**The machine**
+
+1. **The ARM64 model is faithful** for what pt-os uses: the stage-1 walk,
+   permissions, ASIDs, the TLB specification (any matching cached entry may
+   be used; entries leave only by `TLBI`), exception and interrupt entry,
+   and the instructions of the proved code. Why: it agrees with QEMU's
+   Cortex-A53 on 100,000 random executions of each of its 150 opcodes and
+   with 28,000 recorded vectors from Apple M4 and QEMU; the SIMD&FP
+   extension is proved conservative (`xstep_conservative`) and checked
+   against the `fppair` vectors. Not modelled: walk caches, and EL0
+   instructions outside the model's subset, which decode as UNDEFINED and
+   are assumed to go through the MMU if they store (hardware assumptions 1
+   and 7, item 10 of "Rust code vs. the model").
+2. **One core.** No other core runs: the secondary cores wait on their
+   spin-table slot until `kernel::start` releases them, and each `TLBI
+   ...IS` is complete before the next instruction. The exclusive monitor
+   succeeds on the first try. Why: version 1's scope; pt-os issues the
+   broadcast invalidations and barriers a multicore proof would need
+   (hardware assumptions 2 and 4).
+3. **No caches.** Memory is flat; `DSB`, `ISB`, `DC CVAU` and `IC IALLUIS`
+   do nothing in the model, and the tables written with the MMU off at boot
+   are what the cacheable walks then see. Why: pt-os issues the maintenance
+   the architecture asks for; the boot-time case depends on the loader
+   leaving no stale lines (hardware assumption 3, "Findings about pt-os").
+4. **No DMA, and device registers are not memory.** Why: pt-os's `virt`
+   devices (GIC, PL011, timer) do not write RAM; that every device address
+   pt-os's proved paths touch lies below RAM, in no protected frame and no
+   process's frame, is proved (`dev_not_protected`; hardware assumptions 5
+   and 8).
+5. **Physical addresses below 2^36.** pt-os's `IPS = 0` (32 bits) is
+   stricter (hardware assumption 6).
+
+**Boot**
+
+6. **Entry:** the primary core of QEMU's `virt` machine at `_start`, at
+   EL1h with the MMU off and no interrupts, the image loaded at its link
+   address (`BootPre`). Why: this is how QEMU enters a `-kernel` image; the
+   link-time constants the proofs use are checked against the pinned ELF by
+   `arm64/tests/extract.rs` ("Boot path", "The Rust boot path").
+7. **The Rust boot path's untranslated calls** (the console breadcrumbs,
+   the heap's `init`, `sched::init_idle_thread`) meet `Calls`: they return,
+   write no `TTBR0`, write memory only in their region (the heap's, or
+   none) and leave the frame allocator alone; the ASID allocator starts in
+   its initializer's state. Why: they touch only the console, the heap and
+   `PERCPU`; `calls_skip` shows the contract can be met ("The Rust boot
+   path").
+8. **The `os` crate's start-up**, from `kernel_main` to the first process,
+   is kernel code under item 12's contract, and starts from the state the
+   Rust boot path leaves (its memory, frame pool and ASIDs), with no
+   process. Why: it is not translated; the `os` crate's state and the
+   scheduler crate's are two translations of one machine ("The process
+   lifecycle and the v1 theorem").
+
+**The translation from Rust**
+
+9. **`basalt-rust` and its trusted base** (`rust/README.md`): the
+   translator, the semantics of the Rust primitives in
+   `rust/Rust/Core.lean`, the meaning of each `asm!` template
+   (`rust/Rust/Arm.lean`), atomics with their `Ordering`s ignored, kernel
+   objects (`PerCpu`, `Tcb`, `Process`, the run queues) as state outside
+   memory, and the models of the heap, the wait queue, `Arc` and drop glue.
+   Why: the translator is a small syntax-directed program over a subset of
+   safe Rust, its output is SHA-256-pinned to the sources and evaluated on
+   concrete calls as a sanity check (`PtOs.Frame.Examples`), but it is not
+   verified.
+10. **The compiled code behaves as its translation.** Proved on the bytes
+    of the pinned ELF: the boot path to `boot_primary`, `__pt_switch`, all
+    16 exception vectors with the EL0 entry and exit, `irq_stack_top`,
+    `irq_exit`, `el0_irq_leave` and the glue words of `__pt_el0_irq`, and
+    the calling-convention discipline of `irq_dispatch`, `schedule_impl`
+    and the 14 functions they call. That discipline rests on A1 (each of
+    210 listed stores through a pointer that is not into the function's own
+    frame changes no protected byte: Rust's memory safety) and A2
+    (`schedule_impl`'s two `msr ttbr0_el1` keep the translation context the
+    rest of the call needs). Everything else compiled is trusted to do what
+    its translation does ("The calling-convention discipline").
+11. **Memory safety and layout of the rest of the kernel.** The kernel
+    writes page-table frames only through the proved operations, and no
+    frame on the allocator's free list (no use after free); kernel objects,
+    heap blocks and stacks lie in no page table, user frame or free frame;
+    buffers lie in the heap or the boot stacks (`StackLayout`,
+    `BufsLayout`: the allocator places its blocks in its heap and rustc its
+    stack arrays on a stack); the field offsets read off the compiled code
+    (`PerCpu`, `Tcb`); the identity map of the kernel's code and data;
+    `VBAR_EL1`, `TCR_EL1` and `SCTLR_EL1` unchanged after boot (proved up
+    to `kernel_main`); the translation's `DAIF` agreeing with `PSTATE`;
+    and `TPIDR_EL1` holding this core's `PerCpu` (8-aligned) whenever the
+    interrupt paths, the scheduler or the fatal-exception handler run
+    (proved 0 at boot, `BootPost.tpidr`, and set by `init_this_cpu`; no
+    invariant of the whole run says so). Why: the rest of the kernel is
+    safe Rust apart from the `unsafe` blocks the proofs cover; the layouts
+    are from the pinned ELF ("Rust code vs. the model" items 2 and 7, "The
+    memory system calls", "The Rust code of the exception paths").
+
+**Code that is not translated, under contracts**
+
+12. **Kernel code between process steps** (interrupt handlers, the UART
+    handler among them, the scheduler, kernel threads, the `os` crate's
+    start-up) writes no protected frame, no frame the model has free and no
+    `TTBR0_EL1`, and changes neither allocator nor any process object; a
+    switch loads the kernel's tables or those of the incoming thread's
+    process (the TCB's saved `ttbr0` being its process's memory map's).
+    Partly discharged: the translated `irq_dispatch`, `irq_exit` and
+    `schedule_impl` meet it given the switch contract `SwitchOk` and the
+    UART handler's `UartOk` (`irq_dispatch_exit_relF`), and their entry and
+    exit paths keep `Good` on the bytes. What remains: `UartOk`, and the
+    second half of `SwitchOk` (the threads that run while a thread is
+    switched out are themselves such steps) ("The scheduler core", "The
+    interrupt dispatch").
+13. **The system call layer's untranslated functions** (the VFS, pipes,
+    fd tables, the process table's accessors, the console, the scheduler's
+    blocking calls, the clock and statistics, `Builder::spawn`, the image
+    reads, `sbrk`'s two policy functions) meet `KOnly`, `KOnlyR`/`KOnlyRM`,
+    `FindOk`, `ListOk`, `StatusOk`, `AllocOkR` and `PureB`; `process_main`'s
+    own calls meet `MainOk` (`run_user` writes only the process's frames,
+    which each EL0 instruction does by `el0_step_confined`;
+    `set_address_space` loads the tables it is given, which
+    `set_address_space_steps` proves of the core crate's translation).
+    Why: they are safe Rust with no access to page tables (`Mm::space` is
+    private to `mm.rs`, and the `os` crate's only `unsafe` blocks are
+    `mm.rs`'s two copies and `process.rs`'s two `set_address_space` calls)
+    ("The system call layer", "Process creation and reaping").
+14. **The fatal-exception handler's console and formatter.**
+    `PanicWriter::write_str` returns and writes no memory and no `TTBR0`
+    (`ConsoleOk`; it writes only the PL011's registers), and `core::fmt` is
+    any function from the format string and arguments to strings ("The
+    fatal-exception handler").
+15. **Atomic steps.** Each system call (with the run-loop iteration around
+    it), `spawn`, `wait` and `exit_process` is one step, and each
+    page-table operation is atomic under its locks; preemption inside them
+    is covered only by reading the contracts "as the calling thread sees
+    it". Why: single core with the locks pt-os takes; that a TLB fill in
+    the middle of a page-table operation sees the old or the new tables is
+    argued, not proved ("Rust code vs. the model" item 1).
+16. **The EL0 paths' hypotheses:** the user's `PSTATE` at a trap is an
+    EL0t one with `DAIF` and `IL` clear (`userPState`; EL0 writes to `DAIF`
+    trap while `SCTLR_EL1.UMA = 0`), `run_user`'s `frame.spsr &=
+    0xf000_0000` gives exactly such an `SPSR` (not proved in Lean), and the
+    kernel's translation of its stack, code and vectors does not depend on
+    what user code writes into its own frames (`UserLayout`) ("EL0
+    exception entry and exit", "From `run_user` through user code to the
+    trap").
+
+**Scope**
+
+17. **Runs that return.** The theorems are about runs that return; a
+    panic aborts pt-os. Freedom from panics is proved for the frame
+    allocator, `map`, `unmap`, `AddressSpace::new` and `Drop`,
+    `map_region`, `sbrk`, `irq_dispatch` (release builds, if the GIC
+    eventually answers spurious) and `schedule_impl` (under `SInv` and
+    `SwitchTotal`); everywhere else only the runs that return are covered
+    ("Total correctness").
+
+What version 1 does not cover at all is listed in "Not proved" above.

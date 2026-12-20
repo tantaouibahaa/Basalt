@@ -3,5 +3,8 @@ name = "basalt-ptos-spec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The pt-os specification and proofs: address-space isolation over the ARM64 model."
+repository.workspace = true
+readme.workspace = true
 
 [dependencies]

@@ -3,6 +3,9 @@ name = "basalt-elab"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Elaborator: unification, implicit and instance arguments, type classes, match compilation, structural and well-founded recursion."
+repository.workspace = true
+readme.workspace = true
 
 [lib]
 name = "elab"

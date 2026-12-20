@@ -3,6 +3,8 @@ name = "basalt-arm64-validate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 description = "Checks the ARM64 model against QEMU at scale (PHASE2.md 2.1): the model's own vector checker, evaluated by basalt-eval."
 publish = false
 

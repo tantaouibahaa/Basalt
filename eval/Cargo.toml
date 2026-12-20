@@ -3,6 +3,8 @@ name = "basalt-eval"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 description = "A call-by-need evaluator for closed kernel terms, by the kernel's reduction rules (test tooling)."
 
 [lib]

@@ -423,7 +423,7 @@ And from the README's "Known limitations":
   `checker2` slow.
 
 The README's "Known limitations" section has the details and examples.
-`ROADMAP.md` says what remains before version 1.
+`ROADMAP.md` says what version 1 covers and what comes after it.
 
 ## Where to go next
 

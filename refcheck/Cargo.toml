@@ -3,6 +3,8 @@ name = "basalt-refcheck"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 description = "The reference checker of selfcheck/, proved sound in Basalt, extracted to Rust and run on exports."
 
 [lib]

@@ -3,6 +3,8 @@ name = "basalt-syntax"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 description = "Lean 4-like surface syntax: lossless lexer, Pratt parser with error recovery, AST and printer."
 
 [lib]

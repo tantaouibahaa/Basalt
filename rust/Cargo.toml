@@ -3,6 +3,8 @@ name = "basalt-rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
 description = "Translates a small subset of safe Rust into Basalt definitions."
 
 [dependencies]

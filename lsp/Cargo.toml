@@ -3,6 +3,9 @@ name = "basalt-lsp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Language server for Basalt: diagnostics, hover, goal view, go-to-definition."
+repository.workspace = true
+readme = "README.md"
 
 [lib]
 name = "basalt_lsp"

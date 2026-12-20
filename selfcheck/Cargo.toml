@@ -3,6 +3,8 @@ name = "basalt-selfcheck"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "README.md"
 description = "Basalt's type theory formalized in Basalt, a reference checker proved sound, and a converter from exports to its syntax."
 
 [lib]
