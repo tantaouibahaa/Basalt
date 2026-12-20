@@ -378,8 +378,8 @@ This is the one list of what self-verification rests on.
    hypothesis of uniqueness of types and of subject reduction for beta and
    projection reduction (`Replays.unique`, `Replays.beta_sr`,
    `Replays.projIota_sr`), not of `checkDecls_sound` or
-   `firstReject_sound`. Version 1 ships with it as its one stated
-   hypothesis, as lean4lean leaves the same theorems open. Why it is
+   `firstReject_sound`. Version 1 ships with it and item 2 as stated
+   hypotheses, as lean4lean leaves the same theorems open. Why it is
    believed: it holds for the fragment without eta, proof irrelevance and
    structure eta (F1, `DefEqT.lean`); both known ways the rules made it
    false are fixed and the attacks are blocked given it (`attack_typed`,

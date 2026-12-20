@@ -80,8 +80,9 @@ pub const PTOS_MMU: Unit = Unit {
         },
         Skip {
             name: "el1_executable",
-            reason: "`let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it), and the \
-                     subset has no signed integers",
+            reason: "`let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it): a \
+                     single-file unit has no signed integers, and no unit has `i32` arithmetic or ordering \
+                     (`shift -= 9`, `shift > 12`)",
         },
     ],
     // `a` rises by `line` (at least 4) while it is below `end`, and the

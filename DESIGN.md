@@ -195,8 +195,8 @@ with its own caches.
   type, in whnf, is headed by the same inductive and is defeq to the type
   of that constructor application. This makes `Eq.rec` compute on any
   proof of `a = a`.
-- **Termination.** Reduction only runs on terms that already typecheck,
-  where it terminates; deep terms are bounded by §7a.
+- **Termination.** Reduction runs only on terms that typecheck, which need
+  not normalize (Abel and Coquand, 2020); deep terms are bounded by §7a.
 
 ## 7a. Resource limits
 
@@ -637,8 +637,8 @@ See `kernel/src/inductive/nested.rs`. We follow Lean 4's
 ## 10a. Quotients **[soundness]**
 
 `Declaration::QuotInit` adds `Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind` with
-the types of Lean 4's `quot.cpp`. As in current Lean, `Quot.{u}` lives in
-`Sort (max 1 u)`.
+the types of Lean 4's `quot.cpp`, except that `Quot.{u}` lives in
+`Sort (max 1 u)`, not Lean 4's `Sort u` (EXPORT.md, Changelog 1).
 
 - **Preconditions:** `Eq` exists with exactly Lean's shape (one universe
   param, type `{α : Sort u} → α → α → Prop`, a single constructor

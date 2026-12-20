@@ -9,16 +9,16 @@ memory map (`MmRust.sbrk_reach`), and the conversion of the result.
 
 * `Done c σ s st'`: the run from `s` (related to `σ`) is a run of accepted
   `Steps` to a state related to `st'` by `Mmu.Rel`.
-* `SpawnOk`: the contract assumed of `process::spawn` (not translated):
-  from a state in `Mmu.Rel` with argument slices in kernel memory, it is a
-  run of accepted `Steps` keeping `Mmu.Rel`.
+* `MmRust.spawn_done` (`SpawnRust.lean`): `process::spawn`, translated,
+  from a state in `Mmu.Rel` with kernel-owned buffers and an unused
+  process id, is a run of accepted `Steps` keeping `Mmu.Rel`.
 * **`dispatch_done`**: every run of `dispatch` that returns, from a state
   in `Mmu.Rel` with the calling process's memory map the handle of its live
   address space, is `Done`: an accepted step sequence keeping `Mmu.Rel`.
   Every arm but `sbrk` and `spawn` is `UK` (no page table changes; the only
   user bytes written are the calling process's, through its `Mm`); `sbrk`
   is `MmRust.Reach` on the calling process's address space; `spawn` is `UK`
-  up to the call of `process::spawn`, then `SpawnOk`.
+  up to the call of `process::spawn`, then `MmRust.spawn_done`.
 -/
 
 import PtOs.SyscallFs
@@ -72,9 +72,9 @@ theorem sbrk_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : St
   exact ⟨σ', _, hs, hr⟩
 
 /-- **`dispatch`** (`syscall.rs:161-203`): every run that returns is a run of
-accepted `Steps` keeping `Mmu.Rel`, under the opaque functions' contract
-(`KOnly`, `KOnlyM`), `process::spawn`'s (`SpawnOk`) and `sbrk`'s policy
-functions' (they change no page-table state). -/
+accepted `Steps` keeping `Mmu.Rel`, under the opaque functions' contracts
+(`KOnly`, `KOnlyM`, `KOnlyR`, ...; `process::spawn` is translated) and `sbrk`'s
+policy functions' (they change no page-table state). -/
 theorem dispatch_done {c : Mm.Ctx} (hc : Frame.CtxOk c.mmu.frame) {σ : Sys} {s : State} {q : Nat} {p : UInt64} {st : Mm.St}
     {Process_fd : UInt64 → UInt64 → Mm.St → Rust.Out ((Rust.Result UInt64 Mm.Errno) × Mm.St)}
     {File_write : UInt64 → Rust.Slice → Mm.St → Rust.Out ((Rust.Result UInt64 Mm.Errno) × Mm.St)}

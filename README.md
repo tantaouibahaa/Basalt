@@ -111,12 +111,14 @@ slow for pt-os's export, which only the two Rust kernels check. Details in
   that the kernel checks. Each kernel design decision is recorded in
   `DESIGN.md`, with the ones that matter for soundness flagged.
 - **Or `checker2`** (`checker2/`, about 5,000 lines), written from
-  `EXPORT.md` alone. `basalt-replay` and `checker2` replay the same export;
+  `EXPORT.md`, `DESIGN.md` and Lean's design without reading `kernel/`.
+  `basalt-replay` and `checker2` replay the same export;
   `difftest/` requires them to agree on every corpus file and on thousands
   of mutated proofs.
 - **Or `basalt-refcheck`**, whose trusted base is the extractor and its
   runtime, `rustc`, the converter from exports, `num-bigint` and the kernel
-  that checked the soundness proof.
+  that checked the soundness proof. It does not list axioms (it accepts
+  `axiom cheat : False`); `basalt-replay` does.
 - **The axioms**: Lean's three. The Prelude declares `propext` and
   `Quot.sound`; `import Classical` adds `Classical.choice`. `basalt-replay`
   lists an export's axioms, `basalt-replay --strict` rejects any other, and
