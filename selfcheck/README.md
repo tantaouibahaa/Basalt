@@ -205,10 +205,11 @@ literal is compared with `Nat.succ x` by comparing its predecessor with
 `x`.
 
 **What this says about the Rust kernels.** Nothing directly: the kernels
-are not proved to implement the reference checker (see "What is not
-proved"). What it does show is that the *design* is sound: an export
-checker that accelerates exactly these sixteen operations under this
-gate, with big integers computing what `NatOp.eval` computes, only
+are not proved to implement the reference checker (see "What is
+assumed, and what is not proved"). What it does show is that the
+*design* is sound: an export checker that accelerates exactly these
+sixteen operations under this gate, with big integers computing what
+`NatOp.eval` computes, only
 concludes definitional equalities that the unaccelerated rules derive.
 So acceleration adds no theory, and a disagreement between a kernel's
 arithmetic and unfolding is a kernel bug, not a design question. The
@@ -1019,8 +1020,8 @@ many months, and its result covers no real export. For F4 no route is
 known: the full theory is not normalizing, and the syntactic route needs
 subject reduction, which needs F4's own injectivity. `InjWF` stays the
 single, stated hypothesis of everything downstream of injectivity
-("Injectivity of the full judgment"); whether closing self-verification
-means discharging it is a scope decision, not a proof step. A change of
+("Injectivity of the full judgment"); version 1 ships with it
+(`ROADMAP.md`). A change of
 syntax would make proof irrelevance syntactic (Coq marks binders and
 case expressions with their relevance), and with it Church–Rosser of
 erased terms; that is a change of the export format and of the kernels,
@@ -1399,7 +1400,7 @@ universe parameters, `np` parameters and types `ts`, and witnesses `b`:
   is a type, and each iota rule's left-hand side and reduct have a common
   type.
 
-Mutual blocks are covered; nested blocks are next.
+Mutual blocks are covered; nested blocks are the next section.
 
 ### Nested inductive types (`Nested.lean`)
 
@@ -1492,10 +1493,9 @@ premise for the checker's restorer). The proof is syntactic: `restore`
 commutes with application spines and universe instantiation
 (`restoreSp_instL`, from `instL_instL`, `instL_instN`, `instL_instRev`).
 
-That translation preserves *typing* is not proved as a lemma (it would
-need the substitution metatheory of the judgment, see "What is not
-proved"); the rule instead re-checks the translated constants
-(`restored`, `gen`), as the kernel does.
+That translation preserves *typing* is not proved as a lemma; the rule
+instead re-checks the translated constants (`restored`, `gen`), as the
+kernel does.
 
 `QuotOK env` (§10a): `Eq` has Lean's shape (EXPORT.md §8.2), the four
 names are fresh, and the four types (`quotType`, …, written out in
@@ -1862,28 +1862,12 @@ with a cache, DESIGN.md §7a).
 converted export, and hence a statement about the formal judgment: no
 rejection means the declarations replay validly (`firstReject_sound`,
 through `firstReject_none`, which gives `checkDecls` accepting, and
-`checkDecls_sound`), provided that
-
-1. the extractor (`extract/src/lib.rs`) translates faithfully, together
-   with the runtime it targets (`refcheck/src/rt.rs`: thunks, application,
-   constructors, the memo and the sixteen operations on numbers) and the
-   loader that turns the converter's output into values and reads the
-   answer (`refcheck/src/lib.rs`);
-2. `rustc` compiles the generated code correctly;
-3. the converter (`selfcheck/src/lib.rs`) translates the export into the
-   formal syntax faithfully: for `decide` on the corpus a bug there only
-   made the comparison meaningless, but for a verdict on a real export it
-   decides which declarations are checked. Its Basalt source and the data
-   `refcheck` loads are built by the same code, node for node
-   (`selfcheck::Data`);
-4. `num-bigint` computes the operations correctly, as the kernel already
-   trusts it for its own acceleration (DESIGN.md §1).
-
-The kernel that checked `checkDecls_sound` and the definitions is trusted
-as before; the elaborator is not (the extractor reads what the kernel
-accepted). As everywhere in `selfcheck/`, version 1 states one hypothesis
-of the metatheory, `InjWF`; soundness of the checker against the rules
-does not depend on it.
+`checkDecls_sound`). What that rests on (the extractor and its runtime,
+`rustc`, the converter, `num-bigint`, and the kernel that checked the
+proofs; the elaborator is not trusted, since the extractor reads what the
+kernel accepted) is listed with the rest in "What is assumed, and what is
+not proved", items 3 to 6. Soundness of the checker against the rules
+does not depend on `InjWF`.
 
 **Agreement with `decide`.** `tests/selfcheck.rs` runs the extracted
 checker on every file it decides and requires the answer `decide` proves
@@ -1928,7 +1912,64 @@ sixty times faster than `decide`, and one to two orders of magnitude
 slower than `checker2`, which caches and shares what the reference
 checker recomputes.
 
-## What is not proved
+## What is assumed, and what is not proved
+
+This is the one list of what self-verification rests on, with the reason
+for each item; the sections above give the details.
+
+**Hypotheses of the theorems**
+
+1. **`InjWF`** (`InstSeq.lean`): Π-injectivity, sort injectivity, `sort ≢
+   pi`, and injectivity of inductive-type spines for the full `IsDefEq`,
+   in well-formed contexts. It is a hypothesis of uniqueness of types and
+   of subject reduction for beta and projection reduction
+   (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`), not of
+   `checkDecls_sound` or `firstReject_sound`. Version 1 ships with it as
+   its one stated hypothesis, as lean4lean leaves the same theorems open.
+   Why it is believed: it holds for the fragment without eta, proof
+   irrelevance and structure eta (F1, `DefEqT.lean`); both known ways the
+   rules made it false (untyped beta, the untyped iota of auxiliary
+   recursors) are fixed, and the attacks are now blocked given it
+   (`attack_typed`, `attack_blocked`); no other counterexample was found
+   when the suspicious points were re-examined ("The judgment collapsed
+   through auxiliary recursors"). Why it is not proved: the induction on
+   consuming steps does not close (`defEqP_untypedBeta`), confluence of
+   untyped reduction cannot give it (`isDefEq_not_pconv`), and
+   normalization, the route left, is research of many months that would
+   not reach the theory with `Eq` ("F2: the route").
+2. **`ProjInstOK`** (universe instantiation): for each projection whose
+   structure becomes a proposition only after instantiating its levels,
+   the fields are propositions. It is a hypothesis of `HasType.instL` and
+   of subject reduction for delta (`HasType.delta_sr`). Why it is
+   believed: in a replayed environment each field's sort is `≤` the
+   structure's level (`FieldsOK`), so it should follow from sort
+   injectivity in the contexts binder congruence reaches; `InjWF` alone
+   does not give it, since it quantifies over every context ("Metatheory").
+
+**Trusted base**
+
+3. **Basalt's kernel**, which checked every proof here, and `checker2` and
+   `export::replay`, which re-check the exports. The proofs use the
+   standard axioms only (`propext`, `Quot.sound`, `Classical.choice`).
+4. **The converter** (`selfcheck/src/lib.rs`) translates an export into the
+   formal syntax faithfully. For `decide` on the corpus a bug there would
+   only make the comparison meaningless; for a verdict of
+   `basalt-refcheck` on a real export it decides which declarations are
+   checked. Its Basalt source and the data `refcheck` loads are built by
+   the same code, node for node (`selfcheck::Data`).
+5. **The extractor and its runtime**, for `basalt-refcheck`:
+   `extract/src/lib.rs` translates the definitions the kernel checked
+   faithfully, together with `refcheck/src/rt.rs` (thunks, application,
+   constructors, the memo, the sixteen operations on numbers) and the
+   loader in `refcheck/src/lib.rs`; and `rustc` compiles the generated code
+   correctly. Why: the translation is mechanical and call by need; CI
+   regenerates `extracted.rs` and requires it byte-identical, and the
+   extracted checker gives the verdict `decide` proves on every corpus
+   file.
+6. **`num-bigint`** computes the accelerated operations correctly, as the
+   kernels already trust it (DESIGN.md §1).
+
+**Not proved**
 
 - **Consistency of the judgment.** While beta was untyped the judgment
   was *inconsistent* (`Prop : ∀ p : Prop, p` in every environment; "The
@@ -1939,47 +1980,28 @@ checker recomputes.
   consistency needs a model, which is Phase 3 (and, by Gödel, a stronger
   metatheory). The soundness theorem holds either way, which is why it
   cannot detect a too-permissive judgment.
-- **Agreement with DESIGN.md is by inspection.** Each rule cites the
-  section it formalizes; nothing checks that the Rust kernel's behaviour
-  matches the rules.
 - **The Rust kernel and `checker2` do not implement the reference
-  checker** in any proved sense; they are only compared on the corpus.
-  Nested blocks are compared with both.
-- **Restoration preserves typing** is not a lemma: the admission rule
-  re-checks the restored constants (`NestedGenOK`, `restored`), as the
-  kernel does. What is proved about the translation is that it preserves
-  the iota rules (`restore_iota`).
-- **The converter** (`src/lib.rs`) is trusted, and so, for
-  `basalt-refcheck`'s verdicts, are the extractor, its runtime, `rustc`
-  and `num-bigint` (see "The extracted checker").
-- **Metatheory**: weakening, substitution, universe instantiation,
-  context conversion and inversion are proved ("Metatheory" above), under
-  `Env.Closed` (proved for replayed environments) and, for universe
-  instantiation, `ProjInstOK`. Parallel reduction is confluent for every
-  reduction rule in every replayed environment (`Env.Ortho` is proved
-  for them, `Replays.ortho_nil`), so the untyped fragment of `IsDefEq` is
-  Π-, sort- and spine-injective there ("Confluence" above). Not proved:
-  Π-, sort and spine injectivity of `IsDefEq` with eta, proof
-  irrelevance and structure eta (`InjWF`; false while beta was untyped,
-  open with typed beta, as in lean4lean; `PiInj` needs
-  well-formed contexts; see "Injectivity of the full
-  judgment" for why confluence of untyped reduction cannot give it,
-  `isDefEq_not_pconv`). Given `InjWF`, uniqueness of types and subject
-  reduction for beta and projection reduction are proved
-  (`Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr`). For the
-  fragment without eta, proof irrelevance and structure eta (`DefEqT`,
-  typed beta and typed iota included) every field of `InjWF` holds, with
-  `DefEqU` conclusions ("Injectivity fragment by fragment", F1); for
-  the fragment with proof irrelevance (F2) the planned induction does
-  not close and the only route left, normalization, is not started
-  ("F2: the route"); zeta is proved outright and delta given
-  `ProjInstOK`. Still open: subject
-  reduction for iota (the pieces are listed under "Iota and projection
-  reduction"), discharging `ProjInstOK` (it quantifies over every
-  context, so `InjWF` alone does not give it), and that restoration
-  preserves typing.
+  checker** in any proved sense; they are compared with it on the corpus
+  and on real exports, nested blocks included. Agreement of the rules with
+  DESIGN.md is by inspection: each rule cites the section it formalizes.
+- **Subject reduction for iota** (the pieces are listed under "Iota and
+  projection reduction"), and **that restoration preserves typing**: the
+  admission rule re-checks the restored constants (`NestedGenOK`,
+  `restored`), as the kernel does; what is proved about the translation
+  is that it preserves the iota rules (`restore_iota`).
+- **What is proved of the metatheory**, for reference: weakening,
+  substitution, universe instantiation (given `ProjInstOK`), context
+  conversion and inversion, under `Env.Closed`, which is proved for
+  replayed environments (`Replays.closed_nil`); confluence of parallel
+  reduction for every reduction rule in every replayed environment
+  (`Env.Ortho` is proved for them, `Replays.ortho_nil`), so the untyped
+  fragment of `IsDefEq` is Π-, sort- and spine-injective there; every
+  field of `InjWF` for F1, with `DefEqU` conclusions; subject reduction
+  for zeta outright and for delta given `ProjInstOK`.
 - **Completeness** of the reference checker (for nested blocks: at most
-  32 auxiliary types, the converter's `AUX_RECS`).
+  32 auxiliary types, the converter's `AUX_RECS`), and the extracted
+  checker's reach: pt-os's 310,000-line export is beyond it so far
+  ("The extracted checker").
 
 ## Not formalized yet
 
@@ -2046,22 +2068,21 @@ and `<;>`/`first` combinators. Things worth knowing:
   leaves the calls as `(fun Γ => quickType env r e Γ) Γ`, which `rw` does
   not see through and `dsimp only`/`simp only []` do not reduce;
   equation lemmas proved by `rfl` (`quickType_app`) work.
-- The elaborator declares nested inductive types (with `T.rec_1`, …) but
-  does not compile pattern matching or structural recursion on them
-  ("pattern matching on mutual or nested inductive `T` is not supported
-  yet"), so `corpus/Nested.lean` calls the recursors directly; none of
-  the repository's Basalt files uses a nested inductive type.
+- When `corpus/Nested.lean` was written the elaborator declared nested
+  inductive types (with `T.rec_1`, …) but did not compile pattern
+  matching or structural recursion on them, so the file calls the
+  recursors directly; structural recursion on nested blocks is compiled
+  now (`README.md`, "Known limitations").
 - As in Lean, a `Prop` structure's data fields cannot be projected, so a
   property bundling witnesses has to take them as parameters. `0 + x = x` is not definitional (as in Lean): use
   `Nat.zero_add`.
-- The Prelude has no `List.filter`; `List.filter` then elaborates as field
-  notation on `List` and fails with "invalid field notation".
 - The Prelude's `Nat` operations are written as the same `Nat.rec` loops
   as the kernel's reference bodies (DESIGN.md §9a), so equations like
   `Nat.beq (k+1) (m+1) = Nat.beq k m` hold by `rfl`, and the kernel
   evaluates them with big integers inside `decide`. The acceleration
   proof relies on both.
-- `induction` and `cases` do not handle the mutual `HasType`/`IsDefEq`;
+- `induction` on the mutual `HasType`/`IsDefEq` needs the other motive
+  given explicitly (`using HasType.rec (motive_2 := …)`, as in Lean);
   the metatheory applies `@HasType.rec` directly with one top-level lemma
   per rule (34 minor premises), which elaborates fast (the six metatheory
   files take about 2 s together in the CLI).

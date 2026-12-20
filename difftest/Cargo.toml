@@ -3,6 +3,8 @@ name = "basalt-difftest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 description = "Differential testing: the kernel and checker2 must agree on every export."
 publish = false
 

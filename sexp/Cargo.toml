@@ -3,6 +3,8 @@ name = "basalt-sexp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 description = "Temporary s-expression input format for feeding declarations to the kernel."
 
 [lib]

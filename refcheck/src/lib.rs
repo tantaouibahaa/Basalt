@@ -10,8 +10,8 @@
 //!   one the `decide`-based corpus test uses) into the formal syntax,
 //!   loaded as values ([`load`]), and checked by `Selfcheck.firstReject`.
 //!
-//! The trusted base is listed in `selfcheck/README.md` ("The extracted
-//! checker").
+//! The trusted base is listed in `selfcheck/README.md` ("What is assumed,
+//! and what is not proved").
 
 #![forbid(unsafe_code)]
 

@@ -3,6 +3,9 @@ name = "basalt-tactic"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Tactics, the standard library and the basalt command-line proof checker."
+repository.workspace = true
+readme.workspace = true
 
 [lib]
 name = "tactic"

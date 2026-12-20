@@ -254,12 +254,19 @@ not run in CI.
 
 ## Roadmap
 
-Version 1 needs the rest of pt-os on one core proved (interrupt dispatch,
-the memory-changing system calls, the Rust boot code and the scheduler's
-compiled code), self-verification closed (subject reduction for the full
-judgment and an extracted, proved-sound checker run on real exports), and
-a usability and release pass. See `ROADMAP.md`, and `PHASE1.md` and
-`PHASE2.md` for the detailed record.
+Version 1.0.0 is the first release. It contains pt-os's isolation proved
+on one core over the ARM64 model (`ptos_v1_isolation`, from reset through
+boot, system calls, interrupts, the scheduler and the fatal-exception
+handler, under the assumptions listed at the end of
+`ptos-spec/ASSUMPTIONS.md`), and self-verification closed: a reference
+checker proved sound against Basalt's type theory formalized in Basalt,
+extracted to Rust and run on real exports, with injectivity of
+definitional equality (`InjWF`) as its one stated hypothesis. The
+extracted checker cannot yet check pt-os's own export. After version 1
+come several cores, the rest of pt-os's `os` crate, the Raspberry Pi
+image, a proof of `InjWF` and consistency of the type theory. See
+`ROADMAP.md` for the checklist, and `PHASE1.md` and `PHASE2.md` for the
+detailed record.
 
 ## Documentation
 
@@ -268,7 +275,8 @@ a usability and release pass. See `ROADMAP.md`, and `PHASE1.md` and
 - `CHANGELOG.md`: what each release contains.
 - `DESIGN.md`: every kernel decision, with soundness-relevant ones flagged.
 - `EXPORT.md`: the proof export format.
-- `ROADMAP.md`: what remains before version 1.
+- `ROADMAP.md`: what version 1 covers, where each part is proved, and
+  what comes after it.
 - `PHASE1.md`, `PHASE2.md`: plans and status.
 - `ptos-spec/ASSUMPTIONS.md`: what the pt-os proofs assume.
 - `rust/README.md`: the Rust subset `basalt-rust` translates, and its
@@ -278,4 +286,4 @@ a usability and release pass. See `ROADMAP.md`, and `PHASE1.md` and
 
 ## License
 
-Apache-2.0.
+Apache-2.0; see [LICENSE](LICENSE).

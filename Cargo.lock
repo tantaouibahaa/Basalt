@@ -10,15 +10,15 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "basalt-agent"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "basalt-arm64"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "basalt-arm64-validate"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-arm64",
  "basalt-elab",
@@ -32,14 +32,14 @@ dependencies = [
 
 [[package]]
 name = "basalt-checker2"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "num-bigint",
 ]
 
 [[package]]
 name = "basalt-difftest"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-checker2",
  "basalt-export",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-elab"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-checker2",
  "basalt-export",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-eval"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-kernel",
  "num-bigint",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-export"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-kernel",
  "basalt-sexp",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-extract"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-elab",
  "basalt-kernel",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-kernel"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-lsp"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-elab",
  "basalt-kernel",
@@ -114,11 +114,11 @@ dependencies = [
 
 [[package]]
 name = "basalt-ptos-spec"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "basalt-refcheck"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-checker2",
  "basalt-elab",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-rust"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-arm64",
  "proc-macro2",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-selfcheck"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-checker2",
  "basalt-elab",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-sexp"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-kernel",
  "num-bigint",
@@ -163,11 +163,11 @@ dependencies = [
 
 [[package]]
 name = "basalt-syntax"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "basalt-tactic"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "basalt-arm64",
  "basalt-checker2",
