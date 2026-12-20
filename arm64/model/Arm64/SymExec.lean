@@ -2,7 +2,7 @@
 # Symbolic execution of straight-line code
 
 Lemmas for running concrete instruction words on a *symbolic* state whose
-PC and code are concrete (PHASE2.md 2.4):
+PC and code are concrete:
 
 * addresses as `BitVec.ofNat 64 A` with `A : Nat`, and the memory
   lemmas for `writeLE`/`readLE` over them: a read of the bytes just

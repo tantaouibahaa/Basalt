@@ -1,5 +1,5 @@
-//! The opcode inventory of the ARM64 model (PHASE2.md milestone 2.1:
-//! "10^5 random instruction executions per opcode").
+//! The opcode inventory of the ARM64 model (`arm64/VECTORS.md` §10.1:
+//! the unit of "10^5 random instruction executions per opcode").
 //!
 //! An *opcode* is an instruction of the Arm ARM's A64 index (one
 //! instruction page: `ADD (immediate)`, `LDR (register)`, `CBNZ`, ...),

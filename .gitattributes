@@ -1,0 +1,14 @@
+# Files written by a generator (each says so in its header): left out of
+# GitHub's language statistics and collapsed in diffs.
+ptos-spec/PtOs/Generated/** linguist-generated=true
+ptos-spec/PtOs/BootSteps.lean linguist-generated=true
+ptos-spec/PtOs/El1Steps.lean linguist-generated=true
+ptos-spec/PtOs/SwitchSteps.lean linguist-generated=true
+ptos-spec/PtOs/TrapSteps.lean linguist-generated=true
+refcheck/src/extracted.rs linguist-generated=true
+
+# Copies of pt-os's sources, which basalt-rust's tests translate.
+rust/tests/ptos-src/** linguist-vendored=true
+
+# The kernel's s-expression input format, not Common Lisp.
+*.sexp linguist-detectable=false

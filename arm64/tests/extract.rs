@@ -52,7 +52,7 @@ fn pt_switch_reextracts_identically() {
     assert!(render_lean(&x, &recorded, "PtOs", "ptThreadEntry") == text, "{} is stale", p.display());
 }
 
-/// The vector table and the EL0 entry/exit code (milestone 2.5): symbol,
+/// The vector table and the EL0 entry/exit code: symbol,
 /// generated file, Lean base name, number of words.
 const TRAP_CODE: [(&str, &str, &str, usize); 21] = [
     ("__pt_vectors", "PtVectors.lean", "ptVectors", 483),
@@ -92,7 +92,7 @@ fn trap_code_reextracts_identically() {
     }
 }
 
-/// The boot path (milestone 2.6): symbol, generated file, Lean base name,
+/// The boot path: symbol, generated file, Lean base name,
 /// number of words, number of instruction words (`__pt_cpu_setup` ends in
 /// its literal pool, which `llvm-objdump` does not disassemble).
 const BOOT_CODE: [(&str, &str, &str, usize, usize); 3] = [

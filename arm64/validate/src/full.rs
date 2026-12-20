@@ -1,5 +1,5 @@
-//! The full validation run (PHASE2.md 2.1: "the model matches QEMU on 10^5
-//! random instruction executions per opcode"); VECTORS.md §10.
+//! The full validation run ("the model matches QEMU on 10^5 random
+//! instruction executions per opcode"); VECTORS.md §10.
 //!
 //! For every opcode of the inventory (`basalt_arm64::opcodes`), `per_opcode`
 //! vectors are drawn from the generator classes that produce it, recorded
@@ -659,7 +659,7 @@ pub fn run(env: &Environment, cfg: &Config, progress: &(dyn Fn(String) + Sync)) 
     Ok(r)
 }
 
-/// The report as Markdown (the tables of VECTORS.md §10).
+/// The report as Markdown (`report.md`; VECTORS.md §10.4 summarizes the full run's).
 pub fn render(r: &Report, cfg: &Config) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();

@@ -1,10 +1,10 @@
 # basalt-lsp
 
-A language server for Basalt's Lean-like files, speaking LSP
-(JSON-RPC over stdin/stdout, `Content-Length` framing, UTF-16 positions).
+A language server for Basalt files: LSP over stdin/stdout
+(`Content-Length` framing, UTF-16 positions).
 
 ```sh
-cargo build --release -p basalt-lsp   # -> target/release/basalt-lsp
+cargo install --path lsp    # or: cargo build --release -p basalt-lsp
 ```
 
 ## Features
@@ -18,17 +18,16 @@ cargo build --release -p basalt-lsp   # -> target/release/basalt-lsp
 | Go to definition of constants defined in the file or the Prelude | `textDocument/definition` |
 | Outline of declarations (namespaces, constructors, fields) | `textDocument/documentSymbol` |
 
-Documents are synchronized in full (`textDocument/didChange` with the
-whole text; ranged changes are applied too). Each version is elaborated on
-a worker thread after a quiet period (the debounce); results for outdated
-versions are dropped, and requests about a document whose latest version
-is still being elaborated are answered when it finishes.
+Each version of a document is elaborated on a worker thread after a quiet
+period (`debounceMs`); results for outdated versions are dropped, and
+requests about a version still being elaborated are answered when it
+finishes. Full and ranged `didChange` updates are both accepted.
 
 ### The Prelude
 
-Documents are elaborated on top of `stdlib/Prelude.lean`, which is
-elaborated once and cached (reloaded if the file changes on disk). It is
-found, in order, from:
+Unlike `basalt`, the server has no built-in standard library: documents
+are elaborated on top of a `stdlib/Prelude.lean` file, elaborated once and
+cached (reloaded when it changes on disk). It is found, in order, from:
 
 1. `initializationOptions.preludePath` (relative paths are resolved
    against the workspace root);
@@ -70,9 +69,8 @@ the previous one; right after `by`, the initial goal.
 
 ## VS Code
 
-There is no dedicated extension; use a generic LSP client extension, for
-example *Generic LSP Client* (`zsol.vscode-glspc`). In `settings.json`
-(setting names as documented by that extension):
+There is no dedicated extension; use a generic LSP client such as
+*Generic LSP Client* (`zsol.vscode-glspc`). In `settings.json`:
 
 ```jsonc
 {
@@ -85,9 +83,9 @@ example *Generic LSP Client* (`zsol.vscode-glspc`). In `settings.json`
 }
 ```
 
-Disable the official Lean 4 extension in this workspace, since it claims
-`*.lean` files too. The goal view is available as hover inside `by`
-blocks; the custom `$/basalt/goals` request needs client-side code.
+Disable the Lean 4 extension in this workspace, since it claims `*.lean`
+files too. The goal view shows as hover inside `by` blocks; the custom
+`$/basalt/goals` request needs client-side code.
 
 ## Neovim (0.10+)
 
@@ -119,18 +117,15 @@ vim.api.nvim_create_user_command("BasaltGoals", function()
 end, {})
 ```
 
-Hover (`K`), go to definition (`gd` / `vim.lsp.buf.definition()`),
-document symbols (`vim.lsp.buf.document_symbol()`) and diagnostics work
-with the default LSP setup.
+Hover, go-to-definition, document symbols and diagnostics work with the
+default LSP setup.
 
 ## Known gaps
 
 * Elaboration is not cancellable: an edit during a long elaboration waits
-  for it to finish (the stale result is then discarded).
-* Hover covers identifier references, signature binders and `fun`
-  binders; the binding occurrences of `let`/`have`/`match`-pattern names
-  and of tactic-introduced hypotheses (`intro h`) have none (their uses
-  do, and the goal view lists them).
-* Go-to-definition covers global constants, not locals; there are no
-  references, rename, completion or semantic tokens yet.
+  for it to finish.
+* No hover on the binding occurrences of `let`, `have`, `match`-pattern
+  names and tactic-introduced hypotheses (their uses have one).
+* Go-to-definition covers global constants, not locals. No references,
+  rename, completion or semantic tokens.
 * Goal states are recorded per tactic, not per `rw` rule or `simp` step.

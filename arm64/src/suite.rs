@@ -1,5 +1,5 @@
 //! Every generator class behind one interface, for runs at scale (the
-//! validation bar of PHASE2.md 2.1, driven by `arm64/validate`): cases are
+//! validation bar of `arm64/VECTORS.md` §10, driven by `arm64/validate`): cases are
 //! drawn one at a time from a class's seeded stream, recorded under QEMU in
 //! batches, and turned into vectors exactly as `arm64-oracle gen --qemu`
 //! does. Drawing `n` cases of a class from `seed` gives the same cases as

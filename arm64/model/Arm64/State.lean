@@ -2,7 +2,7 @@
 # ARM64 architectural state
 
 The state of one Armv8.0-A PE restricted to AArch64 at EL0 and EL1 (no
-EL2/EL3, no AArch32, no SIMD/FP registers), as PHASE2.md describes:
+EL2/EL3, no AArch32, no SIMD/FP registers):
 
 * `R : Fin 31 → BitVec 64`, the general registers X0–X30. A function
   computes well (`decide` evaluates a read through the chain of updates)

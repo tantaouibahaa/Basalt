@@ -1,4 +1,4 @@
-//! Classes added for the validation bar (PHASE2.md 2.1), recorded under
+//! Classes added for the validation bar (`arm64/VECTORS.md` §10), recorded under
 //! QEMU by the system harness of [`crate::sys`] (EL1, or dropped to EL0):
 //!
 //! - `adr`: ADR/ADRP (the PC is in the vector);
