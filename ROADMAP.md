@@ -161,8 +161,8 @@ cores, and boot other than the primary core of the `virt` image at EL1.
 ### 4. Released
 
 - [x] A changelog (`CHANGELOG.md`, 1.0.0) and every crate at version 1.0.0.
-- [ ] The `v1.0.0` tag and the GitHub release (by the maintainer).
-- [ ] An updated website (outside this repository).
+- [x] The `v1.0.0` tag and the GitHub release.
+- [x] An updated website (outside this repository).
 
 ## After version 1
 
