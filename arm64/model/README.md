@@ -1,10 +1,9 @@
-# The ARM64 model (PHASE2.md 2.1/2.2)
+# The ARM64 model
 
-An Armv8.0-A AArch64 model at EL0/EL1, written in Basalt's surface
-language. Every declaration is kernel-checked; there are no axioms and no
-`sorry`. Everything that computes is structural, so `decide`/`rfl`
-evaluate it (`tactic/tests/arm64_model.rs` checks that no `Arm64.`
-definition uses `WellFounded.fix`).
+An Armv8.0-A AArch64 model at EL0 and EL1, written in Basalt, used by
+pt-os's proofs. It declares no axioms. Everything that computes is
+structural, so `decide` and `rfl` evaluate it (`tactic/tests/arm64_model.rs`
+checks that no `Arm64.` definition uses `WellFounded.fix`).
 
 ```
 basalt -I arm64/model stdlib/Prelude.lean file.lean     # file: `import Arm64.Exec`
@@ -22,8 +21,8 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 | `Arm64/Vector.lean` | `runVector` for `arm64/VECTORS.md` vectors, `vectorDiffs` |
 | `Arm64/Examples.lean` | about 170 `decide`/`rfl` examples over every instruction class |
 | `Arm64/Proofs.lean` | ADDS/SUBS flags via `BitVec.adc`, isolation, TLBI lemmas |
-| `Arm64/FpExt.lean` | `XState`: the core state plus `V0`–`V31`, executing the `STP/LDP` D and Q pairs pt-os uses (`decodeFpPair`) and the SIMD&FP forms of `irq_dispatch`'s vectorized copy (`decodeSimd`: `LDR`/`STR Q` with an unsigned offset, `DUP Dd, Vn.D[i]`, `STP`/`LDP` D pre- and post-index); `xstep_conservative` (both extensions give meaning only to words the core model decodes as `UNDEFINED`) |
-| `Arm64/FpVector.lean` | `runFpVector` for the `fppair`, `simdq`, `simddup`, `fppost` and `fppre` vectors (with `Q<n>` items), evaluated by `xexec`, which is `xstep` after the fetch (`xstep_of_fetch_ok`) |
+| `Arm64/FpExt.lean` | `XState`: the core state plus `V0`–`V31`, with the SIMD&FP forms pt-os uses: `STP`/`LDP` D and Q pairs (`decodeFpPair`), and `LDR`/`STR Q`, `DUP Dd, Vn.D[i]` and `STP`/`LDP` D with writeback (`decodeSimd`). `xstep_conservative`: both extensions only give meaning to words the core model decodes as `UNDEFINED` |
+| `Arm64/FpVector.lean` | `runFpVector` for the SIMD&FP vector classes (`Q<n>` items), evaluated by `xexec` (`xstep` after the fetch) |
 | `Arm64/SymExec.lean` | symbolic execution lemmas for straight-line code on extracted words (`__pt_switch`) |
 | `Arm64/SymTrap.lean` | more of them for the exception paths: code regions, translation contexts, pre/post-index pairs, `ERET`, exception entry from EL0 |
 
@@ -55,14 +54,14 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 ## Deviations from the Arm ARM and gaps
 
 * Only EL0 and EL1 (AArch64). HVC and SMC are UNDEFINED (no EL2/EL3);
-  EL2/EL3 system registers are UNDEFINED. No AArch32, SIMD/FP, SVE,
-  pointer authentication, MTE, Armv8.1+ atomics, LDTR/STTR, `DC ZVA`, `AT`.
+  EL2/EL3 system registers are UNDEFINED. No AArch32, SVE, pointer
+  authentication, MTE, Armv8.1+ atomics, LDTR/STTR, `DC ZVA`, `AT`, and no
+  SIMD&FP beyond the forms of `FpExt.lean`.
 * PSTATE.PAN, UAO, SS, DIT, SSBS are not modelled (PAN treated as 0).
 * No SP alignment checking (`SCTLR_EL1.SA`/`SA0`), no FP access traps
   (`CPACR_EL1.FPEN`), no `SCTLR_EL1.UCI`/`UCT` traps for EL0 cache
   maintenance (`DC`/`IC` are no-ops at any EL). `DC CVAP` (Armv8.2) is
   UNDEFINED.
-* The event register is not modelled (see `WFE` above).
 * System registers store RES0/RES1 bits as written. CNTPCT_EL0 is a value
   in the state that the model never advances (the timer is an oracle);
   TVAL/ISTATUS are derived from it. GIC (`ICC_*`) registers are UNDEFINED.
@@ -94,18 +93,16 @@ ARM64_VECTORS=all cargo test --release -p basalt-tactic --test arm64_model -- ve
 ## Validation
 
 `tactic/tests/arm64_model.rs` turns vectors from `arm64/vectors/*.vec`
-into `example : runVector ⟨…⟩ = true := by decide` (50 per class, 10 per validation-bar class, by
-default, all 32,000 with `ARM64_VECTORS=all`; the `fppair` class, which
-checks the SIMD&FP pair extension against QEMU, and the `simdq`,
-`simddup`, `fppost` and `fppre` classes, which check the second extension,
-through `runFpVector`). Evaluator conventions
-beyond VECTORS.md are listed in `Arm64/Vector.lean` (unspecified items are
-0; after a final taken branch under translation the fetch at the target
-is performed, which is how the recorded `mmu` runs observe instruction
-aborts).
+into `example : runVector ⟨…⟩ = true := by decide` (`runFpVector` for the
+SIMD&FP classes): by default 50 per class and 10 per class added for the
+validation run, all 32,000 with `ARM64_VECTORS=all`. Evaluator conventions
+beyond `VECTORS.md` are listed in `Arm64/Vector.lean` (unspecified items
+are 0; after a final taken branch under translation the fetch at the
+target is performed, which is how the recorded `mmu` runs observe
+instruction aborts).
 
-The validation bar of milestone 2.1 (10^5 QEMU executions per opcode) is
-run by `arm64/validate` (`arm64-validate full`), which evaluates the same
+The validation at scale (10^5 QEMU executions per opcode) is run by
+`arm64/validate` (`arm64-validate full`), which evaluates the same
 `runVector` with the kernel-rule evaluator of `eval/` and cross-checks a
-sample with the kernel; see `arm64/VECTORS.md` §10 for the design, the
-trust argument and the results.
+sample with the kernel; `arm64/VECTORS.md` §10 has the design, the trust
+argument and the results.

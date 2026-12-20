@@ -2,36 +2,31 @@
 
 This tutorial shows how to write a proof in Basalt, check it, export it and
 have it checked again by Basalt's two independent kernels. It assumes no
-knowledge of Lean 4; if you know Lean, most of what you see will be
-familiar, and the differences are pointed out along the way.
+knowledge of Lean 4; if you know Lean, most of it will be familiar.
 
-Every Lean file and every command output below is checked by CI
-(`tactic/tests/tutorial.rs`): the files are elaborated, exported and
-replayed through both kernels, and the outputs shown are compared with
-what the tools print. A `...` in an output stands for text that is left out.
+CI checks every Lean file and command output below
+(`tactic/tests/tutorial.rs`). A `...` in an output stands for text that is
+left out.
 
 ## 1. Installing
 
-You need a recent stable Rust toolchain (`rustup`; Basalt uses edition
-2024). Then install the three command-line tools from GitHub:
+You need a stable Rust toolchain (Basalt uses edition 2024). Install the
+three command-line tools:
 
 ```sh
-cargo install --git https://github.com/tantaouibahaa/Basalt basalt-tactic basalt-export basalt-checker2
+cargo install --git https://github.com/tantaouibahaa/Basalt --tag v1.0.0 basalt-tactic basalt-export basalt-checker2
 ```
 
-This gives you:
-
-- `basalt`, which elaborates `.lean` files, runs their tactics and checks
-  every declaration with the kernel;
-- `basalt-replay`, which checks an exported proof file again with the same
+- `basalt` elaborates `.lean` files, runs their tactics and checks every
+  declaration with the kernel;
+- `basalt-replay` checks an exported proof file again with the same
   kernel, from scratch;
-- `checker2`, a second kernel, written independently from the export
-  format's specification, which checks the same file.
+- `checker2`, a second kernel written independently from the export
+  format's specification, checks the same file.
 
-From a clone of the repository, `cargo install --path tactic`,
-`cargo install --path export` and `cargo install --path checker2` do the
-same. `basalt` carries its own copy of the standard library, so it works
-from any directory.
+From a clone, `cargo install --path tactic` (and `--path export`,
+`--path checker2`) does the same. `basalt` carries its own copy of the
+standard library, so it works from any directory.
 
 ## 2. A first file
 
@@ -265,15 +260,13 @@ $ basalt log2.lean
 log2.lean:6:1: info: 60
 ```
 
-`#eval` in Basalt evaluates by reduction, like `#reduce`: there is no
-compiler. A function defined by well-founded recursion is evaluated through
-its unfolding equation (here `log2.eq_def`, which the definition
-generates), with each recursive call evaluated as a call, rather than
+`#eval` evaluates by reduction, like `#reduce`; there is no compiler. A
+function defined by well-founded recursion is evaluated through its
+unfolding equation (`log2.eq_def`, generated with the definition), not
 through the proof of termination. `#eval` builds no proof term, so its
-results are not checked by the kernels: they are outside the trusted base.
-In proofs, such a function does not reduce by evaluation (`decide` and
-`rfl` do not compute `log2 8`); unfold it with its equation instead
-(`simp [log2]`, `rw [log2.eq_def]`).
+results are not checked by the kernels. In proofs such a function does not
+reduce by evaluation (`decide` and `rfl` do not compute `log2 8`); unfold
+it with its equation instead (`simp [log2]`, `rw [log2.eq_def]`).
 
 ## 7. Tactics
 
@@ -386,44 +379,60 @@ The other library modules are imported the same way: `import NatLemmas`,
 
 ## 9. What is not supported yet
 
-Basalt covers much of Lean 4's core language, but not all of it. Some
-things Lean users reach for are missing:
+Basalt covers much of Lean 4's core language, but not all of it:
 
 - **No `sorry`.** There is no `sorryAx` axiom, so an unfinished proof is an
   error, not a warning.
 - **No macros or syntax extensions.** `macro`, `syntax`, `elab` and their
   relatives are parsed but rejected; `notation` and `infix` work.
-- **`#eval` evaluates by reduction** (see section 6); there is no compiler,
-  its results are not checked by the kernels, and `partial` and `unsafe`
+- **`#eval` evaluates by reduction** (section 6). There is no compiler, its
+  results are not checked by the kernels, and `partial` and `unsafe`
   definitions are not supported.
-
-And from the README's "Known limitations":
-
 - **Arithmetic on numerals is fast only on closed terms.** Both kernels
-  compute `Nat` operations with big integers only when the arguments
-  contain no variables; with a variable they unfold the definitions, which
-  is slow for the bitwise operations. Prove facts about `&&&` or `|||` with
-  a variable operand from lemmas.
-- **The elaborator evaluates more than the kernels.** The elaborator
-  evaluates a `Nat` operation whenever its arguments reduce to numerals;
-  the kernels only when they are numerals. So a term `rfl` about large
-  numbers reached by reduction can elaborate and still be rejected by the
-  kernels. The `decide`, `rfl` and `cases` tactics look for a proof the
-  kernels can check.
-- **Evaluation depth.** `decide` and `rfl` stop with "checking the proof
-  exceeds the kernel's resource limits" when the kernel would recurse too
-  deeply; prove such facts by induction or from lemmas.
-- **`rw` closes goals only up to reducible `rfl`**, as in Lean; finish with
-  `rfl` when needed.
-- **Recursion over mutual and nested inductive types** is supported, but
-  for blocks of inductive predicates and reflexive types every recursive
-  call must be on an immediate field, and plain `induction` on a mutual or
-  nested type needs `using T.rec` with the other motives.
+  compute `Nat` operations (`+`, `*`, `/`, `%`, `&&&`, `|||`, `^^^`,
+  shifts, comparisons) with big integers only when the arguments contain no
+  free variables, as Lean's kernel does (`DESIGN.md` §9a). With a variable
+  they unfold the definitions, which for the bitwise operations takes one
+  step per unit of the operands: `(x % 1 + 4095) &&& 1 = 1` is not decided
+  by `decide` or `rfl`, and a term that makes a kernel compute it is
+  rejected with a resource error. Prove facts about `&&&` or `|||` with a
+  variable operand from lemmas (`Nat.land_mod`, `Nat.testBit_land`, ...).
+  When a local occurs only where it does not matter, the `decide`, `rfl`
+  and `cases` tactics close the proposition first and then evaluate it; the
+  term `rfl` does not.
+- **The elaborator evaluates more than the kernels.** It evaluates a `Nat`
+  operation whenever the arguments reduce to numerals, as Lean's `whnf`
+  does; the kernels only when they are numerals. So with
+  `q b := ⟨0x40080004, b⟩`, the term
+  `example (b : Bool) : Nat.ble 0x40080000 (q b).pc = true := rfl`
+  elaborates but is rejected (Lean 4's kernel times out on it too). The
+  `decide`, `rfl` and `cases` tactics look for a proof the kernels can
+  check.
+- **Evaluation depth.** The elaborator's recursion budget (20000) is larger
+  than the kernel's (4000, `DESIGN.md` §7a). `decide` and `rfl` check their
+  proof with the kernel's limits and fail with "checking the proof exceeds
+  the kernel's resource limits" (for example on `addU 0 5000 = 5000` with a
+  unary `addU`); the term `rfl` is rejected with `DeepRecursion`. Prove
+  such facts by induction or from lemmas.
+- **`rw` closes goals only up to reducible `rfl`**, as in Lean: after
+  `rw [h]` with `h : j = 0`, `Tm.bvar (i + 0) = Tm.bvar i` stays open;
+  finish with `rfl`.
+- **Recursion over mutual and nested inductive types** is compiled as in
+  Lean 4, through `T.below` and `T.brecOn`, so calls on any strict subterm
+  are accepted. Blocks of inductive predicates and reflexive blocks have no
+  `brecOn`: there every recursive call must be on an immediate field. A
+  `mutual` block is split into the strongly connected components of its
+  call graph, and the result types of a component must live in one
+  universe. Plain `induction h` on a mutual or nested type is rejected:
+  give the other motives (`induction h using T.rec (motive_2 := M)`). With
+  `termination_by` or `decreasing_by`, a `mutual` block is compiled by
+  well-founded recursion on `Nat` measures, all its functions at once, and
+  each function needs a measure (its `termination_by`, else its first `Nat`
+  argument); Lean's `GuessLex` search is not implemented.
 - **Very large literals** (around `2 ^ 64`) in `omega` proofs make
   `checker2` slow.
 
-The README's "Known limitations" section has the details and examples.
-`ROADMAP.md` says what version 1 covers and what comes after it.
+`ROADMAP.md` says what comes after version 1.
 
 ## Where to go next
 

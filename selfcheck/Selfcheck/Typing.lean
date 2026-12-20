@@ -23,7 +23,7 @@ to Lean's and MetaCoq's presentations; the main choices are:
 * **The conversion rule has no premise that the new type is a type.** The
   kernel never checks that the result of `whnf` on a type is a type: it
   relies on subject reduction. The rule `HasType.conv` records exactly that
-  reliance; it is part of what a model (Phase 3) has to justify.
+  reliance; it is part of what a model of the type theory has to justify.
 -/
 
 import Selfcheck.Syntax

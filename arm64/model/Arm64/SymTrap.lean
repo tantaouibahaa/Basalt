@@ -2,7 +2,7 @@
 # Symbolic execution of the exception paths
 
 Lemmas for running pt-os's exception vectors and its EL0 entry and exit
-code (PHASE2.md 2.5) on a symbolic state, on top of `Arm64.SymExec`:
+code on a symbolic state, on top of `Arm64.SymExec`:
 
 * `wordAt`, `CodeOk`: a code region (its words in memory, aligned, not
   written, fetched through the identity map) and the fetch of word `k`;
