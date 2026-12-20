@@ -192,11 +192,4 @@ impl<'a> Meta<'a> {
         let t = self.infer_type(e)?;
         Ok(if self.is_prop(&t)? { Some(t) } else { None })
     }
-
-    /// Is `e` a type (its type reduces to a sort)?
-    pub fn is_type(&mut self, e: &Expr) -> MetaResult<bool> {
-        let t = self.infer_type(e)?;
-        let t = self.whnf(&t);
-        Ok(t.is_sort())
-    }
 }

@@ -264,8 +264,7 @@ impl<'a> Meta<'a> {
     /// need not be closed: `Nat.ble 0x40080000 (q b).pc`, with
     /// `q b := ⟨0x40080004, b⟩`, evaluates to `true` although `b` is a
     /// local. (Lean's elaborator, `Meta.reduceNat?`, and both of Basalt's
-    /// kernels, DESIGN.md §9a, evaluate only closed applications; this
-    /// elaborator used to as well, and then unfolded `Nat.ble` in unary.)
+    /// kernels, DESIGN.md §9a, evaluate only closed applications.)
     ///
     /// An argument that mentions a local need not reduce to a numeral, and
     /// reducing it can be deep where unfolding the operation was not
@@ -505,13 +504,6 @@ impl<'a> Meta<'a> {
             }
             _ => None,
         }
-    }
-
-    /// `whnf`, and the metavariable blocking further reduction, if any.
-    pub fn whnf_stuck(&mut self, e: &Expr) -> (Expr, Option<MVarId>) {
-        let w = self.whnf(e);
-        let m = self.get_stuck_mvar(&w);
-        (w, m)
     }
 
     fn delayed_root(&self, m: MVarId) -> MVarId {

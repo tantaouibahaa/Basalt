@@ -4,9 +4,6 @@
 //! CIC kernel must reject, sometimes paired with a near-miss that it must
 //! accept, so the rejection is known to come from the intended check. Every
 //! rejection asserts the exact error code.
-//!
-//! Tests marked `#[ignore = "SOUNDNESS BUG: ..."]` / `"DOS BUG: ..."` assert
-//! the correct behaviour and currently fail.
 
 use kernel::level::LevelKind;
 use kernel::{BinderInfo, Constructor, Declaration, Environment, Expr, InductiveDecl, InductiveType, Level, Name};

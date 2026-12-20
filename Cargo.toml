@@ -9,7 +9,6 @@ members = [
     "elab",
     "tactic",
     "lsp",
-    "agent",
     "arm64",
     "ptos-spec",
     "difftest",

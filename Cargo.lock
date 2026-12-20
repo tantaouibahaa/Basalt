@@ -9,10 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "basalt-agent"
-version = "1.0.0"
-
-[[package]]
 name = "basalt-arm64"
 version = "1.0.0"
 
@@ -27,7 +23,6 @@ dependencies = [
  "basalt-syntax",
  "basalt-tactic",
  "num-bigint",
- "num-traits",
 ]
 
 [[package]]
@@ -43,7 +38,6 @@ version = "1.0.0"
 dependencies = [
  "basalt-checker2",
  "basalt-export",
- "basalt-kernel",
  "basalt-refcheck",
  "basalt-sexp",
  "basalt-tactic",
@@ -123,7 +117,6 @@ dependencies = [
  "basalt-checker2",
  "basalt-elab",
  "basalt-export",
- "basalt-kernel",
  "basalt-selfcheck",
  "basalt-syntax",
  "basalt-tactic",

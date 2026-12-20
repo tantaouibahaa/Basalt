@@ -5,7 +5,6 @@
 //! It is deliberately separate from the decoder in [`crate::refsim`], which
 //! works from the bits alone, so the two check each other.
 
-use std::fmt::Write as _;
 
 /// Shift type of a shifted-register operand (`shift` field).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,9 +46,6 @@ impl Extend {
         Extend::Sxtw,
         Extend::Sxtx,
     ];
-    pub fn from_bits(b: u32) -> Extend {
-        Extend::ALL[(b & 7) as usize]
-    }
     pub fn name(self) -> &'static str {
         ["uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx"][self as usize]
     }
@@ -766,15 +762,6 @@ fn bitfield_text(sf: bool, opc: u8, immr: u8, imms: u8, rn: u8, rd: u8) -> Strin
             }
         }
     }
-}
-
-/// Render a sequence of instructions as `hex text` lines (debug helper).
-pub fn listing(insns: &[Insn]) -> String {
-    let mut s = String::new();
-    for i in insns {
-        let _ = writeln!(s, "{:08x} {}", i.encode(), i.text());
-    }
-    s
 }
 
 #[cfg(test)]

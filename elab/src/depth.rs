@@ -167,8 +167,8 @@ impl Drop for OpenNatGuard {
 ///
 /// Why a budget of its own: the arguments of an open application need not
 /// reduce to numerals, and putting them in weak head normal form can be
-/// deep where the old behaviour (unfold the operation, get stuck on the
-/// local) was shallow: `va - 274877906944` peels the literal one `Nat.pred`
+/// deep where unfolding the operation (and getting stuck on the local) is
+/// shallow: `va - 274877906944` peels the literal one `Nat.pred`
 /// at a time, and `y * 1000000` unfolds into `y * 999999 + y`, whose first
 /// argument is again an open application, once per unit. The general
 /// budget would stop that only by aborting the whole command. So while the
@@ -177,9 +177,8 @@ impl Drop for OpenNatGuard {
 /// refusal every hub refuses until it returns (as after an ordinary
 /// refusal, so that one failed attempt costs one descent), it reports
 /// failure ([`open_nat_aborting`]), and the caller falls back to ordinary
-/// unfolding, as before open applications were evaluated. Such refusals
-/// are counted by [`soft_trips`], not [`trips`]: they abort nothing but the
-/// open evaluation. Results computed after one are not cached.
+/// unfolding. Such refusals are counted by [`soft_trips`], not [`trips`]:
+/// they abort nothing but the open evaluation. Results computed after one are not cached.
 #[inline]
 pub(crate) fn enter_open_nat() -> Option<OpenNatGuard> {
     if OPEN_NAT_ABORTING.with(Cell::get) {

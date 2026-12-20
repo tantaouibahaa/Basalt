@@ -32,13 +32,13 @@
 
 use crate::app::Resolved;
 use crate::diag::{EResult, ElabError};
-use crate::state::{Expansion, NotationKey, kname, name_parts};
+use crate::state::{Expansion, NotationKey, kname};
 use crate::term::{Elab, parse_num};
 use crate::util::{has_any_fvar, head_beta};
 use kernel::env::ConstantInfo;
 use kernel::{BinderInfo, Expr, ExprKind, FVarId, Level, Name};
 use num_bigint::BigUint;
-use num_traits::{One, Zero};
+use num_traits::Zero;
 use syntax::{Arg, Discr, FieldVal, MatchAlt, Span, Term, TermKind};
 
 const MAX_NAT_PATTERN: u32 = 1024;
@@ -909,14 +909,4 @@ fn beta_motive(d: &Expr) -> Expr {
         ExprKind::Pi(n, bi, a, b) => Expr::pi(n.clone(), *bi, a.clone(), beta_motive(b)),
         _ => head_beta(d),
     }
-}
-
-#[allow(dead_code)]
-fn _unused(_: &[String]) -> Vec<String> {
-    name_parts(&Name::anon())
-}
-
-#[allow(dead_code)]
-fn _one() -> BigUint {
-    BigUint::one()
 }

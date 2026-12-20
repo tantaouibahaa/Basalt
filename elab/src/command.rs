@@ -1953,8 +1953,3 @@ impl StructuralHint {
         })
     }
 }
-
-#[allow(dead_code)]
-fn _is_info(c: &ConstantInfo) -> bool {
-    matches!(c, ConstantInfo::Definition { .. })
-}
