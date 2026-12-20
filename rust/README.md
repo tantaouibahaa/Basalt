@@ -81,9 +81,9 @@ c.ov`: `c.ov = .panic` is a debug build (overflow panics), `c.ov = .wrap`
 pt-os's release build (it wraps); the `Frame*` theorems hold for both. `/`
 and `%` by zero panic. Bitwise operators and comparisons are pure.
 `is_multiple_of`, `max`, `min`, `div_ceil`, `next_multiple_of`,
-`checked_*`, `saturating_*` are defined in `Rust/Core.lean`. `i64`/`i32`
-are their two's-complement bits, with casts, signed comparisons, `==`,
-`unsigned_abs` and negation only.
+`checked_*`, `saturating_*` are defined in `Rust/Core.lean`. In a unit of
+several files, `i64`/`i32` are their two's-complement bits, with casts,
+`==` and negation only, and for `i64` signed comparisons and `unsigned_abs`.
 
 **Constants.** `const` items, array lengths and `static` initializers are
 evaluated with wrapping arithmetic (rustc rejects overflowing constants).
@@ -156,7 +156,7 @@ only when `c.ov = .panic`. Each loop iteration returns `Rust.Ctl` (`.next`,
 `.brk`, `.ret`) and carries the locals it assigns:
 
 - `for i in lo..hi` over `usize` is `Rust.forRange` (structural); `for x in`
-  a list, an array's elements or a local `Vec` is `Rust.forList`;
+  a local `Vec` or a `static` object array's `iter()` is `Rust.forList`;
   `step_by(k)` with a literal `k` is `Rust.forRangeStep`/`forRangeStep32`.
 - `loop` and `while` need a measure in `loop_hints`: `Rust.loopDec` checks
   before each iteration that it decreased, and is `.ub` otherwise, so a

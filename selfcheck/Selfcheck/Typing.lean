@@ -14,12 +14,12 @@ Each rule names the place in DESIGN.md it formalizes. See
 to Lean's and MetaCoq's presentations; the main choices are:
 
 * **Conversion is untyped, as in MetaCoq**, except for the rules that need
-  types in the kernel too (function eta, proof irrelevance), for iota and
-  projection reduction on types that may be propositions, and for beta,
-  whose argument must have the binder's type: `IsDefEq` relates terms,
-  not terms at a type. Zeta and delta are stated for any terms. Beta
-  cannot be: with proof irrelevance and congruence, untyped beta equates
-  every two terms (`Collapse.lean`).
+  types in the kernel too (function eta, proof irrelevance, structure
+  eta), for iota and projection reduction on types that may be
+  propositions, and for beta, whose argument must have the binder's type:
+  `IsDefEq` relates terms, not terms at a type. Zeta and delta are stated
+  for any terms. Beta cannot be: with proof irrelevance and congruence,
+  untyped beta equates every two terms (`Collapse.lean`).
 * **The conversion rule has no premise that the new type is a type.** The
   kernel never checks that the result of `whnf` on a type is a type: it
   relies on subject reduction. The rule `HasType.conv` records exactly that

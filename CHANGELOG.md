@@ -81,7 +81,7 @@ assume.
 - They were still inconsistent through the untyped iota of auxiliary recursors of nested blocks (#58), fixed by giving an auxiliary recursor the flag of the inductive type it eliminates (#61); `InjWF`'s spine fields were restated for inductive types (#58).
 - Injectivity for the fragment without eta, proof irrelevance and structure eta (#62).
 - For the fragment with proof irrelevance, a record of why the planned induction does not close and the reduction must type beta (`defEqP_untypedBeta`), and that normalization, the route left, cannot reach the full theory (#63).
-- Version 1 ships with `InjWF` as its one stated hypothesis (#64).
+- Version 1 ships with two stated hypotheses, `InjWF` and `ProjInstOK`, neither used by the soundness theorem (#64).
 - The heavy corpus, the whole Prelude included, is decided: lazy delta, a structural `quickType`, numerals by value and a faster lookup in the reference checker, all proved sound, with long files decided in parts (#59).
 
 ### Extracted checker
@@ -110,8 +110,8 @@ All over the ARM64 model, on one core, under the assumptions listed in `ptos-spe
 
 - A semantic model of the ARM64 subset pt-os executes (`arm64/model/`): state, a decoder for 150 opcodes, stage-1 translation with a TLB that may hold stale entries, exceptions and system registers, with frame lemmas for EL0 steps.
 - A test oracle (`arm64/`): an encoder cross-checked against `llvm-mc`, native and QEMU runners, a reference simulator from the Arm pseudocode and a test-vector format (`arm64/VECTORS.md`).
-- About 28,000 checked-in vectors recorded on Apple M4 and QEMU's Cortex-A53, including SIMD&FP register pairs (#13).
-- Validation against QEMU on 100,000 random executions of each of the 150 opcodes, with no disagreement (#19); building the oracle found a QEMU bug (it clears NZCV on exception entry).
+- 32,000 checked-in vectors recorded on Apple M4 and QEMU's Cortex-A53, including SIMD&FP register pairs (#13); recording the QEMU ones found that QEMU clears NZCV on exception entry, a known deviation from the architecture (`arm64/VECTORS.md` §8).
+- Validation against QEMU on 100,000 random executions of each of the 150 opcodes, with no disagreement (#19).
 - `eval/` (`basalt-eval`): a call-by-need evaluator for closed terms that runs the model on the vectors.
 
 ### Rust translator

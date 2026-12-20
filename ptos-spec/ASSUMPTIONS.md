@@ -231,7 +231,7 @@ them maps each hypothesis named in a theorem statement to its item.
    permissions, ASIDs, the TLB specification (any matching cached entry may
    be used; entries leave only by `TLBI`), exception and interrupt entry, and
    the instructions of the proved code. Why: it agrees with QEMU's Cortex-A53
-   on 100,000 random executions of each of its 150 opcodes and with 28,000
+   on 100,000 random executions of each of its 150 opcodes and with 32,000
    recorded vectors from Apple M4 and QEMU; the SIMD&FP extension is proved
    conservative (`xstep_conservative`) and agrees with the 1,000 `fppair`
    vectors. Not modelled: walk caches, and EL0 instructions outside the
@@ -286,8 +286,8 @@ them maps each hypothesis named in a theorem statement to its item.
    of each `asm!` template (`rust/Rust/Arm.lean`), atomics with their
    `Ordering`s ignored, kernel objects (`PerCpu`, `Tcb`, `Process`, the run
    queues) as state outside memory, and the models of the heap, the wait
-   queue, `Arc` and drop glue. Why: the translator is a small
-   syntax-directed program over a subset of safe Rust, its output is
+   queue, `Arc` and drop glue. Why: the translator is a syntax-directed
+   program (about 17,000 lines) over a subset of safe Rust, its output is
    SHA-256-pinned to the sources and evaluated on concrete calls as a sanity
    check (`PtOs.Frame.Examples`), but it is not verified.
 10. **The compiled code behaves as its translation.** Proved on the bytes of
@@ -568,9 +568,9 @@ Fixed in pt-os:
   blocks were executable at EL1 with `SCTLR_EL1.WXN = 0`, so user frames were
   executable through the identity alias ("ret2dir"). Every kernel mapping but
   the code pages is now PXN; `el1_fetch_text` proves it.
-* **`free_frame` could not detect a double free** (fixed before the pin); it
-  now panics on one, so that half of the allocator assumption is checked at
-  run time.
+* **`free_frame` could not detect a double free** (fixed in pt-os PR #2,
+  d8c8d3b); it now panics on one, so that half of the allocator assumption
+  is checked at run time.
 * **`sync_icache` overflow** (fixed in 95dd5b8): `start + len` or `a += line`
   overflowed near `2^64` (unreachable from callers). It now saturates and
   stops before wrapping; `sync_icache_ok` holds for every input.

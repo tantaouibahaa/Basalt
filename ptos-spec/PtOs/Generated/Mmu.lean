@@ -10,7 +10,7 @@ The translation is trusted: `rust/README.md` says how and what it assumes.
 
 Not translated (calling them from translated code is an error):
 * `is_mapped`: an `AT S1E1R` probe read back from `PAR_EL1`: the model has no address translation instruction and `PAR_EL1` is not a fixed register; and `super::irq_save`/`irq_restore`, which are not in the subset
-* `el1_executable`: `let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it), and the subset has no signed integers
+* `el1_executable`: `let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it): a single-file unit has no signed integers, and no unit has `i32` arithmetic or ordering (`shift -= 9`, `shift > 12`)
 -/
 
 import Rust.Core
@@ -126,7 +126,7 @@ def SCTLR_MMU_OFF (c : Ctx) : UInt64 := (818939904 : UInt64)
 
 /-! `src/arch/mmu.rs:166-176`: `is_mapped` is not translated: an `AT S1E1R` probe read back from `PAR_EL1`: the model has no address translation instruction and `PAR_EL1` is not a fixed register; and `super::irq_save`/`irq_restore`, which are not in the subset -/
 
-/-! `src/arch/mmu.rs:182-208`: `el1_executable` is not translated: `let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it), and the subset has no signed integers -/
+/-! `src/arch/mmu.rs:182-208`: `el1_executable` is not translated: `let mut shift = 30;` is an `i32` (no use fixes its type, so rustc defaults it): a single-file unit has no signed integers, and no unit has `i32` arithmetic or ordering (`shift -= 9`, `shift > 12`) -/
 
 /-- `src/arch/mmu.rs:211-213`: `kernel_ttbr0` (`pub fn kernel_ttbr0() -> u64`). -/
 def kernel_ttbr0 (c : Ctx) :
