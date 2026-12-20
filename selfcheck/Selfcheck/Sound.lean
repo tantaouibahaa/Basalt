@@ -620,4 +620,39 @@ theorem checkDecls_valid {n : Nat} {env : Env} {ds : List Decl} (h : accepts n e
   rw [he]
   exact this
 
+/-- One step of `firstReject`: if it finds no rejection past a
+declaration, that declaration checks and the rest find none either. -/
+theorem firstReject_cons {n : Nat} {env : Env} {d : Decl} {ds : List Decl} {i : Nat} :
+    (o : Option Env) → checkDecl n env d = o → firstReject n env (.cons d ds) i = .none →
+    ∃ env1, checkDecl n env d = .some env1 ∧ firstReject n env1 ds (i + 1) = .none := by
+  intro o hd h
+  unfold firstReject at h
+  rw [hd] at h
+  rw [hd]
+  cases o with
+  | none => cases h
+  | some e => exact ⟨e, rfl, h⟩
+
+/-- What `basalt-refcheck` runs: `firstReject` finding no rejection means
+`checkDecls` accepts, so `checkDecls_sound` applies. -/
+theorem firstReject_none (n : Nat) : (env : Env) → (ds : List Decl) → (i : Nat) →
+    firstReject n env ds i = .none → ∃ env', checkDecls n env ds = .some env' := by
+  intro env ds
+  induction ds generalizing env with
+  | nil => intro i _; exact ⟨env, rfl⟩
+  | cons d ds ih =>
+    intro i h
+    obtain ⟨env1, h1, h2⟩ := firstReject_cons (checkDecl n env d) rfl h
+    obtain ⟨env', he⟩ := ih env1 (i + 1) h2
+    unfold checkDecls
+    rw [h1]
+    exact ⟨env', he⟩
+
+/-- The extracted checker's verdict: no rejection means the declarations
+replay validly from `env`. -/
+theorem firstReject_sound {n : Nat} {env : Env} {ds : List Decl} {i : Nat}
+    (h : firstReject n env ds i = .none) : ∃ env', Replays env ds env' := by
+  obtain ⟨env', he⟩ := firstReject_none n env ds i h
+  exact ⟨env', checkDecls_sound n env ds env' he⟩
+
 end Selfcheck

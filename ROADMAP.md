@@ -46,7 +46,8 @@ detailed record of each milestone; `ptos-spec/ASSUMPTIONS.md` and
     `ptos-spec/ASSUMPTIONS.md`.
 - **Self-verification.** Basalt's type theory, every declaration form
   included, is formalized in Basalt. A reference checker is proved sound
-  against it and agrees with `checker2` on the test corpus. Weakening,
+  against it, extracted to Rust (`basalt-refcheck`) and run on real
+  exports in CI, where it agrees with `checker2` and the kernel. Weakening,
   substitution, closedness of replayed environments and confluence of
   reduction are proved.
 
@@ -143,9 +144,16 @@ explicit, justified assumption.
      therefore ships with `InjWF` as its one stated hypothesis, as
      lean4lean does: everything downstream of it is proved, and both
      collapses of the rules are fixed.
-   - A sound checker that runs on real exports: the proved reference
-     checker, extracted to executable code and run in CI next to the
-     kernel and `checker2`.
+   - A sound checker that runs on real exports: done. `basalt-extract`
+     translates the reference checker's definitions, as the kernel checked
+     them, into Rust (`refcheck/src/extracted.rs`, regenerated and
+     compared in CI), and `basalt-refcheck` runs them on exports: it
+     agrees with `checker2` and the kernel on the corpus and the Prelude
+     in CI, and on the reference checker's own source nightly, gives what
+     `decide` proves on every corpus file, and is a third checker on
+     `difftest`'s mutants. Its trusted base is the extractor and its
+     runtime, `rustc`, the converter from exports and `num-bigint`
+     (`selfcheck/README.md`, "The extracted checker").
 3. **Usable by others.**
    - The common Lean forms still missing are added or documented: done
      (well-founded recursion in `mutual` blocks; `for`, `break` and
