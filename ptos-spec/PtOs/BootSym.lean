@@ -93,6 +93,7 @@ def sysUpd (k : Nat) (v : BitVec 64) (r : SysRegs) : SysRegs :=
   else if k == sreg 3 0 10 2 0 then { r with MAIR_EL1 := v }
   else if k == sreg 3 0 12 0 0 then { r with VBAR_EL1 := v }
   else if k == sreg 3 3 13 0 3 then { r with TPIDRRO_EL0 := v }
+  else if k == sreg 3 0 13 0 4 then { r with TPIDR_EL1 := v }
   else if k == sreg 2 0 0 2 2 then { r with MDSCR_EL1 := v }
   else if k == sreg 3 0 14 1 0 then { r with CNTKCTL_EL1 := v }
   else if k == sreg 3 3 14 2 1 then { r with CNTP_CTL_EL0 := BitVec.ofNat 64 (fld v 0 2) }
@@ -631,6 +632,7 @@ theorem plain_tcr : SysPlain (sreg 3 0 2 0 2) := fun _ _ => rfl
 theorem plain_mair : SysPlain (sreg 3 0 10 2 0) := fun _ _ => rfl
 theorem plain_vbar : SysPlain (sreg 3 0 12 0 0) := fun _ _ => rfl
 theorem plain_tpidrro : SysPlain (sreg 3 3 13 0 3) := fun _ _ => rfl
+theorem plain_tpidr1 : SysPlain (sreg 3 0 13 0 4) := fun _ _ => rfl
 theorem plain_mdscr : SysPlain (sreg 2 0 0 2 2) := fun _ _ => rfl
 theorem plain_cntkctl : SysPlain (sreg 3 0 14 1 0) := fun _ _ => rfl
 theorem plain_cntp : SysPlain (sreg 3 3 14 2 1) := fun _ _ => rfl
@@ -703,6 +705,7 @@ theorem sysUpd_sctlr {k : Nat} {v : BitVec 64} {r : SysRegs} (hk : (k == sreg 3 
   · rename_i h
     rw [hk] at h
     cases h
+  split; rfl
   split; rfl
   split; rfl
   split; rfl

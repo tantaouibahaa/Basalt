@@ -243,13 +243,13 @@ theorem ptos_ctrlOk {s : State} (htcr : s.sys.TCR_EL1 = TCR) (hsc : s.sys.SCTLR_
 
 /-! ## The Rust descriptor expressions -/
 
-/-- `map`'s descriptor (`mmu.rs:468-476`). -/
+/-- `map`'s descriptor (`mmu.rs:474-482`). -/
 def rustPage (pa : Nat) (p : Perms) : BitVec 64 :=
   BitVec.ofNat 64 pa ||| VALID_PAGE ||| ATTR_NORMAL ||| SH_INNER ||| AF ||| NG ||| PXN |||
     (if p.write then AP_EL0_RW else AP_EL0_RO) ||| (if p.exec then 0 else UXN)
 
-/-- `AddressSpace::new`'s user L1 entry (`mmu.rs:398`) and `pte`'s L2
-entry (`mmu.rs:445`). -/
+/-- `AddressSpace::new`'s user L1 entry (`mmu.rs:404`) and `pte`'s L2
+entry (`mmu.rs:451`). -/
 def rustUserL1 (l2 : Nat) : BitVec 64 := BitVec.ofNat 64 (l2 * 4096) ||| VALID_TABLE ||| PXN_TABLE
 def rustL2 (l3 : Nat) : BitVec 64 := BitVec.ofNat 64 (l3 * 4096) ||| VALID_TABLE
 

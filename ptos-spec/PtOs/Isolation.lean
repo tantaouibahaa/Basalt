@@ -371,7 +371,7 @@ theorem el1_no_user_frame_exec {σ : Sys} {s : State} {tr : Translator} {va pa :
 /-- A good initial state: the kernel's tables in place, the kernel's
 tables and code frames owned by the kernel, no address space, the
 kernel's tables loaded and an empty TLB (`cpu_setup` ends with
-`TLBI VMALLE1`, `src/arch/boot.rs:205-238`). -/
+`TLBI VMALLE1`, `src/arch/boot.rs:205-241`). -/
 theorem init_good {σ : Sys} {s : State} (hK : KernelOk σ.K) (h1 : σ.owner σ.K.l1f = .kernel)
     (h2 : σ.owner σ.K.l2f = .kernel) (h3 : σ.owner σ.K.l3f = .kernel)
     (htext : ∀ f, σ.K.textLo ≤ f → f < σ.K.textHi → σ.owner f = .kernel) (hnone : ∀ p, σ.procs p = .none)

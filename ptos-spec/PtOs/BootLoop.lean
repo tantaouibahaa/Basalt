@@ -272,7 +272,8 @@ theorem l3Loop {s0 : State} (h : BootPre s0) : Reach (At s0 (pL s0 0) (ML s0 0))
 def sysOn : List (Nat × BitVec 64) :=
   [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000),
     (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0),
-    (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]
+    (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0),
+    (sreg 3 0 1 0 2, 0x300000)]
 
 /-- The head of the `.bss` loop (`0x400800e8`) before store `i`. -/
 def pB (s0 : State) (i : Nat) : Pt :=

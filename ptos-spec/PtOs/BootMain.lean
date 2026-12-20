@@ -8,7 +8,8 @@ path's code (`_start`, `__pt_el_to_el1`, the table loops,
 reaches a state satisfying `BootPost`: the kernel tables `bootK` in
 memory (`KernelOk bootK`, `bootK_ok`), the control registers
 (`CtrlOk`), `TTBR0_EL1 = kernelTtbr bootK`, an empty TLB,
-`VBAR_EL1 = __pt_vectors`, `SP_EL1 = __boot_stacks_top`, `.bss` zeroed,
+`VBAR_EL1 = __pt_vectors`, `TPIDR_EL1 = 0` (no per-core data yet),
+`SP_EL1 = __boot_stacks_top`, `.bss` zeroed,
 and memory outside `[__pt_boot_dtb, __boot_stacks_top)` as loaded.
 
 `boot_good`: that state is `Good` for `σBoot` (the kernel image owned by
@@ -95,6 +96,9 @@ structure BootPost (s0 s : State) : Prop where
   /-- `__pt_vectors`. -/
   vbar : s.sys.VBAR_EL1 = BitVec.ofNat 64 VECTORS
   cpacr : s.sys.CPACR_EL1 = 0x300000
+  /-- No per-core data yet (`msr tpidr_el1, xzr` in `__pt_cpu_setup`):
+  `fatal_exception` reads `TPIDR_EL1` as a `&PerCpu` only when it is not 0. -/
+  tpidr : s.sys.TPIDR_EL1 = 0
   tlb : s.tlb = []
   kmem : KernelMem s.mem bootK
   /-- The DTB pointer the loader passed in `x0`, in `__pt_boot_dtb`. -/
@@ -108,10 +112,11 @@ theorem ctrl_post {s0 s : State} (hp : BootPost s0 s) : CtrlOk s := ptos_ctrlOk 
 theorem post_of {s0 s : State} (h : BootPre s0) (hs : At s0 pc2 (MB s0 NB) s) : BootPost s0 s := by
   have hsys := hs.sys
   have r := fun n v (e : getR pc2.regs n = .some v) => hs.regs n v e
-  refine ⟨hs.pc, r 30 _ rfl, r 0 _ rfl, hs.el, hs.spsel, hs.daif, hs.sp _ rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨hs.pc, r 30 _ rfl, r 0 _ rfl, hs.el, hs.spsel, hs.daif, hs.sp _ rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hsys]; exact (onB (s0 := s0)).tcr
   · rw [hsys]; exact (onB (s0 := s0)).sctlr
   · rw [hsys]; exact (onB (s0 := s0)).ttbr
+  · rw [hsys]; rfl
   · rw [hsys]; rfl
   · rw [hsys]; rfl
   · rw [hsys]; rfl

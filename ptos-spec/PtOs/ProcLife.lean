@@ -11,7 +11,7 @@ destroys the address space. For isolation that address space must not be
 one a thread has loaded (`TTBR0_EL1`) or will load again.
 
 This file models that protocol for one object, as read off
-`os/src/process.rs` (pt-os 057160f), and proves the discipline it keeps:
+`os/src/process.rs` (pt-os 95dd5b8), and proves the discipline it keeps:
 
 * `Obj`: the object's strong count and who holds its references (`sp`:
   `spawn`'s locals `p`, `theirs`, `gone`; `th`: its own thread; `tr`: other

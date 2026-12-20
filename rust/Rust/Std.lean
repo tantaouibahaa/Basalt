@@ -138,9 +138,6 @@ def forNRev {σ ρ : Type} : Nat → UInt64 → σ → (UInt64 → σ → Out (C
 def forRangeRev {σ ρ : Type} (lo hi : UInt64) (s : σ) (body : UInt64 → σ → Out (Ctl σ ρ)) : Out (Ctl σ ρ) :=
   forNRev (hi.toNat - lo.toNat) hi s body
 
-/-- `a.saturating_sub(b)`. -/
-def satSub (a b : UInt64) : UInt64 := if b ≤ a then a - b else 0
-
 /-- `a << b` for a `u8` `a` and a `usize` `b`: overflows if `b ≥ 8`. -/
 def shl8 (ov : Overflow) (a : UInt8) (b : UInt64) : Out UInt8 :=
   if b.toNat < 8 then .ok (a <<< UInt8.ofNat b.toNat)
@@ -443,12 +440,6 @@ def copyNonoverlapping (m : Mem) (src dst n : UInt64) : Out Mem :=
   else if UInt64.size < src.toNat + n.toNat ∨ UInt64.size < dst.toNat + n.toNat then .ub
   else if src.toNat < dst.toNat + n.toNat ∧ dst.toNat < src.toNat + n.toNat then .ub
   else .ok (fun x => if dst.toNat ≤ x ∧ x < dst.toNat + n.toNat then m (src.toNat + (x - dst.toNat)) else m x)
-
-/-- `a.checked_add(b)`. -/
-def checkedAdd (a b : UInt64) : Option UInt64 := if a.toNat + b.toNat < UInt64.size then .some (a + b) else .none
-
-/-- `a.checked_sub(b)`. -/
-def checkedSub (a b : UInt64) : Option UInt64 := if b.toNat ≤ a.toNat then .some (a - b) else .none
 
 /-- Whether the `i64` with bits `a` is negative. -/
 def neg64 (a : UInt64) : Bool := decide (2 ^ 63 ≤ a.toNat)

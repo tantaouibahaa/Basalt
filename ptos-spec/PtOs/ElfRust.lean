@@ -80,8 +80,8 @@ theorem init_heap_spec {c : Mm.Ctx} {m m' : Mm.Mm} {start : UInt64} {st st' : Mm
 
 /-- Every run of `sync_icache` that returns only appends instructions that
 do nothing in the model (`dc cvau`, `ic ialluis` and barriers), whatever
-its arguments (`Mmu.sync_icache_ok` proves that it returns, for
-arguments well below `2^64`). -/
+its arguments (`Mmu.sync_icache_ok` proves that it returns, for every
+`start` and `len`). -/
 theorem sync_icache_any {c : Mmu.Ctx} {start len : UInt64} {st : Mmu.St} {r : Unit × Mmu.St}
     (h : Mmu.sync_icache c start len st = .ok r) :
     ∃ ins, r.2 = { st with asm := st.asm ++ ins } ∧ Mmu.NoEffect ins ∧ NoTtbr ins := by
@@ -95,16 +95,23 @@ theorem sync_icache_any {c : Mmu.Ctx} {start len : UInt64} {st : Mmu.St} {r : Un
       True.intro⟩ ?_
     intro x q hx hq
     obtain ⟨l, hx2, hl, hn⟩ := hx
-    obtain ⟨t5, _, hq⟩ := Rust.bind_eq_ok hq
-    rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
-    · obtain ⟨t6, _, hq⟩ := Rust.bind_eq_ok hq
-      cases hq
-      refine ⟨l ++ [Rust.Arm.Insn.dcCvau x.1], ?_, Mmu.noEffect_append hl (fun _ => rfl),
-        noTtbr_append _ _ hn True.intro⟩
-      show { x.2 with asm := x.2.asm ++ [Rust.Arm.Insn.dcCvau x.1] } = _
+    have h3 : ∃ l, ({ x.2 with asm := x.2.asm ++ [Rust.Arm.Insn.dcCvau x.1] } : Mmu.St) = { st with asm := st.asm ++ l } ∧
+        Mmu.NoEffect l ∧ NoTtbr l := by
+      refine ⟨l ++ [Rust.Arm.Insn.dcCvau x.1], ?_, Mmu.noEffect_append hl (fun _ => rfl), noTtbr_append _ _ hn True.intro⟩
       rw [hx2]
       show { st with asm := (st.asm ++ l) ++ [Rust.Arm.Insn.dcCvau x.1] } = _
       rw [List.append_assoc]
+    rcases ite_ok hq with ⟨_, hq⟩ | ⟨_, hq⟩
+    · revert hq
+      cases Rust.checkedAdd x.1 t with
+      | some n =>
+        intro hq
+        cases hq
+        exact h3
+      | none =>
+        intro hq
+        cases hq
+        exact h3
     · cases hq
       exact ⟨l, hx2, hl, hn⟩
   refine loopThen_ok (P := fun r' : Unit × Mmu.St => ∃ ins, r'.2 = { st with asm := st.asm ++ ins } ∧ Mmu.NoEffect ins ∧

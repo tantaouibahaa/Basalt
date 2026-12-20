@@ -77,8 +77,8 @@ def fatal15Lo : Nat := ptFatal15Addr.toNat
 `fatal_exception`, `irq_dispatch`, `irq_exit` (`irq_stack_top` is
 `irqStackTop`, `PtOs.TrapSpec`). -/
 def fatalExc : Nat := 0x4008b760
-def irqDispatch : Nat := 0x4008f210
-def irqExit : Nat := 0x40090080
+def irqDispatch : Nat := 0x4008f330
+def irqExit : Nat := 0x400901a0
 
 /-- `__pt_irq_el1h` falls through (by its last `b`) into
 `__pt_trap_return`, which follows it. -/

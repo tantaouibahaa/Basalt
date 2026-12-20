@@ -2,9 +2,9 @@
 # The abstract state of pt-os's memory management
 
 `Sys` is the abstract state: the live address spaces (`AddressSpace`,
-`src/arch/mmu.rs:369-373`, plus the table contents it owns), a ghost
+`src/arch/mmu.rs:375-379`, plus the table contents it owns), a ghost
 frame-ownership map, the ASID allocator's bitmap (`Asids.used`,
-`mmu.rs:276-282`) and the kernel's tables. The operations mirror the Rust
+`mmu.rs:282-288`) and the kernel's tables. The operations mirror the Rust
 code; frames and ASIDs handed out by the allocators are arguments, and
 the allocators' guarantees (a free frame, an unused ASID in 1..255) are
 the operations' preconditions (`ptos-spec/ASSUMPTIONS.md`, items 2-3).
@@ -14,11 +14,11 @@ The frame allocator's guarantee is proved of its Rust code
 
 | operation | Rust |
 |---|---|
-| `Sys.create` | `AddressSpace::new` (`mmu.rs:381-404`) |
-| `Sys.allocL3` | the allocating branch of `AddressSpace::pte` (`mmu.rs:440-447`) |
-| `Sys.mapLeaf` | the rest of `AddressSpace::map` (`mmu.rs:455-485`) |
-| `Sys.unmap` | `AddressSpace::unmap` (`mmu.rs:489-504`) |
-| `Sys.destroy` | `Drop for AddressSpace` (`mmu.rs:524-548`) and `asid_free` (`mmu.rs:302-311`) |
+| `Sys.create` | `AddressSpace::new` (`mmu.rs:387-410`) |
+| `Sys.allocL3` | the allocating branch of `AddressSpace::pte` (`mmu.rs:446-453`) |
+| `Sys.mapLeaf` | the rest of `AddressSpace::map` (`mmu.rs:461-491`) |
+| `Sys.unmap` | `AddressSpace::unmap` (`mmu.rs:495-510`) |
+| `Sys.destroy` | `Drop for AddressSpace` (`mmu.rs:530-554`) and `asid_free` (`mmu.rs:308-317`) |
 
 `map` is `allocL3` (when the L2 entry is invalid) followed by `mapLeaf`;
 `sbrk` (`os/src/mm.rs:249-284`) and `map_region` (`mm.rs:138-155`) are
@@ -123,7 +123,7 @@ structure ProcOk (σ : Sys) (p : Nat) (P : Proc) : Prop where
   /-- Each frame is mapped at most once (`map` always takes a fresh frame). -/
   page_inj : ∀ (j k j' k' f : Nat) (q q' : Perms), P.pages j k = .some (f, q) → P.pages j' k' = .some (f, q') →
     j' = j ∧ k' = k
-  /-- W^X (`mmu.rs:456-458`). -/
+  /-- W^X (`mmu.rs:462-464`). -/
   wx : ∀ (j k f : Nat) (q : Perms), P.pages j k = .some (f, q) → (q.write && q.exec) = false
 
 structure Inv (σ : Sys) : Prop where
@@ -199,7 +199,7 @@ def Sys.create (σ : Sys) (p a l1 l2 : Nat) : Sys :=
            owner := upd (upd σ.owner l1 (.l1 p)) l2 (.l2 p),
            asidUsed := upd σ.asidUsed a true }
 
-/-- What `asid_alloc` (`mmu.rs:284-300`) and two `alloc_frame` calls
+/-- What `asid_alloc` (`mmu.rs:290-306`) and two `alloc_frame` calls
 (`src/mem/frame.rs:115-140`) guarantee. -/
 structure CreatePre (σ : Sys) (p a l1 l2 : Nat) : Prop where
   fresh : σ.procs p = .none
@@ -401,13 +401,13 @@ def Sys.mapLeaf (σ : Sys) (p : Nat) (P : Proc) (j k f : Nat) (r : Perms) : Sys 
 structure MapLeafPre (σ : Sys) (p : Nat) (P : Proc) (j k f : Nat) (r : Perms) : Prop where
   live : σ.procs p = .some P
   tbl : ∃ t, P.l3 j = .some t
-  /-- `AlreadyMapped` otherwise (`mmu.rs:464-466`). -/
+  /-- `AlreadyMapped` otherwise (`mmu.rs:470-472`). -/
   none : P.pages j k = .none
   jidx : j < 512
   kidx : k < 512
   free : σ.owner f = .free
   lt : f < 2 ^ 36
-  /-- `WriteExec` otherwise (`mmu.rs:456-458`). -/
+  /-- `WriteExec` otherwise (`mmu.rs:462-464`). -/
   wx : (r.write && r.exec) = false
 
 theorem mapLeaf_inv {σ : Sys} {p : Nat} {P : Proc} {j k f : Nat} {r : Perms} (hi : Inv σ)

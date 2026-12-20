@@ -68,6 +68,7 @@ SYSNAME = {
     (2, 0, 0, 2, 2): "mdscr",
     (3, 3, 9, 14, 0): "pmuserenr",
     (3, 3, 13, 0, 3): "tpidrro",
+    (3, 0, 13, 0, 4): "tpidr1",
     (3, 3, 14, 2, 1): "cntp",
     (3, 3, 14, 3, 1): "cntv",
     (3, 0, 14, 1, 0): "cntkctl",
@@ -430,7 +431,7 @@ One lemma per instruction (`PtOs.BootSym`'s class lemmas on the words of
 * `segA`: `_start` (`0x40080000`) to the head of the `BOOT_L3` loop
   (`0x400800a4`), through `__pt_el_to_el1` at EL1;
 * `segB`: the end of the loop (`0x400800d0`) through `__pt_cpu_setup` (the
-  MMU goes on at `0x40080238`) to the head of the `.bss` loop
+  MMU goes on at `0x4008023c`) to the head of the `.bss` loop
   (`0x400800e8`);
 * `segC`: the exit of the `.bss` loop (`0x400800f8`) to the call of
   `boot_primary`.
@@ -479,7 +480,7 @@ def main(path):
             "(bootK_mem h NB (Nat.le_refl _))", sysw=bss.sysw, tlb0=bss.tlb0, sp=bss.sp)
     g.mem0 = "(MB s0 NB)"
     g.stores = []
-    g.run_to(0x4008E770)
+    g.run_to(0x4008E890)
     g.chain("segC")
     out += g.out
     out.append("end PtOs.Boot\n")

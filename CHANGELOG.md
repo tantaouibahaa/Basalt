@@ -147,6 +147,15 @@ the functions not translated, and others).
   lifecycle (#54), and the fatal-exception handler, composed with the
   fatal vector stubs on their bytes: it never returns and writes nothing
   the isolation theorem sees.
+- Pinned to pt-os 95dd5b8 (pt-os PR #3), which fixes three findings of
+  these proofs: `fatal_exception` now calls `stop_other_cpus()` first
+  (translated with it; `stop_other_cpus_eq`, `fatal_exception_panicked`),
+  `__pt_cpu_setup` zeroes `TPIDR_EL1` before installing the vectors (the
+  boot proof on the new bytes shows `TPIDR_EL1 = 0` at `boot_primary`),
+  and `sync_icache` no longer overflows near the top of the address space
+  (`sync_icache_ok` now holds for every argument). The translator gained
+  `saturating_add` and `for c in S.iter()` over a `static` array of
+  objects for them.
 - The v1 statement `ptos_v1_isolation` (#54): from reset, every state
   reachable by system calls, process starts and exits, interrupts and
   switches is related to a model state satisfying the isolation

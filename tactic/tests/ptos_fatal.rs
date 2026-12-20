@@ -14,8 +14,13 @@ use elab::Frontend;
 /// In dependency order.
 const MODULES: [&str; 5] = ["Rust.Std", "PtOs.Generated.Fatal", "PtOs.El1", "PtOs.MmuTotal", "PtOs.FatalRust"];
 
-const THEOREMS: [&str; 13] = [
+const THEOREMS: [&str; 18] = [
     "PtOs.FatalRust.writeFmt_quiet",
+    "PtOs.FatalRust.writeFmt_keeps",
+    "PtOs.FatalRust.stop_other_cpus_eq",
+    "PtOs.FatalRust.fatal_exception_tail",
+    "PtOs.FatalRust.keeps_quietP",
+    "PtOs.FatalRust.fatal_exception_panicked",
     "PtOs.FatalRust.forStep2_total",
     "PtOs.FatalRust.exception_class_ok",
     "PtOs.FatalRust.j_1_tail",

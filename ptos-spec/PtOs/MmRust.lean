@@ -596,7 +596,7 @@ theorem opt_ok {α β : Type} {o : Option α} {a : α → Rust.Out β} {b : Rust
   | some x => exact Or.inl ⟨x, rfl, h⟩
   | none => exact Or.inr ⟨rfl, h⟩
 
-/-- `AddressSpace::translate(va)` (`mmu.rs:507-516`) reads `p`'s tables and
+/-- `AddressSpace::translate(va)` (`mmu.rs:513-522`) reads `p`'s tables and
 changes nothing: an address it returns is in the frame the model maps at
 `va`'s page, at `va`'s offset. -/
 theorem as_translate_spec {c : Mmu.Ctx} {σ : Sys} {st st' : Mmu.St} {s : State} {self : Mmu.AddressSpace}
@@ -1481,7 +1481,7 @@ theorem append_cancel {α : Type} : ∀ (l : List α) {a b : List α}, l ++ a = 
 
 /-- The memory part of `exit_process` (`os/src/process.rs:474-478`):
 `set_address_space(0)`, then dropping the process's `Mm`, whose drop glue
-is `Drop for AddressSpace` (`mmu.rs:524-548`; the `Vec` of VMAs is heap
+is `Drop for AddressSpace` (`mmu.rs:530-554`; the `Vec` of VMAs is heap
 memory). From a state in `Mmu.Rel`, with the core's cached `TTBR0`
 (`PerCpu::ttbr0`) naming what the register holds (0 for the kernel's
 tables, `hcache`), the two calls are a run of accepted `Steps` to

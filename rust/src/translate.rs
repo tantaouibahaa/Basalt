@@ -135,7 +135,7 @@ pub struct Unit {
     /// field's value, as the unit's lock type does.
     pub mutex_type: &'static str,
     /// The revision of the source the checked-in translation was made
-    /// from (e.g. `pt-os 057160f`).
+    /// from (e.g. `pt-os 95dd5b8`).
     pub revision: &'static str,
     /// Where copies of the files at that revision are kept, relative to
     /// the workspace root (the crate root of the copies).
@@ -6858,6 +6858,24 @@ impl<'a> Fcx<'a> {
                 }),
             );
         }
+        // `for PAT in S.iter()` for a `static` array of objects: each
+        // element's address in turn (`Rust.forList` over the addresses).
+        if let Some((l, elem)) = self.static_iter(&fl.expr) {
+            let body = &fl.body;
+            let pat: &'a Pat = &fl.pat;
+            let ety = self.cx.lean_ty(&elem);
+            return self.loop_common(
+                body,
+                None,
+                env,
+                None,
+                Some((pat, elem.clone())),
+                move |_fx, sty, rty, init, lam| {
+                    Ok(format!("@Rust.forList {} {} {ety} {l} {} {lam}", paren(&sty), paren(&rty), paren(&init)))
+                },
+                k,
+            );
+        }
         let name = match &*fl.pat {
             Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() && pi.mutability.is_none() => pi.ident.to_string(),
             Pat::Wild(_) => "_".to_string(),
@@ -8796,9 +8814,10 @@ impl<'a> Fcx<'a> {
                             ("is_multiple_of", [x, y]) => (format!("Rust.isMultipleOf {x} {y}"), Ty::Bool, false),
                             ("max", [x, y]) => (format!("Rust.max {x} {y}"), Ty::U64, false),
                             ("min", [x, y]) => (format!("Rust.min {x} {y}"), Ty::U64, false),
+                            ("saturating_add", [x, y]) => (format!("Rust.satAdd {x} {y}"), Ty::U64, false),
                             ("saturating_sub", [x, y]) => (format!("Rust.satSub {x} {y}"), Ty::U64, false),
-                            ("checked_add", [x, y]) if fx.cx.multi => (format!("Rust.checkedAdd {x} {y}"), Ty::Option(Box::new(Ty::U64)), false),
-                            ("checked_sub", [x, y]) if fx.cx.multi => (format!("Rust.checkedSub {x} {y}"), Ty::Option(Box::new(Ty::U64)), false),
+                            ("checked_add", [x, y]) => (format!("Rust.checkedAdd {x} {y}"), Ty::Option(Box::new(Ty::U64)), false),
+                            ("checked_sub", [x, y]) => (format!("Rust.checkedSub {x} {y}"), Ty::Option(Box::new(Ty::U64)), false),
                             ("div_ceil", [x, y]) => (format!("Rust.divCeil {x} {y}"), Ty::U64, true),
                             ("next_multiple_of", [x, y]) => (format!("Rust.nextMultipleOf c.ov {x} {y}"), Ty::U64, true),
                             _ => return err(m.span(), fx.file(), format!("unsupported integer method `{method}`")),

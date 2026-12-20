@@ -14,7 +14,7 @@ the ELF by `arm64/tests/extract.rs` and the boot proofs):
 * `BOOT_L1/L2/L3 = 0x40118000`, `0x40119000`, `0x4011a000`: the kernel's
   three tables, the only protected frames of `σBoot`;
 * `__boot_stacks_top = 0x40171000` (`BootSpec.STACK`), the boot stacks
-  the four 64 KiB stacks below it (`boot.rs:316-317`:
+  the four 64 KiB stacks below it (`boot.rs:319-320`:
   `__boot_stacks_top - cpu * BOOT_STACK_SIZE`, `BOOT_STACK_SIZE =
   0x10000`), so `[0x40131000, 0x40171000)`;
 * `__heap_start = 0x40171000`, `__heap_end = 0x44171000`

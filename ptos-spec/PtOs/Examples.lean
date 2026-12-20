@@ -70,7 +70,7 @@ def atP (P : Proc) (mem : BitVec 64 → BitVec 8) (tlb : List TlbEntry) : State 
     sys := { base.sys with SCTLR_EL1 := sctlr, TCR_EL1 := tcr, MAIR_EL1 := mair, TTBR0_EL1 := ttbrOf P.l1 P.asid }
     tlb := tlb }
 
-/-- `USER_BASE` (`mmu.rs:325`): L1 index 256. -/
+/-- `USER_BASE` (`mmu.rs:331`): L1 index 256. -/
 def userBase : BitVec 64 := 0x4000000000
 
 def okAt (r : TransResult) (pa : BitVec 64) : Bool :=

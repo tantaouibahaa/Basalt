@@ -146,6 +146,18 @@ def max (a b : UInt64) : UInt64 := if a.toNat ≤ b.toNat then b else a
 /-- `a.min(b)`. -/
 def min (a b : UInt64) : UInt64 := if a.toNat ≤ b.toNat then a else b
 
+/-- `a.saturating_add(b)`: `usize::MAX` when the sum does not fit. -/
+def satAdd (a b : UInt64) : UInt64 := if a.toNat + b.toNat < UInt64.size then a + b else 0xffffffffffffffff
+
+/-- `a.saturating_sub(b)`. -/
+def satSub (a b : UInt64) : UInt64 := if b ≤ a then a - b else 0
+
+/-- `a.checked_add(b)`. -/
+def checkedAdd (a b : UInt64) : Option UInt64 := if a.toNat + b.toNat < UInt64.size then .some (a + b) else .none
+
+/-- `a.checked_sub(b)`. -/
+def checkedSub (a b : UInt64) : Option UInt64 := if b.toNat ≤ a.toNat then .some (a - b) else .none
+
 theorem add_ok (ov : Overflow) {a b : UInt64} (h : a.toNat + b.toNat < UInt64.size) : add ov a b = .ok (a + b) :=
   if_pos h
 

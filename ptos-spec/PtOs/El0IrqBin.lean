@@ -20,7 +20,7 @@ This file proves them on the bytes:
 * the glue words (`gm`: 44, 45; `gx`: 46, 47; `gl`: 48);
 * `irq_stack_top` and `kernel::irq_exit` (`PtOs/RustCalls.lean`, reused);
 * `arch::user::el0_irq_leave` (`sched::take_user_interrupt` inlined, 22
-  words at `0x4008e130`, `PtOs/Generated/El0IrqLeave.lean`): `lv_run`,
+  words at `0x4008e250`, `PtOs/Generated/El0IrqLeave.lean`): `lv_run`,
   16 instructions that push `x30`, mask IRQs, load
   `PerCpu::current` (offset 8 of `TPIDR_EL1`), swap the current
   `Tcb`'s `user_interrupt` byte (offset `0xc2` of the `Arc`'s
@@ -48,7 +48,7 @@ open Arm64
 
 /-- The address of `arch::user::el0_irq_leave` (`arm64/tests/extract.rs`
 checks the symbol). -/
-def el0IrqLeave : Nat := 0x4008e130
+def el0IrqLeave : Nat := 0x4008e250
 
 theorem el0IrqLeave_addr : el0IrqLeaveAddr.toNat = el0IrqLeave := by decide
 
@@ -58,25 +58,25 @@ theorem el0IrqLeave_addr : el0IrqLeaveAddr.toNat = el0IrqLeave := by decide
 def gm1 (y : XState) : XState := ⟨{ y.core with SP_EL1 := y.core.rX 0, PC := y.core.PC + 4 }, y.V⟩
 /-- `bl irq_dispatch` (word 45). -/
 def gm2 (y : XState) : XState :=
-  ⟨{ (gm1 y).core.wX 30 ((gm1 y).core.PC + 4) with PC := (gm1 y).core.PC + BitVec.ofNat 64 54588 }, y.V⟩
+  ⟨{ (gm1 y).core.wX 30 ((gm1 y).core.PC + 4) with PC := (gm1 y).core.PC + BitVec.ofNat 64 54876 }, y.V⟩
 /-- `mov sp, x19` (word 46). -/
 def gx1 (y : XState) : XState := ⟨{ y.core with SP_EL1 := y.core.rX 19, PC := y.core.PC + 4 }, y.V⟩
 /-- `bl irq_exit` (word 47). -/
 def gx2 (y : XState) : XState :=
-  ⟨{ (gx1 y).core.wX 30 ((gx1 y).core.PC + 4) with PC := (gx1 y).core.PC + BitVec.ofNat 64 58276 }, y.V⟩
+  ⟨{ (gx1 y).core.wX 30 ((gx1 y).core.PC + 4) with PC := (gx1 y).core.PC + BitVec.ofNat 64 58564 }, y.V⟩
 /-- `bl el0_irq_leave` (word 48). -/
-def gl1 (y : XState) : XState := ⟨{ y.core.wX 30 (y.core.PC + 4) with PC := y.core.PC + BitVec.ofNat 64 50256 }, y.V⟩
+def gl1 (y : XState) : XState := ⟨{ y.core.wX 30 (y.core.PC + 4) with PC := y.core.PC + BitVec.ofNat 64 50544 }, y.V⟩
 
 section
 variable {r : State} {W : Nat → Prop} {y : XState}
 
 theorem gm1_core : (gm1 y).core = { y.core with SP_EL1 := y.core.rX 0, PC := y.core.PC + 4 } := rfl
 theorem gm2_core : (gm2 y).core =
-    { (gm1 y).core.wX 30 ((gm1 y).core.PC + 4) with PC := (gm1 y).core.PC + BitVec.ofNat 64 54588 } := rfl
+    { (gm1 y).core.wX 30 ((gm1 y).core.PC + 4) with PC := (gm1 y).core.PC + BitVec.ofNat 64 54876 } := rfl
 theorem gx1_core : (gx1 y).core = { y.core with SP_EL1 := y.core.rX 19, PC := y.core.PC + 4 } := rfl
 theorem gx2_core : (gx2 y).core =
-    { (gx1 y).core.wX 30 ((gx1 y).core.PC + 4) with PC := (gx1 y).core.PC + BitVec.ofNat 64 58276 } := rfl
-theorem gl1_core : (gl1 y).core = { y.core.wX 30 (y.core.PC + 4) with PC := y.core.PC + BitVec.ofNat 64 50256 } := rfl
+    { (gx1 y).core.wX 30 ((gx1 y).core.PC + 4) with PC := (gx1 y).core.PC + BitVec.ofNat 64 58564 } := rfl
+theorem gl1_core : (gl1 y).core = { y.core.wX 30 (y.core.PC + 4) with PC := y.core.PC + BitVec.ofNat 64 50544 } := rfl
 
 theorem gmC1 (h : AtPre r W y irqLo ptEl0IrqCode 44) : Ctx r W (gm1 y).core :=
   ctx_step h.ctx rfl rfl rfl rfl rfl (agree_refl _ W) (fun _ hv => hv)
@@ -86,13 +86,13 @@ theorem gxC1 (h : AtPre r W y irqLo ptEl0IrqCode 46) : Ctx r W (gx1 y).core :=
 theorem gmP1 (h : AtPre r W y irqLo ptEl0IrqCode 44) : (gm1 y).core.PC = BitVec.ofNat 64 (irqLo + 4 * 45) :=
   pc_add4 y.core.PC irqLo 44 45 rfl h.pc
 theorem gmP2 (h : AtPre r W y irqLo ptEl0IrqCode 44) : (gm2 y).core.PC = BitVec.ofNat 64 (irqDispatch + 4 * 0) :=
-  pc_jump (gm1 y).core.PC (BitVec.ofNat 64 54588) irqLo 45 irqDispatch 0 (gmP1 h) (by decide)
+  pc_jump (gm1 y).core.PC (BitVec.ofNat 64 54876) irqLo 45 irqDispatch 0 (gmP1 h) (by decide)
 theorem gxP1 (h : AtPre r W y irqLo ptEl0IrqCode 46) : (gx1 y).core.PC = BitVec.ofNat 64 (irqLo + 4 * 47) :=
   pc_add4 y.core.PC irqLo 46 47 rfl h.pc
 theorem gxP2 (h : AtPre r W y irqLo ptEl0IrqCode 46) : (gx2 y).core.PC = BitVec.ofNat 64 (irqExit + 4 * 0) :=
-  pc_jump (gx1 y).core.PC (BitVec.ofNat 64 58276) irqLo 47 irqExit 0 (gxP1 h) (by decide)
+  pc_jump (gx1 y).core.PC (BitVec.ofNat 64 58564) irqLo 47 irqExit 0 (gxP1 h) (by decide)
 theorem glP1 (h : AtPre r W y irqLo ptEl0IrqCode 48) : (gl1 y).core.PC = BitVec.ofNat 64 (el0IrqLeave + 4 * 0) :=
-  pc_jump y.core.PC (BitVec.ofNat 64 50256) irqLo 48 el0IrqLeave 0 h.pc (by decide)
+  pc_jump y.core.PC (BitVec.ofNat 64 50544) irqLo 48 el0IrqLeave 0 h.pc (by decide)
 
 theorem gmS0 (h : AtPre r W y irqLo ptEl0IrqCode 44) : xstep y = .normal (gm1 y) :=
   xstep_exec y 0x9100001f (.ADD_SUB_IMM true false false 31 0 0) (gm1 y).core
@@ -100,9 +100,9 @@ theorem gmS0 (h : AtPre r W y irqLo ptEl0IrqCode 44) : xstep y = .normal (gm1 y)
     (exec_movToSP (translate y.core) y.core 0 (by decide) h.el h.spsel)
 
 theorem gmS1 (h : AtPre r W y irqLo ptEl0IrqCode 44) : xstep (gm1 y) = .normal (gm2 y) :=
-  xstep_exec (gm1 y) 0x9400354f (.B true (BitVec.ofNat 64 54588)) (gm2 y).core
-    (code_fetch h.code (gmC1 h) 45 (by decide) 0x9400354f rfl (gmP1 h)) h.il rfl rfl
-    (exec_bl (translate (gm1 y).core) (gm1 y).core (BitVec.ofNat 64 54588))
+  xstep_exec (gm1 y) 0x94003597 (.B true (BitVec.ofNat 64 54876)) (gm2 y).core
+    (code_fetch h.code (gmC1 h) 45 (by decide) 0x94003597 rfl (gmP1 h)) h.il rfl rfl
+    (exec_bl (translate (gm1 y).core) (gm1 y).core (BitVec.ofNat 64 54876))
 
 theorem gxS0 (h : AtPre r W y irqLo ptEl0IrqCode 46) : xstep y = .normal (gx1 y) :=
   xstep_exec y 0x9100027f (.ADD_SUB_IMM true false false 31 19 0) (gx1 y).core
@@ -110,14 +110,14 @@ theorem gxS0 (h : AtPre r W y irqLo ptEl0IrqCode 46) : xstep y = .normal (gx1 y)
     (exec_movToSP (translate y.core) y.core 19 (by decide) h.el h.spsel)
 
 theorem gxS1 (h : AtPre r W y irqLo ptEl0IrqCode 46) : xstep (gx1 y) = .normal (gx2 y) :=
-  xstep_exec (gx1 y) 0x940038e9 (.B true (BitVec.ofNat 64 58276)) (gx2 y).core
-    (code_fetch h.code (gxC1 h) 47 (by decide) 0x940038e9 rfl (gxP1 h)) h.il rfl rfl
-    (exec_bl (translate (gx1 y).core) (gx1 y).core (BitVec.ofNat 64 58276))
+  xstep_exec (gx1 y) 0x94003931 (.B true (BitVec.ofNat 64 58564)) (gx2 y).core
+    (code_fetch h.code (gxC1 h) 47 (by decide) 0x94003931 rfl (gxP1 h)) h.il rfl rfl
+    (exec_bl (translate (gx1 y).core) (gx1 y).core (BitVec.ofNat 64 58564))
 
 theorem glS0 (h : AtPre r W y irqLo ptEl0IrqCode 48) : xstep y = .normal (gl1 y) :=
-  xstep_exec y 0x94003114 (.B true (BitVec.ofNat 64 50256)) (gl1 y).core
-    (code_fetch h.code h.ctx 48 (by decide) 0x94003114 rfl h.pc) h.il rfl rfl
-    (exec_bl (translate y.core) y.core (BitVec.ofNat 64 50256))
+  xstep_exec y 0x9400315c (.B true (BitVec.ofNat 64 50544)) (gl1 y).core
+    (code_fetch h.code h.ctx 48 (by decide) 0x9400315c rfl h.pc) h.il rfl rfl
+    (exec_bl (translate y.core) y.core (BitVec.ofNat 64 50544))
 
 /-- Words 44, 45: `mov sp, x0; bl irq_dispatch`. -/
 theorem gm_run (h : AtPre r W y irqLo ptEl0IrqCode 44) : xrun 2 y = .normal (gm2 y) :=

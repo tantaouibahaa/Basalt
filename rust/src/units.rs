@@ -26,7 +26,7 @@ pub const PTOS_FRAME: Unit = Unit {
     ],
     mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
-    revision: "pt-os 057160f (`main`, PR #2 merged)",
+    revision: "pt-os 95dd5b8 (`main`, PR #3 merged)",
     copies: "rust/tests/ptos-src",
     module: "PtOs.Generated.Frame",
     test: "rust/tests/ptos_frame.rs",
@@ -64,7 +64,7 @@ pub const PTOS_MMU: Unit = Unit {
     boards: &[],
     mutex_type: "",
     lock_type: "crate::sync::IrqSpinLock",
-    revision: "pt-os 057160f (`main`, PR #2 merged)",
+    revision: "pt-os 95dd5b8 (`main`, PR #3 merged)",
     copies: "rust/tests/ptos-src",
     module: "PtOs.Generated.Mmu",
     test: "rust/tests/ptos_mmu.rs",
@@ -84,8 +84,9 @@ pub const PTOS_MMU: Unit = Unit {
                      subset has no signed integers",
         },
     ],
-    // `a` rises by `line` (at least 4) while it is below `start + len`.
-    loop_hints: &[LoopHint { func: "sync_icache", measure: "start + len - a.min(start + len)" }],
+    // `a` rises by `line` (at least 4) while it is below `end`, and the
+    // loop stops when `a + line` would not fit.
+    loop_hints: &[LoopHint { func: "sync_icache", measure: "end - a.min(end)" }],
     // `sync_icache` reads the cache line size from `CTR_EL0`.
     sys_regs: &[SysReg { reg: "ctr_el0", field: "CTR_EL0" }],
     rust_module: "",
@@ -107,7 +108,7 @@ pub const PTOS_MMU: Unit = Unit {
 };
 
 /// The units below translate a few items of larger files (`Unit::only`).
-const REVISION: &str = "pt-os 057160f (`main`, PR #2 merged)";
+const REVISION: &str = "pt-os 95dd5b8 (`main`, PR #3 merged)";
 
 /// Masking IRQs, `src/arch/mod.rs`: `irq_save`, `irq_restore`.
 pub const PTOS_ARCH: Unit = Unit {
@@ -1236,7 +1237,8 @@ pub const PTOS_INIT: Unit = Unit {
 };
 
 /// pt-os's fatal-exception handler, `fatal_exception` (`src/arch/vectors.rs`),
-/// with what it calls on the `virt` board: `exception_class`, `cpu_id`,
+/// with what it calls on the `virt` board: `stop_other_cpus` (`PANICKED`,
+/// the `PERCPU` array, `send_resched_ipi`), `exception_class`, `cpu_id`,
 /// `fatal_stop` and `panic_blink`; `core::fmt` is a parameter of the
 /// translation (the formatter), the console's `PanicWriter::write_str` and
 /// `arch::halt` are opaque.
@@ -1245,7 +1247,7 @@ pub const PTOS_FATAL: Unit = Unit {
     file: "src/arch/vectors.rs",
     namespace: "PtOs.Fatal",
     output: "ptos-spec/PtOs/Generated/Fatal.lean",
-    extern_consts: &[],
+    extern_consts: &[ExternConst { path: "crate::platform::MAX_CPUS", ty: "usize" }],
     extern_fns: &[],
     boards: &[],
     mutex_type: "",
@@ -1268,15 +1270,18 @@ pub const PTOS_FATAL: Unit = Unit {
     only: &[
         "TRAP_FRAME_SIZE",
         "KINDS",
+        "src/kernel.rs:PANICKED",
+        "src/sched/percpu.rs:PERCPU",
         "exception_class",
         "src/arch/mod.rs:cpu_id",
         "src/platform/virt.rs:panic_blink",
         "src/kernel.rs:fatal_stop",
+        "src/kernel.rs:stop_other_cpus",
         "fatal_exception",
     ],
     objects: &[
         Object { name: "TrapFrame", fields: &["x", "elr", "spsr"] },
-        Object { name: "PerCpu", fields: &["id", "current_tid", "ttbr0"] },
+        Object { name: "PerCpu", fields: &["id", "online", "current_tid", "ttbr0"] },
     ],
     opaque: &[],
     files: &[
@@ -1288,7 +1293,14 @@ pub const PTOS_FATAL: Unit = Unit {
         UnitFile { file: "src/console.rs", rust_module: "crate::console" },
     ],
     features: &["qemu-virt"],
-    prims: &[],
+    prims: &[Prim {
+        path: "crate::platform::send_resched_ipi",
+        lean: "Rust.sendReschedIpi",
+        params: &["usize"],
+        ret: "()",
+        doc: "a write to the interrupt controller's MMIO registers (the GIC's `GICD_SGIR` on `virt`) \
+              that the model's memory does not contain",
+    }],
     extern_opaque: &[ExternOpaque {
         path: "crate::arch::halt",
         sig: "fn halt() -> !",

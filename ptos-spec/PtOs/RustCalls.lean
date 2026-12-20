@@ -324,7 +324,7 @@ def is2 (f : BitVec.Nzcv) (y : XState) : XState := ⟨{ (is1 y).core.setNZCV f w
 def is3 (f : BitVec.Nzcv) (y : XState) : XState := ⟨{ (is2 f y).core with PC := (is2 f y).core.PC + 4 }, y.V⟩
 def is4 (f : BitVec.Nzcv) (y : XState) : XState := ⟨{ (is3 f y).core with PC := (is3 f y).core.PC + 4 }, y.V⟩
 def is5 (f : BitVec.Nzcv) (y : XState) : XState :=
-  ⟨{ (is4 f y).core.wX 8 ((is4 f y).core.PC + BitVec.ofNat 64 607440) with PC := (is4 f y).core.PC + 4 }, y.V⟩
+  ⟨{ (is4 f y).core.wX 8 ((is4 f y).core.PC + BitVec.ofNat 64 607152) with PC := (is4 f y).core.PC + 4 }, y.V⟩
 def is6 (f : BitVec.Nzcv) (y : XState) : XState :=
   ⟨{ (is5 f y).core.wX 8 ((is5 f y).core.rX 8 + BitVec.ofNat 64 (shiftW 64 ((is5 f y).core.rX 0).toNat .LSL 14))
       with PC := (is5 f y).core.PC + 4 }, y.V⟩
@@ -342,7 +342,7 @@ theorem is2_core : (is2 f y).core = { (is1 y).core.setNZCV f with PC := (is1 y).
 theorem is3_core : (is3 f y).core = { (is2 f y).core with PC := (is2 f y).core.PC + 4 } := rfl
 theorem is4_core : (is4 f y).core = { (is3 f y).core with PC := (is3 f y).core.PC + 4 } := rfl
 theorem is5_core : (is5 f y).core =
-    { (is4 f y).core.wX 8 ((is4 f y).core.PC + BitVec.ofNat 64 607440) with PC := (is4 f y).core.PC + 4 } := rfl
+    { (is4 f y).core.wX 8 ((is4 f y).core.PC + BitVec.ofNat 64 607152) with PC := (is4 f y).core.PC + 4 } := rfl
 theorem is6_core : (is6 f y).core =
     { (is5 f y).core.wX 8 ((is5 f y).core.rX 8 + BitVec.ofNat 64 (shiftW 64 ((is5 f y).core.rX 0).toNat .LSL 14))
       with PC := (is5 f y).core.PC + 4 } := rfl
@@ -421,10 +421,10 @@ theorem isS3 (h : IstPre r W y) : xstep (is3 f y) = .normal (is4 f y) :=
     (exec_nop (translate (is3 f y).core) (is3 f y).core)
 
 theorem isS4 (h : IstPre r W y) : xstep (is4 f y) = .normal (is5 f y) :=
-  xstep_exec (is4 f y) 0x104a2688 (.ADR false 8 (BitVec.ofNat 64 607440)) (is5 f y).core
-    (code_fetch h.at0.code (isC4 h) 4 (by decide) 0x104a2688 rfl (isP4 h))
+  xstep_exec (is4 f y) 0x104a1d88 (.ADR false 8 (BitVec.ofNat 64 607152)) (is5 f y).core
+    (code_fetch h.at0.code (isC4 h) 4 (by decide) 0x104a1d88 rfl (isP4 h))
     h.at0.il rfl rfl
-    ((exec_adr (translate (is4 f y).core) (is4 f y).core 8 (BitVec.ofNat 64 607440)).trans (congrArg Res.ok (next_wX _ _ _)))
+    ((exec_adr (translate (is4 f y).core) (is4 f y).core 8 (BitVec.ofNat 64 607152)).trans (congrArg Res.ok (next_wX _ _ _)))
 
 theorem isS5 (h : IstPre r W y) : xstep (is5 f y) = .normal (is6 f y) :=
   xstep_exec (is5 f y) 0x8b003908 (.ADD_SUB_SHIFT true false false 8 8 0 .LSL 14) (is6 f y).core
@@ -554,7 +554,7 @@ def kr3 (y : XState) : XState := ⟨{ (kx2 y).core with PC := (kx2 y).core.PC + 
 def kr4 (y : XState) : XState :=
   ⟨{ (kr3 y).core.wX 0 (BitVec.ofNat 64 (BitVec.ofNat 16 1).toNat) with PC := (kr3 y).core.PC + 4 }, y.V⟩
 def kr5 (y : XState) : XState :=
-  ⟨{ (kr4 y).core with PC := (kr4 y).core.PC + BitVec.ofNat 64 18446744073709523344 }, y.V⟩
+  ⟨{ (kr4 y).core with PC := (kr4 y).core.PC + BitVec.ofNat 64 18446744073709523056 }, y.V⟩
 
 section
 variable {r : State} {W : Nat → Prop} {y : XState}
@@ -567,7 +567,7 @@ theorem kr3_core : (kr3 y).core = { (kx2 y).core with PC := (kx2 y).core.PC + 4 
 theorem kr4_core : (kr4 y).core =
     { (kr3 y).core.wX 0 (BitVec.ofNat 64 (BitVec.ofNat 16 1).toNat) with PC := (kr3 y).core.PC + 4 } := rfl
 theorem kr5_core : (kr5 y).core =
-    { (kr4 y).core with PC := (kr4 y).core.PC + BitVec.ofNat 64 18446744073709523344 } := rfl
+    { (kr4 y).core with PC := (kr4 y).core.PC + BitVec.ofNat 64 18446744073709523056 } := rfl
 
 theorem kxC0 (h : KxPre r W y) : Ctx r W y.core := h.at0.ctx
 theorem kxC1 (h : KxPre r W y) : Ctx r W (kx1 y).core := ctx_step h.at0.ctx rfl rfl rfl rfl rfl (agree_refl _ W) (fun _ hv => hv)
@@ -588,7 +588,7 @@ theorem krP3 (h : KxPre r W y) : (kr3 y).core.PC = BitVec.ofNat 64 (irqExit + 4 
 theorem krP4 (h : KxPre r W y) : (kr4 y).core.PC = BitVec.ofNat 64 (irqExit + 4 * 4) :=
   pc_add4 (kr3 y).core.PC irqExit 3 4 rfl (krP3 h)
 theorem krP5 (h : KxPre r W y) : (kr5 y).core.PC = BitVec.ofNat 64 (scheduleImplAddr + 4 * 0) :=
-  pc_jump (kr4 y).core.PC (BitVec.ofNat 64 18446744073709523344) irqExit 4 scheduleImplAddr 0 (krP4 h) (by decide)
+  pc_jump (kr4 y).core.PC (BitVec.ofNat 64 18446744073709523056) irqExit 4 scheduleImplAddr 0 (krP4 h) (by decide)
 
 theorem kxS0 (h : KxPre r W y) : xstep y = .normal (kx1 y) :=
   xstep_exec y 0xd538d088 (.MRS 8 0xc684) (kx1 y).core
@@ -636,10 +636,10 @@ theorem krS3 (h : KxPre r W y) : xstep (kr3 y) = .normal (kr4 y) :=
     ((exec_movzW (translate (kr3 y).core) (kr3 y).core 0 (BitVec.ofNat 16 1)).trans (congrArg Res.ok (next_wX _ _ _)))
 
 theorem krS4 (h : KxPre r W y) : xstep (kr4 y) = .normal (kr5 y) :=
-  xstep_exec (kr4 y) 0x17ffe464 (.B false (BitVec.ofNat 64 18446744073709523344)) (kr5 y).core
-    (code_fetch h.at0.code (krC4 h) 4 (by decide) 0x17ffe464 rfl (krP4 h))
+  xstep_exec (kr4 y) 0x17ffe41c (.B false (BitVec.ofNat 64 18446744073709523056)) (kr5 y).core
+    (code_fetch h.at0.code (krC4 h) 4 (by decide) 0x17ffe41c rfl (krP4 h))
     h.at0.il rfl rfl
-    (exec_b (translate (kr4 y).core) (kr4 y).core (BitVec.ofNat 64 18446744073709523344))
+    (exec_b (translate (kr4 y).core) (kr4 y).core (BitVec.ofNat 64 18446744073709523056))
 
 theorem kx2_kept (y : XState) : Kept (kx2 y).core y.core := by
   rw [kx2_core]

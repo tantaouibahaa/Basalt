@@ -3,10 +3,10 @@
 
 * `forN_inv`, `forRange_inv`: an invariant of a translated `for` loop
   (`Rust.forRange`), with the index.
-* `asid_alloc_some`, `asid_alloc_none`: `asid_alloc` (`mmu.rs:284-300`)
+* `asid_alloc_some`, `asid_alloc_none`: `asid_alloc` (`mmu.rs:290-306`)
   returns an ASID in 1..255 whose bit was clear, and sets it; `None`
   changes nothing the model sees.
-* `asid_free_spec`: `asid_free` (`mmu.rs:302-311`) issues `TLBI
+* `asid_free_spec`: `asid_free` (`mmu.rs:308-317`) issues `TLBI
   ASIDE1IS` of the ASID and then clears its bit.
 * `aside1_val`: the operand `(asid as u64) << 48` of `tlb_flush_asid`
   (`mmu.rs:233-240`) is the model's `tlbiVal asid 0`.
@@ -249,7 +249,7 @@ theorem asid_alloc_loop {c : Ctx} {st : St} {i : UInt64} {s : Asids × St} {r : 
     · rw [if_neg hz] at ht5
       cases Rust.ok_inj ht5
 
-/-- `asid_alloc` (`mmu.rs:284-300`) returning `Some(x)`: `x` is in
+/-- `asid_alloc` (`mmu.rs:290-306`) returning `Some(x)`: `x` is in
 1..255, its bit was clear, and the bitmap now has exactly that bit set
 more; nothing else but the allocator's counters changes. -/
 theorem asid_alloc_some {c : Ctx} {st st' : St} {x : UInt8} (h : asid_alloc c st = .ok (Option.some x, st')) :
@@ -336,7 +336,7 @@ theorem aside1_val (a : UInt8) : Rust.Arm.bv ((Rust.u8ToU64 a) <<< (48 : UInt64)
 def flushAsidIns (a : UInt8) : List Rust.Arm.Insn :=
   [.dsbIshst, .tlbiAside1is ((Rust.u8ToU64 a) <<< (48 : UInt64)), .dsbIsh, .isb]
 
-/-- `asid_free(id)` (`mmu.rs:302-311`): `TLBI ASIDE1IS` of `id`, then its
+/-- `asid_free(id)` (`mmu.rs:308-317`): `TLBI ASIDE1IS` of `id`, then its
 bit is cleared (in debug builds only if it was set: the `debug_assert!`). -/
 theorem asid_free_spec {c : Ctx} {id : UInt8} {st st' : St} {u : Unit} (h : asid_free c id st = .ok (u, st')) :
     ∃ fr : UInt64, st' = { st with asm := st.asm ++ flushAsidIns id,

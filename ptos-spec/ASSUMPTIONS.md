@@ -137,8 +137,9 @@ PR #2), which the model follows.
   conditions.
 * `PtOs.Mmu.sync_icache_ok` (`PtOs/MmuIcache.lean`): `sync_icache`
   returns and appends to the instruction log only cache maintenance and
-  barriers, which do nothing in the model, if `start + len + 2^17 <
-  2^64`.
+  barriers, which do nothing in the model, for every `start` and `len`
+  (since pt-os 95dd5b8 its end saturates and the loop stops before
+  `a + line` would wrap).
 * `PtOs.Mmu.rel_boot` (`PtOs/MmuBoot.lean`): the facts about the state
   after boot from which `Rel` holds (item 2, "Boot").
 * `PtOs.Boot.boot_correct` (`PtOs/BootMain.lean`, section "Boot path"
@@ -149,7 +150,8 @@ PR #2), which the model follows.
   kernel tables `bootK` in memory (`KernelMem`, proved by loop invariants
   over all 512 `BOOT_L3` entries), `KernelOk bootK`, `CtrlOk`,
   `TTBR0_EL1 = kernelTtbr bootK`, an empty TLB, `VBAR_EL1 = __pt_vectors`,
-  `SP_EL1 = __boot_stacks_top`, `.bss` zero. `boot_isolation`: that state
+  `TPIDR_EL1 = 0` (since pt-os 95dd5b8), `SP_EL1 = __boot_stacks_top`,
+  `.bss` zero. `boot_isolation`: that state
   is `Good σBoot`. `boot_rel` instantiates `rel_boot` for `σBoot`.
 * `PtOs.InitRust.boot_primary_spec`, `PtOs.InitRust.init_rel`,
   `reset_to_rel`, `reset_to_rel_elf` (`PtOs/InitRust.lean`,
@@ -254,8 +256,8 @@ PR #2), which the model follows.
      every frame free in the allocator is free in the ghost ownership map
      (`Coupled`). Then a frame from `alloc_frame` is free there and below
      2^36. `createPre_of_allocs` (two allocations, as in
-     `AddressSpace::new`, `mmu.rs:383-388`), `allocL3Pre_of_alloc`
-     (`mmu.rs:444`) and `mapLeafPre_of_alloc` (`mmu.rs:467`) discharge the
+     `AddressSpace::new`, `mmu.rs:389-394`), `allocL3Pre_of_alloc`
+     (`mmu.rs:450`) and `mapLeafPre_of_alloc` (`mmu.rs:473`) discharge the
      frame preconditions of `create`, `allocL3` and `mapLeaf`:
      `l1_free`, `l2_free`, `l12`, `l1_lt`, `l2_lt`, `free`, `lt`.
    * `PtOs.Frame.Examples` evaluates the translation on concrete calls as
@@ -289,19 +291,19 @@ PR #2), which the model follows.
      integers). Neither is used by the operations the model has. (Unit
      `ptos-mmu`, `PtOs/Generated/Mmu.lean`, SHA-256-pinned, calls to
      `frame.rs` going to its translation.) On that translation:
-     - `map_refines` proves that the frames `map` (`mmu.rs:444, 467`)
+     - `map_refines` proves that the frames `map` (`mmu.rs:450, 473`)
        gives `allocL3` and `mapLeaf` are the ones `alloc_frame` just
        returned, and derives `AllocL3Pre` and `MapLeafPre`
        (`allocL3Pre_of_alloc`, `mapLeafPre_of_alloc`), that the new L3
        table is zero (`alloc_frame_zero`) and that the allocator's
        coupling with the model is kept;
-     - `unmap_refines` proves that `unmap` (`mmu.rs:501`) releases the
+     - `unmap_refines` proves that `unmap` (`mmu.rs:507`) releases the
        frame in the model before `free_frame` (`free_coupled`'s
        hypothesis) and that the `TLBI` precedes the free;
      - `new_refines` derives `CreatePre` from `asid_alloc` and the two
        `alloc_frame` calls (`createPre_of_allocs`, `AsidsOk`) and proves
-       the copy of `BOOT_L1` (`mmu.rs:397-400`) is `l1Init`;
-     - `drop_refines` proves that every frame `drop` frees (`mmu.rs:519-546`)
+       the copy of `BOOT_L1` (`mmu.rs:403-406`) is `l1Init`;
+     - `drop_refines` proves that every frame `drop` frees (`mmu.rs:525-552`)
        belonged to the address space, so is free in the model after
        `destroy` (`free_coupled`'s hypothesis) and so cannot be a page
        table or kernel frame the model still uses, for a `drop` that
@@ -384,7 +386,7 @@ PR #2), which the model follows.
    initial state's code frames are owned by the kernel (`init_good`'s
    `htext`), and `Inv.text_own` keeps them so, since the operations only
    take free frames.
-3. **The ASID allocator** (`mmu.rs:276-311`) is translated and proved
+3. **The ASID allocator** (`mmu.rs:282-317`) is translated and proved
    (`asid_alloc_some`, `asid_alloc_none`, `asid_free_spec`): its bitmap
    is the model's `asidUsed` (`AsidsOk`, part of `Rel`), so `asid_alloc`
    returns an ASID in 1..255 that no live address space has, which is
@@ -450,7 +452,7 @@ PR #2), which the model follows.
    (`writeSlot`; proved of the translation's byte memory,
    `PtOs.MmuBits.writeUsize_slot`, and `readUsize_desc` for loads);
    zeroing a new frame (`frame.rs:138`; proved, `alloc_frame_table`) and
-   copying `BOOT_L1` (`mmu.rs:390-399`; proved, `new_copy_step`,
+   copying `BOOT_L1` (`mmu.rs:396-405`; proved, `new_copy_step`,
    `copyMem_full`) are one `writeTable`. Only the page-table
    writes of the operations, and arbitrary writes to frames that are not
    page tables (`KStep.other`), are allowed: the kernel is assumed never to
@@ -479,7 +481,7 @@ PR #2), which the model follows.
    ELF the proof checks it (`__text_end = 0x400ab000`), for other builds
    it is the `ASSERT`. The tables' frames and the code frames are owned by
    the kernel (`σBoot`).
-9. **Control registers.** `cpu_setup` (`boot.rs:205-238`) sets `TCR_EL1`
+9. **Control registers.** `cpu_setup` (`boot.rs:205-241`) sets `TCR_EL1`
    and `SCTLR_EL1` so that `CtrlOk` holds (proved on its machine code for
    `virt`, `BootPost.tcr`/`sctlr`, `ctrl_post`). That they stay so after
    boot is proved up to `kernel_main` (`init_rel`: the Rust boot path
@@ -583,11 +585,14 @@ PR #2), which the model follows.
   `el1_no_user_frame_exec` prove the stronger statement.
 * `AddressSpace::new`, `Drop` and the ASID functions match the model
   (no bug found); `pages += 1` cannot overflow (at most `2^18` pages).
-* `sync_icache(start, len)` with `start + len` within a cache line of
-  `2^64` overflows in `start + len` or `a += line`: a panic in debug
-  builds; in release builds `a` wraps and the loop may not end. Callers
-  pass identity-mapped RAM addresses (below `2^48`), so this is
-  unreachable today; noted, not fixed.
+* Fixed in pt-os 95dd5b8 (PR #3): `sync_icache(start, len)` with
+  `start + len` within a cache line of `2^64` overflowed in `start + len`
+  or `a += line` (a panic in debug builds; in release builds `a` wrapped
+  and the loop might not end; callers pass identity-mapped RAM addresses,
+  below `2^48`, so it was unreachable). It now computes
+  `end = start.saturating_add(len)` and stops when `a.checked_add(line)`
+  is `None`; `sync_icache_ok` holds for every `start` and `len`, without
+  the bound `start + len + 2^17 < 2^64` it needed.
 * Total correctness (section "Total correctness"): no reachable panic or
   undefined behaviour in the frame allocator, `map`, `unmap`, `new`,
   `Drop`, `map_region`, `sbrk` or `schedule_impl`. Notes, not bugs: a
@@ -602,28 +607,33 @@ PR #2), which the model follows.
 * Fixed on the same branch: `free_frame` could not detect a double free;
   it now panics on one (item 2), so the "no double free" half of the
   allocator assumption is checked at run time instead of assumed.
-* Multicore: `fatal_exception` (`src/arch/vectors.rs:468-539`) ends in
+* Fixed in pt-os 95dd5b8 (PR #3): `fatal_exception` ended in
   `fatal_stop(3)` without `stop_other_cpus()`, which the panic handler
-  (`src/lib.rs:75`) calls first. After a fatal exception on one core the
-  other cores keep scheduling threads, user code included, while the
-  report is printed and the core halts. On one core, version 1's scope,
-  it is irrelevant (the faulting core is the only one, and it stops:
-  `fatal_vector_stops`); on several, the system keeps running past a
-  kernel fault and the other cores' output interleaves with the report.
-  Reported, not fixed.
-* `fatal_exception` reads `TPIDR_EL1` and, if it is not 0, dereferences
-  it as this core's `PerCpu` ("`TPIDR_EL1` is 0 before the per-core data
-  is set up"). `TPIDR_EL1` is architecturally UNKNOWN at reset, and
-  nothing zeroes it: the boot path installs `VBAR_EL1` in the assembly
-  (`boot.rs:236`) and sets `TPIDR_EL1` only in `init_this_cpu`, the first
-  thing `boot_primary` does. A fatal exception in between, on hardware
-  that leaves a nonzero value there (pt-os's own `garbage-reset` test
-  feature randomizes it), dereferences that value: undefined behaviour,
-  and in practice a nested data abort into the same vector, 800 bytes
-  lower on the stack, instead of the report. Not an isolation break (the
-  core does not return to EL0 either way), but the report is lost; the
-  proof takes `TPIDR_EL1` 8-aligned (0, or a `PerCpu`) as a hypothesis.
-  Reported, not fixed.
+  (`src/lib.rs:75`) calls first, so after a fatal exception on one core
+  the other cores kept scheduling threads, user code included. It now
+  calls `stop_other_cpus()` first (`src/arch/vectors.rs:468-542`), which
+  is translated with it (unit `ptos-fatal`): `stop_other_cpus_eq` proves
+  that it sets `PANICKED` and sends the reschedule IPI to the other online
+  cores and changes nothing else, and `fatal_exception_panicked` that
+  `PANICKED` is set when the core halts (`irq_dispatch` halts every other
+  core at its next interrupt once it is). On one core, version 1's scope,
+  the faulting core stops either way (`fatal_vector_stops`).
+* Fixed in pt-os 95dd5b8 (PR #3): `fatal_exception` reads `TPIDR_EL1`
+  and, if it is not 0, dereferences it as this core's `PerCpu`, but
+  `TPIDR_EL1` is architecturally UNKNOWN at reset and nothing zeroed it
+  before `init_this_cpu`, while the vectors were already installed: a
+  fatal exception in between dereferenced a garbage value (undefined
+  behaviour, in practice a nested abort instead of the report; not an
+  isolation break). `__pt_cpu_setup` now does `msr tpidr_el1, xzr` before
+  installing `VBAR_EL1` (`boot.rs:215`), and the boot proof on the new
+  bytes shows it: `BootPost.tpidr` (`TPIDR_EL1 = 0` at `boot_primary`),
+  in `boot_correct` and so in the reset-to-isolation theorem's boot
+  state. The fatal handler's proofs still take `TPIDR_EL1` 8-aligned as a
+  hypothesis: it is 0 at boot (proved) and this core's `PerCpu` after
+  `init_this_cpu` (`InitRust`, and `PERCPU` is 8-aligned), but no
+  invariant of the whole run says what `TPIDR_EL1` holds when a fatal
+  exception is taken later (the IRQ paths' proofs take it as a hypothesis
+  too), so the hypothesis stays.
 * Boot path (`virt` ELF): no bug found. The run reaches `boot_primary`
   with the tables, control registers, vector base, stack and `.bss` as
   intended (also observed under QEMU, with all 1,536 table entries equal
@@ -723,7 +733,7 @@ re-checked by `arm64/tests/extract.rs`). The proof assumes:
 ## EL0 exception entry and exit (`PtOs/Trap*.lean`)
 
 The vector table and the EL0 entry/exit code are proved on their words as
-extracted from the same pinned ELF (SHA-256 `412a2189…`):
+extracted from the same pinned ELF (SHA-256 `d1c66bf7…`):
 `PtOs/Generated/{PtVectors,PtRunUser,PtEretToUser,PtLeaveUser,PtEl0Sync,PtEl0Irq}.lean`
 (`arm64-oracle extract`, re-checked against the ELF and `llvm-objdump` by
 `arm64/tests/extract.rs`). `PtOs/TrapSteps.lean` (generated by
@@ -776,7 +786,7 @@ The proofs assume:
   the vectors do not cover: SP as the base register (SP is the harness's
   anchor, as for every class), faulting pair accesses, and
   `CPACR_EL1.FPEN` traps (not modelled; pt-os enables FP at boot).
-* **`VBAR_EL1 = __pt_vectors`.** Set once at boot (`src/arch/boot.rs:234-236`,
+* **`VBAR_EL1 = __pt_vectors`.** Set once at boot (`src/arch/boot.rs:237-239`,
   `adr`/`msr vbar_el1`), proved on the boot path's machine code
   (`PtOs.Boot.BootPost.vbar`). The entry theorems take it as a
   hypothesis: EL0 cannot change it (`el0_step_confined`); that the
@@ -980,8 +990,8 @@ it means the fatal frame overlaps the thread's kernel stack below `KCTX`.
 
 ## The compiled Rust calls on their bytes (`PtOs/RustCalls.lean`)
 
-`irq_stack_top` (13 words at `0x4008bb50`) and `kernel::irq_exit` (6
-words at `0x40090080`) are extracted from the same pinned ELF
+`irq_stack_top` (13 words at `0x4008bc70`) and `kernel::irq_exit` (6
+words at `0x400901a0`) are extracted from the same pinned ELF
 (`PtOs/Generated/{IrqStackTop,KernelIrqExit}.lean`, re-checked byte for
 byte and against `llvm-objdump` by `arm64/tests/extract.rs`, which also
 checks the symbol addresses of `IRQ_STACKS`, `0x40120030`, and
@@ -1030,11 +1040,11 @@ Assumed, in addition:
 
 ### The EL0 IRQ path on the bytes (`PtOs/El0IrqBin.lean`)
 
-`arch::user::el0_irq_leave` (22 words at `0x4008e130`,
+`arch::user::el0_irq_leave` (22 words at `0x4008e250`,
 `sched::take_user_interrupt` inlined) is extracted from the same pinned
 ELF (`PtOs/Generated/El0IrqLeave.lean`, re-checked by
 `arm64/tests/extract.rs`, which also checks the address of
-`irq_dispatch`, `0x4008f210`) and proved instruction by instruction:
+`irq_dispatch`, `0x4008f330`) and proved instruction by instruction:
 
 * `gm_run`, `gx_run`, `gl_run`: the glue words 44–45 (`mov sp, x0; bl
   irq_dispatch`), 46–47 (`mov sp, x19; bl irq_exit`) and 48 (`bl
@@ -1096,7 +1106,7 @@ agree (`el0_irq_leave_bin`).
 
 ### The calling-convention discipline of `irq_dispatch`, `schedule_impl` and the functions they call (`PtOs/Disc.lean`, `PtOs/DiscEntry.lean`, `PtOs/DiscCalls.lean`, `PtOs/DiscEl0.lean`, `PtOs/DiscCompose.lean`, `PtOs/DiscClosure.lean`)
 
-The compiled `irq_dispatch` (564 words at `0x4008f210`) and `schedule_impl`
+The compiled `irq_dispatch` (564 words at `0x4008f330`) and `schedule_impl`
 (634 words at `0x40089220`) are extracted with their call closure
 (`arm64-oracle closure`: 16 functions, 3,521 words, the basic blocks of
 each in `PtOs/Generated/Bin/closure.cfg`; re-checked by
@@ -1402,9 +1412,9 @@ now includes objects and atomics, items 11 and 12):
 
 Findings:
 
-* `fatal_exception` does not call `stop_other_cpus()`: a multicore
-  concern, recorded under "Findings about pt-os" (and the handler's use of
-  an unset `TPIDR_EL1` there too).
+* `fatal_exception` did not call `stop_other_cpus()` and trusted an unset
+  `TPIDR_EL1` at boot: both fixed in pt-os 95dd5b8, recorded under
+  "Findings about pt-os".
 * No other bug in the translated code. `load_ttbr0` skips the write when
   the core's cached `ttbr0` is the value asked for; that is right because
   `mmu::set_ttbr0` is called only from `load_ttbr0`, which updates the
@@ -1414,12 +1424,15 @@ Findings:
 
 ## The fatal-exception handler (`PtOs/FatalRust.lean`)
 
-`fatal_exception` (`src/arch/vectors.rs:468-539`), the Rust function
+`fatal_exception` (`src/arch/vectors.rs:468-542`), the Rust function
 the twelve `__pt_fatal_*` handlers call, is translated by `basalt-rust`
 from its SHA-256-pinned source with what it calls on `virt` (unit
 `ptos-fatal`, `PtOs/Generated/Fatal.lean`, from `arch/vectors.rs`,
 `arch/mod.rs`, `kernel.rs`, `platform/mod.rs`, `platform/virt.rs`,
-`sched/percpu.rs` and `console.rs`): `exception_class` and `KINDS`,
+`sched/percpu.rs` and `console.rs`): `kernel::stop_other_cpus` (`PANICKED`,
+a field of the state; the `PERCPU` array's addresses, a field of the
+context; `platform::send_resched_ipi`, the primitive `Rust.sendReschedIpi`,
+a GIC write that changes nothing the model holds), `exception_class` and `KINDS`,
 `arch::cpu_id` (`mrs mpidr_el1`), `kernel::fatal_stop` (without the
 `semihosting` feature) and `platform::panic_blink`, which calls
 `arch::halt`. Its nine `writeln!`s into `console::PanicWriter` are
@@ -1431,15 +1444,26 @@ without the console's lock). `arch::halt` (`msr daifset, #0xf`, then `wfe`
 for ever) is a parameter too, which the theorems instantiate with
 `Rust.halt` (`haltSt`). The trap frame and `PerCpu` are objects, read only.
 
+`Quiet` (memory of the translation unchanged, no `msr ttbr0_el1`) is as
+before pt-os 95dd5b8: it constrains `mem` and the instruction log only, so
+it admits the `PANICKED` store as it admits changes of the objects' fields
+(kernel objects, not memory: `rust/README.md`, trusted base item 11). The
+lemmas about the handler's paths are stated for any relation the console
+keeps (`Keeps`), and instantiated with `Quiet` and with `QuietP` (`Quiet`
+and `PANICKED` stays set).
+
 Proved (`σ` the abstract state):
 
 * `writeFmt_quiet`: a `writeln!` into a console whose `write_str` is
   quiet (`ConsoleOk`: every call returns, writes no memory of the
   translation and executes no `msr ttbr0_el1`) is quiet, whatever the
   formatter.
-* **`fatal_exception_stops`**: for every formatter, every quiet console
+* `stop_other_cpus_eq`: `stop_other_cpus()` returns the state with
+  `PANICKED` set and nothing else changed (its IPIs are device writes).
+* **`fatal_exception_stops`** (statement unchanged by pt-os 95dd5b8): for
+  every formatter, every quiet console
   and every `halt`, `fatal_exception(frame, kind)` is `halt` run on a state
-  `Quiet` from the one it started in (`Tail`): every path through it
+  `Quiet` from the one it started in (`Tail`): `stop_other_cpus()`, then every path through it
   (every exception class and kind, the SError syndrome's branches, with
   and without `TPIDR_EL1`, the 16 lines of the register dump) returns to
   the call of `halt` in `panic_blink`, with no panic and no undefined
@@ -1449,6 +1473,9 @@ Proved (`σ` the abstract state):
   `TPIDR_EL1` 8-aligned (0, or the core's `PerCpu`) and the frame's 800
   bytes not wrapping (only the debug build's overflow check of
   `frame + TRAP_FRAME_SIZE` needs it).
+* `fatal_exception_panicked`: with a console that also leaves `PANICKED`
+  alone (`ConsoleKeepsPanicked`, an extra hypothesis of this theorem only),
+  `PANICKED` is set in the state `halt` runs on.
 * **`fatal_exception_no_return`**: with `arch::halt` as it is, the outcome
   of `fatal_exception` is `.panic`, the end of the run: it never returns to
   the stub's `bl` (and `fatal_exception_returns`: for any `halt`, it
@@ -1486,17 +1513,18 @@ Assumed, beyond the translator's trusted base (`rust/README.md`, items 11,
   given, `core::fmt` included (which formats integers and strings without
   failing or panicking).
 * **`TPIDR_EL1` is 8-aligned** when the handler runs: 0 or this core's
-  `PerCpu` (see "Findings about pt-os" for the window at boot where pt-os
-  does not guarantee it), and `ESR_EL1`, `FAR_EL1`, `MPIDR_EL1` fixed for
-  the run (item 31 of the trusted base).
+  `PerCpu` (0 at boot is proved since pt-os 95dd5b8, `BootPost.tpidr`; see
+  "Findings about pt-os" for why it stays a hypothesis), and `ESR_EL1`,
+  `FAR_EL1`, `MPIDR_EL1` fixed for the run (item 31 of the trusted base).
 * **`arch::halt` stops the core** (`Rust.halt`), and the stack frames of
   the compiled `fatal_exception` (below the trap frame, on the same kernel
   stack) are what item 11 says of every translated call: outside the
   protected frames.
 
-Findings: `fatal_exception` does not call `stop_other_cpus()` (a multicore
-concern), and it trusts `TPIDR_EL1` to be 0 before `init_this_cpu`, which
-nothing guarantees ("Findings about pt-os"). No other bug.
+Findings: `fatal_exception` did not call `stop_other_cpus()`, and it
+trusted `TPIDR_EL1` to be 0 before `init_this_cpu`, which nothing
+guaranteed; both are fixed in pt-os 95dd5b8 (PR #3, "Findings about
+pt-os"). No other bug.
 
 ## The scheduler core (`PtOs/SchedRust.lean`)
 
@@ -1617,7 +1645,7 @@ Not proved:
   bytes (634 instructions) at `0x40089220`, with `pick_next`, `kick`,
   `reap` and the lock code inlined; it calls `finish_switch` (992 bytes
   at `0x40088d70`), the `pop_where` instance for `try_steal_work` (884
-  bytes at `0x4008cfb0`), `__pt_switch`, the allocator (`VecDeque` growth,
+  bytes at `0x4008d0d0`), `__pt_switch`, the allocator (`VecDeque` growth,
   `dealloc`), `Arc::drop_slow` and the panic paths. Proving it would need
   the compiled layouts of `Tcb`, `PerCpu`, `RunQueue` and `StackPool`
   (to tie bytes to the translation's fields, as `RustCalls.lean` does
@@ -1735,7 +1763,7 @@ Assumed, beyond the translator's trusted base (`rust/README.md`, items
 Not proved:
 
 * **`irq_dispatch`'s `Returns` on its bytes.** The compiled
-  `irq_dispatch` is 2,256 bytes (564 instructions) at `0x4008f210`: it
+  `irq_dispatch` is 2,256 bytes (564 instructions) at `0x4008f330`: it
   inlines `dispatch_irqs`, the closure, `on_tick`, `wake_expired` (with
   `SLEEPERS`' spin lock, the allocator, `memmove` and `Arc::drop_slow`)
   and calls `make_ready` (2,576 bytes at `0x4008a4b0`, with `select_cpu`,
@@ -1937,7 +1965,7 @@ code of the exception paths") for these functions. Assumed:
   returns blocks inside its heap (thread stacks are such blocks,
   `src/mem/stack.rs:106`), and rustc keeps a stack array on the running
   thread's stack, a heap block or a boot stack. `__boot_stacks_bottom` is
-  computed from `__boot_stacks_top` and `BOOT_STACK_SIZE` as `boot.rs:317`
+  computed from `__boot_stacks_top` and `BOOT_STACK_SIZE` as `boot.rs:320`
   does, not read from the ELF.
 * **The policy functions** `max_process_pages` and
   `user_frames_available` change no page-table state (`sbrk_reach`'s
@@ -2194,8 +2222,9 @@ itself (Device for data accesses, which the boot code makes aligned).
   state `s` with `BootPost s0 s` (PC at `boot_primary`, `x0 = 1`,
   `x30` the return address, EL1h, `SP_EL1 = __boot_stacks_top`, `DAIF` as
   at entry; `TCR_EL1 = TCR`, `SCTLR_EL1 = SCTLR_MMU_ON`, `MAIR_EL1`,
-  `CPACR_EL1`, `TTBR0_EL1 = kernelTtbr bootK`, `VBAR_EL1 = __pt_vectors`;
-  empty TLB; `KernelMem s.mem bootK`; the loader's `x0` in
+  `CPACR_EL1`, `TTBR0_EL1 = kernelTtbr bootK`, `VBAR_EL1 = __pt_vectors`,
+  `TPIDR_EL1 = 0` (`__pt_cpu_setup`'s `msr tpidr_el1, xzr`, since pt-os
+  95dd5b8); empty TLB; `KernelMem s.mem bootK`; the loader's `x0` in
   `__pt_boot_dtb`; `.bss` zero; memory outside
   `[__pt_boot_dtb, __boot_stacks_top)` as loaded). The straight-line
   parts are one lemma per instruction (`PtOs/BootSteps.lean`, generated
