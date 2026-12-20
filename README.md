@@ -145,7 +145,6 @@ slow for pt-os's export, which only the two Rust kernels check. Details in
 | `arm64/validate/` | The model's validation against QEMU at scale. |
 | `rust/` | `basalt-rust`: translates a subset of safe Rust into Basalt (trusted). |
 | `ptos-spec/` | The pt-os specification and proofs. |
-| `agent/` | An experimental proof-search loop driven by a language model. |
 | `tests/` | The kernel and language test corpora. |
 
 ## Development
