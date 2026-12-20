@@ -48,7 +48,7 @@ structure Good (σ : Sys) (s : State) : Prop where
   ttbr : TtbrOk σ s.sys.TTBR0_EL1
   tlb : TlbOk σ s.tlb
 
-/-! ## The new L1 table (`AddressSpace::new`, `mmu.rs:390-399`) -/
+/-! ## The new L1 table (`AddressSpace::new`, `mmu.rs:396-405`) -/
 
 /-- A copy of `BOOT_L1` with entry 256 pointing at the new L2 table. -/
 def l1Init (K : KernelTables) (l2 : Nat) (i : Nat) : BitVec 64 := if i = USER_L1_INDEX then userL1Desc l2 else K.l1 i

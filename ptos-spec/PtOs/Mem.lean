@@ -8,10 +8,10 @@ descriptor as 8 little-endian bytes (`readDesc`). Table frames are
 page-table writes and what `readDesc` sees after them:
 
 * `writeSlot mem t i v`: the aligned 64-bit store of `v` into slot `i`
-  of frame `t` (a `write_volatile` of a `u64`, `src/arch/mmu.rs:399, 446,
-  480, 498`);
+  of frame `t` (a `write_volatile` of a `u64`, `src/arch/mmu.rs:405, 452,
+  486, 504`);
 * `zeroFrame mem t`: `alloc_frame` zeroing a frame (`src/mem/frame.rs:138`);
-* `writeTable mem t D`: the 512 stores filling a table (`mmu.rs:397-400`).
+* `writeTable mem t D`: the 512 stores filling a table (`mmu.rs:403-406`).
 -/
 
 import PtOs.Walk

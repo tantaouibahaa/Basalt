@@ -62,7 +62,7 @@ open PtOs.MmuBits
 
 /-! ## The relation -/
 
-/-- Bit `id` of the ASID allocator's bitmap (`Asids::used`, `mmu.rs:276-282`). -/
+/-- Bit `id` of the ASID allocator's bitmap (`Asids::used`, `mmu.rs:282-288`). -/
 def asidBit (a : Asids) (id : Nat) : Bool := Nat.testBit (a.used (id / 64)).toNat (id % 64)
 
 /-- The ASID allocator's bitmap is the model's `asidUsed` on the user
@@ -88,16 +88,16 @@ structure Handle (σ : Sys) (p : Nat) (P : Proc) (self : AddressSpace) : Prop wh
   live : σ.procs p = .some P
   l1 : self.l1.toNat = P.l1 * 4096
   asid : self.asid.toNat = P.asid
-  /-- `pages` counts the pages mapped (`mmu.rs:372`). -/
+  /-- `pages` counts the pages mapped (`mmu.rs:378`). -/
   pages : self.pages.toNat = pageCount P.pages
 
 def after (ins : List Rust.Arm.Insn) (s : State) (st : St) : State := { Rust.Arm.run ins s with mem := armMem st.mem }
 
-/-- The L2 and L3 indices of a user virtual address (`mmu.rs:436-438`). -/
+/-- The L2 and L3 indices of a user virtual address (`mmu.rs:442-444`). -/
 def vaJ (va : Nat) : Nat := (va - 274877906944) / 2097152 % 512
 def vaK (va : Nat) : Nat := (va - 274877906944) / 4096 % 512
 
-/-- The user window `USER_BASE..USER_END` (`mmu.rs:325-327`). -/
+/-- The user window `USER_BASE..USER_END` (`mmu.rs:331-333`). -/
 def InWin (va : Nat) : Prop := 274877906944 ≤ va ∧ va < 275951648768
 
 /-! ## Small facts about the translated primitives -/
@@ -215,7 +215,7 @@ theorem l2_spec {c : Ctx} {self : AddressSpace} {st st' : St} {r : UInt64} {K : 
   rw [← Rust.ok_inj ht]
   exact table_val hvn (by decide) hl2
 
-/-- The window check of `pte` (`mmu.rs:433-435`). -/
+/-- The window check of `pte` (`mmu.rs:439-441`). -/
 theorem win_check (c : Ctx) (va : UInt64) :
     (!(decide (USER_BASE c ≤ va) && decide (va < USER_END c))) =
       !(decide (274877906944 ≤ va.toNat) && decide (va.toNat < 275951648768)) := by
@@ -242,14 +242,14 @@ theorem win_false {va : Nat} (h : ¬InWin va) :
   · rw [decide_eq_false h1]
     rfl
 
-/-- The L2 index `((va - USER_BASE) >> 21) & 511` (`mmu.rs:437`). -/
+/-- The L2 index `((va - USER_BASE) >> 21) & 511` (`mmu.rs:443`). -/
 theorem l2i_val {off : UInt64} {va : Nat} (h : off.toNat = va - 274877906944) :
     ((off >>> (21 : UInt64)) &&& (511 : UInt64)).toNat = vaJ va := by
   show (off.toNat >>> 21) &&& (2 ^ 9 - 1) = _
   rw [land_mod, Nat.shiftRight_eq, h]
   rfl
 
-/-- The L3 index `((va - USER_BASE) >> 12) & 511` (`mmu.rs:438`). -/
+/-- The L3 index `((va - USER_BASE) >> 12) & 511` (`mmu.rs:444`). -/
 theorem l3i_val {off : UInt64} {va : Nat} (h : off.toNat = va - 274877906944) :
     ((off >>> (12 : UInt64)) &&& (511 : UInt64)).toNat = vaK va := by
   show (off.toNat >>> 12) &&& (2 ^ 9 - 1) = _
@@ -259,7 +259,7 @@ theorem l3i_val {off : UInt64} {va : Nat} (h : off.toNat = va - 274877906944) :
 theorem vaJ_lt (va : Nat) : vaJ va < 512 := Nat.mod_lt _ (by decide)
 theorem vaK_lt (va : Nat) : vaK va < 512 := Nat.mod_lt _ (by decide)
 
-/-- `pte(va, false)` (`mmu.rs:428-450`): outside the user window
+/-- `pte(va, false)` (`mmu.rs:434-456`): outside the user window
 `BadAddress`; else `None` if L2 entry `vaJ va` is empty, or the address of
 slot `vaK va` of its L3 table. It changes nothing. -/
 theorem pte_read {c : Ctx} {self : AddressSpace} {st st' : St} {va : UInt64} {r : Rust.Result (Option UInt64) VmError}
@@ -334,7 +334,7 @@ theorem pte_read {c : Ctx} {self : AddressSpace} {st st' : St} {va : UInt64} {r 
 
 /-! ## Facts for `unmap` -/
 
-/-- `va & !(PAGE_SIZE - 1)` (`mmu.rs:490`). -/
+/-- `va & !(PAGE_SIZE - 1)` (`mmu.rs:496`). -/
 theorem pageAlign_val {c : Ctx} {t va : UInt64} (ht : Rust.sub c.ov (PAGE_SIZE c) (1 : UInt64) = .ok t) :
     (va &&& ~~~t).toNat = 4096 * (va.toNat / 4096) := by
   have e : t = PAGE_SIZE c - 1 := sub_ok_eq ht
@@ -633,7 +633,7 @@ theorem coupled_take {c : Frame.Ctx} (hc : Frame.CtxOk c) {st st' : Frame.St} {a
 /-! ## The page descriptor `map` writes -/
 
 /-- The attribute bits `map` or-s into a page descriptor
-(`mmu.rs:468-476`), for permissions that are not both W and X. -/
+(`mmu.rs:474-482`), for permissions that are not both W and X. -/
 theorem pageFlags_val (w x : Bool) (hwx : (w && x) = false) :
     3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| ((if w = true then 64 else 192) |||
       (if x = true then 0 else 18014398509481984))))))) =
@@ -658,7 +658,7 @@ theorem pageFlags_val (w x : Bool) (hwx : (w && x) = false) :
     decide
   · cases hwx
 
-/-- The descriptor `map` computes for frame `f` (`mmu.rs:468-476`) is the
+/-- The descriptor `map` computes for frame `f` (`mmu.rs:474-482`) is the
 model's `pageDesc f`. -/
 theorem pageEntry_val {c : Ctx} {pa : UInt64} {f : Nat} (perms : PagePerms) (hpa : pa.toNat = f * 4096) (hf : f < 2 ^ 36)
     (hwx : (perms.write && perms.exec) = false) :
@@ -710,7 +710,7 @@ theorem tableEntry_val {c : Ctx} {l3 : UInt64} {t : Nat} (hl : l3.toNat = t * 40
   have e : (3 : Nat) = 3 + 2 ^ 12 * (2 ^ 36 * 0) := rfl
   rw [hl, Nat.mul_comm, e, or_desc ht (by decide)]
 
-/-- `pte(va, true)` (`mmu.rs:428-450`): as `pte_read`, except that an
+/-- `pte(va, true)` (`mmu.rs:434-456`): as `pte_read`, except that an
 empty L2 entry gets a fresh L3 table from `alloc_frame` (the model's step
 `allocL3`), or `OutOfMemory` if there is none. -/
 theorem pte_alloc_rel {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st1 : St} {s : State} {self : AddressSpace}
@@ -877,7 +877,7 @@ theorem unmapPost_none {c : Ctx} {σ : Sys} {st : St} {s : State} {self : Addres
   refine ⟨σ, P, [], (List.append_nil _).symm, rfl, hs, hr', hh, fun _ => ⟨rfl, rfl, hpg⟩, fun e => ?_⟩
   cases e
 
-/-- `AddressSpace::unmap` (`mmu.rs:489-504`) refines `Sys.unmap` and
+/-- `AddressSpace::unmap` (`mmu.rs:495-510`) refines `Sys.unmap` and
 `KStep.unmap`: if it returns `true`, the page `(vaJ va, vaK va)` was
 mapped to some frame `f`, the model takes the step `unmap` (descriptor
 cleared, `TLBI VAE1` of exactly the model's `tlbiVal` of the page and
@@ -1035,7 +1035,7 @@ theorem unmap_refines {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : 
 
 /-! ## `AddressSpace::map` -/
 
-/-- Why `map` may fail (`mmu.rs:455-487`). -/
+/-- Why `map` may fail (`mmu.rs:461-493`). -/
 def MapErr (va : UInt64) (perms : PagePerms) (P : Proc) (e : VmError) : Prop :=
   (e = .WriteExec ∧ (perms.write && perms.exec) = true) ∨
   (e = .BadAddress ∧ (¬InWin va.toNat ∨ va.toNat % 4096 ≠ 0)) ∨
@@ -1242,7 +1242,7 @@ theorem map_aligned {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st st' : St
           rw [← ea]
           exact ⟨hpa, pre, rfl⟩
 
-/-- `AddressSpace::map` (`mmu.rs:455-487`) refines the model: on success
+/-- `AddressSpace::map` (`mmu.rs:461-493`) refines the model: on success
 the model takes `allocL3` if `pte` created the L3 table and then `mapLeaf`
 of the frame `map` returns, with `MapLeafPre` (and `AllocL3Pre`) following
 from the concrete state; the instructions issued are `dsb ishst`. On

@@ -17,7 +17,7 @@ Both hold in every reachable state: they follow from the free list's
 invariant (`Frame.FreeList`, `PtOs/FrameList.lean`), and
 `PtOs/MmuTotal.lean` proves `map` and `unmap` total from `Rel` with it.
 
-`pages += 1` and `pages -= 1` (`mmu.rs:483`, `:502`) never overflow:
+`pages += 1` and `pages -= 1` (`mmu.rs:489`, `:502`) never overflow:
 `Handle.pages` ties `pages` to the number of mapped pages, at most
 `512 * 512 = 2^18` (`pageCount_le`), and `unmap` decrements it only after
 finding a mapped page.
@@ -178,7 +178,7 @@ theorem pte_pool {c : Ctx} {st st1 : St} {self : AddressSpace} {va : UInt64} {al
 
 /-! ## `map` and `unmap` -/
 
-/-- `AddressSpace::map` (`mmu.rs:455-485`) returns, given `AllocSafe` for
+/-- `AddressSpace::map` (`mmu.rs:461-491`) returns, given `AllocSafe` for
 the allocator state of each `alloc_frame` call: the one `pte` may make
 (on `st`) and the one for the page (on `st` or on the state that first
 call left). -/
@@ -239,7 +239,7 @@ theorem map_ok {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st : St} {s : St
           omega
         exact Frame.ok_bind (Frame.add_some hadd) (fun _ _ => ⟨_, rfl⟩)
 
-/-- `AddressSpace::unmap` (`mmu.rs:489-504`) returns, given (in debug
+/-- `AddressSpace::unmap` (`mmu.rs:495-510`) returns, given (in debug
 builds) room in the allocator's free counter. -/
 theorem unmap_ok {c : Ctx} (hc : Frame.CtxOk c.frame) {σ : Sys} {st : St} {s : State} {self : AddressSpace}
     {va : UInt64} {p : Nat} {P : Proc}

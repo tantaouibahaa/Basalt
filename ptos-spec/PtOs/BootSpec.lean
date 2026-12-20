@@ -3,7 +3,7 @@
 
 The boot core enters `_start` (`src/arch/boot.rs:32`) with the ELF loaded
 (QEMU's `-kernel`, or the Pi firmware), and runs the table-building code
-(`boot.rs:63-103`) and `__pt_cpu_setup` (`boot.rs:205-238`) with the MMU
+(`boot.rs:63-103`) and `__pt_cpu_setup` (`boot.rs:205-241`) with the MMU
 off. `BootPre s0` is all that is assumed of the entry state `s0`:
 
 * the PC at `_start`, EL1h (`SPSel = 1`), `PSTATE.IL = 0`;
@@ -58,7 +58,7 @@ def BSS1 : Nat := 0x40130260
 /-- `__boot_stacks_top`. -/
 def STACK : Nat := 0x40171000
 /-- `boot_primary`. -/
-def PRIMARY : Nat := 0x4008e770
+def PRIMARY : Nat := 0x4008e890
 
 /-! ## The loaded image -/
 

@@ -2877,7 +2877,7 @@ def ik2 (y : XState) : XState :=
   ⟨{ (ik1 y).core.wX 0 (y.core.sys.TPIDR_EL1) with PC := (ik1 y).core.PC + 4 }, (ik1 y).V⟩
 
 def ik3 (y : XState) : XState :=
-  ⟨{ (ik2 y).core.wX 30 ((ik2 y).core.PC + 4) with PC := (ik2 y).core.PC + (BitVec.ofNat 64 41376) }, (ik2 y).V⟩
+  ⟨{ (ik2 y).core.wX 30 ((ik2 y).core.PC + 4) with PC := (ik2 y).core.PC + (BitVec.ofNat 64 41664) }, (ik2 y).V⟩
 
 section
 
@@ -2904,7 +2904,7 @@ theorem ikP2 (h : AtPre r W y irq1Lo ptIrqEl1hCode 37) : (ik2 y).core.PC = BitVe
   pc_add4 (ik1 y).core.PC irq1Lo 38 39 rfl (ikP1 h)
 
 theorem ikP3 (h : AtPre r W y irq1Lo ptIrqEl1hCode 37) : (ik3 y).core.PC = BitVec.ofNat 64 (irqStackTop + 4 * 0) :=
-  pc_jump (ik2 y).core.PC (BitVec.ofNat 64 41376) irq1Lo 39 irqStackTop 0 (ikP2 h) (by decide)
+  pc_jump (ik2 y).core.PC (BitVec.ofNat 64 41664) irq1Lo 39 irqStackTop 0 (ikP2 h) (by decide)
 
 theorem ikS0 (h : AtPre r W y irq1Lo ptIrqEl1hCode 37) : xstep y = .normal (ik1 y) :=
   xstep_exec y 0x910003f3 (.ADD_SUB_IMM true false false 19 31 0) (ik1 y).core
@@ -2918,13 +2918,13 @@ theorem ikS1 (h : AtPre r W y irq1Lo ptIrqEl1hCode 37) : xstep (ik1 y) = .normal
     h.il rfl rfl
     ((exec_mrs (translate (ik1 y).core) (ik1 y).core 0 0xc684 (y.core.sys.TPIDR_EL1) h.el rfl).trans (congrArg Res.ok (next_wX _ _ _)))
 
-theorem ikD2 : decode 0x94002868 = .B true (BitVec.ofNat 64 41376) := rfl
+theorem ikD2 : decode 0x940028b0 = .B true (BitVec.ofNat 64 41664) := rfl
 
 theorem ikS2 (h : AtPre r W y irq1Lo ptIrqEl1hCode 37) : xstep (ik2 y) = .normal (ik3 y) :=
-  xstep_exec (ik2 y) 0x94002868 (.B true (BitVec.ofNat 64 41376)) (ik3 y).core
-    (code_fetch h.code (ikC2 h) 39 (by decide) 0x94002868 rfl (ikP2 h))
+  xstep_exec (ik2 y) 0x940028b0 (.B true (BitVec.ofNat 64 41664)) (ik3 y).core
+    (code_fetch h.code (ikC2 h) 39 (by decide) 0x940028b0 rfl (ikP2 h))
     h.il rfl ikD2
-    (exec_bl (translate (ik2 y).core) (ik2 y).core (BitVec.ofNat 64 41376))
+    (exec_bl (translate (ik2 y).core) (ik2 y).core (BitVec.ofNat 64 41664))
 
 /-- The 3 steps of `ik`. -/
 theorem ik_run (h : AtPre r W y irq1Lo ptIrqEl1hCode 37) : xrun 3 y = .normal (ik3 y) :=
@@ -2941,7 +2941,7 @@ def im1 (y : XState) : XState :=
   ⟨{ y.core with SP_EL1 := y.core.rX 0, PC := y.core.PC + 4 }, y.V⟩
 
 def im2 (y : XState) : XState :=
-  ⟨{ (im1 y).core.wX 30 ((im1 y).core.PC + 4) with PC := (im1 y).core.PC + (BitVec.ofNat 64 55384) }, (im1 y).V⟩
+  ⟨{ (im1 y).core.wX 30 ((im1 y).core.PC + 4) with PC := (im1 y).core.PC + (BitVec.ofNat 64 55672) }, (im1 y).V⟩
 
 section
 
@@ -2962,7 +2962,7 @@ theorem imP1 (h : AtPre r W y irq1Lo ptIrqEl1hCode 40) : (im1 y).core.PC = BitVe
   pc_add4 y.core.PC irq1Lo 40 41 rfl (imP0 h)
 
 theorem imP2 (h : AtPre r W y irq1Lo ptIrqEl1hCode 40) : (im2 y).core.PC = BitVec.ofNat 64 (irqDispatch + 4 * 0) :=
-  pc_jump (im1 y).core.PC (BitVec.ofNat 64 55384) irq1Lo 41 irqDispatch 0 (imP1 h) (by decide)
+  pc_jump (im1 y).core.PC (BitVec.ofNat 64 55672) irq1Lo 41 irqDispatch 0 (imP1 h) (by decide)
 
 theorem imS0 (h : AtPre r W y irq1Lo ptIrqEl1hCode 40) : xstep y = .normal (im1 y) :=
   xstep_exec y 0x9100001f (.ADD_SUB_IMM true false false 31 0 0) (im1 y).core
@@ -2970,13 +2970,13 @@ theorem imS0 (h : AtPre r W y irq1Lo ptIrqEl1hCode 40) : xstep y = .normal (im1 
     h.il rfl rfl
     (exec_movToSP (translate y.core) y.core 0 (by decide) h.el h.spsel)
 
-theorem imD1 : decode 0x94003616 = .B true (BitVec.ofNat 64 55384) := rfl
+theorem imD1 : decode 0x9400365e = .B true (BitVec.ofNat 64 55672) := rfl
 
 theorem imS1 (h : AtPre r W y irq1Lo ptIrqEl1hCode 40) : xstep (im1 y) = .normal (im2 y) :=
-  xstep_exec (im1 y) 0x94003616 (.B true (BitVec.ofNat 64 55384)) (im2 y).core
-    (code_fetch h.code (imC1 h) 41 (by decide) 0x94003616 rfl (imP1 h))
+  xstep_exec (im1 y) 0x9400365e (.B true (BitVec.ofNat 64 55672)) (im2 y).core
+    (code_fetch h.code (imC1 h) 41 (by decide) 0x9400365e rfl (imP1 h))
     h.il rfl imD1
-    (exec_bl (translate (im1 y).core) (im1 y).core (BitVec.ofNat 64 55384))
+    (exec_bl (translate (im1 y).core) (im1 y).core (BitVec.ofNat 64 55672))
 
 /-- The 2 steps of `im`. -/
 theorem im_run (h : AtPre r W y irq1Lo ptIrqEl1hCode 40) : xrun 2 y = .normal (im2 y) :=
@@ -2992,7 +2992,7 @@ def ix1 (y : XState) : XState :=
   ⟨{ y.core with SP_EL1 := y.core.rX 19, PC := y.core.PC + 4 }, y.V⟩
 
 def ix2 (y : XState) : XState :=
-  ⟨{ (ix1 y).core.wX 30 ((ix1 y).core.PC + 4) with PC := (ix1 y).core.PC + (BitVec.ofNat 64 59072) }, (ix1 y).V⟩
+  ⟨{ (ix1 y).core.wX 30 ((ix1 y).core.PC + 4) with PC := (ix1 y).core.PC + (BitVec.ofNat 64 59360) }, (ix1 y).V⟩
 
 section
 
@@ -3013,7 +3013,7 @@ theorem ixP1 (h : AtPre r W y irq1Lo ptIrqEl1hCode 42) : (ix1 y).core.PC = BitVe
   pc_add4 y.core.PC irq1Lo 42 43 rfl (ixP0 h)
 
 theorem ixP2 (h : AtPre r W y irq1Lo ptIrqEl1hCode 42) : (ix2 y).core.PC = BitVec.ofNat 64 (irqExit + 4 * 0) :=
-  pc_jump (ix1 y).core.PC (BitVec.ofNat 64 59072) irq1Lo 43 irqExit 0 (ixP1 h) (by decide)
+  pc_jump (ix1 y).core.PC (BitVec.ofNat 64 59360) irq1Lo 43 irqExit 0 (ixP1 h) (by decide)
 
 theorem ixS0 (h : AtPre r W y irq1Lo ptIrqEl1hCode 42) : xstep y = .normal (ix1 y) :=
   xstep_exec y 0x9100027f (.ADD_SUB_IMM true false false 31 19 0) (ix1 y).core
@@ -3021,13 +3021,13 @@ theorem ixS0 (h : AtPre r W y irq1Lo ptIrqEl1hCode 42) : xstep y = .normal (ix1 
     h.il rfl rfl
     (exec_movToSP (translate y.core) y.core 19 (by decide) h.el h.spsel)
 
-theorem ixD1 : decode 0x940039b0 = .B true (BitVec.ofNat 64 59072) := rfl
+theorem ixD1 : decode 0x940039f8 = .B true (BitVec.ofNat 64 59360) := rfl
 
 theorem ixS1 (h : AtPre r W y irq1Lo ptIrqEl1hCode 42) : xstep (ix1 y) = .normal (ix2 y) :=
-  xstep_exec (ix1 y) 0x940039b0 (.B true (BitVec.ofNat 64 59072)) (ix2 y).core
-    (code_fetch h.code (ixC1 h) 43 (by decide) 0x940039b0 rfl (ixP1 h))
+  xstep_exec (ix1 y) 0x940039f8 (.B true (BitVec.ofNat 64 59360)) (ix2 y).core
+    (code_fetch h.code (ixC1 h) 43 (by decide) 0x940039f8 rfl (ixP1 h))
     h.il rfl ixD1
-    (exec_bl (translate (ix1 y).core) (ix1 y).core (BitVec.ofNat 64 59072))
+    (exec_bl (translate (ix1 y).core) (ix1 y).core (BitVec.ofNat 64 59360))
 
 /-- The 2 steps of `ix`. -/
 theorem ix_run (h : AtPre r W y irq1Lo ptIrqEl1hCode 42) : xrun 2 y = .normal (ix2 y) :=

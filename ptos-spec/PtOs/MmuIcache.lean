@@ -1,16 +1,16 @@
 /-!
 # `sync_icache` is a no-op of the model that returns
 
-`sync_icache` (`src/arch/mmu.rs:253-266`) cleans the data cache line by
-line over `start..start + len` (`dc cvau`) and then invalidates the
+`sync_icache` (`src/arch/mmu.rs:253-272`) cleans the data cache line by
+line over `start..start.saturating_add(len)` (`dc cvau`), stopping when the
+next line's address would not fit in a `usize`, and then invalidates the
 instruction caches (`ic ialluis`). The model has no caches
 (`ptos-spec/ASSUMPTIONS.md`, hardware assumption 3), so these
 instructions, like the barriers, do nothing in it (`Rust.Arm.Insn.exec`).
-`sync_icache_ok` proves that the loop terminates and nothing panics when
-`start + len` is at least `2^17` (the largest line `CTR_EL0` can give)
-below `2^64`, and that the call only appends such instructions to the log.
-(Above that bound `start + len` or `a += line` overflow: a panic in
-debug builds, and in release builds a loop that may not end.)
+`sync_icache_ok` proves that the loop terminates and nothing panics, for
+every `start` and `len` (up to the top of the address space: the end
+saturates and `a.checked_add(line)` stops the loop before it would wrap),
+and that the call only appends such instructions to the log.
 -/
 
 import PtOs.MmuAsid
@@ -83,20 +83,33 @@ theorem ite_neg_and {β : Type} {c : Bool} {x y : Rust.Out β} {R : β → Prop}
   exact hy
 
 /-- The loop's measure as the translation writes it (`mmu.rs:259`, the
-unit's `LoopHint`). -/
-def icacheM (ov : Rust.Overflow) (start len a : UInt64) : Nat :=
-  Rust.measureOf (Rust.bind (Rust.add ov start len) (fun t_2 =>
-    Rust.bind (Rust.add ov start len) (fun t_3 =>
-    Rust.bind (Rust.sub ov t_2 (Rust.min a t_3)) (fun t_4 =>
-    .ok t_4))))
+unit's `LoopHint`), over `e`, the end `start.saturating_add(len)`. -/
+def icacheM (ov : Rust.Overflow) (e a : UInt64) : Nat :=
+  Rust.measureOf (Rust.bind (Rust.sub ov e (Rust.min a e)) (fun t_2 => .ok t_2))
 
-theorem icacheM_val (ov : Rust.Overflow) {start len : UInt64} (a : UInt64) (hS : start.toNat + len.toNat < UInt64.size) :
-    icacheM ov start len a = (start + len).toNat - (Rust.min a (start + len)).toNat := by
+theorem icacheM_val (ov : Rust.Overflow) (e a : UInt64) : icacheM ov e a = e.toNat - (Rust.min a e).toNat := by
   unfold icacheM
-  have hm := (Frame.min_spec a (start + len)).2
-  rw [Rust.add_ok ov hS, Rust.bind_ok, Rust.bind_ok, Rust.sub_ok ov hm, Rust.bind_ok]
-  show (start + len - Rust.min a (start + len)).toNat = _
+  have hm := (Frame.min_spec a e).2
+  rw [Rust.sub_ok ov hm, Rust.bind_ok]
+  show (e - Rust.min a e).toNat = _
   exact Frame.u64_sub hm
+
+/-- A `match` on an `Option` whose two arms return. -/
+theorem opt_match_and {α β : Type} (o : Option α) {f : α → Rust.Out β} {g : Rust.Out β} {R : β → Prop}
+    (hs : ∀ n, o = .some n → ∃ b, f n = .ok b ∧ R b) (hn : o = .none → ∃ b, g = .ok b ∧ R b) :
+    ∃ b, @Option.rec α (fun _ => Rust.Out β) g f o = Rust.Out.ok b ∧ R b := by
+  cases o with
+  | some n => exact hs n rfl
+  | none => exact hn rfl
+
+theorem checkedAdd_some {a b n : UInt64} (h : Rust.checkedAdd a b = .some n) :
+    a.toNat + b.toNat < UInt64.size ∧ n = a + b := by
+  unfold Rust.checkedAdd at h
+  by_cases hc : a.toNat + b.toNat < UInt64.size
+  · rw [if_pos hc] at h
+    exact ⟨hc, (Option.some.inj h).symm⟩
+  · rw [if_neg hc] at h
+    cases h
 
 theorem min_toNat (a b : UInt64) : (Rust.min a b).toNat = if a.toNat ≤ b.toNat then a.toNat else b.toNat := by
   unfold Rust.min
@@ -122,21 +135,12 @@ theorem line_toNat (x : UInt64) : ((4 : UInt64) <<< ((x >>> (16 : UInt64)) &&& (
   omega
 
 /-- `sync_icache` returns, having appended to the log only instructions
-that do nothing in the model, if `start + len + 2^17 < 2^64`. -/
-theorem sync_icache_ok (c : Ctx) (start len : UInt64) (st : St) (hb : start.toNat + len.toNat + 2 ^ 17 < 2 ^ 64) :
+that do nothing in the model, for every `start` and `len`. -/
+theorem sync_icache_ok (c : Ctx) (start len : UInt64) (st : St) :
     ∃ b, sync_icache c start len st = .ok b ∧ ∃ ins, b = ((), { st with asm := st.asm ++ ins }) ∧ NoEffect ins := by
   obtain ⟨hline, hk⟩ := line_toNat c.CTR_EL0
-  have e16 : (2 : Nat) ^ 16 = 65536 := rfl
-  have e17 : (2 : Nat) ^ 17 = 131072 := rfl
-  have esz : UInt64.size = 2 ^ 64 := rfl
   have hk64 : ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64)).toNat < 64 := by omega
-  have hp : 2 ^ ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64)).toNat ≤ 2 ^ 15 := Nat.pow_le_pow_right (by omega)
-  have e15 : (2 : Nat) ^ 15 = 32768 := rfl
   have hp1 : 1 ≤ 2 ^ ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64)).toNat := Nat.one_le_two_pow _
-  have hS : start.toNat + len.toNat < UInt64.size := by
-    show _ < 2 ^ 64
-    omega
-  have hSv : (start + len).toNat = start.toNat + len.toNat := Frame.u64_add hS
   unfold sync_icache
   have hshl : Rust.shl c.ov (4 : UInt64) ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64)) =
       .ok ((4 : UInt64) <<< ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64))) := if_pos hk64
@@ -150,32 +154,32 @@ theorem sync_icache_ok (c : Ctx) (start len : UInt64) (st : St) (hb : start.toNa
     (fun (x : UInt64 × St) => ∃ l, x.2 = { st with asm := st.asm ++ l } ∧ NoEffect l) (fun x hx => ?_)
     ⟨[], by show st = { st with asm := st.asm ++ [] }; rw [List.append_nil], noEffect_nil⟩ (fun x hx => ?_)
   · obtain ⟨l, hx2, hl⟩ := hx
-    refine ok_bind_and (Rust.add_ok c.ov hS) ?_
-    by_cases ha : x.1 < start + len
+    have hl' : NoEffect (l ++ [Rust.Arm.Insn.dcCvau x.1]) := noEffect_append hl (fun _ => rfl)
+    have hs3 : { x.2 with asm := x.2.asm ++ [Rust.Arm.Insn.dcCvau x.1] } =
+        { st with asm := st.asm ++ (l ++ [Rust.Arm.Insn.dcCvau x.1]) } := by
+      rw [hx2]
+      show { st with asm := (st.asm ++ l) ++ [Rust.Arm.Insn.dcCvau x.1] } = _
+      rw [List.append_assoc]
+    by_cases ha : x.1 < Rust.satAdd start len
     · refine ite_pos_and (decide_eq_true ha) ?_
-      have ha' : x.1.toNat < start.toNat + len.toNat := by
-        have := (show x.1.toNat < (start + len).toNat from ha)
+      refine opt_match_and (Rust.checkedAdd x.1 ((4 : UInt64) <<< ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64))))
+        (fun n hn => ?_) (fun _ => ⟨_, rfl, l ++ [Rust.Arm.Insn.dcCvau x.1], hs3, hl'⟩)
+      obtain ⟨hadd, hn⟩ := checkedAdd_some hn
+      refine ⟨_, rfl, ⟨l ++ [Rust.Arm.Insn.dcCvau x.1], hs3, hl'⟩, ?_⟩
+      show icacheM c.ov (Rust.satAdd start len) n < icacheM c.ov (Rust.satAdd start len) x.1
+      have hA : n.toNat = x.1.toNat + ((4 : UInt64) <<< ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64))).toNat := by
+        rw [hn]
+        exact Frame.u64_add hadd
+      have ha' : x.1.toNat < (Rust.satAdd start len).toNat := ha
+      rw [icacheM_val, icacheM_val, min_toNat, min_toNat]
+      have hx1 : x.1.toNat ≤ (Rust.satAdd start len).toNat := by omega
+      rw [if_pos hx1]
+      rw [hline] at hA
+      by_cases e1 : n.toNat ≤ (Rust.satAdd start len).toNat
+      · rw [if_pos e1]
         omega
-      have hadd : x.1.toNat + ((4 : UInt64) <<< ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64))).toNat < UInt64.size := by
-        rw [hline]
-        show _ < 2 ^ 64
+      · rw [if_neg e1]
         omega
-      refine ok_bind_and (Rust.add_ok c.ov hadd) ⟨_, rfl, ⟨l ++ [Rust.Arm.Insn.dcCvau x.1], ?_, noEffect_append hl (fun _ => rfl)⟩, ?_⟩
-      · show { x.2 with asm := x.2.asm ++ [Rust.Arm.Insn.dcCvau x.1] } = _
-        rw [hx2]
-        show { st with asm := (st.asm ++ l) ++ [Rust.Arm.Insn.dcCvau x.1] } = _
-        rw [List.append_assoc]
-      · show icacheM c.ov start len (x.1 + (4 : UInt64) <<< ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64))) <
-          icacheM c.ov start len x.1
-        rw [icacheM_val c.ov _ hS, icacheM_val c.ov _ hS, min_toNat, min_toNat]
-        have hA := Frame.u64_add hadd
-        have hx1 : x.1.toNat ≤ (start + len).toNat := by omega
-        rw [if_pos hx1]
-        by_cases e1 : (x.1 + (4 : UInt64) <<< ((c.CTR_EL0 >>> (16 : UInt64)) &&& (15 : UInt64))).toNat ≤ (start + len).toNat
-        · rw [if_pos e1]
-          omega
-        · rw [if_neg e1]
-          omega
     · exact ite_neg_and (fun e => ha (of_decide_eq_true e)) ⟨_, rfl, l, hx2, hl⟩
   · obtain ⟨l, hx2, hl⟩ := hx
     refine ⟨_, rfl, l ++ [Rust.Arm.Insn.dsbIsh, Rust.Arm.Insn.icIalluis, Rust.Arm.Insn.dsbIsh, Rust.Arm.Insn.isb], ?_,

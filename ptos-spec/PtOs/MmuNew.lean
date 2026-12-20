@@ -1,7 +1,7 @@
 /-!
 # `AddressSpace::new` refines `Sys.create`
 
-`AddressSpace::new` (`src/arch/mmu.rs:381-404`) allocates an ASID
+`AddressSpace::new` (`src/arch/mmu.rs:387-410`) allocates an ASID
 (`asid_alloc`) and two frames (`alloc_frame`), copies `BOOT_L1` into the
 first with entry 256 pointing at the second, and returns the handle.
 `new_refines` proves that a call that returns `Ok(self)` is the model's
@@ -49,7 +49,7 @@ theorem asidsOk_restore {a : Asids} {σ : Sys} {id : Nat} {fr : UInt64} (h : Asi
   · rw [if_neg e, if_neg e]
     exact h n h0 h1
 
-/-! ## The copy of `BOOT_L1` (`mmu.rs:397-400`) -/
+/-! ## The copy of `BOOT_L1` (`mmu.rs:403-406`) -/
 
 /-- Memory after the first `k` slots of frame `t` got `D 0, …, D (k-1)`. -/
 def copyMem (M : BitVec 64 → BitVec 8) (t k : Nat) (D : Nat → BitVec 64) : BitVec 64 → BitVec 8 :=
@@ -114,7 +114,7 @@ theorem pxnTable_toNat (c : Ctx) : (PXN_TABLE c).toNat = 2 ^ 59 := one_shl_toNat
 
 theorem pxnTableHi_val : 16 * bitsVal pxnTableHi = 2 ^ 11 := rfl
 
-/-- `l2 | VALID_TABLE | PXN_TABLE` (`mmu.rs:398`) is the model's
+/-- `l2 | VALID_TABLE | PXN_TABLE` (`mmu.rs:404`) is the model's
 `userL1Desc`. -/
 theorem userEntry_val {c : Ctx} {l2 : UInt64} {t : Nat} (hl : l2.toNat = t * 4096) (ht : t < 2 ^ 36) :
     BitVec.ofNat 64 ((l2 ||| VALID_TABLE c) ||| PXN_TABLE c).toNat = userL1Desc t := by
@@ -136,7 +136,7 @@ def CopyInv (st3 : St) (M : BitVec 64 → BitVec 8) (L1 : Nat) (D : Nat → BitV
 
 theorem userL1Index_toNat (c : Ctx) : (USER_L1_INDEX c).toNat = 256 := rfl
 
-/-- One iteration of the copy loop (`mmu.rs:397-400`). -/
+/-- One iteration of the copy loop (`mmu.rs:403-406`). -/
 theorem new_copy_step {c : Ctx} {K : KernelTables} {M : BitVec 64 → BitVec 8} {st3 : St} {l1 l2 : UInt64} {L1 L2 : Nat}
     (hl1 : l1.toNat = L1 * 4096) (hl2 : l2.toNat = L2 * 4096) (hL1 : L1 < 2 ^ 36) (hL2 : L2 < 2 ^ 36)
     (hL1k : L1 ≠ K.l1f) (hK : KernelMem M K) (hkf : K.l1f < 2 ^ 36) (hboot : c.BOOT_L1.toNat = K.l1f * 4096)
@@ -236,7 +236,7 @@ theorem newPost_err {c : Ctx} {σ : Sys} {st st' : St} {s : State} {p : Nat} {x 
 
 theorem frame_lt_of_ne {x a : Nat} (h : x / 4096 ≠ a / 4096) (ha : a % 4096 = 0) : x < a ∨ a + 8 ≤ x := by omega
 
-/-- `AddressSpace::new` (`mmu.rs:381-404`) refines the model: `Ok(self)`
+/-- `AddressSpace::new` (`mmu.rs:387-410`) refines the model: `Ok(self)`
 is the step `KStep.create` for any fresh process id `p`, with the ASID
 `asid_alloc` returned and the two frames `alloc_frame` returned (whose
 `CreatePre` follows from the allocators' state), the L1 frame holding

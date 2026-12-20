@@ -482,6 +482,8 @@ fn units_of_several_files() {
     assert!(t.contains("(v : (List UInt64))") && t.contains("Rust.len v"), "{t}");
     let t = multi_ok("pub fn f(x: u64) -> u64 { x.saturating_sub(3) }");
     assert!(t.contains("Rust.satSub x (3 : UInt64)"), "{t}");
+    let t = multi_ok("pub fn f(x: u64) -> u64 { x.saturating_add(3) }");
+    assert!(t.contains("Rust.satAdd x (3 : UInt64)"), "{t}");
     let t = multi_ok("pub fn f(x: u8, n: usize) -> u8 { x << n }");
     assert!(t.contains("Rust.shl8 c.ov x n"), "{t}");
     let t = multi_ok("pub fn f() -> usize { let mut s: usize = 0; for i in (0..4usize).rev() { s += i; } s }");
@@ -625,6 +627,9 @@ fn iterators_over_static_objects() {
     {
         assert!(t.contains(x), "{x}:\n{t}");
     }
+    // `for c in S.iter()`: each element's address in turn.
+    let t = irqt_ok("pub fn f() -> usize { let mut k: usize = 0; for c in CPUS.iter() { if c.on.load(Ordering::Relaxed) { k += 1; } } k }");
+    assert!(t.contains("@Rust.forList") && t.contains("UInt64 (Rust.Arr.toList c.CPUS (2 : UInt64).toNat)"), "{t}");
     // A short-circuit operand that uses the state.
     let t = irqt_ok("pub fn f(b: bool) -> bool { b || CPUS.iter().any(|c| c.on.load(Ordering::Relaxed)) }");
     assert!(t.contains("if b = true then .ok (true, st)"), "{t}");

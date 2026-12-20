@@ -575,7 +575,7 @@ def InHeap (x : Nat) : Prop := 0x40171000 ≤ x ∧ x < 0x44171000
 
 /-- The link-time and board facts the boot path depends on: the pinned
 ELF's symbols, which `kernel_region()` and `kernel_text()` return
-(`boot.rs:306-313`: `__kernel_start`, `__kernel_end`, `__text_end`), what
+(`boot.rs:309-316`: `__kernel_start`, `__kernel_end`, `__text_end`), what
 `ram_end()` returns on `virt` (`virt.rs:47-49`: `RAM_END`), the board's
 constants (`Frame.Ctx.virt`) and `MAX_CPUS` (`platform/mod.rs:43`).
 `arm64/tests/extract.rs` checks the symbols against the ELF. -/

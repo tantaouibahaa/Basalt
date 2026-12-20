@@ -26,7 +26,7 @@ def growSw : Option Nat → Bool
 /-- The stack bound of each function of the closure `grow` calls or tail-calls (0 for the
 others: their stack is their contract's). -/
 def growDc : Option Nat → Nat
-  | .some t => if t == 0x40087fa0 then 96 else if t == 0x400882b0 then 16 else if t == 0x40088710 then 272 else if t == 0x40088790 then 96 else if t == 0x40088d70 then 304 else if t == 0x4008cfb0 then 96 else if t == 0x4008d9a0 then 144 else if t == 0x4008e370 then 176 else if t == 0x4008e5f0 then 240 else if t == 0x4008e6b0 then 240 else 0
+  | .some t => if t == 0x40087fa0 then 96 else if t == 0x400882b0 then 16 else if t == 0x40088710 then 272 else if t == 0x40088790 then 96 else if t == 0x40088d70 then 304 else if t == 0x4008d0d0 then 96 else if t == 0x4008dac0 then 144 else if t == 0x4008e490 then 176 else if t == 0x4008e710 then 240 else if t == 0x4008e7d0 then 240 else 0
   | .none => 0
 
 /-- The out-parameters of the calls of `grow`: `(j, n)`, the `n` bytes of its frame at the

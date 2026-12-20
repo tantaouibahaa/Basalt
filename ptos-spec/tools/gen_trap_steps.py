@@ -593,7 +593,7 @@ def build_trap_segments():
     sg.add("movFromSP", 19)
     sg.add("mrs", 0, TPIDR1, "y.core.sys.TPIDR_EL1")
     IRQ_STACK_TOP = A_IRQ + 4 * 43 + 4 * (IRQ[43] & 0x3ffffff)
-    assert IRQ_STACK_TOP == 0x4008bb50
+    assert IRQ_STACK_TOP == 0x4008bc70
     sg.add("bl", boff(A_IRQ + 4 * 43, IRQ_STACK_TOP), "irqStackTop", 0)
     SEGS.append(sg)
 

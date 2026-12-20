@@ -1,7 +1,7 @@
 /-!
 # Translation once the MMU is on
 
-After `msr sctlr_el1` (`0x40080238`) every fetch and store of the boot
+After `msr sctlr_el1` (`0x4008023c`) every fetch and store of the boot
 path goes through `bootK`. `idT_on`: with `TCR_EL1 = TCR`,
 `SCTLR_EL1 = SCTLR_MMU_ON`, `TTBR0_EL1 = kernelTtbr bootK` and the tables
 in memory, the kernel's 2 MiB `[0x40000000, 0x40200000)` is the identity:

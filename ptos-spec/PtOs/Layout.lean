@@ -9,7 +9,7 @@ block holding the code is mapped in 4 KiB pages by `BOOT_L3`, and
 `SCTLR_EL1.WXN` is set. (The tables of `main`, commit 868e531, mapped all
 RAM without PXN.)
 
-## Translation regime (`src/arch/mmu.rs:9-14`, `src/arch/boot.rs:205-238`)
+## Translation regime (`src/arch/mmu.rs:9-14`, `src/arch/boot.rs:205-241`)
 
 * `TCR_EL1 = 25 | 1<<8 | 1<<10 | 3<<12 | 1<<23 | 2<<30` (`mmu.rs:130`):
   T0SZ = 25 (39-bit VA, walk starts at level 1), TG0 = 4 KiB, EPD0 = 0,
@@ -62,18 +62,18 @@ RAM without PXN.)
   ends `.text.boot`, `.vectors` and `.text`, and the linker scripts check
   that the code fits in that one block (`qemu_virt.ld:22-29`,
   `rpi0w2.ld:22-29`). Secondary cores load the same tables
-  (`boot.rs:205-238`). The concrete tables are in `PtOs.Concrete`; here
+  (`boot.rs:205-241`). The concrete tables are in `PtOs.Concrete`; here
   they are abstracted by `KernelOk`, whose code frames `textLo..textHi`
   are `__kernel_start / 4096 .. __text_end / 4096`.
-* A user address space (`AddressSpace::new`, `mmu.rs:381-404`): a private
+* A user address space (`AddressSpace::new`, `mmu.rs:387-410`): a private
   L1 that copies `BOOT_L1` except entry `USER_L1_INDEX = 256`
-  (`mmu.rs:323`), which is `l2 | VALID_TABLE | PXN_TABLE` (`mmu.rs:398`);
-  a private L2 whose entries are 0 or `l3 | VALID_TABLE` (`mmu.rs:445`);
+  (`mmu.rs:329`), which is `l2 | VALID_TABLE | PXN_TABLE` (`mmu.rs:404`);
+  a private L2 whose entries are 0 or `l3 | VALID_TABLE` (`mmu.rs:451`);
   L3 tables whose entries are 0 or the page descriptor of `map`
-  (`mmu.rs:468-476`): `pa | VALID_PAGE | ATTR_NORMAL | SH_INNER | AF | NG |
+  (`mmu.rs:474-482`): `pa | VALID_PAGE | ATTR_NORMAL | SH_INNER | AF | NG |
   PXN | (AP_EL0_RW or AP_EL0_RO) | (UXN unless exec)`.
 * The user window is `USER_BASE = 256 << 30` to `USER_END = USER_BASE +
-  2^30` (`mmu.rs:325-327`), pages of `PAGE_SIZE = 4096` (`mmu.rs:329`).
+  2^30` (`mmu.rs:331-333`), pages of `PAGE_SIZE = 4096` (`mmu.rs:335`).
 -/
 
 import PtOs.Arith
@@ -84,14 +84,14 @@ open Arm64
 
 /-! ## Constants -/
 
-/-- `USER_L1_INDEX` (`src/arch/mmu.rs:323`). -/
+/-- `USER_L1_INDEX` (`src/arch/mmu.rs:329`). -/
 def USER_L1_INDEX : Nat := 256
 
-/-- `USER_ASIDS` (`src/arch/mmu.rs:274`): ASIDs 1..255 are for users, 0 is
+/-- `USER_ASIDS` (`src/arch/mmu.rs:280`): ASIDs 1..255 are for users, 0 is
 the kernel's. -/
 def USER_ASIDS : Nat := 255
 
-/-- Access rights of a user page (`PagePerms`, `src/arch/mmu.rs:334-339`). -/
+/-- Access rights of a user page (`PagePerms`, `src/arch/mmu.rs:340-345`). -/
 structure Perms where
   write : Bool
   exec : Bool
@@ -102,7 +102,7 @@ Bits 0–11 and 52–63 as lists (least significant first). -/
 
 def f10 : List Bool := [false, false, false, false, false, false, false, false, false, false]
 
-/-- Bits 0–11 of a user page (`src/arch/mmu.rs:468-476`): valid page
+/-- Bits 0–11 of a user page (`src/arch/mmu.rs:474-482`): valid page
 (`VALID_PAGE`, bits 0–1), `AttrIndx = 1` (`ATTR_NORMAL`, bits 2–4), NS = 0,
 `AP[1] = 1` (bit 6, both `AP_EL0_RW` and `AP_EL0_RO`), `AP[2] = !write`
 (bit 7), `SH = 0b11` (`SH_INNER`, bits 8–9), `AF` (bit 10), `nG` (bit 11). -/
@@ -113,7 +113,7 @@ def pageLo (p : Perms) : List Bool :=
 (54). -/
 def pageHi (p : Perms) : List Bool := [false, true, !p.exec]
 
-/-- The level-3 descriptor `map` writes for frame `f` (`mmu.rs:468-476`). -/
+/-- The level-3 descriptor `map` writes for frame `f` (`mmu.rs:474-482`). -/
 def pageDesc (f : Nat) (p : Perms) : BitVec 64 := mkDesc (pageLo p) f (pageHi p)
 
 /-- Bits 0–11 of a table descriptor (`VALID_TABLE`, `mmu.rs:84`). -/
@@ -123,11 +123,11 @@ def tableLo : List Bool := true :: true :: f10
 def pxnTableHi : List Bool := [false, false, false, false, false, false, false, true]
 
 /-- L1 entry 256 of a user address space: `l2 | VALID_TABLE | PXN_TABLE`
-(`mmu.rs:398`). -/
+(`mmu.rs:404`). -/
 def userL1Desc (l2 : Nat) : BitVec 64 := mkDesc tableLo l2 pxnTableHi
 
 /-- An L2 entry of the user window pointing at an L3 table: `l3 |
-VALID_TABLE` (`mmu.rs:445`). -/
+VALID_TABLE` (`mmu.rs:451`). -/
 def l3TableDesc (t : Nat) : BitVec 64 := mkDesc tableLo t []
 
 /-- The L2 entry for L3 table `t`, if any (0 = invalid). -/
@@ -135,7 +135,7 @@ def l2DescOf : Option Nat → BitVec 64
   | .none => 0
   | .some t => l3TableDesc t
 
-/-- The L3 entry for a page, if any (`unmap` writes 0, `mmu.rs:498`). -/
+/-- The L3 entry for a page, if any (`unmap` writes 0, `mmu.rs:504`). -/
 def pteOf : Option (Nat × Perms) → BitVec 64
   | .none => 0
   | .some (f, p) => pageDesc f p

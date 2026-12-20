@@ -365,7 +365,8 @@ translation does not).
   `core::ptr::copy_nonoverlapping(src, dst, n)` of bytes
   (`Rust.copyNonoverlapping`: `.ub` on a null pointer, a range that wraps
   or overlapping ranges);
-- `x.checked_add(y)`, `x.checked_sub(y)` (`Rust.checkedAdd`, `checkedSub`);
+- `x.checked_add(y)`, `x.checked_sub(y)` (`Rust.checkedAdd`, `checkedSub`),
+  `x.saturating_add(y)`, `x.saturating_sub(y)` (`Rust.satAdd`, `satSub`);
 - on a `Vec` of `Copy` structs, `v.iter().find(p)` and `v.iter().any(p)`
   with pure closures (`List.find?`, `List.any`; a shared reference `&T` to
   a `Copy` struct of the unit is its value), and `if let Some(h) =
@@ -684,8 +685,9 @@ translation claims nothing (`ub`).
   of names and `_` (`Rust.forList`); an element's `Arc` is moved or
   dropped at the end of the iteration, a `_` on one is refused, and a
   `Vec` holding `Arc`s must be moved (dropping one is refused);
-- on a `static` array of objects, `S[i]` as a place and
-  `S.iter().any(f)`, `S.iter().filter(f).find(g)`,
+- on a `static` array of objects, `S[i]` as a place,
+  `for c in S.iter()` (each element's address in turn, `Rust.forList`
+  over `Rust.Arr.toList`) and `S.iter().any(f)`, `S.iter().filter(f).find(g)`,
   `S.iter().filter(f).min_by_key(k)` (first least key; integer, `bool`
   and pair keys), with the closures run in Rust's lazy order
   (`Rust.anyM`, `filterFindM`, `filterMinByKeyM`), and on the `Option`

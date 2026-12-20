@@ -26,7 +26,7 @@ def removeSw : Option Nat → Bool
 /-- The stack bound of each function of the closure `remove` calls or tail-calls (0 for the
 others: their stack is their contract's). -/
 def removeDc : Option Nat → Nat
-  | .some t => if t == 0x40087fa0 then 96 else if t == 0x400882b0 then 16 else if t == 0x40088790 then 96 else if t == 0x4008d9a0 then 144 else if t == 0x4008e370 then 176 else 0
+  | .some t => if t == 0x40087fa0 then 96 else if t == 0x400882b0 then 16 else if t == 0x40088790 then 96 else if t == 0x4008dac0 then 144 else if t == 0x4008e490 then 176 else 0
   | .none => 0
 
 /-- The out-parameters of the calls of `remove`: `(j, n)`, the `n` bytes of its frame at the

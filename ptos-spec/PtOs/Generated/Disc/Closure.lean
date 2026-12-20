@@ -82,7 +82,7 @@ theorem deallocate_kt : ∀ t ob, kidOf deallocateKids (.some t) = .some ob → 
   kt_of_list (True.intro)
 
 /-- The code of `memMemmove` and of every function it calls, transitively. -/
-def memMemmoveDesc : List (Nat × Nat) := [(0x400aa118, 0x400aa464)]
+def memMemmoveDesc : List (Nat × Nat) := [(0x400aa384, 0x400aa6d0)]
 
 /-- The checked functions `memMemmove` calls or tail-calls, with their obligations. -/
 def memMemmoveKids : List (Nat × ObT) := []
@@ -97,7 +97,7 @@ theorem memMemmove_kt : ∀ t ob, kidOf memMemmoveKids (.some t) = .some ob → 
   kt_of_list (True.intro)
 
 /-- The code of `memcpy` and of every function it calls, transitively. -/
-def memcpyDesc : List (Nat × Nat) := [(0x400aa8d0, 0x400aaa64)]
+def memcpyDesc : List (Nat × Nat) := [(0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `memcpy` calls or tail-calls, with their obligations. -/
 def memcpyKids : List (Nat × ObT) := []
@@ -112,10 +112,10 @@ theorem memcpy_kt : ∀ t ob, kidOf memcpyKids (.some t) = .some ob → KidTail 
   kt_of_list (True.intro)
 
 /-- The code of `finishGrow` and of every function it calls, transitively. -/
-def finishGrowDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x4008e370, 0x4008e5e4), (0x400aa8d0, 0x400aaa64)]
+def finishGrowDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x4008e490, 0x4008e704), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `finishGrow` calls or tail-calls, with their obligations. -/
-def finishGrowKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb), (0x400882b0, allocateFirstFitOb), (0x400aa8d0, memcpyOb)]
+def finishGrowKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb), (0x400882b0, allocateFirstFitOb), (0x400aab3c, memcpyOb)]
 
 /-- **The obligations of a call of `finishGrow`.** -/
 def finishGrowOb : ObT := Obl finishGrowFn (kidOf finishGrowKids)
@@ -145,10 +145,10 @@ theorem finishGrow_kt : ∀ t ob, kidOf finishGrowKids (.some t) = .some ob → 
     True.intro⟩⟩⟩)
 
 /-- The code of `memmove` and of every function it calls, transitively. -/
-def memmoveDesc : List (Nat × Nat) := [(0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464)]
+def memmoveDesc : List (Nat × Nat) := [(0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0)]
 
 /-- The checked functions `memmove` calls or tail-calls, with their obligations. -/
-def memmoveKids : List (Nat × ObT) := [(0x400aa118, memMemmoveOb)]
+def memmoveKids : List (Nat × ObT) := [(0x400aa384, memMemmoveOb)]
 
 /-- **The obligations of a call of `memmove`.** -/
 def memmoveOb : ObT := Obl memmoveFn (kidOf memmoveKids)
@@ -166,7 +166,7 @@ theorem memmove_kt : ∀ t ob, kidOf memmoveKids (.some t) = .some ob → KidTai
     True.intro⟩)
 
 /-- The code of `dropSlow` and of every function it calls, transitively. -/
-def dropSlowDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x4008d9a0, 0x4008dbac)]
+def dropSlowDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x4008dac0, 0x4008dccc)]
 
 /-- The checked functions `dropSlow` calls or tail-calls, with their obligations. -/
 def dropSlowKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb)]
@@ -187,10 +187,10 @@ theorem dropSlow_kt : ∀ t ob, kidOf dropSlowKids (.some t) = .some ob → KidT
     True.intro⟩)
 
 /-- The code of `remove` and of every function it calls, transitively. -/
-def removeDesc : List (Nat × Nat) := [(0x40088790, 0x40088b74), (0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464)]
+def removeDesc : List (Nat × Nat) := [(0x40088790, 0x40088b74), (0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0)]
 
 /-- The checked functions `remove` calls or tail-calls, with their obligations. -/
-def removeKids : List (Nat × ObT) := [(0x400aa114, memmoveOb)]
+def removeKids : List (Nat × ObT) := [(0x400aa380, memmoveOb)]
 
 /-- **The obligations of a call of `remove`.** -/
 def removeOb : ObT := Obl removeFn (kidOf removeKids)
@@ -208,7 +208,7 @@ theorem remove_kt : ∀ t ob, kidOf removeKids (.some t) = .some ob → KidTail 
     True.intro⟩)
 
 /-- The code of `tryStealWork` and of every function it calls, transitively. -/
-def tryStealWorkDesc : List (Nat × Nat) := [(0x40088790, 0x40088b74), (0x4008cfb0, 0x4008d324), (0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464)]
+def tryStealWorkDesc : List (Nat × Nat) := [(0x40088790, 0x40088b74), (0x4008d0d0, 0x4008d444), (0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0)]
 
 /-- The checked functions `tryStealWork` calls or tail-calls, with their obligations. -/
 def tryStealWorkKids : List (Nat × ObT) := [(0x40088790, removeOb)]
@@ -229,10 +229,10 @@ theorem tryStealWork_kt : ∀ t ob, kidOf tryStealWorkKids (.some t) = .some ob 
     True.intro⟩)
 
 /-- The code of `growOne` and of every function it calls, transitively. -/
-def growOneDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x4008e370, 0x4008e5e4), (0x4008e6b0, 0x4008e710), (0x400aa8d0, 0x400aaa64)]
+def growOneDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x4008e490, 0x4008e704), (0x4008e7d0, 0x4008e830), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `growOne` calls or tail-calls, with their obligations. -/
-def growOneKids : List (Nat × ObT) := [(0x4008e370, finishGrowOb)]
+def growOneKids : List (Nat × ObT) := [(0x4008e490, finishGrowOb)]
 
 /-- **The obligations of a call of `growOne`.** -/
 def growOneOb : ObT := Obl growOneFn (kidOf growOneKids)
@@ -250,10 +250,10 @@ theorem growOne_kt : ∀ t ob, kidOf growOneKids (.some t) = .some ob → KidTai
     True.intro⟩)
 
 /-- The code of `tcbGrowOne` and of every function it calls, transitively. -/
-def tcbGrowOneDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x4008e370, 0x4008e5e4), (0x4008e5f0, 0x4008e64c), (0x400aa8d0, 0x400aaa64)]
+def tcbGrowOneDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x4008e490, 0x4008e704), (0x4008e710, 0x4008e76c), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `tcbGrowOne` calls or tail-calls, with their obligations. -/
-def tcbGrowOneKids : List (Nat × ObT) := [(0x4008e370, finishGrowOb)]
+def tcbGrowOneKids : List (Nat × ObT) := [(0x4008e490, finishGrowOb)]
 
 /-- **The obligations of a call of `tcbGrowOne`.** -/
 def tcbGrowOneOb : ObT := Obl tcbGrowOneFn (kidOf tcbGrowOneKids)
@@ -271,10 +271,10 @@ theorem tcbGrowOne_kt : ∀ t ob, kidOf tcbGrowOneKids (.some t) = .some ob → 
     True.intro⟩)
 
 /-- The code of `finishSwitch` and of every function it calls, transitively. -/
-def finishSwitchDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088d70, 0x40089150), (0x4008d9a0, 0x4008dbac), (0x4008e370, 0x4008e5e4), (0x4008e6b0, 0x4008e710), (0x400aa8d0, 0x400aaa64)]
+def finishSwitchDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088d70, 0x40089150), (0x4008dac0, 0x4008dccc), (0x4008e490, 0x4008e704), (0x4008e7d0, 0x4008e830), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `finishSwitch` calls or tail-calls, with their obligations. -/
-def finishSwitchKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb), (0x4008d9a0, dropSlowOb), (0x4008e6b0, growOneOb)]
+def finishSwitchKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb), (0x4008dac0, dropSlowOb), (0x4008e7d0, growOneOb)]
 
 /-- **The obligations of a call of `finishSwitch`.** -/
 def finishSwitchOb : ObT := Obl finishSwitchFn (kidOf finishSwitchKids)
@@ -304,10 +304,10 @@ theorem finishSwitch_kt : ∀ t ob, kidOf finishSwitchKids (.some t) = .some ob 
     True.intro⟩⟩⟩)
 
 /-- The code of `grow` and of every function it calls, transitively. -/
-def growDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x4008e370, 0x4008e5e4), (0x4008e5f0, 0x4008e64c), (0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464), (0x400aa8d0, 0x400aaa64)]
+def growDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x4008e490, 0x4008e704), (0x4008e710, 0x4008e76c), (0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `grow` calls or tail-calls, with their obligations. -/
-def growKids : List (Nat × ObT) := [(0x4008e5f0, tcbGrowOneOb), (0x400aa114, memmoveOb), (0x400aa8d0, memcpyOb)]
+def growKids : List (Nat × ObT) := [(0x4008e710, tcbGrowOneOb), (0x400aa380, memmoveOb), (0x400aab3c, memcpyOb)]
 
 /-- **The obligations of a call of `grow`.** -/
 def growOb : ObT := Obl growFn (kidOf growKids)
@@ -337,10 +337,10 @@ theorem grow_kt : ∀ t ob, kidOf growKids (.some t) = .some ob → KidTail grow
     True.intro⟩⟩⟩)
 
 /-- The code of `scheduleImpl` and of every function it calls, transitively. -/
-def scheduleImplDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x40088790, 0x40088b74), (0x40088d70, 0x40089150), (0x40089220, 0x40089c08), (0x4008cfb0, 0x4008d324), (0x4008d9a0, 0x4008dbac), (0x4008e370, 0x4008e5e4), (0x4008e5f0, 0x4008e64c), (0x4008e6b0, 0x4008e710), (0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464), (0x400aa8d0, 0x400aaa64)]
+def scheduleImplDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x40088790, 0x40088b74), (0x40088d70, 0x40089150), (0x40089220, 0x40089c08), (0x4008d0d0, 0x4008d444), (0x4008dac0, 0x4008dccc), (0x4008e490, 0x4008e704), (0x4008e710, 0x4008e76c), (0x4008e7d0, 0x4008e830), (0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `scheduleImpl` calls or tail-calls, with their obligations. -/
-def scheduleImplKids : List (Nat × ObT) := [(0x40088710, growOb), (0x40088790, removeOb), (0x40088d70, finishSwitchOb), (0x4008cfb0, tryStealWorkOb), (0x4008d9a0, dropSlowOb)]
+def scheduleImplKids : List (Nat × ObT) := [(0x40088710, growOb), (0x40088790, removeOb), (0x40088d70, finishSwitchOb), (0x4008d0d0, tryStealWorkOb), (0x4008dac0, dropSlowOb)]
 
 /-- **The obligations of a call of `scheduleImpl`.** -/
 def scheduleImplOb : ObT := Obl scheduleImplFn (kidOf scheduleImplKids)
@@ -382,10 +382,10 @@ theorem scheduleImpl_kt : ∀ t ob, kidOf scheduleImplKids (.some t) = .some ob 
     True.intro⟩⟩⟩⟩⟩)
 
 /-- The code of `makeReady` and of every function it calls, transitively. -/
-def makeReadyDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x4008a4b0, 0x4008aec0), (0x4008e370, 0x4008e5e4), (0x4008e5f0, 0x4008e64c), (0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464), (0x400aa8d0, 0x400aaa64)]
+def makeReadyDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x4008a4b0, 0x4008aec0), (0x4008e490, 0x4008e704), (0x4008e710, 0x4008e76c), (0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `makeReady` calls or tail-calls, with their obligations. -/
-def makeReadyKids : List (Nat × ObT) := [(0x40088710, growOb), (0x400aa8d0, memcpyOb)]
+def makeReadyKids : List (Nat × ObT) := [(0x40088710, growOb), (0x400aab3c, memcpyOb)]
 
 /-- **The obligations of a call of `makeReady`.** -/
 def makeReadyOb : ObT := Obl makeReadyFn (kidOf makeReadyKids)
@@ -409,10 +409,10 @@ theorem makeReady_kt : ∀ t ob, kidOf makeReadyKids (.some t) = .some ob → Ki
     True.intro⟩⟩)
 
 /-- The code of `irqDispatch` and of every function it calls, transitively. -/
-def irqDispatchDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x4008a4b0, 0x4008aec0), (0x4008d9a0, 0x4008dbac), (0x4008e370, 0x4008e5e4), (0x4008e5f0, 0x4008e64c), (0x4008f210, 0x4008fae0), (0x400aa114, 0x400aa118), (0x400aa118, 0x400aa464), (0x400aa8d0, 0x400aaa64)]
+def irqDispatchDesc : List (Nat × Nat) := [(0x40087fa0, 0x40088284), (0x400882b0, 0x40088430), (0x40088710, 0x40088790), (0x4008a4b0, 0x4008aec0), (0x4008dac0, 0x4008dccc), (0x4008e490, 0x4008e704), (0x4008e710, 0x4008e76c), (0x4008f330, 0x4008fc00), (0x400aa380, 0x400aa384), (0x400aa384, 0x400aa6d0), (0x400aab3c, 0x400aacd0)]
 
 /-- The checked functions `irqDispatch` calls or tail-calls, with their obligations. -/
-def irqDispatchKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb), (0x400882b0, allocateFirstFitOb), (0x4008a4b0, makeReadyOb), (0x4008d9a0, dropSlowOb), (0x400aa114, memmoveOb)]
+def irqDispatchKids : List (Nat × ObT) := [(0x40087fa0, deallocateOb), (0x400882b0, allocateFirstFitOb), (0x4008a4b0, makeReadyOb), (0x4008dac0, dropSlowOb), (0x400aa380, memmoveOb)]
 
 /-- **The obligations of a call of `irqDispatch`.** -/
 def irqDispatchOb : ObT := Obl irqDispatchFn (kidOf irqDispatchKids)

@@ -14,7 +14,7 @@ harmless in the abstract state `σ`:
   (`UEntry`).
 
 An entry of a destroyed address space may survive until its ASID is
-freed (`asid_free` flushes it, `src/arch/mmu.rs:302-311`); since no live
+freed (`asid_free` flushes it, `src/arch/mmu.rs:308-317`); since no live
 address space has that ASID meanwhile, no lookup can use it. Unmapping a
 page breaks the invariant for that page's entries, and the `TLBI VAE1`
 of `tlb_flush_page` (`mmu.rs:243-247`) restores it.

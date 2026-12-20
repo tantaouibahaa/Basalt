@@ -2,7 +2,7 @@
 # The process lifecycle on the translation, and pt-os's v1 isolation theorem
 
 This file composes the system call layer's proofs into one theorem about
-the whole of pt-os's process lifecycle on the translation (pt-os 057160f),
+the whole of pt-os's process lifecycle on the translation (pt-os 95dd5b8),
 replacing the hypotheses `dispatch_done` took about the calling process
 (`Objs`, `TtbrQ`, `hself`, `hkeys`) by an invariant of every reachable state.
 

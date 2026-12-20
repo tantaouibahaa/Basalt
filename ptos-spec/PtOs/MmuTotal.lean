@@ -47,7 +47,7 @@ def cntBits (f : Nat → Bool) : Nat → Nat
   | 0 => 0
   | n + 1 => cntBits f n + (if f n = true then 1 else 0)
 
-/-- The ASID allocator's counters (`mmu.rs:276-311`), in debug builds:
+/-- The ASID allocator's counters (`mmu.rs:282-317`), in debug builds:
 `free` counts the clear bits of the bitmap's 256, and `next` is at most
 256. -/
 def AsidCtr (c : Ctx) (a : Asids) : Prop :=

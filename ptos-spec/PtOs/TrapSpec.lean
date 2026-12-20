@@ -69,7 +69,7 @@ def vecIrqIdx : Nat := 288
 
 /-- The target of the `bl` at word 43 of `__pt_el0_irq` (`irq_stack_top` in
 the ELF's symbol table). -/
-def irqStackTop : Nat := 0x4008bb50
+def irqStackTop : Nat := 0x4008bc70
 
 /-- The first 40 words of `__pt_el0_irq` are those of `__pt_el0_sync`
 (both are `PT_SAVE_USER`). -/

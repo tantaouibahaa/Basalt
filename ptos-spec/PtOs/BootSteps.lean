@@ -8,7 +8,7 @@ One lemma per instruction (`PtOs.BootSym`'s class lemmas on the words of
 * `segA`: `_start` (`0x40080000`) to the head of the `BOOT_L3` loop
   (`0x400800a4`), through `__pt_el_to_el1` at EL1;
 * `segB`: the end of the loop (`0x400800d0`) through `__pt_cpu_setup` (the
-  MMU goes on at `0x40080238`) to the head of the `.bss` loop
+  MMU goes on at `0x4008023c`) to the head of the `.bss` loop
   (`0x400800e8`);
 * `segC`: the exit of the `.bss` loop (`0x400800f8`) to the call of
   `boot_primary`.
@@ -401,250 +401,258 @@ theorem pb6_step {s0 : State} (h : BootPre s0) :
   at_msr (w := 0xd51bd07f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801f0) rfl rfl) rfl plain_tpidrro (Or.inl ⟨rfl, rfl⟩)
 
 
-def pb8 (s0 : State) : Pt := ⟨0x400801f8, [(9, 0x300000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb8 (s0 : State) : Pt := ⟨0x400801f8, [(9, 0x300000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x400801f4`: `.MSR_REG (sreg 3 3 14 2 1) 31`. -/
+/-- `0x400801f4`: `.MSR_REG (sreg 3 0 13 0 4) 31`. -/
 theorem pb7_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb7 s0) (ML s0 512)) 1 (At s0 (pb8 s0) (ML s0 512)) :=
-  at_msr (w := 0xd51be23f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801f4) rfl rfl) rfl plain_cntp (Or.inl ⟨rfl, rfl⟩)
+  at_msr (w := 0xd518d09f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801f4) rfl rfl) rfl plain_tpidr1 (Or.inl ⟨rfl, rfl⟩)
 
 
-def pb9 (s0 : State) : Pt := ⟨0x400801fc, [(9, 0x300000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb9 (s0 : State) : Pt := ⟨0x400801fc, [(9, 0x300000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x400801f8`: `.MSR_REG (sreg 3 3 14 3 1) 31`. -/
+/-- `0x400801f8`: `.MSR_REG (sreg 3 3 14 2 1) 31`. -/
 theorem pb8_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb8 s0) (ML s0 512)) 1 (At s0 (pb9 s0) (ML s0 512)) :=
-  at_msr (w := 0xd51be33f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801f8) rfl rfl) rfl plain_cntv (Or.inl ⟨rfl, rfl⟩)
+  at_msr (w := 0xd51be23f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801f8) rfl rfl) rfl plain_cntp (Or.inl ⟨rfl, rfl⟩)
 
 
-def pb10 (s0 : State) : Pt := ⟨0x40080200, [(9, 0x3), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb10 (s0 : State) : Pt := ⟨0x40080200, [(9, 0x300000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x400801fc`: `.MOVE_WIDE true .Z 9 3 0`. -/
+/-- `0x400801fc`: `.MSR_REG (sreg 3 3 14 3 1) 31`. -/
 theorem pb9_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb9 s0) (ML s0 512)) 1 (At s0 (pb10 s0) (ML s0 512)) :=
-  at_movz (w := 0xd2800069) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801fc) rfl rfl) rfl (by decide) (by decide)
+  at_msr (w := 0xd51be33f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x400801fc) rfl rfl) rfl plain_cntv (Or.inl ⟨rfl, rfl⟩)
 
 
-def pb11 (s0 : State) : Pt := ⟨0x40080204, [(9, 0x3), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb11 (s0 : State) : Pt := ⟨0x40080204, [(9, 0x3), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080200`: `.MSR_REG (sreg 3 0 14 1 0) 9`. -/
+/-- `0x40080200`: `.MOVE_WIDE true .Z 9 3 0`. -/
 theorem pb10_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb10 s0) (ML s0 512)) 1 (At s0 (pb11 s0) (ML s0 512)) :=
-  at_msr (w := 0xd518e109) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080200) rfl rfl) rfl plain_cntkctl (Or.inr rfl)
+  at_movz (w := 0xd2800069) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080200) rfl rfl) rfl (by decide) (by decide)
 
 
-def pb12 (s0 : State) : Pt := ⟨0x40080208, [(9, 0xff00), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb12 (s0 : State) : Pt := ⟨0x40080208, [(9, 0x3), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080204`: `.MOVE_WIDE true .Z 9 65280 0`. -/
+/-- `0x40080204`: `.MSR_REG (sreg 3 0 14 1 0) 9`. -/
 theorem pb11_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb11 s0) (ML s0 512)) 1 (At s0 (pb12 s0) (ML s0 512)) :=
-  at_movz (w := 0xd29fe009) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080204) rfl rfl) rfl (by decide) (by decide)
+  at_msr (w := 0xd518e109) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080204) rfl rfl) rfl plain_cntkctl (Or.inr rfl)
 
 
-def pb13 (s0 : State) : Pt := ⟨0x4008020c, [(9, 0xff00), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb13 (s0 : State) : Pt := ⟨0x4008020c, [(9, 0xff00), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080208`: `.MSR_REG (sreg 3 0 10 2 0) 9`. -/
+/-- `0x40080208`: `.MOVE_WIDE true .Z 9 65280 0`. -/
 theorem pb12_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb12 s0) (ML s0 512)) 1 (At s0 (pb13 s0) (ML s0 512)) :=
-  at_msr (w := 0xd518a209) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080208) rfl rfl) rfl plain_mair (Or.inr rfl)
+  at_movz (w := 0xd29fe009) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080208) rfl rfl) rfl (by decide) (by decide)
 
 
-def pb14 (s0 : State) : Pt := ⟨0x40080210, [(9, 0x80803519), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb14 (s0 : State) : Pt := ⟨0x40080210, [(9, 0xff00), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x4008020c`: `.LDR_LIT 3 false 9 (0x6c)`. -/
+/-- `0x4008020c`: `.MSR_REG (sreg 3 0 10 2 0) 9`. -/
 theorem pb13_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb13 s0) (ML s0 512)) 1 (At s0 (pb14 s0) (ML s0 512)) :=
-  at_ldrLit (A := 0x40080278) (r := 0x80803519) (w := 0x58000369) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008020c) rfl rfl) rfl rfl (by decide) (by decide) (by decide) (by decide) (idT_off .READ (mmu_off h (l := [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (by decide)) ((lit_read h (agree_ML s0 512 (by decide)) 38 rfl (by decide)).trans (by decide))
+  at_msr (w := 0xd518a209) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008020c) rfl rfl) rfl plain_mair (Or.inr rfl)
 
 
-def pb15 (s0 : State) : Pt := ⟨0x40080214, [(9, 0x80803519), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb15 (s0 : State) : Pt := ⟨0x40080214, [(9, 0x80803519), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080210`: `.MSR_REG (sreg 3 0 2 0 2) 9`. -/
+/-- `0x40080210`: `.LDR_LIT 3 false 9 (0x68)`. -/
 theorem pb14_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb14 s0) (ML s0 512)) 1 (At s0 (pb15 s0) (ML s0 512)) :=
-  at_msr (w := 0xd5182049) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080210) rfl rfl) rfl plain_tcr (Or.inr rfl)
+  at_ldrLit (A := 0x40080278) (r := 0x80803519) (w := 0x58000349) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080210) rfl rfl) rfl rfl (by decide) (by decide) (by decide) (by decide) (idT_off .READ (mmu_off h (l := [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (by decide)) ((lit_read h (agree_ML s0 512 (by decide)) 38 rfl (by decide)).trans (by decide))
 
 
-def pb16 (s0 : State) : Pt := ⟨0x40080218, [(9, 0x80803519), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb16 (s0 : State) : Pt := ⟨0x40080218, [(9, 0x80803519), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080214`: `.NOP`. -/
+/-- `0x40080214`: `.MSR_REG (sreg 3 0 2 0 2) 9`. -/
 theorem pb15_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb15 s0) (ML s0 512)) 1 (At s0 (pb16 s0) (ML s0 512)) :=
-  at_nop (w := 0xd503201f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080214) rfl rfl) rfl
+  at_msr (w := 0xd5182049) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080214) rfl rfl) rfl plain_tcr (Or.inr rfl)
 
 
-def pb17 (s0 : State) : Pt := ⟨0x4008021c, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb17 (s0 : State) : Pt := ⟨0x4008021c, [(9, 0x80803519), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080218`: `.ADR false 9 (0x97de8)`. -/
+/-- `0x40080218`: `.NOP`. -/
 theorem pb16_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb16 s0) (ML s0 512)) 1 (At s0 (pb17 s0) (ML s0 512)) :=
-  at_adr (w := 0x104bef49) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080218) rfl rfl) rfl rfl (by decide) (by decide)
+  at_nop (w := 0xd503201f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080218) rfl rfl) rfl
 
 
-def pb18 (s0 : State) : Pt := ⟨0x40080220, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb18 (s0 : State) : Pt := ⟨0x40080220, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x4008021c`: `.MSR_REG (sreg 3 0 2 0 0) 9`. -/
+/-- `0x4008021c`: `.ADR false 9 (0x97de4)`. -/
 theorem pb17_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb17 s0) (ML s0 512)) 1 (At s0 (pb18 s0) (ML s0 512)) :=
-  at_msr (w := 0xd5182009) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008021c) rfl rfl) rfl plain_ttbr0 (Or.inr rfl)
+  at_adr (w := 0x104bef29) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008021c) rfl rfl) rfl rfl (by decide) (by decide)
 
 
-def pb19 (s0 : State) : Pt := ⟨0x40080224, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
+def pb19 (s0 : State) : Pt := ⟨0x40080224, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080220`: `.NOP`. -/
+/-- `0x40080220`: `.MSR_REG (sreg 3 0 2 0 0) 9`. -/
 theorem pb18_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb18 s0) (ML s0 512)) 1 (At s0 (pb19 s0) (ML s0 512)) :=
-  at_nop (w := 0xd5033f9f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080220) rfl rfl) rfl
+  at_msr (w := 0xd5182009) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080220) rfl rfl) rfl plain_ttbr0 (Or.inr rfl)
 
 
-def pb20 (s0 : State) : Pt := ⟨0x40080228, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb20 (s0 : State) : Pt := ⟨0x40080228, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], false⟩
 
-/-- `0x40080224`: `.TLBI .VMALLE1 31`. -/
+/-- `0x40080224`: `.NOP`. -/
 theorem pb19_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb19 s0) (ML s0 512)) 1 (At s0 (pb20 s0) (ML s0 512)) :=
-  at_tlbiAll (w := 0xd508871f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080224) rfl rfl) rfl
+  at_nop (w := 0xd5033f9f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080224) rfl rfl) rfl
 
 
-def pb21 (s0 : State) : Pt := ⟨0x4008022c, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb21 (s0 : State) : Pt := ⟨0x4008022c, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x40080228`: `.NOP`. -/
+/-- `0x40080228`: `.TLBI .VMALLE1 31`. -/
 theorem pb20_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb20 s0) (ML s0 512)) 1 (At s0 (pb21 s0) (ML s0 512)) :=
-  at_nop (w := 0xd508751f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080228) rfl rfl) rfl
+  at_tlbiAll (w := 0xd508871f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080228) rfl rfl) rfl
 
 
-def pb22 (s0 : State) : Pt := ⟨0x40080230, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb22 (s0 : State) : Pt := ⟨0x40080230, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
 /-- `0x4008022c`: `.NOP`. -/
 theorem pb21_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb21 s0) (ML s0 512)) 1 (At s0 (pb22 s0) (ML s0 512)) :=
-  at_nop (w := 0xd5033f9f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008022c) rfl rfl) rfl
+  at_nop (w := 0xd508751f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008022c) rfl rfl) rfl
 
 
-def pb23 (s0 : State) : Pt := ⟨0x40080234, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb23 (s0 : State) : Pt := ⟨0x40080234, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
 /-- `0x40080230`: `.NOP`. -/
 theorem pb22_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb22 s0) (ML s0 512)) 1 (At s0 (pb23 s0) (ML s0 512)) :=
-  at_nop (w := 0xd5033fdf) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080230) rfl rfl) rfl
+  at_nop (w := 0xd5033f9f) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080230) rfl rfl) rfl
 
 
-def pb24 (s0 : State) : Pt := ⟨0x40080238, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb24 (s0 : State) : Pt := ⟨0x40080238, [(9, 0x40118000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x40080234`: `.LDR_LIT 3 false 9 (0x4c)`. -/
+/-- `0x40080234`: `.NOP`. -/
 theorem pb23_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb23 s0) (ML s0 512)) 1 (At s0 (pb24 s0) (ML s0 512)) :=
-  at_ldrLit (A := 0x40080280) (r := 0x30d81805) (w := 0x58000269) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080234) rfl rfl) rfl rfl (by decide) (by decide) (by decide) (by decide) (idT_off .READ (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (by decide)) ((lit_read h (agree_ML s0 512 (by decide)) 40 rfl (by decide)).trans (by decide))
+  at_nop (w := 0xd5033fdf) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080234) rfl rfl) rfl
 
 
-def pb25 (s0 : State) : Pt := ⟨0x4008023c, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb25 (s0 : State) : Pt := ⟨0x4008023c, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x40080238`: `.MSR_REG (sreg 3 0 1 0 0) 9`. -/
+/-- `0x40080238`: `.LDR_LIT 3 false 9 (0x48)`. -/
 theorem pb24_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb24 s0) (ML s0 512)) 1 (At s0 (pb25 s0) (ML s0 512)) :=
-  at_msr (w := 0xd5181009) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080238) rfl rfl) rfl plain_sctlr (Or.inr rfl)
+  at_ldrLit (A := 0x40080280) (r := 0x30d81805) (w := 0x58000249) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x40080238) rfl rfl) rfl rfl (by decide) (by decide) (by decide) (by decide) (idT_off .READ (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (by decide)) ((lit_read h (agree_ML s0 512 (by decide)) 40 rfl (by decide)).trans (by decide))
 
 
-def pb26 (s0 : State) : Pt := ⟨0x40080240, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb26 (s0 : State) : Pt := ⟨0x40080240, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x4008023c`: `.NOP`. -/
+/-- `0x4008023c`: `.MSR_REG (sreg 3 0 1 0 0) 9`. -/
 theorem pb25_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb25 s0) (ML s0 512)) 1 (At s0 (pb26 s0) (ML s0 512)) :=
-  at_nop (w := 0xd5033fdf) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x4008023c) rfl rfl) rfl
+  at_msr (w := 0xd5181009) (fetchOff h (agree_ML s0 512 (by decide)) (mmu_off h (l := [(sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)]) rfl) (N := 0x4008023c) rfl rfl) rfl plain_sctlr (Or.inr rfl)
 
 
-def pb27 (s0 : State) : Pt := ⟨0x40080244, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb27 (s0 : State) : Pt := ⟨0x40080244, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
 /-- `0x40080240`: `.NOP`. -/
 theorem pb26_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb26 s0) (ML s0 512)) 1 (At s0 (pb27 s0) (ML s0 512)) :=
-  at_nop (w := 0xd503201f) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080240) rfl rfl) rfl
+  at_nop (w := 0xd5033fdf) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080240) rfl rfl) rfl
 
 
-def pb28 (s0 : State) : Pt := ⟨0x40080248, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb28 (s0 : State) : Pt := ⟨0x40080248, [(9, 0x30d81805), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x40080244`: `.ADR false 9 (0x5bc)`. -/
+/-- `0x40080244`: `.NOP`. -/
 theorem pb27_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb27 s0) (ML s0 512)) 1 (At s0 (pb28 s0) (ML s0 512)) :=
-  at_adr (w := 0x10002de9) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080244) rfl rfl) rfl rfl (by decide) (by decide)
+  at_nop (w := 0xd503201f) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080244) rfl rfl) rfl
 
 
-def pb29 (s0 : State) : Pt := ⟨0x4008024c, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb29 (s0 : State) : Pt := ⟨0x4008024c, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x40080248`: `.MSR_REG (sreg 3 0 12 0 0) 9`. -/
+/-- `0x40080248`: `.ADR false 9 (0x5b8)`. -/
 theorem pb28_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb28 s0) (ML s0 512)) 1 (At s0 (pb29 s0) (ML s0 512)) :=
-  at_msr (w := 0xd518c009) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080248) rfl rfl) rfl plain_vbar (Or.inr rfl)
+  at_adr (w := 0x10002dc9) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080248) rfl rfl) rfl rfl (by decide) (by decide)
 
 
-def pb30 (s0 : State) : Pt := ⟨0x40080250, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb30 (s0 : State) : Pt := ⟨0x40080250, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x4008024c`: `.NOP`. -/
+/-- `0x4008024c`: `.MSR_REG (sreg 3 0 12 0 0) 9`. -/
 theorem pb29_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb29 s0) (ML s0 512)) 1 (At s0 (pb30 s0) (ML s0 512)) :=
-  at_nop (w := 0xd5033fdf) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x4008024c) rfl rfl) rfl
+  at_msr (w := 0xd518c009) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x4008024c) rfl rfl) rfl plain_vbar (Or.inr rfl)
 
 
-def pb31 (s0 : State) : Pt := ⟨0x400800d8, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb31 (s0 : State) : Pt := ⟨0x40080254, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x40080250`: `.BRANCH_REG .RET 30`. -/
+/-- `0x40080250`: `.NOP`. -/
 theorem pb30_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb30 s0) (ML s0 512)) 1 (At s0 (pb31 s0) (ML s0 512)) :=
-  at_ret (w := 0xd65f03c0) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080250) rfl rfl) rfl (Or.inr rfl)
+  at_nop (w := 0xd5033fdf) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080250) rfl rfl) rfl
 
 
-def pb32 (s0 : State) : Pt := ⟨0x400800dc, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb32 (s0 : State) : Pt := ⟨0x400800d8, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x400800d8`: `.NOP`. -/
+/-- `0x40080254`: `.BRANCH_REG .RET 30`. -/
 theorem pb31_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb31 s0) (ML s0 512)) 1 (At s0 (pb32 s0) (ML s0 512)) :=
-  at_nop (w := 0xd503201f) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800d8) rfl rfl) rfl
+  at_ret (w := 0xd65f03c0) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x40080254) rfl rfl) rfl (Or.inr rfl)
 
 
-def pb33 (s0 : State) : Pt := ⟨0x400800e0, [(9, 0x4011c000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb33 (s0 : State) : Pt := ⟨0x400800dc, [(9, 0x40080800), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x400800dc`: `.ADR false 9 (0x9bf24)`. -/
+/-- `0x400800d8`: `.NOP`. -/
 theorem pb32_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb32 s0) (ML s0 512)) 1 (At s0 (pb33 s0) (ML s0 512)) :=
-  at_adr (w := 0x104df929) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800dc) rfl rfl) rfl rfl (by decide) (by decide)
+  at_nop (w := 0xd503201f) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800d8) rfl rfl) rfl
 
 
-def pb34 (s0 : State) : Pt := ⟨0x400800e4, [(9, 0x4011c000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb34 (s0 : State) : Pt := ⟨0x400800e0, [(9, 0x4011c000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x400800e0`: `.NOP`. -/
+/-- `0x400800dc`: `.ADR false 9 (0x9bf24)`. -/
 theorem pb33_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb33 s0) (ML s0 512)) 1 (At s0 (pb34 s0) (ML s0 512)) :=
-  at_nop (w := 0xd503201f) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800e0) rfl rfl) rfl
+  at_adr (w := 0x104df929) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800dc) rfl rfl) rfl rfl (by decide) (by decide)
 
 
-def pb35 (s0 : State) : Pt := ⟨0x400800e8, [(10, 0x40130260), (9, 0x4011c000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pb35 (s0 : State) : Pt := ⟨0x400800e4, [(9, 0x4011c000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (10, 0x40080000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x400800e4`: `.ADR false 10 (0xb017c)`. -/
+/-- `0x400800e0`: `.NOP`. -/
 theorem pb34_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pb34 s0) (ML s0 512)) 1 (At s0 (pb35 s0) (ML s0 512)) :=
-  at_adr (w := 0x10580bea) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800e4) rfl rfl) rfl rfl (by decide) (by decide)
+  at_nop (w := 0xd503201f) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800e0) rfl rfl) rfl
+
+
+def pb36 (s0 : State) : Pt := ⟨0x400800e8, [(10, 0x40130260), (9, 0x4011c000), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+
+/-- `0x400800e4`: `.ADR false 10 (0xb017c)`. -/
+theorem pb35_step {s0 : State} (h : BootPre s0) :
+    Triple (At s0 (pb35 s0) (ML s0 512)) 1 (At s0 (pb36 s0) (ML s0 512)) :=
+  at_adr (w := 0x10580bea) (fetchOn h (agree_ML s0 512 (by decide)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h 0 (by decide)) (N := 0x400800e4) rfl rfl) rfl rfl (by decide) (by decide)
 
 
 theorem segB {s0 : State} (h : BootPre s0) :
-    Triple (At s0 (pb0 s0) (ML s0 512)) 35 (At s0 (pb35 s0) (ML s0 512)) :=
-  Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (pb0_step h) (pb1_step h)) (pb2_step h)) (pb3_step h)) (pb4_step h)) (pb5_step h)) (pb6_step h)) (pb7_step h)) (pb8_step h)) (pb9_step h)) (pb10_step h)) (pb11_step h)) (pb12_step h)) (pb13_step h)) (pb14_step h)) (pb15_step h)) (pb16_step h)) (pb17_step h)) (pb18_step h)) (pb19_step h)) (pb20_step h)) (pb21_step h)) (pb22_step h)) (pb23_step h)) (pb24_step h)) (pb25_step h)) (pb26_step h)) (pb27_step h)) (pb28_step h)) (pb29_step h)) (pb30_step h)) (pb31_step h)) (pb32_step h)) (pb33_step h)) (pb34_step h)
+    Triple (At s0 (pb0 s0) (ML s0 512)) 36 (At s0 (pb36 s0) (ML s0 512)) :=
+  Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (Triple.seq (pb0_step h) (pb1_step h)) (pb2_step h)) (pb3_step h)) (pb4_step h)) (pb5_step h)) (pb6_step h)) (pb7_step h)) (pb8_step h)) (pb9_step h)) (pb10_step h)) (pb11_step h)) (pb12_step h)) (pb13_step h)) (pb14_step h)) (pb15_step h)) (pb16_step h)) (pb17_step h)) (pb18_step h)) (pb19_step h)) (pb20_step h)) (pb21_step h)) (pb22_step h)) (pb23_step h)) (pb24_step h)) (pb25_step h)) (pb26_step h)) (pb27_step h)) (pb28_step h)) (pb29_step h)) (pb30_step h)) (pb31_step h)) (pb32_step h)) (pb33_step h)) (pb34_step h)) (pb35_step h)
 
-def pc0 (s0 : State) : Pt := ⟨0x400800f8, [(9, 0x40130260), (10, 0x40130260), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pc0 (s0 : State) : Pt := ⟨0x400800f8, [(9, 0x40130260), (10, 0x40130260), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0), (0, s0.rX 0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-def pc1 : Pt := ⟨0x400800fc, [(0, 0x1), (9, 0x40130260), (10, 0x40130260), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pc1 : Pt := ⟨0x400800fc, [(0, 0x1), (9, 0x40130260), (10, 0x40130260), (30, 0x400800d8), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
 /-- `0x400800f8`: `.LOGICAL_SHIFT true .ORR false false 0 31 20 .LSL 0`. -/
 theorem pc0_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 (pc0 s0) (MB s0 NB)) 1 (At s0 pc1 (MB s0 NB)) :=
-  at_logShift (w := 0xaa1403e0) (fetchOn h (agree_MB s0 NB (Nat.le_refl _)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h NB (Nat.le_refl _)) (N := 0x400800f8) rfl rfl) rfl (by decide) (Or.inl ⟨rfl, rfl⟩) (Or.inr rfl) (by decide)
+  at_logShift (w := 0xaa1403e0) (fetchOn h (agree_MB s0 NB (Nat.le_refl _)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h NB (Nat.le_refl _)) (N := 0x400800f8) rfl rfl) rfl (by decide) (Or.inl ⟨rfl, rfl⟩) (Or.inr rfl) (by decide)
 
 
-def pc2 : Pt := ⟨0x4008e770, [(30, 0x40080100), (0, 0x1), (9, 0x40130260), (10, 0x40130260), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
+def pc2 : Pt := ⟨0x4008e890, [(30, 0x40080100), (0, 0x1), (9, 0x40130260), (10, 0x40130260), (15, 0x200), (14, 0x40000000000787), (13, 0x60000000000707), (12, 0x400ab000), (11, 0x40000000), (20, 0x1), (19, 0x0)], Option.some 0x40171000, Option.none, [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)], true⟩
 
-/-- `0x400800fc`: `.B true (0xe674)`. -/
+/-- `0x400800fc`: `.B true (0xe794)`. -/
 theorem pc1_step {s0 : State} (h : BootPre s0) :
     Triple (At s0 pc1 (MB s0 NB)) 1 (At s0 pc2 (MB s0 NB)) :=
-  at_bl (w := 0x9400399d) (fetchOn h (agree_MB s0 NB (Nat.le_refl _)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h NB (Nat.le_refl _)) (N := 0x400800fc) rfl rfl) rfl rfl (by decide)
+  at_bl (w := 0x940039e5) (fetchOn h (agree_MB s0 NB (Nat.le_refl _)) (onRegs_of (r := applySys [(sreg 3 0 12 0 0, 0x40080800), (sreg 3 0 1 0 0, 0x30d81805), (sreg 3 0 2 0 0, 0x40118000), (sreg 3 0 2 0 2, 0x80803519), (sreg 3 0 10 2 0, 0xff00), (sreg 3 0 14 1 0, 0x3), (sreg 3 3 14 3 1, 0), (sreg 3 3 14 2 1, 0), (sreg 3 0 13 0 4, 0), (sreg 3 3 13 0 3, 0), (sreg 3 3 9 14 0, 0), (sreg 2 0 0 2 2, 0), (sreg 3 0 1 0 2, 0x300000)] s0.sys) rfl rfl rfl) (bootK_mem h NB (Nat.le_refl _)) (N := 0x400800fc) rfl rfl) rfl rfl (by decide)
 
 
 theorem segC {s0 : State} (h : BootPre s0) :

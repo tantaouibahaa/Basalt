@@ -1,7 +1,7 @@
 /-!
 # `Drop for AddressSpace` refines `Sys.destroy` and `Sys.freeAsid`
 
-`drop` (`src/arch/mmu.rs:524-548`) flushes the ASID (`tlb_flush_asid`),
+`drop` (`src/arch/mmu.rs:530-554`) flushes the ASID (`tlb_flush_asid`),
 walks the L2 table and, for each L3 table, frees every mapped page and
 then the table, frees the L2 and L1 tables, and gives the ASID back
 (`asid_free`, which flushes it again). `drop_refines` proves that a call
@@ -131,7 +131,7 @@ theorem flush_twice (a : UInt8) (s : State) :
 theorem tlbi_with_mem (op : TlbiOp) (v : BitVec 64) (s : State) (m : BitVec 64 → BitVec 8) :
     { tlbi op v s with mem := m } = tlbi op v { s with mem := m } := rfl
 
-/-- `Drop for AddressSpace` (`mmu.rs:524-548`) refines the model, for an
+/-- `Drop for AddressSpace` (`mmu.rs:530-554`) refines the model, for an
 address space that is not loaded (`TTBR0_EL1` holds the kernel's tables
 or another address space's, as `KStep.destroy` requires): the run is `TLBI ASIDE1IS`,
 `Sys.destroy`, the allocator's writes (to frames the address space owned

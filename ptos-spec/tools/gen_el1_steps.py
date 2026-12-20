@@ -110,18 +110,18 @@ def build():
     sg = irqseg("ik", 37)
     sg.add("movFromSP", 19)
     sg.add("mrs", 0, TPIDR1, "y.core.sys.TPIDR_EL1")
-    assert bl_target(IRQ1, A_IRQ1, 39) == 0x4008bb50
-    sg.add("bl", boff(A_IRQ1 + 4 * 39, 0x4008bb50), "irqStackTop", 0)
+    assert bl_target(IRQ1, A_IRQ1, 39) == 0x4008bc70
+    sg.add("bl", boff(A_IRQ1 + 4 * 39, 0x4008bc70), "irqStackTop", 0)
     SEGS.append(sg)
     sg = irqseg("im", 40)
     sg.add("movToSP", 0)
-    assert bl_target(IRQ1, A_IRQ1, 41) == 0x4008f210
-    sg.add("bl", boff(A_IRQ1 + 4 * 41, 0x4008f210), "irqDispatch", 0)
+    assert bl_target(IRQ1, A_IRQ1, 41) == 0x4008f330
+    sg.add("bl", boff(A_IRQ1 + 4 * 41, 0x4008f330), "irqDispatch", 0)
     SEGS.append(sg)
     sg = irqseg("ix", 42)
     sg.add("movToSP", 19)
-    assert bl_target(IRQ1, A_IRQ1, 43) == 0x40090080
-    sg.add("bl", boff(A_IRQ1 + 4 * 43, 0x40090080), "irqExit", 0)
+    assert bl_target(IRQ1, A_IRQ1, 43) == 0x400901a0
+    sg.add("bl", boff(A_IRQ1 + 4 * 43, 0x400901a0), "irqExit", 0)
     SEGS.append(sg)
     sg = irqseg("ib", 44)
     assert IRQ1[44] == 0x14000001

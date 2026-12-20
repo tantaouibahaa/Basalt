@@ -2428,7 +2428,7 @@ def ic3 (y : XState) : XState :=
   ⟨{ (ic2 y).core.wX 0 (y.core.sys.TPIDR_EL1) with PC := (ic2 y).core.PC + 4 }, (ic2 y).V⟩
 
 def ic4 (y : XState) : XState :=
-  ⟨{ (ic3 y).core.wX 30 ((ic3 y).core.PC + 4) with PC := (ic3 y).core.PC + (BitVec.ofNat 64 40580) }, (ic3 y).V⟩
+  ⟨{ (ic3 y).core.wX 30 ((ic3 y).core.PC + 4) with PC := (ic3 y).core.PC + (BitVec.ofNat 64 40868) }, (ic3 y).V⟩
 
 section
 
@@ -2461,7 +2461,7 @@ theorem icP3 (h : ICallPre r W y) : (ic3 y).core.PC = BitVec.ofNat 64 (irqLo + 4
   pc_add4 (ic2 y).core.PC irqLo 42 43 rfl (icP2 h)
 
 theorem icP4 (h : ICallPre r W y) : (ic4 y).core.PC = BitVec.ofNat 64 (irqStackTop + 4 * 0) :=
-  pc_jump (ic3 y).core.PC (BitVec.ofNat 64 40580) irqLo 43 irqStackTop 0 (icP3 h) (by decide)
+  pc_jump (ic3 y).core.PC (BitVec.ofNat 64 40868) irqLo 43 irqStackTop 0 (icP3 h) (by decide)
 
 theorem icS0 (h : ICallPre r W y) : xstep y = .normal (ic1 y) :=
   xstep_exec y 0xaa0003f4 (.LOGICAL_SHIFT true .ORR false false 20 31 0 .LSL 0) (ic1 y).core
@@ -2481,13 +2481,13 @@ theorem icS2 (h : ICallPre r W y) : xstep (ic2 y) = .normal (ic3 y) :=
     h.il rfl rfl
     ((exec_mrs (translate (ic2 y).core) (ic2 y).core 0 0xc684 (y.core.sys.TPIDR_EL1) h.el rfl).trans (congrArg Res.ok (next_wX _ _ _)))
 
-theorem icD3 : decode 0x940027a1 = .B true (BitVec.ofNat 64 40580) := rfl
+theorem icD3 : decode 0x940027e9 = .B true (BitVec.ofNat 64 40868) := rfl
 
 theorem icS3 (h : ICallPre r W y) : xstep (ic3 y) = .normal (ic4 y) :=
-  xstep_exec (ic3 y) 0x940027a1 (.B true (BitVec.ofNat 64 40580)) (ic4 y).core
-    (code_fetch h.code (icC3 h) 43 (by decide) 0x940027a1 rfl (icP3 h))
+  xstep_exec (ic3 y) 0x940027e9 (.B true (BitVec.ofNat 64 40868)) (ic4 y).core
+    (code_fetch h.code (icC3 h) 43 (by decide) 0x940027e9 rfl (icP3 h))
     h.il rfl icD3
-    (exec_bl (translate (ic3 y).core) (ic3 y).core (BitVec.ofNat 64 40580))
+    (exec_bl (translate (ic3 y).core) (ic3 y).core (BitVec.ofNat 64 40868))
 
 /-- The 4 steps of `ic`. -/
 theorem ic_run (h : ICallPre r W y) : xrun 4 y = .normal (ic4 y) :=

@@ -184,7 +184,7 @@ theorem bit_zero_desc (i : Nat) : bit (0 : BitVec 64) i = false := by
 /-! ## TTBR0: table base and ASID -/
 
 /-- `TTBR0_EL1` for an L1 table at frame `l1` with ASID `a`
-(`AddressSpace::ttbr0`: `l1 | asid << 48`, `src/arch/mmu.rs:407-409`). -/
+(`AddressSpace::ttbr0`: `l1 | asid << 48`, `src/arch/mmu.rs:413-415`). -/
 def ttbrOf (l1 a : Nat) : BitVec 64 := BitVec.ofNat 64 (l1 * 4096 + 2 ^ 48 * a)
 
 theorem ttbr_lt {l1 a : Nat} (hl : l1 < 2 ^ 36) (ha : a < 2 ^ 16) : l1 * 4096 + 2 ^ 48 * a < 2 ^ 64 := by

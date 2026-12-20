@@ -143,7 +143,7 @@ const RUST_CODE: [(&str, &str, &str, usize); 3] = [
 const RUST_SYMBOLS: [(&str, u64); 13] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu10IRQ_STACKS", 0x40120030),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl", 0x40089220),
-    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12irq_dispatch", 0x4008f210),
+    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12irq_dispatch", 0x4008f330),
     // The link-time facts of the Rust boot path (`PtOs.InitRust.Link`,
     // `PtOs.InitRust.InHeap`, `initElf`, `mmuElf`, `kregion`, `ktext`).
     ("__kernel_start", 0x40080000),
@@ -155,7 +155,7 @@ const RUST_SYMBOLS: [(&str, u64); 13] = [
     ("BOOT_L2", 0x40119000),
     ("BOOT_L3", 0x4011a000),
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu6PERCPU", 0x4011b1b0),
-    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12boot_primary", 0x4008e770),
+    ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12boot_primary", 0x4008e890),
 ];
 
 #[test]

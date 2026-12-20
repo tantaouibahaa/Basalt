@@ -1,9 +1,9 @@
 /-!
 # Counting an address space's pages
 
-`AddressSpace::pages` (`src/arch/mmu.rs:372`) counts the user pages
-mapped: `map` adds one (`mmu.rs:483`), `unmap` takes one away
-(`mmu.rs:502`). `pageCount P.pages` is that number in the model: the
+`AddressSpace::pages` (`src/arch/mmu.rs:378`) counts the user pages
+mapped: `map` adds one (`mmu.rs:489`), `unmap` takes one away
+(`mmu.rs:508`). `pageCount P.pages` is that number in the model: the
 pages `(j, k)` with `j, k < 512` that are mapped. It is at most
 `512 * 512 = 2^18`, so neither `self.pages += 1` nor `self.pages -= 1`
 can overflow while the counter agrees with the model
