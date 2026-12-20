@@ -1859,8 +1859,10 @@ with a cache, DESIGN.md §7a).
 
 **Trusted base.** A verdict of `basalt-refcheck` is the value of
 `Selfcheck.firstReject 1000000 .nil decls 0`, where `decls` is the
-converted export, and hence (by `checkDecls_sound`) a statement about the
-formal judgment, provided that
+converted export, and hence a statement about the formal judgment: no
+rejection means the declarations replay validly (`firstReject_sound`,
+through `firstReject_none`, which gives `checkDecls` accepting, and
+`checkDecls_sound`), provided that
 
 1. the extractor (`extract/src/lib.rs`) translates faithfully, together
    with the runtime it targets (`refcheck/src/rt.rs`: thunks, application,

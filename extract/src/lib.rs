@@ -803,6 +803,13 @@ impl<'a> Extractor<'a> {
 /// by identity or, when flagged, by structure. They are strict in their
 /// arguments, which are data. Sharing does not change a result: the code
 /// is pure.
+///
+/// Invariant: every parameter listed here has one fixed type (`Env`,
+/// `Fns`, `Ctx`, `Expr`, `NatOp`, `Nat`). Structural keys (`rt`) record a
+/// constructor's tag and fields but not its inductive type, so
+/// `Bool.false`, `Option.none` and `List.nil` share a key; a parameter whose
+/// type varies between calls would make such values collide. Do not add a
+/// type-polymorphic definition.
 pub const MEMO: &[(&str, &[bool])] = &[
     ("Selfcheck.Env.find", &[false, false]),
     ("Selfcheck.Env.findC", &[false, false]),
