@@ -6,7 +6,7 @@ explicit review. **[perf]** and **[completeness]** items only affect speed
 or which true judgments the kernel can confirm.
 
 The kernel (`kernel/`) is the trusted computing base (TCB). Everything else
-in this repository (reader, elaborator, tactics, LSP, agent) produces
+in this repository (reader, elaborator, tactics, LSP) produces
 declarations that the kernel re-checks from scratch.
 
 ## 1. Scope and trust base
