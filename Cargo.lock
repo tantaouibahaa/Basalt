@@ -97,6 +97,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "basalt-leanexport"
+version = "1.0.0"
+dependencies = [
+ "basalt-elab",
+ "basalt-export",
+ "basalt-kernel",
+ "basalt-syntax",
+ "basalt-tactic",
+]
+
+[[package]]
 name = "basalt-lsp"
 version = "1.0.0"
 dependencies = [

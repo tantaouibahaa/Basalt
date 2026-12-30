@@ -142,12 +142,20 @@ theorem state_asid {s : State} {l1 a : Nat} (hctl : CtrlOk s) (ht : s.sys.TTBR0_
 
 /-! ## The start of the walk -/
 
+/-- `walk`'s checks of `TCR_EL1` once its fields are known. Stated apart from
+`walk_eq` so that no checker has to unfold the walk to compare the two. -/
+theorem walk_checks (b : Bool) (f w : WalkResult) :
+    (if b = true then f else if false = true then f
+      else if (0 != 0 || (25 : Nat) < 16 || (39 : Nat) < 25) = true then f else w) = if b = true then f else w := by
+  cases b <;> rfl
+
 theorem walk_eq {s : State} (hctl : CtrlOk s) (va : BitVec 64) :
     walk s va = if (va.toNat >>> 39 != 0) = true then .fault .TRANSLATION 0
       else walkLevel s.mem va s.asid false 4 1 (fld s.sys.TTBR0_EL1 1 47 * 2) 9 false false false false := by
   unfold walk
   rw [hctl.t0sz, hctl.epd0, hctl.tg0, hctl.hpd0]
-  rfl
+  exact walk_checks (va.toNat >>> 39 != 0) (.fault .TRANSLATION 0)
+    (walkLevel s.mem va s.asid false 4 1 (fld s.sys.TTBR0_EL1 1 47 * 2) 9 false false false false)
 
 theorem beq_of_bne_false {x y : Nat} (h : (x != y) = false) : x = y := by
   apply Nat.eq_of_beq_eq_true

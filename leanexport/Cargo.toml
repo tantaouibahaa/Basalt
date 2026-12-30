@@ -1,0 +1,25 @@
+[package]
+name = "basalt-leanexport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Rewrite a Basalt export in lean4export's NDJSON format, for Lean checkers."
+publish = false
+
+[lib]
+name = "leanexport"
+
+[[bin]]
+name = "basalt-leanexport"
+path = "src/main.rs"
+
+[dependencies]
+basalt-kernel.workspace = true
+basalt-export = { path = "../export" }
+
+[dev-dependencies]
+basalt-syntax = { path = "../syntax" }
+basalt-elab = { path = "../elab" }
+basalt-tactic = { path = "../tactic" }

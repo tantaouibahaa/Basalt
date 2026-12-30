@@ -11,11 +11,11 @@ release contains.
 
 ## 1.1: a checker with a consistency proof
 
-- Translate Basalt's exports to `lean4export`'s format, so that
-  [con-leche](https://github.com/leanprover/con-leche) can check them. Its
-  theorem says that what it accepts has a model in set theory with a chain
-  of universes. The goal is its verdict on `PtOs.Life.ptos_v1_isolation`.
-  That verdict would be about pt-os's theorem, not about Basalt's rules.
+- Done: `basalt-leanexport` writes exports in `lean4export`'s format, and
+  [con-leche](https://github.com/leanprover/con-leche) accepts
+  `PtOs.Life.ptos_v1_isolation`. con-leche's theorem says that what it
+  accepts has a model in set theory with a chain of universes. The verdict is
+  about pt-os's theorem, not about Basalt's rules (`leanexport/README.md`).
 - `basalt-refcheck` lists the axioms a file uses, with `--strict`.
 - The kernel's `expr_eq` remembers the pairs it has compared.
 

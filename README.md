@@ -119,6 +119,10 @@ slow for pt-os's export, which only the two Rust kernels check. Details in
   runtime, `rustc`, the converter from exports, `num-bigint` and the kernel
   that checked the soundness proof. It does not list axioms (it accepts
   `axiom cheat : False`); `basalt-replay` does.
+- **Or con-leche**, a Lean checker with a machine-checked proof that what it
+  accepts has a model in set theory. It accepts pt-os's headline theorem,
+  translated by `basalt-leanexport`; `leanexport/README.md` says what that
+  shows and what it trusts.
 - **The axioms**: Lean's three. The Prelude declares `propext` and
   `Quot.sound`; `import Classical` adds `Classical.choice`. `basalt-replay`
   lists an export's axioms, `basalt-replay --strict` rejects any other, and
@@ -141,6 +145,7 @@ slow for pt-os's export, which only the two Rust kernels check. Details in
 | `selfcheck/` | The type theory formalized in Basalt and the reference checker's soundness proof. |
 | `extract/` | `basalt-extract`: Basalt definitions to Rust. |
 | `refcheck/` | `basalt-refcheck`: the extracted reference checker. |
+| `leanexport/` | `basalt-leanexport`: exports in Lean's format, for con-leche. |
 | `eval/` | A call-by-need evaluator by the kernel's rules (test tooling). |
 | `arm64/` | The ARM64 test oracle (QEMU and native runners, recorded vectors, a reference simulator). |
 | `arm64/model/` | The ARM64 model, in Basalt. |

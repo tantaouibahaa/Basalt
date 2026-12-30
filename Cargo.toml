@@ -16,6 +16,7 @@ members = [
     "selfcheck",
     "extract",
     "refcheck",
+    "leanexport",
     "eval",
     "arm64/validate",
 ]
