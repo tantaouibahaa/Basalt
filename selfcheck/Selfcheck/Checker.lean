@@ -178,9 +178,11 @@ structure Fns where
   infer : Ctx → Expr → Option Expr
   whnf : Ctx → Expr → Expr
   isDefEq : Ctx → Expr → Expr → Bool
+  /-- A cheap type for an argument (`quickType`), if there is one. -/
+  argType : Ctx → Expr → Option Expr
 
 /-- The checker with no fuel left. -/
-def bot : Fns := Fns.mk (fun _ _ => .none) (fun _ e => e) (fun _ _ _ => false)
+def bot : Fns := Fns.mk (fun _ _ => .none) (fun _ e => e) (fun _ _ _ => false) (fun _ _ => .none)
 
 namespace Fns
 
@@ -459,9 +461,13 @@ def quickType (env : Env) (r : Fns) : Expr → Ctx → Option Expr
      | .none => .none)
   | _, _ => .none
 
-/-- `a : A`, by `quickType` when it applies, else by the checker. -/
+/-- `a : A`, by `quickType` when it applies, else by the checker. The
+quick type comes from `r.argType`, which is the same function at every level
+of `fns` (`step`): reading entry `i` of a list literal contracts `i` redexes
+whose argument is the rest of the list, and its type must not be found again
+at each level. -/
 def argOK (env : Env) (r : Fns) (Γ : Ctx) (a A : Expr) : Bool :=
-  (match quickType env r a Γ with
+  (match r.argType Γ a with
    | .some T => Expr.beq T A || r.isDefEq Γ T A
    | .none => false) || r.check Γ a A
 
@@ -832,9 +838,9 @@ def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
       unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)
 
 /-- One level of the checker, with `sc` for the arguments of lazy delta's
-same-head shortcut. -/
+same-head shortcut and for the quick types of arguments. -/
 def step (env : Env) (U : Nat) (sc r : Fns) : Fns :=
-  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r)
+  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r) (fun Γ a => quickType env sc a Γ)
 
 /-- The checker for the same-head shortcut: `k` levels, whose own
 shortcut is the level below. It is the same term at every level of `fns`,

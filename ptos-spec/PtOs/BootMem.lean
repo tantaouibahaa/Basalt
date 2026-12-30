@@ -30,16 +30,59 @@ def qAt : List (BitVec 64) → Nat → BitVec 64
   | d :: _, 0 => d
   | _ :: ds, n + 1 => qAt ds n
 
-/-- `BOOT_L1` in the image is `virtL1` except entry 1 (which the boot code
-writes). -/
-theorem l1_data : allBelow 512 (fun i => i == 1 || qAt ptBootL1Data i == virtL1 0x40119 i) = true := by decide
+/-- `p i d` for every entry `d` of the table, at its index `i`: one walk,
+where `allBelow` with `qAt` walks to every entry from the start. -/
+def qAll (p : Nat → BitVec 64 → Bool) : List (BitVec 64) → Nat → Bool
+  | [], _ => true
+  | d :: ds, i => p i d && qAll p ds (i + 1)
 
-/-- `BOOT_L2` in the image is `virtL2` except entry 0 (which the boot code
-writes). -/
-theorem l2_data : allBelow 512 (fun i => i == 0 || qAt ptBootL2Data i == virtL2 0x4011a i) = true := by decide
+theorem qAll_spec (p : Nat → BitVec 64 → Bool) : ∀ (ds : List (BitVec 64)) (k i : Nat),
+    qAll p ds k = true → i < ds.length → p (k + i) (qAt ds i) = true := by
+  intro ds
+  induction ds with
+  | nil => intro _ _ _ h; cases h
+  | cons d ds ih =>
+    intro k i h hi
+    have h' : (p k d && qAll p ds (k + 1)) = true := h
+    have h1 := band_eq_true h'
+    cases i with
+    | zero => exact h1.1
+    | succ i =>
+      have := ih (k + 1) i h1.2 (by have : i + 1 < ds.length + 1 := hi; omega)
+      have e : k + 1 + i = k + (i + 1) := by omega
+      rw [e] at this
+      exact this
+
+theorem allBelow_of : ∀ (n : Nat) (p : Nat → Bool), (∀ i, i < n → p i = true) → allBelow n p = true := by
+  intro n
+  induction n with
+  | zero => intro _ _; rfl
+  | succ n ih =>
+    intro p h
+    show (p n && allBelow n p) = true
+    rw [h n (Nat.lt_succ_self n), ih p (fun i hi => h i (by omega))]
+    rfl
+
+/-- A check of all entries of a table, in one walk. -/
+theorem allBelow_qAt (p : Nat → BitVec 64 → Bool) {ds : List (BitVec 64)} {n : Nat} (hn : ds.length = n)
+    (h : qAll p ds 0 = true) : allBelow n (fun i => p i (qAt ds i)) = true :=
+  allBelow_of _ _ (fun i hi => by
+    have := qAll_spec p ds 0 i h (by rw [hn]; exact hi)
+    rw [Nat.zero_add] at this
+    exact this)
 
 theorem l1_len : ptBootL1Data.length = 512 := rfl
 theorem l2_len : ptBootL2Data.length = 512 := rfl
+
+/-- `BOOT_L1` in the image is `virtL1` except entry 1 (which the boot code
+writes). -/
+theorem l1_data : allBelow 512 (fun i => i == 1 || qAt ptBootL1Data i == virtL1 0x40119 i) = true :=
+  allBelow_qAt (fun i d => i == 1 || d == virtL1 0x40119 i) l1_len (by decide)
+
+/-- `BOOT_L2` in the image is `virtL2` except entry 0 (which the boot code
+writes). -/
+theorem l2_data : allBelow 512 (fun i => i == 0 || qAt ptBootL2Data i == virtL2 0x4011a i) = true :=
+  allBelow_qAt (fun i d => i == 0 || d == virtL2 0x4011a i) l2_len (by decide)
 
 theorem tableAt_read : ∀ (ds : List (BitVec 64)) (mem : BitVec 64 → BitVec 8) (A i : Nat),
     tableAt mem (BitVec.ofNat 64 A) ds → i < ds.length → readLE mem (BitVec.ofNat 64 (A + 8 * i)) 8 = (qAt ds i).toNat := by

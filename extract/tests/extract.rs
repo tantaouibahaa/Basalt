@@ -95,3 +95,46 @@ fn refuses_outside_the_subset() {
     // elaboration; their refusals are tested in `extract/src/lib.rs`.
     refused("theorem t : True := True.intro\n", "t", "a root must be a definition");
 }
+
+/// A definition is replaced by its fast version (`extract::FAST`) only when
+/// the theorem says that the two are equal for all arguments.
+#[test]
+fn replaces_only_what_is_proved_equal() {
+    const GOOD: &str = "\
+def Selfcheck.Expr.closedN (a b : Nat) : Bool := true
+def Selfcheck.Expr.liftN (n k e : Nat) : Nat := n + k + e
+def Selfcheck.Expr.liftF (n k e : Nat) : Nat := n + (k + e)
+theorem Selfcheck.Expr.liftN_eq (n k e : Nat) :
+    Selfcheck.Expr.liftN n k e = Selfcheck.Expr.liftF n k e := Nat.add_assoc n k e
+def user (n : Nat) : Nat := Selfcheck.Expr.liftN n n n
+";
+    let code = extract_from(GOOD, "user").expect("extraction");
+    assert!(code.contains("// Selfcheck.Expr.liftF") && !code.contains("// Selfcheck.Expr.liftN"), "{code}");
+    // The arguments in another order.
+    const SWAPPED: &str = "\
+def Selfcheck.Expr.liftN (n k e : Nat) : Nat := n + k + e
+def Selfcheck.Expr.liftF (n k e : Nat) : Nat := k + n + e
+theorem Selfcheck.Expr.liftN_eq (n k e : Nat) :
+    Selfcheck.Expr.liftN n k e = Selfcheck.Expr.liftF k n e := rfl
+def user (n : Nat) : Nat := Selfcheck.Expr.liftN n n n
+";
+    refused(SWAPPED, "user", "does not prove");
+    // Only for some arguments.
+    const PARTIAL: &str = "\
+def Selfcheck.Expr.liftN (n k e : Nat) : Nat := n + k + e
+def Selfcheck.Expr.liftF (n k e : Nat) : Nat := k + e
+theorem Selfcheck.Expr.liftN_eq (n k e : Nat) :
+    Selfcheck.Expr.liftN 0 k e = Selfcheck.Expr.liftF 0 k e := congrArg (fun x => x + e) (Nat.zero_add k)
+def user (n : Nat) : Nat := Selfcheck.Expr.liftN n n n
+";
+    refused(PARTIAL, "user", "does not prove");
+    // An axiom, not a theorem.
+    const ASSUMED: &str = "\
+def Selfcheck.Expr.liftN (n k e : Nat) : Nat := n + k + e
+def Selfcheck.Expr.liftF (n k e : Nat) : Nat := k + e
+axiom Selfcheck.Expr.liftN_eq (n k e : Nat) :
+    Selfcheck.Expr.liftN n k e = Selfcheck.Expr.liftF n k e
+def user (n : Nat) : Nat := Selfcheck.Expr.liftN n n n
+";
+    refused(ASSUMED, "user", "does not prove");
+}

@@ -196,9 +196,10 @@ structure Sound (env : Env) (U : Nat) (r : Fns) : Prop where
   infer : ∀ {Γ : Ctx} {e T : Expr}, r.infer Γ e = .some T → HasType env U Γ e T
   whnf : ∀ (Γ : Ctx) (e : Expr), IsDefEq env U Γ e (r.whnf Γ e)
   isDefEq : ∀ {Γ : Ctx} {a b : Expr}, r.isDefEq Γ a b = true → IsDefEq env U Γ a b
+  argType : ∀ {Γ : Ctx} {a T : Expr}, r.argType Γ a = .some T → HasType env U Γ a T
 
 theorem bot_sound (env : Env) (U : Nat) : Sound env U bot :=
-  Sound.mk (fun h => by cases h) (fun _ e => IsDefEq.refl e) (fun h => by cases h)
+  Sound.mk (fun h => by cases h) (fun _ e => IsDefEq.refl e) (fun h => by cases h) (fun h => by cases h)
 
 section
 variable {env : Env} {U : Nat} {r sc : Fns}
@@ -873,12 +874,12 @@ theorem argOK_sound (hr : Sound env U r) {Γ : Ctx} {a A : Expr} (h : argOK env 
   unfold argOK at h
   cases bor_true h with
   | inl hq =>
-    cases hk : quickType env r a Γ with
+    cases hk : r.argType Γ a with
     | none => rw [hk] at hq; cases hq
     | some T =>
       rw [hk] at hq
       try dsimp only at hq
-      have ht := quickType_sound hr a hk
+      have ht := hr.argType hk
       cases bor_true hq with
       | inl he =>
         rw [Expr.beq_eq _ _ he] at ht
@@ -1628,6 +1629,7 @@ theorem stepDefEq_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
 
 theorem step_sound (hsc : Sound env U sc) (hr : Sound env U r) : Sound env U (step env U sc r) :=
   Sound.mk (fun h => stepInfer_sound hr h) (fun Γ e => stepWhnf_sound hr Γ e) (fun h => stepDefEq_sound hsc hr h)
+    (fun h => quickType_sound hsc _ h)
 
 end
 
