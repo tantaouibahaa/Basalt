@@ -1602,7 +1602,7 @@ theorem stepDefEq_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
   by_cases hb : Expr.beq a b = true
   · rw [Expr.beq_eq a b hb]
     exact IsDefEq.refl b
-  · have h : (lazySteps env sc r Γ a b || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
+  · have h : ((!(isLit a || isLit b) && lazySteps env sc r Γ a b) || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
         etaStruct env r Γ (r.whnf Γ a) (r.whnf Γ b) || etaStruct env r Γ (r.whnf Γ b) (r.whnf Γ a) ||
         unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)) = true := by
       unfold stepDefEq at h
@@ -1619,7 +1619,7 @@ theorem stepDefEq_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
           cases bor_true h3 with
           | inl h5 =>
             cases bor_true h5 with
-            | inl h6 => exact lazySteps_sound hsc hr h6
+            | inl h6 => exact lazySteps_sound hsc hr (band_true h6).2
             | inr h6 => exact IsDefEq.trans wa (IsDefEq.trans (defEqCore_sound hr _ _ h6) (IsDefEq.symm wb))
           | inr h5 => exact proofIrrel_sound hr h5
         | inr h4 => exact IsDefEq.trans wa (IsDefEq.trans (etaStruct_sound hr h4) (IsDefEq.symm wb))

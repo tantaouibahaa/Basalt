@@ -961,6 +961,7 @@ pub const MEMO: &[(&str, &[bool])] = &[
     ("Selfcheck.Expr.instL", &[true, true]),
     ("Selfcheck.Expr.beq", &[true, true]),
     ("Selfcheck.closedE", &[true, true]),
+    ("Selfcheck.quickType", &[false, false, true, true]),
     // `infer env U r Γ e` and `isDefEq env sc r Γ a b`.
     ("Selfcheck.stepInfer", &[false, true, false, true, true]),
     ("Selfcheck.stepDefEq", &[false, false, false, true, true, true]),

@@ -800,11 +800,16 @@ def deltaStep (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
   | .some v => .some v
   | .none => unfoldHead env r Γ e
 
+/-- `e` is a number literal. -/
+def isLit : Expr → Bool
+  | .lit _ => true
+  | _ => false
+
 /-- Conversion one step at a time (DESIGN.md §8 steps 3–5): first the steps
 that unfold no definition, so that `(fun y => 1 + y) x ≡ 1 + x` is seen
 before either side is evaluated; then lazy delta. When only one side has a
 definition to unfold, that side is: `x + 1 ≡ Nat.succ x` must not evaluate
-`x`. -/
+`x`. It is not used against a literal: the other side is evaluated then. -/
 def lazySteps (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
   match coreStep env r Γ a with
   | .some a' => r.isDefEq Γ a' b
@@ -821,7 +826,7 @@ def lazySteps (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
 def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
   if Expr.beq a b then true
   else
-    lazySteps env sc r Γ a b || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
+    (!(isLit a || isLit b) && lazySteps env sc r Γ a b) || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
       etaStruct env r Γ (r.whnf Γ a) (r.whnf Γ b) || etaStruct env r Γ (r.whnf Γ b) (r.whnf Γ a) ||
       unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)
 
