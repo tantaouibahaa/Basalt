@@ -26,9 +26,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The default fuel. It bounds the recursion depth, and one level for every
-/// 50000 units goes to the shortcut of lazy delta (`Selfcheck.fns`): pt-os
-/// needs about 40 levels. The comparison with `decide` runs with 1000000.
-pub const FUEL: u64 = 3_000_000;
+/// 50000 units goes to the shortcut of lazy delta (`Selfcheck.fns`): of
+/// pt-os's theorems, `InitRust.pl011_init_total` needs more than 60 levels,
+/// or a loop of a million steps is unfolded. The comparison with `decide`
+/// runs with 1000000.
+pub const FUEL: u64 = 10_000_000;
 
 /// What the reference checker answers on an export.
 #[derive(Clone, Debug, PartialEq, Eq)]

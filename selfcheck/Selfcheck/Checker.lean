@@ -19,8 +19,9 @@ form:
   infer-only mode, since every inferred type must come with a derivation;
 * `whnf` does beta, zeta, zeta-delta and delta, unfolding definitions
   eagerly (no reducibility hints);
-* `isDefEq` tries alpha-equality, then lazy delta for two applications of
-  definitions (`lazyDelta`), then compares weak head normal forms
+* `isDefEq` tries alpha-equality, then reduces the sides one step at a time
+  (`lazySteps`: everything but delta first, then `lazyDelta`), then compares
+  weak head normal forms
   structurally (sorts by level equivalence, binders, application
   congruence, constants with equivalent levels), then function eta, then
   proof irrelevance.
@@ -851,9 +852,9 @@ def fnsWith (env : Env) (U k : Nat) : Nat → Fns
 for every 50000. Soundness holds for any share (`shortcut_sound`); the share
 decides what finishes. `decide` pays for every level it unfolds, so the
 corpus runs with 1000000 units, and 20 levels. The extracted checker
-remembers its results, and pt-os needs about 40 levels: with fewer,
-`x + 4 ≡ x + 4` at 64 bits is abandoned and unfolded into a loop of `2 ^ 64`
-steps. -/
+remembers its results and runs with more: with 20 levels, `x + 4 ≡ x + 4` at
+64 bits is abandoned and unfolded into a loop of `2 ^ 64` steps, and one of
+pt-os's theorems needs more than 60. -/
 def fns (env : Env) (U n : Nat) : Fns := fnsWith env U (Nat.div n 50000) n
 
 /-! ## Inductive blocks (DESIGN.md §10) -/
