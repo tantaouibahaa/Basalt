@@ -63,16 +63,13 @@ const BLOCKED: &[(&str, &str)] = &[(
      them one by one and does not finish in two minutes",
 )];
 
-/// Cases compared only with `REFCHECK_HEAVY=1` (each takes 15 s or more).
+/// Cases compared only with `REFCHECK_HEAVY=1` (each takes 5 s or more).
 const HEAVY: &[&str] = &[
-    // A chain of 60 symbolic additions: about 20 s and 1 GB (out of reach
-    // of `decide`, see selfcheck/README.md).
+    // A chain of 60 symbolic additions: 8 s (out of reach of `decide`, see
+    // selfcheck/README.md).
     "nat_accel_symbolic",
-    // Seven nested structure updates, each using its source six times: the
-    // checker's substitutions (`Expr.inst`, `Expr.liftN`) are structural
-    // recursions, which turn the shared graph into a tree of 6^7 nodes
-    // (the kernels substitute with sharing, DESIGN.md §7a): about a minute
-    // and 3 GB each.
+    // Seven nested structure updates, each using its source six times:
+    // 10 to 20 s each.
     "nested_updates",
 ];
 

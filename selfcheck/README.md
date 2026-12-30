@@ -341,8 +341,12 @@ rule for its major premise's constructor, `Nat` values are big integers
 with the accelerated operations computed exactly when the kernel
 accelerates them, types and proofs are erased, and anything else
 (computational quotients, opaque constants, non-propositional axioms,
-string literals) is refused. Lookups and one level of `whnf` are memoized
-(`extract::MEMO`). CI regenerates `extracted.rs` and requires it
+string literals) is refused. Lookups, the functions that walk a term
+(substitution, equality) and one level of `whnf`, inference and conversion
+are memoized (`extract::MEMO`). For the functions that walk a term the
+extractor replaces each recursive result by a call of the function itself,
+so that shared subterms are walked once; the kernel checks that each case
+is definitionally equal to the original. CI regenerates `extracted.rs` and requires it
 byte-identical.
 
 A verdict is the value of `firstReject 1000000 .nil decls 0`, so no
@@ -354,15 +358,16 @@ it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
 - On real exports (`refcheck/tests/corpus.rs`) it agrees with `checker2`
   and the kernel on 190 files, the Prelude included (3–4 s against 206 s
   by `decide`); nightly (`REFCHECK_HEAVY=1`) on 194, adding
-  `nat_accel_symbolic` (22 s), `nested_updates`, `nested_updates_wrong`
+  `nat_accel_symbolic` (8 s), `nested_updates` (19 s), `nested_updates_wrong`
   and its own source (`Selfcheck.Checker` with the Prelude). `difftest`
   uses it as a third checker on mutants (`refcheck_agrees_on_mutants`).
 - It decides `nat_accel_user_add` and `nat_accel_symbolic`, out of
-  `decide`'s reach, but not `nested_too_many_aux`. Its substitutions
-  keep no sharing, so `nested_updates` takes about a minute and 3 GB.
+  `decide`'s reach, but not `nested_too_many_aux`.
 - **Not yet: pt-os's export.** The isolation proof (`PtOs.El0Step`,
   `PtOs.Examples` and imports, 310,000 lines, 0.9 s for `checker2`) gave
-  no verdict after 13 minutes and 7.7 GB, so it is not run.
+  no verdict after 13 minutes and 7.7 GB before shared terms were walked
+  once. Since then the smaller export of `PtOs.Layout` (199,000 lines) had
+  none after 5 minutes, with a peak of 2.2 GB. It is not run.
 - It is 30 to 60 times faster than `decide`, and one to two orders of
   magnitude slower than `checker2`, which caches what it recomputes.
 
@@ -463,10 +468,9 @@ change a verdict).
   recursion budget (4000, DESIGN.md §7a) is far below the elaborator's
   (20000); the reference checker met it on nested evaluation
   (`nat_arith`, fixed; `nat_accel_user_add`, still blocked).
-- The kernel's `Expr` equality (`expr_eq`) has no memo for pairs of
-  shared nodes, so cache lookups walk separately built equal terms as
-  trees; this makes `nat_accel_symbolic` exponential. A memo like Lean's
-  `eqv_manager` would likely fix it.
+- The kernel's `Expr` equality (`expr_eq`) had no memo for pairs of
+  shared nodes, so cache lookups walked separately built equal terms as
+  trees (fixed after 1.0: it remembers the pairs it met).
 - The Prelude's `Nat` operations are the same `Nat.rec` loops as the
   reference bodies (DESIGN.md §9a), so their equations hold by `rfl` and
   the kernel evaluates them with big integers inside `decide`; the
