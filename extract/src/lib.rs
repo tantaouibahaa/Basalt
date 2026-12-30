@@ -46,7 +46,7 @@
 
 use kernel::env::{ConstantInfo, InductiveVal, RecursorVal};
 use kernel::nat::NatOp;
-use kernel::{Environment, Expr, ExprKind, Literal, Name, TypeChecker};
+use kernel::{BinderInfo, Environment, Expr, ExprKind, Level, Literal, Name, TypeChecker};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -145,6 +145,33 @@ fn lam_arity(e: &Expr) -> usize {
         e = b;
     }
     k
+}
+
+/// The type of `e`'s `i`-th leading binder.
+fn param_type(e: &Expr, i: usize) -> &Expr {
+    match strip_lams(e, i).map(Expr::kind) {
+        Some(ExprKind::Lam(_, _, t, _)) => t,
+        _ => unreachable!("fewer binders than counted"),
+    }
+}
+
+/// `body` under the first `n` binders of `like`.
+fn wrap(like: &Expr, n: usize, body: Expr) -> Expr {
+    if n == 0 {
+        return body;
+    }
+    match like.kind() {
+        ExprKind::Lam(x, bi, t, b) => Expr::lam(x.clone(), *bi, t.clone(), wrap(b, n - 1, body)),
+        _ => unreachable!("fewer binders than counted"),
+    }
+}
+
+/// The universe arguments of a constant.
+fn const_levels(e: &Expr) -> &[Level] {
+    match e.kind() {
+        ExprKind::Const(_, ls) => ls,
+        _ => &[],
+    }
 }
 
 /// The loose bound variables of `e` (as indices relative to `e`'s context).
@@ -544,6 +571,8 @@ impl<'a> Extractor<'a> {
         };
         self.fresh = 0;
         let k = lam_arity(value);
+        let shared = MEMO.iter().any(|(m, _)| *m == name_str(n));
+        let value = if shared { &self.reenter(n, value, k)? } else { value };
         let body = strip_lams(value, k).expect("arity");
         let mut cx: Cx = Vec::new();
         let mut params = Vec::new();
@@ -584,6 +613,107 @@ impl<'a> Extractor<'a> {
             );
         }
         Ok(())
+    }
+
+    /// `value`, the value of the memoized definition `n`, with its recursive
+    /// results computed by `n` itself, so that `rt::memo` shares them. A
+    /// definition by structural recursion is
+    /// `fun x… => I.rec motive (fun fields ih… => m) y z…`, where `y, z…` are
+    /// parameters; the minor premise becomes
+    /// `fun fields ih… => m[ihᵢ := fun z… => n … fieldᵢ …]`. The two are
+    /// equal by unfolding `n`, which the kernel checks here for every minor
+    /// premise, so this adds nothing to the trusted base. A definition that
+    /// is not recursive is returned as it is.
+    fn reenter(&self, n: &Name, value: &Expr, k: usize) -> R<Expr> {
+        let body = strip_lams(value, k).expect("arity");
+        let (f, args) = body.get_app_fn_args();
+        let ExprKind::Const(rec, _) = f.kind() else { return Ok(value.clone()) };
+        let Some(ConstantInfo::Recursor(rv)) = self.env.get(rec) else { return Ok(value.clone()) };
+        let ConstantInfo::Definition { cval, .. } = self.get(n)? else {
+            return self.refuse("not a definition");
+        };
+        let major = rv.major_idx() as usize;
+        let first_minor = (rv.nparams + rv.nmotives) as usize;
+        let pre = first_minor + rv.nminors as usize;
+        if args.len() <= major || rv.nindices != 0 {
+            return self.refuse("a memoized definition with an unexpected recursor");
+        }
+        // The parameters that vary: the major premise, then the extra arguments.
+        let mut varying = Vec::new();
+        for a in &args[major..] {
+            match a.kind() {
+                ExprKind::BVar(i) if !varying.contains(i) => varying.push(*i),
+                _ => return self.refuse("a memoized recursion whose arguments are not distinct parameters"),
+            }
+        }
+        if args[..pre].iter().any(|a| loose_bvars(a).iter().any(|i| varying.contains(i))) {
+            return self.refuse("a memoized recursion whose cases mention a varying parameter");
+        }
+        let extras = u32::try_from(varying.len() - 1).expect("arity");
+        let k32 = u32::try_from(k).expect("arity");
+        let us: Vec<Level> = cval.lparams.iter().cloned().map(Level::param).collect();
+        let mut new_args = args.clone();
+        for (j, rule) in rv.rules.iter().enumerate() {
+            let nf = rule.nfields;
+            let total = lam_arity(&rule.rhs);
+            let Some(rhs) = strip_lams(&rule.rhs, pre + nf as usize) else {
+                return self.refuse("a rule's right-hand side has too few abstractions");
+            };
+            if total != pre + nf as usize {
+                return self.refuse("a rule's right-hand side has too many abstractions");
+            }
+            // `rhs` is `minor fields ih…`; each `ih` is `I.rec … field`.
+            let ihs = rhs.get_app_args().split_off(nf as usize);
+            let nih = u32::try_from(ihs.len()).expect("arity");
+            let mut calls = Vec::new();
+            for ih in &ihs {
+                let field = match (ih.get_app_fn().kind(), ih.get_app_args().last().map(Expr::kind)) {
+                    (ExprKind::Const(r, _), Some(ExprKind::BVar(i))) if r == rec && *i < nf => *i,
+                    _ => return self.refuse("a memoized recursion through another type"),
+                };
+                // Under the fields and the extra arguments.
+                let mut call = Expr::cnst(n.clone(), us.clone());
+                for p in (0..k32).rev() {
+                    call = Expr::app(
+                        call,
+                        Expr::bvar(match varying.iter().position(|v| *v == p) {
+                            Some(0) => field + extras,
+                            Some(t) => extras - u32::try_from(t).expect("arity"),
+                            None => p + nf + extras,
+                        }),
+                    );
+                }
+                // The types of the extra arguments: `n`'s parameters' types.
+                // They may not depend on other parameters.
+                for t in (1..varying.len()).rev() {
+                    let ty = param_type(value, k - 1 - varying[t] as usize);
+                    if ty.has_loose_bvars() {
+                        return self.refuse("a memoized recursion with a dependent argument");
+                    }
+                    call = Expr::lam(Name::from("z"), BinderInfo::Default, ty.clone(), call);
+                }
+                calls.push(call);
+            }
+            let minor = &args[first_minor + j];
+            let Some(m) = strip_lams(minor, (nf + nih) as usize) else {
+                return self.refuse("a memoized recursion with an eta-reduced case");
+            };
+            let new = m.instantiate_rev(&calls);
+            // The old case: the rule's right-hand side at these arguments.
+            let old = Expr::apps(
+                rule.rhs.instantiate_lparams(&rv.cval.lparams, const_levels(f)),
+                args[..pre].iter().map(|a| a.lift_loose_bvars(0, nf)).chain((0..nf).rev().map(Expr::bvar)),
+            );
+            let close = |e: Expr| wrap(value, k, wrap(minor, nf as usize, e));
+            let (a, b) = (close(old), close(new.clone()));
+            let mut tc = TypeChecker::new(self.env, &cval.lparams);
+            let same = tc.infer(&a).and_then(|_| tc.infer(&b)).and_then(|_| tc.is_def_eq(&a, &b));
+            if !matches!(same, Ok(true)) {
+                return self.refuse(format!("case {j} is not equal to its recursive form: {same:?}"));
+            }
+            new_args[first_minor + j] = wrap(minor, (nf + nih) as usize, new.lift_loose_bvars(0, nih));
+        }
+        Ok(wrap(value, k, Expr::apps(f.clone(), new_args)))
     }
 
     /// Emit a recursor: evaluate the major premise, then continue with the
@@ -798,11 +928,17 @@ impl<'a> Extractor<'a> {
 /// Definitions whose results are shared between calls with the same
 /// arguments (`rt::memo`), as the kernel's caches share them when it
 /// evaluates the checker by `decide`: the environment's lookups and gates,
-/// which the checker asks again at every step, and one level of weak head
-/// normalization (the kernel's `whnf` cache). Each parameter is compared
-/// by identity or, when flagged, by structure. They are strict in their
-/// arguments, which are data. Sharing does not change a result: the code
-/// is pure.
+/// which the checker asks again at every step, substitution and the other
+/// functions that walk a term, and one level of weak head normalization,
+/// inference and conversion (the kernel's caches). Each parameter is
+/// compared by identity or, when flagged, by structure. Their arguments are
+/// data, evaluated first; evaluating one the definition would not need can
+/// cost time but not change a result. Sharing does not change a result: the
+/// code is pure.
+///
+/// The functions that walk a term are recursive: `Extractor::reenter` makes
+/// their recursive calls go through the memo, so a shared subterm is walked
+/// once.
 ///
 /// Invariant: every parameter listed here has one fixed type (`Env`,
 /// `Fns`, `Ctx`, `Expr`, `NatOp`, `Nat`). Structural keys (`rt`) record a
@@ -819,7 +955,15 @@ pub const MEMO: &[(&str, &[bool])] = &[
     ("Selfcheck.eqStd", &[false]),
     ("Selfcheck.accelOn", &[false, false]),
     // `whnf env r Γ e`, keyed by the structure of `e`.
-    ("Selfcheck.stepWhnf", &[false, false, false, true]),
+    ("Selfcheck.stepWhnf", &[false, false, true, true]),
+    ("Selfcheck.Expr.liftN", &[true, true, true]),
+    ("Selfcheck.Expr.instN", &[true, true, true]),
+    ("Selfcheck.Expr.instL", &[true, true]),
+    ("Selfcheck.Expr.beq", &[true, true]),
+    ("Selfcheck.closedE", &[true, true]),
+    // `infer env U r Γ e` and `isDefEq env sc r Γ a b`.
+    ("Selfcheck.stepInfer", &[false, true, false, true, true]),
+    ("Selfcheck.stepDefEq", &[false, false, false, true, true, true]),
 ];
 
 /// The roots of the reference checker.

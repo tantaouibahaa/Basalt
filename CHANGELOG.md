@@ -6,6 +6,7 @@
 - `basalt-leanexport` (`leanexport/`) writes exports in Lean's format, and `tools/con-leche.sh` checks them with con-leche, a checker proved consistent relative to set theory. It accepts the Prelude and `PtOs.Life.ptos_v1_isolation`.
 - `PtOs.walk_eq` has a proof in two steps, which con-leche can check; its statement is the same.
 - `basalt-refcheck` lists the axioms a file declares, and `--strict` rejects a file with a non-standard one.
+- The extracted reference checker walks shared terms once: `nested_updates` takes 19 s instead of a minute, and it gets about twice as far through the export of `PtOs.Layout` in a minute, though it did not finish it in five.
 
 ## 1.0.0 — 2026-12-20
 

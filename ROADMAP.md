@@ -16,16 +16,19 @@ release contains.
   `PtOs.Life.ptos_v1_isolation`. con-leche's theorem says that what it
   accepts has a model in set theory with a chain of universes. The verdict is
   about pt-os's theorem, not about Basalt's rules (`leanexport/README.md`).
-- `basalt-refcheck` lists the axioms a file uses, with `--strict`.
-- The kernel's `expr_eq` remembers the pairs it has compared.
+- Done: `basalt-refcheck` lists the axioms a file uses, with `--strict`.
+- Done: the kernel's `expr_eq` remembers the pairs it has compared.
 
 ## 1.2: the reference checker on pt-os
 
 - `basalt-refcheck` accepts the export of the headline theorem. On a
   smaller export (about 310,000 lines, under a second for `checker2`) it
-  had no verdict after 13 minutes and 7.7 GB. First share the results of
-  substitution and comparison; if that is not enough, add caches to the
-  reference checker and prove them sound.
+  had no verdict after 13 minutes and 7.7 GB.
+- Done: substitution, comparison, inference and conversion share their
+  results. That is not enough: the export of `PtOs.Layout` (199,000 lines)
+  did not finish in 5 minutes. In the declaration measured, `whnf` and
+  `infer` answered the same question 3 and 5 times, once per fuel level.
+- Add caches to the reference checker and prove them sound.
 
 ## 1.3: evidence for the Rust translator
 

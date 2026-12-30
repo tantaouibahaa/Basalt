@@ -504,8 +504,8 @@ thread_local! {
 /// `f()`, the body of definition `id` applied to `args`, computed once for
 /// arguments with equal values, as the kernel's caches share the
 /// evaluation of equal terms: the extracted code is pure, so equal
-/// arguments give equal results. Each argument is evaluated (the memoized
-/// definitions are strict in them) and compared by its identity, or, when
+/// arguments give equal results. Each argument is evaluated (it is data, so
+/// this ends) and compared by its identity, or, when
 /// its flag is set, in full, by its structure (it is data, evaluated in
 /// full first). The entry keeps the arguments alive, so their identities
 /// are not reused while it exists.
