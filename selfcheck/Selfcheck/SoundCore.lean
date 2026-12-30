@@ -1497,7 +1497,7 @@ theorem lazyDelta_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
           exact IsDefEq.trans (unfoldHead_sound hr ha')
             (IsDefEq.trans (hr.isDefEq hu) (IsDefEq.symm (unfoldHead_sound hr hb')))
       · rw [if_neg hc] at h
-        by_cases hle : Nat.ble ha.1 hb.1 = true
+        by_cases hle : (isProjFn env hb.1 || (!isProjFn env ha.1 && Nat.ble ha.1 hb.1)) = true
         · rw [if_pos hle] at h
           obtain ⟨b', hb', hu⟩ := obool_true h
           exact IsDefEq.trans (hr.isDefEq hu) (IsDefEq.symm (unfoldHead_sound hr hb'))

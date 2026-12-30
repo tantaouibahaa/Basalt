@@ -744,13 +744,31 @@ def isDefn (env : Env) (c : Nat) : Bool :=
   | .some ci => Option.isSome ci.value
   | .none => false
 
+/-- The term is a projection under abstractions. -/
+def isProjBody : Expr → Bool
+  | .lam _ b => isProjBody b
+  | .proj _ _ _ => true
+  | _ => false
+
+/-- `c` is a projection function (`OfNat.ofNat`, `HAdd.hAdd`). -/
+def isProjFn (env : Env) (c : Nat) : Bool :=
+  match Env.findC env c with
+  | .some ci =>
+    (match ci.value with
+     | .some v => isProjBody v
+     | .none => false)
+  | .none => false
+
 /-- Lazy delta (DESIGN.md §8 steps 4–5), for two applications of
 definitions: Nat acceleration first; then, when the heads are the same
 constant, its arguments are compared before anything is unfolded (by `sc`,
 a checker with little fuel, so that a comparison that would go deep is
 abandoned and both sides unfolded instead, as the kernels bound their
-same-head shortcut), and otherwise the head declared later is unfolded
-first. Constants are numbered
+same-head shortcut), and otherwise a projection function is unfolded first,
+then the head declared later. Projection functions are reducible for the
+kernel: `BitVec.ofNat 64 (x + 4) ≡ 1074266176` must show the `BitVec.ofNat`
+of the literal, and not unfold the one on the left into the recursion of
+`Nat.mod`. For the others, constants are numbered
 in declaration order and a definition only mentions earlier ones, so the
 later head cannot appear in the unfolding of the other one: unfolding it
 first is what reducibility heights achieve in the kernel. -/
@@ -767,7 +785,7 @@ def lazyDelta (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
               if Nat.beq h.1 h'.1 then
                 (Level.equivs h.2 h'.2 && allDefEq sc Γ (Expr.spine a).2 (Expr.spine b).2) ||
                   obool (unfoldHead env r Γ a) (fun a' => obool (unfoldHead env r Γ b) (fun b' => r.isDefEq Γ a' b'))
-              else if Nat.ble h.1 h'.1 then obool (unfoldHead env r Γ b) (fun b' => r.isDefEq Γ a b')
+              else if isProjFn env h'.1 || (!isProjFn env h.1 && Nat.ble h.1 h'.1) then obool (unfoldHead env r Γ b) (fun b' => r.isDefEq Γ a b')
               else obool (unfoldHead env r Γ a) (fun a' => r.isDefEq Γ a' b)))))
 
 /-- Structure eta (DESIGN.md §8 step 9): `s = S.mk ps a₁ … aₙ`, `t : S ps`
