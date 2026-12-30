@@ -557,16 +557,17 @@ is evaluated (`NatOp.eval`: `pow` and `shiftLeft` only up to the exponent
 limit), and `Nat.succ` of a numeral is a literal. The arity is checked
 before the arguments are reduced.
 
-Unlike the kernel, the argument of `Nat.succ` is not reduced: this checker
-has no `whnf` cache, and reducing it would make `whnf` of a chain
-`Nat.add (… (Nat.add c 1) …) 1` exponential (each level would reduce the
-level below twice). A `Nat.succ` of a non-numeral is compared with a
-literal by `litDefEq` instead. -/
+As in the kernel, the argument of a closed `Nat.succ` is evaluated: without
+that, `1 + Nat.succ (2 ^ 64)` has an argument that is no numeral, and
+`Nat.add` unfolds into `2 ^ 64` steps. On a chain
+`Nat.add (… (Nat.add c 1) …) 1` over a stuck `c` each level evaluates the
+level below twice, which only a memo of `whnf` makes linear; the extracted
+checker has one (`extract::MEMO`). -/
 def natAccel (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (args : List Expr) : Option Expr :=
   if Nat.beq c WK.natSucc then
     oguard (natStd env)
       (match args with
-       | .cons x .nil => obind (numVal x) (fun n => .some (.lit (n + 1)))
+       | .cons x .nil => oguard (closedE 0 x) (obind (numVal (r.whnf Γ x)) (fun n => .some (.lit (n + 1))))
        | _ => .none)
   else
     obind (NatOp.ofConst c) (fun op =>
@@ -593,22 +594,52 @@ def betaApps (env : Env) (r : Fns) (Γ : Ctx) : List Expr → Expr → Expr
        if argOK env r Γ a A then betaApps env r Γ as (Expr.inst b a) else Expr.apps (.lam A b) (.cons a as))
   | as, f => Expr.apps f as
 
-/-- `h args` with the head `h` reduced once, if it is a definition, a
-projection of a constructor application or an abstraction. `whnf` reduces the result as a
-whole, so that acceleration sees an operation with all its arguments:
-`2 ^ 36 * 4096` is a projection of the `Mul Nat` instance applied to two
-numbers, and reducing its function part first would unfold `Nat.mul` into
-its recursion. -/
-def headStep (env : Env) (r : Fns) (Γ : Ctx) (h : Expr) (args : List Expr) : Option Expr :=
-  match h with
+/-- Unfold the head constant of an application once (delta), then contract
+the beta redexes that exposes. -/
+def unfoldHead (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
+  match (Expr.spine e).1 with
   | .const c ls =>
     (match Env.findC env c with
      | .some ci =>
        (match ci.value with
-        | .some v => if Nat.beq (List.length ls) ci.lparams then .some (betaApps env r Γ args (Expr.instL ls v)) else .none
+        | .some v =>
+          if Nat.beq (List.length ls) ci.lparams then .some (betaApps env r Γ (Expr.spine e).2 (Expr.instL ls v))
+          else .none
         | .none => .none)
      | .none => .none)
-  | .proj s i e => obind (projStep env r Γ s i (strCtor env (r.whnf Γ e))) (fun a => .some (betaApps env r Γ args a))
+  | _ => .none
+
+/-- One iota or quotient step at the head of an application: the prefix that
+ends with the major premise is reduced, and the other arguments stay. -/
+def iotaHead (env : Env) (r : Fns) (Γ : Ctx) : Expr → Option Expr
+  | .app f a =>
+    (match reduceApp env r Γ f a with
+     | .some e => .some e
+     | .none => obind (iotaHead env r Γ f) (fun f' => .some (.app f' a)))
+  | _ => .none
+
+/-- One step that unfolds no definition (the kernel's `whnf_core`): beta,
+zeta, a projection, iota or a quotient at the head of an application. -/
+def coreStep (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
+  match (Expr.spine e).1 with
+  | .lam A b =>
+    let e' := betaApps env r Γ (Expr.spine e).2 (.lam A b)
+    if Expr.beq e e' then .none else .some e'
+  | .proj s i x =>
+    obind (projStep env r Γ s i (strCtor env (r.whnf Γ x))) (fun a => .some (betaApps env r Γ (Expr.spine e).2 a))
+  | .letE _ v b => .some (Expr.apps (Expr.inst b v) (Expr.spine e).2)
+  | .const _ _ => iotaHead env r Γ e
+  | _ => .none
+
+/-- Reduce the head of an application once, if it is a definition or a
+projection. `whnf` then reduces the result as a whole, so that acceleration
+sees an operation with all its arguments: `2 ^ 36 * 4096` is a projection of
+the `Mul Nat` instance applied to two numbers, and reducing its function
+part first would unfold `Nat.mul` into its recursion. -/
+def headStep (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
+  match (Expr.spine e).1 with
+  | .const _ _ => unfoldHead env r Γ e
+  | .proj _ _ _ => coreStep env r Γ e
   | _ => .none
 
 /-- Weak head normalization: Nat acceleration, beta, zeta, zeta-delta,
@@ -619,7 +650,7 @@ def stepWhnf (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr
     (match natStep env r Γ (.app f a) with
      | .some v => v
      | .none =>
-       (match headStep env r Γ (Expr.spine (.app f a)).1 (Expr.spine (.app f a)).2 with
+       (match headStep env r Γ (.app f a) with
         | .some e => r.whnf Γ e
         | .none => whnfApp env r Γ (r.whnf Γ f) a))
   | .letE _ v b => r.whnf Γ (Expr.inst b v)
@@ -699,21 +730,6 @@ def isDefn (env : Env) (c : Nat) : Bool :=
   | .some ci => Option.isSome ci.value
   | .none => false
 
-/-- Unfold the head constant of an application once (delta), then contract
-the beta redexes that exposes. -/
-def unfoldHead (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
-  match (Expr.spine e).1 with
-  | .const c ls =>
-    (match Env.findC env c with
-     | .some ci =>
-       (match ci.value with
-        | .some v =>
-          if Nat.beq (List.length ls) ci.lparams then .some (betaApps env r Γ (Expr.spine e).2 (Expr.instL ls v))
-          else .none
-        | .none => .none)
-     | .none => .none)
-  | _ => .none
-
 /-- Lazy delta (DESIGN.md §8 steps 4–5), for two applications of
 definitions: Nat acceleration first; then, when the heads are the same
 constant, its arguments are compared before anything is unfolded (by `sc`,
@@ -765,11 +781,22 @@ def unitLike (env : Env) (r : Fns) (Γ : Ctx) (t s : Expr) : Bool :=
         Nat.beq sl.2.2 0 && Nat.beq (List.length (Expr.spine W).2) sl.1 &&
           obool (r.infer Γ s) (fun T' => r.isDefEq Γ T' W))))
 
+/-- Lazy delta after every step that unfolds no definition (DESIGN.md §8
+step 3): `(fun y => 1 + y) x ≡ 1 + x` is seen before either side is
+evaluated. -/
+def lazySteps (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
+  match coreStep env r Γ a with
+  | .some a' => r.isDefEq Γ a' b
+  | .none =>
+    (match coreStep env r Γ b with
+     | .some b' => r.isDefEq Γ a b'
+     | .none => lazyDelta env sc r Γ a b)
+
 /-- Definitional equality (DESIGN.md §8, simplified). -/
 def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
   if Expr.beq a b then true
   else
-    lazyDelta env sc r Γ a b || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
+    lazySteps env sc r Γ a b || defEqCore env r Γ (r.whnf Γ a) (r.whnf Γ b) || proofIrrel r Γ a b ||
       etaStruct env r Γ (r.whnf Γ a) (r.whnf Γ b) || etaStruct env r Γ (r.whnf Γ b) (r.whnf Γ a) ||
       unitLike env r Γ (r.whnf Γ a) (r.whnf Γ b)
 
