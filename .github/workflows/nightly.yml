@@ -55,3 +55,22 @@ jobs:
         run: cargo test --release --locked ${{ matrix.target }} --no-run
       - name: Run with ${{ matrix.env }}
         run: env ${{ matrix.env }} cargo test --release --locked ${{ matrix.target }} -- ${{ matrix.filter }} --nocapture
+
+  con-leche:
+    name: con-leche on pt-os's headline theorem
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: cargo build --release --locked -p basalt-tactic -p basalt-export -p basalt-leanexport
+      - name: Check
+        run: |
+          echo 'import PtOs.Lifecycle' > "$RUNNER_TEMP/headline.lean"
+          tools/con-leche.sh "$RUNNER_TEMP/con-leche" "$RUNNER_TEMP/headline.lean" -I rust -I arm64/model -I ptos-spec
