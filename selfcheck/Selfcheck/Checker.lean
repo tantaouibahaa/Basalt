@@ -551,13 +551,20 @@ def numerals (r : Fns) (Γ : Ctx) : List Expr → Option (List Nat)
   | .nil => .some .nil
   | .cons a as => obind (numVal (r.whnf Γ a)) (fun n => obind (numerals r Γ as) (fun ns => .some (.cons n ns)))
 
+/-- The arguments have no free variables. -/
+def closedArgs : List Expr → Bool
+  | .nil => true
+  | .cons a as => closedE 0 a && closedArgs as
+
 /-- Acceleration of `c args` (DESIGN.md §9a): an enabled operation
 (`accelOn`) applied to arguments whose weak head normal forms are numerals
 is evaluated (`NatOp.eval`: `pow` and `shiftLeft` only up to the exponent
 limit), and `Nat.succ` of a numeral is a literal. The arity is checked
 before the arguments are reduced.
 
-As in the kernel, the argument of a closed `Nat.succ` is evaluated: without
+As in the kernel, only closed arguments are evaluated: in `x + 1` with a
+large open `x`, looking for its value would unfold all of `x`. The argument
+of a closed `Nat.succ` is evaluated: without
 that, `1 + Nat.succ (2 ^ 64)` has an argument that is no numeral, and
 `Nat.add` unfolds into `2 ^ 64` steps. On a chain
 `Nat.add (… (Nat.add c 1) …) 1` over a stuck `c` each level evaluates the
@@ -571,7 +578,7 @@ def natAccel (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (args : List Expr) : Opt
        | _ => .none)
   else
     obind (NatOp.ofConst c) (fun op =>
-      oguard (Nat.beq (List.length args) (NatOp.arity op) && accelOn env op)
+      oguard (Nat.beq (List.length args) (NatOp.arity op) && closedArgs args && accelOn env op)
         (obind (numerals r Γ args) (NatOp.eval op)))
 
 /-- Acceleration of an application whose head is a constant without
@@ -781,16 +788,34 @@ def unitLike (env : Env) (r : Fns) (Γ : Ctx) (t s : Expr) : Bool :=
         Nat.beq sl.2.2 0 && Nat.beq (List.length (Expr.spine W).2) sl.1 &&
           obool (r.infer Γ s) (fun T' => r.isDefEq Γ T' W))))
 
-/-- Lazy delta after every step that unfolds no definition (DESIGN.md §8
-step 3): `(fun y => 1 + y) x ≡ 1 + x` is seen before either side is
-evaluated. -/
+/-- The head of `e` is a definition or theorem. -/
+def headDefn (env : Env) (e : Expr) : Bool :=
+  match Expr.asConst (Expr.spine e).1 with
+  | .some h => isDefn env h.1
+  | .none => false
+
+/-- Unfold the head of `e` once, or evaluate it if it is arithmetic. -/
+def deltaStep (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
+  match natStep env r Γ e with
+  | .some v => .some v
+  | .none => unfoldHead env r Γ e
+
+/-- Conversion one step at a time (DESIGN.md §8 steps 3–5): first the steps
+that unfold no definition, so that `(fun y => 1 + y) x ≡ 1 + x` is seen
+before either side is evaluated; then lazy delta. When only one side has a
+definition to unfold, that side is: `x + 1 ≡ Nat.succ x` must not evaluate
+`x`. -/
 def lazySteps (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
   match coreStep env r Γ a with
   | .some a' => r.isDefEq Γ a' b
   | .none =>
     (match coreStep env r Γ b with
      | .some b' => r.isDefEq Γ a b'
-     | .none => lazyDelta env sc r Γ a b)
+     | .none =>
+       if headDefn env a then
+         if headDefn env b then lazyDelta env sc r Γ a b
+         else obool (deltaStep env r Γ a) (fun a' => r.isDefEq Γ a' b)
+       else obool (deltaStep env r Γ b) (fun b' => r.isDefEq Γ a b'))
 
 /-- Definitional equality (DESIGN.md §8, simplified). -/
 def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=

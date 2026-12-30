@@ -1504,6 +1504,13 @@ theorem lazyDelta_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
           obtain ⟨a', ha', hu⟩ := obool_true h
           exact IsDefEq.trans (unfoldHead_sound hr ha') (hr.isDefEq hu)
 
+theorem deltaStep_sound (hr : Sound env U r) {Γ : Ctx} {e e' : Expr} (h : deltaStep env r Γ e = .some e') :
+    IsDefEq env U Γ e e' := by
+  unfold deltaStep at h
+  cases hn : natStep env r Γ e with
+  | some v => rw [hn] at h; cases h; exact natStep_sound hr hn
+  | none => rw [hn] at h; exact unfoldHead_sound hr h
+
 theorem lazySteps_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {a b : Expr}
     (h : lazySteps env sc r Γ a b = true) : IsDefEq env U Γ a b := by
   unfold lazySteps at h
@@ -1514,7 +1521,22 @@ theorem lazySteps_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
     try dsimp only at h
     cases hb : coreStep env r Γ b with
     | some b' => rw [hb] at h; exact IsDefEq.trans (hr.isDefEq h) (IsDefEq.symm (coreStep_sound hr hb))
-    | none => rw [hb] at h; exact lazyDelta_sound hsc hr h
+    | none =>
+      rw [hb] at h
+      try dsimp only at h
+      cases h1 : headDefn env a with
+      | true =>
+        rw [h1] at h
+        cases h2 : headDefn env b with
+        | true => rw [h2] at h; exact lazyDelta_sound hsc hr h
+        | false =>
+          rw [h2] at h
+          obtain ⟨a', ha', hu⟩ := obool_true h
+          exact IsDefEq.trans (deltaStep_sound hr ha') (hr.isDefEq hu)
+      | false =>
+        rw [h1] at h
+        obtain ⟨b', hb', hu⟩ := obool_true h
+        exact IsDefEq.trans (hr.isDefEq hu) (IsDefEq.symm (deltaStep_sound hr hb'))
 
 theorem etaStruct_sound (hr : Sound env U r) {Γ : Ctx} {t s : Expr} (h : etaStruct env r Γ t s = true) :
     IsDefEq env U Γ t s := by
