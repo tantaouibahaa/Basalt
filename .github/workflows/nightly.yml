@@ -56,6 +56,23 @@ jobs:
       - name: Run with ${{ matrix.env }}
         run: env ${{ matrix.env }} cargo test --release --locked ${{ matrix.target }} -- ${{ matrix.filter }} --nocapture
 
+  refcheck-ptos:
+    name: Extracted checker on pt-os's headline theorem
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --locked -p basalt-tactic -p basalt-refcheck
+      - name: Export
+        run: |
+          echo 'import PtOs.Lifecycle' > "$RUNNER_TEMP/headline.lean"
+          target/release/basalt -I rust -I arm64/model -I ptos-spec "$RUNNER_TEMP/headline.lean" --export "$RUNNER_TEMP/headline.export"
+          grep -q ptos_v1_isolation "$RUNNER_TEMP/headline.export"
+      - name: Check
+        run: time target/release/basalt-refcheck --strict "$RUNNER_TEMP/headline.export"
+
   con-leche:
     name: con-leche on pt-os's headline theorem
     runs-on: ubuntu-latest
