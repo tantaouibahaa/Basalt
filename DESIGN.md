@@ -31,6 +31,9 @@ declarations that the kernel re-checks from scratch.
   (`extract/src/lib.rs`, `refcheck/src/rt.rs`, the loader in
   `refcheck/src/lib.rs`), `rustc`, the converter (`selfcheck/src/lib.rs`)
   and `num-bigint` (`selfcheck/README.md`, "The extracted checker").
+- **A fourth checker, for Lean.** con-leche checks exports translated by
+  `basalt-leanexport` (`leanexport/README.md`). It is not part of the
+  kernel's TCB, and it says nothing about the consistency of Basalt's rules.
 - **No unchecked insertion.** `Environment::add` is the only public way to
   extend an environment; the crate-private `insert` is used only after
   checking. **[soundness]**
