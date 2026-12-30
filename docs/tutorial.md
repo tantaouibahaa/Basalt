@@ -432,7 +432,7 @@ Basalt covers much of Lean 4's core language, but not all of it:
 - **Very large literals** (around `2 ^ 64`) in `omega` proofs make
   `checker2` slow.
 
-`ROADMAP.md` says what comes after version 1.
+`ROADMAP.md` says what comes next.
 
 ## Where to go next
 

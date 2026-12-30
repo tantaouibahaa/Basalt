@@ -167,7 +167,7 @@ hand.
 
 - [`docs/tutorial.md`](docs/tutorial.md): a tutorial, checked by CI.
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains.
-- [`ROADMAP.md`](ROADMAP.md): what comes after version 1.
+- [`ROADMAP.md`](ROADMAP.md): what comes next.
 - [`DESIGN.md`](DESIGN.md): every kernel decision.
 - [`EXPORT.md`](EXPORT.md): the proof export format.
 - [`ptos-spec/ASSUMPTIONS.md`](ptos-spec/ASSUMPTIONS.md): what the pt-os proofs assume.
