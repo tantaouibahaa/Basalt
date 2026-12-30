@@ -601,13 +601,6 @@ numbers, and reducing its function part first would unfold `Nat.mul` into
 its recursion. -/
 def headStep (env : Env) (r : Fns) (Γ : Ctx) (h : Expr) (args : List Expr) : Option Expr :=
   match h with
-  | .lam A b =>
-    (match args with
-     | .nil => .none
-     | .cons a as =>
-       (match numArg env r Γ A a with
-        | .some n => .some (betaApps env r Γ as (Expr.inst b (.lit n)))
-        | .none => if argOK env r Γ a A then .some (betaApps env r Γ as (Expr.inst b a)) else .none))
   | .const c ls =>
     (match Env.findC env c with
      | .some ci =>
@@ -785,36 +778,26 @@ same-head shortcut. -/
 def step (env : Env) (U : Nat) (sc r : Fns) : Fns :=
   Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r)
 
-/-- The checker that infers and evaluates for the same-head shortcut: `k`
-levels, without a shortcut of its own. -/
-def evaluator (env : Env) (U : Nat) : Nat → Fns
-  | 0 => bot
-  | k + 1 => step env U bot (evaluator env U k)
-
-/-- The fuel of `evaluator`: enough to evaluate the arithmetic in an
-argument, such as `2 ^ 36` through its type class instances. An evaluation
-cut short leaves a unary number, which `litDefEq` would then compare with a
-literal one successor at a time. -/
-def EVALUATE : Nat := 100
-
-/-- The checker for the same-head shortcut: conversion goes `k` levels deep
-(its own shortcut is the level below), and inference and evaluation are
-`evaluator`'s. It is the same term at every level of `fns`, so its results
-are shared between them. -/
+/-- The checker for the same-head shortcut: `k` levels, whose own
+shortcut is the level below. It is the same term at every level of `fns`,
+so its results are shared between them. -/
 def shortcut (env : Env) (U : Nat) : Nat → Fns
   | 0 => bot
-  | k + 1 =>
-    let ev := evaluator env U EVALUATE
-    let sc := shortcut env U k
-    step env U sc (Fns.mk ev.infer ev.whnf sc.isDefEq)
+  | k + 1 => step env U (shortcut env U k) (shortcut env U k)
 
-/-- The fuel of the same-head shortcut. -/
-def SHORTCUT : Nat := 20
-
-/-- The checker with `n` units of fuel. -/
-def fns (env : Env) (U : Nat) : Nat → Fns
+/-- The checker with `n` units of fuel, whose same-head shortcut has `k`. -/
+def fnsWith (env : Env) (U k : Nat) : Nat → Fns
   | 0 => bot
-  | n + 1 => step env U (shortcut env U SHORTCUT) (fns env U n)
+  | n + 1 => step env U (shortcut env U k) (fnsWith env U k n)
+
+/-- The checker with `n` units of fuel. The same-head shortcut gets one unit
+for every 50000. Soundness holds for any share (`shortcut_sound`); the share
+decides what finishes. `decide` pays for every level it unfolds, so the
+corpus runs with 1000000 units, and 20 levels. The extracted checker
+remembers its results, and pt-os needs about 40 levels: with fewer,
+`x + 4 ≡ x + 4` at 64 bits is abandoned and unfolded into a loop of `2 ^ 64`
+steps. -/
+def fns (env : Env) (U n : Nat) : Fns := fnsWith env U (Nat.div n 50000) n
 
 /-! ## Inductive blocks (DESIGN.md §10) -/
 

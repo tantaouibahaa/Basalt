@@ -1183,30 +1183,6 @@ theorem headStep_sound (hr : Sound env U r) {Γ : Ctx} {h e : Expr} {args : List
             (betaApps_sound hr args _)
         · rw [if_neg hl] at hs
           cases hs
-  | lam A b =>
-    cases args with
-    | nil => cases hs
-    | cons a as =>
-      try dsimp only at hs
-      cases hn : numArg env r Γ A a with
-      | some n =>
-        rw [hn] at hs
-        cases hs
-        obtain ⟨_, ht, hd⟩ := numArg_sound hr hn
-        exact IsDefEq.trans
-          (apps_congr_refl as (IsDefEq.trans (IsDefEq.app (IsDefEq.refl (.lam A b)) hd) (IsDefEq.beta ht)))
-          (betaApps_sound hr as _)
-      | none =>
-        rw [hn] at hs
-        try dsimp only at hs
-        cases hk : argOK env r Γ a A with
-        | true =>
-          rw [hk] at hs
-          cases hs
-          exact IsDefEq.trans (apps_congr_refl as (IsDefEq.beta (argOK_sound hr hk))) (betaApps_sound hr as _)
-        | false =>
-          rw [hk] at hs
-          cases hs
   | proj s i x =>
     obtain ⟨a, ha, hs⟩ := obind_some hs
     cases hs
@@ -1588,27 +1564,21 @@ theorem step_sound (hsc : Sound env U sc) (hr : Sound env U r) : Sound env U (st
 
 end
 
-/-- The shortcut's evaluator is sound at every fuel. -/
-theorem evaluator_sound (env : Env) (U : Nat) : (k : Nat) → Sound env U (evaluator env U k) := by
-  intro k
-  induction k with
-  | zero => exact bot_sound env U
-  | succ k ih => exact step_sound (bot_sound env U) ih
-
 /-- The shortcut checker is sound at every fuel. -/
 theorem shortcut_sound (env : Env) (U : Nat) : (k : Nat) → Sound env U (shortcut env U k) := by
   intro k
   induction k with
   | zero => exact bot_sound env U
-  | succ k ih =>
-    have ev := evaluator_sound env U EVALUATE
-    exact step_sound ih (Sound.mk ev.infer ev.whnf ih.isDefEq)
+  | succ k ih => exact step_sound ih ih
 
-/-- The checker is sound at every fuel. -/
-theorem fns_sound (env : Env) (U : Nat) : (n : Nat) → Sound env U (fns env U n) := by
+/-- The checker is sound at every fuel, whatever the shortcut's. -/
+theorem fnsWith_sound (env : Env) (U k : Nat) : (n : Nat) → Sound env U (fnsWith env U k n) := by
   intro n
   induction n with
   | zero => exact bot_sound env U
-  | succ n ih => exact step_sound (shortcut_sound env U SHORTCUT) ih
+  | succ n ih => exact step_sound (shortcut_sound env U k) ih
+
+theorem fns_sound (env : Env) (U n : Nat) : Sound env U (fns env U n) :=
+  fnsWith_sound env U (Nat.div n 50000) n
 
 end Selfcheck

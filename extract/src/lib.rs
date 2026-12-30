@@ -967,7 +967,6 @@ pub const MEMO: &[(&str, &[bool])] = &[
     // `shortcut env U k`: one checker for all levels of `fns`, so that they
     // share its results.
     ("Selfcheck.shortcut", &[false, true, true]),
-    ("Selfcheck.evaluator", &[false, true, true]),
 ];
 
 /// The roots of the reference checker.

@@ -289,11 +289,14 @@ proved (item 1 and "Not proved").
 `Checker.lean` follows the kernel (DESIGN.md §6–§8) in simplified form:
 checking-mode inference only; `whnf` with beta (after `argOK`), zeta,
 zeta-delta, eager delta (no hints, no caches), iota, projections and
-quotients, and closed numerals passed by value (`numArg`); acceleration
+quotients, and closed numerals passed by value (`numArg`); an application
+whose head is a definition or a projection is reduced as a whole
+(`headStep`), so that acceleration sees `2 ^ 36` with both its arguments
+and `Nat.pow` is not unfolded; acceleration
 under the kernel's gate (`accelOn`); a string literal typed `String` only
 under `strOn` and after checking its expansion; `isDefEq` by
 alpha-equality, lazy delta (acceleration, then the same head's arguments
-by a 20-level `shortcut` checker, else the later-declared head unfolded
+by a `shortcut` checker with one level for every 50000 units of fuel, else the later-declared head unfolded
 first), weak head normal forms, then function eta, proof irrelevance,
 structure eta and unit-like types. Level equivalence and `≤`
 (`Level.equiv`, `Level.geq`) are sound but incomplete simplifications,
@@ -349,7 +352,9 @@ so that shared subterms are walked once; the kernel checks that each case
 is definitionally equal to the original. CI regenerates `extracted.rs` and requires it
 byte-identical.
 
-A verdict is the value of `firstReject 1000000 .nil decls 0`, so no
+A verdict is the value of `firstReject 3000000 .nil decls 0` (1000000 where
+it is compared with `decide`, which cannot afford a shortcut of 60 levels;
+the theorems hold for any fuel), so no
 rejection means the declarations replay validly (`firstReject_sound`);
 it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
 
@@ -358,7 +363,7 @@ it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
 - On real exports (`refcheck/tests/corpus.rs`) it agrees with `checker2`
   and the kernel on 190 files, the Prelude included (3–4 s against 206 s
   by `decide`); nightly (`REFCHECK_HEAVY=1`) on 194, adding
-  `nat_accel_symbolic` (8 s), `nested_updates` (19 s), `nested_updates_wrong`
+  `nat_accel_symbolic` (3 s), `nested_updates` (3 s), `nested_updates_wrong`
   and its own source (`Selfcheck.Checker` with the Prelude). `difftest`
   uses it as a third checker on mutants (`refcheck_agrees_on_mutants`).
 - It decides `nat_accel_user_add` and `nat_accel_symbolic`, out of
