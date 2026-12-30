@@ -13,7 +13,7 @@ builds con-leche in `DIR` at a fixed commit and runs it on a file.
 ## Result
 
 con-leche accepts the Prelude and pt-os's headline theorem,
-`PtOs.Life.ptos_v1_isolation`, with everything it uses: 5,747 Basalt
+`PtOs.Life.ptos_v1_isolation`, with everything it uses: 5,745 Basalt
 declarations, in its default `--verified` mode, without `--allow-axioms`.
 
 What this says: if con-leche's set theory (ZF with ω Grothendieck universes)

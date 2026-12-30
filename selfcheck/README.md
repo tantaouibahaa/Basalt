@@ -18,6 +18,7 @@ results rest on is in "What is assumed, and what is not proved".
 - `Nested.lean`: nested blocks: elimination (`elimNested`), restoration (`restore`, `nestedEnv`, `restoreKind`), admission (`NestedOK`), per-declaration replay (`DeclOK`) and `Replays`.
 - `Strings.lean`, `NatOps.lean`: the gates for string literals (DESIGN.md §9b) and for the sixteen accelerated Nat operations (DESIGN.md §9a), their reference bodies and `NatOp.eval`.
 - `Checker.lean`: the reference checker (inference, `whnf`, `isDefEq` with fuel; declarations, blocks, `QUOT`), and `accepts`/`firstReject`.
+- `Fast.lean`: `liftF` and `instF`, which skip closed subterms, and the proofs that they equal `liftN` and `instN`; only the extracted checker runs them.
 - `NatSound.lean`: acceleration is derivable (`NatOp.eval_sound`).
 - `Lemmas.lean`, `SoundCore.lean`, `Sound.lean`: soundness of the checker (`checkDecls_sound`).
 - `NestedSound.lean`: restoration preserves the iota rules (`restore_iota`).
@@ -350,8 +351,12 @@ string literals) is refused. Lookups, the functions that walk a term
 are memoized (`extract::MEMO`). For the functions that walk a term the
 extractor replaces each recursive result by a call of the function itself,
 so that shared subterms are walked once; the kernel checks that each case
-is definitionally equal to the original. CI regenerates `extracted.rs` and requires it
-byte-identical.
+is definitionally equal to the original. Two definitions are replaced by
+faster ones (`extract::FAST`: `liftN` and `instN` by `liftF` and `instF`),
+each with a theorem that they are equal for all arguments; the extractor
+checks the theorem's statement and that it uses no axiom. The memo keeps
+the results used recently and forgets older ones, which only costs time.
+CI regenerates `extracted.rs` and requires it byte-identical.
 
 A verdict is the value of `firstReject 6000000 .nil decls 0` (1000000 where
 it is compared with `decide`, which cannot afford a shortcut of 120 levels;
@@ -369,13 +374,14 @@ it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
   uses it as a third checker on mutants (`refcheck_agrees_on_mutants`).
 - It decides `nat_accel_user_add` and `nat_accel_symbolic`, out of
   `decide`'s reach, but not `nested_too_many_aux`.
-- **Not yet: pt-os's export.** The isolation proof (`PtOs.El0Step`,
-  `PtOs.Examples` and imports, 310,000 lines, 0.9 s for `checker2`) gave
-  no verdict after 13 minutes and 7.7 GB before shared terms were walked
-  once. Since then the smaller export of `PtOs.Layout` (199,000 lines) had
-  none after 5 minutes, with a peak of 2.2 GB. It is not run.
+- **pt-os.** It accepts the export of `PtOs.Life.ptos_v1_isolation` with
+  everything it uses (5,745 Basalt declarations, 4.7 million lines), and
+  the only axioms are `propext` and `Quot.sound`. This took 57 minutes and
+  3.8 GB on an Apple laptop with 16 GB; `checker2` takes 17 seconds. It runs
+  nightly (`refcheck-ptos` in `.github/workflows/nightly.yml`).
 - It is 30 to 60 times faster than `decide`, and one to two orders of
-  magnitude slower than `checker2`, which caches what it recomputes.
+  magnitude slower than `checker2` (200 times on pt-os), whose caches do
+  not depend on a fuel level.
 
 ## What is assumed, and what is not proved
 
@@ -461,7 +467,7 @@ This is the one list of what self-verification rests on.
   agrees with Basalt's `Nat` functions (the corpus compares them).
 - **Completeness** of the reference checker (incomplete level test; at
   most 32 auxiliary types per nested block, `AUX_RECS`), and the
-  extracted checker's reach (pt-os's export, "The extracted checker").
+  extracted checker's reach ("The extracted checker").
 
 ## Not formalized yet
 

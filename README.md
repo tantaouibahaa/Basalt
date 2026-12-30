@@ -22,7 +22,7 @@ cargo install --git https://github.com/tantaouibahaa/Basalt --tag v1.0.0 \
 | `basalt` | Elaborates `.lean` files, runs their tactics and checks every declaration with the kernel. |
 | `basalt-replay` | Re-checks an exported file from scratch with the same kernel, and lists its axioms. |
 | `checker2` | A second kernel, written from the export spec (`EXPORT.md`) without reading the first. |
-| `basalt-refcheck` | A third checker, extracted from the reference checker proved sound in `selfcheck/`. Slow; fine for small files. |
+| `basalt-refcheck` | A third checker, extracted from the reference checker proved sound in `selfcheck/`. Slow: seconds on small files, an hour on pt-os's theorem. |
 | `basalt-lsp` | A language server: diagnostics, hover, goal view, go-to-definition (`lsp/README.md`). |
 
 From a clone, `cargo install --path tactic` (and `export`, `checker2`,
@@ -100,8 +100,9 @@ exports. The metatheory is partial: subject reduction is proved for zeta
 outright and for delta, beta and projections from two stated hypotheses,
 `InjWF` (injectivity of definitional equality) and `ProjInstOK`, which the
 soundness theorem does not use; subject reduction for iota and the
-consistency of the type theory are not proved. The extracted checker is too
-slow for pt-os's export, which only the two Rust kernels check. Details in
+consistency of the type theory are not proved. The extracted checker
+accepts pt-os's headline theorem with everything it uses, in about an hour.
+Details in
 [`selfcheck/README.md`](selfcheck/README.md).
 
 ## What you trust

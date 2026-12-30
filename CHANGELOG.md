@@ -6,7 +6,10 @@
 - `basalt-leanexport` (`leanexport/`) writes exports in Lean's format, and `tools/con-leche.sh` checks them with con-leche, a checker proved consistent relative to set theory. It accepts the Prelude and `PtOs.Life.ptos_v1_isolation`.
 - `PtOs.walk_eq` has a proof in two steps, which con-leche can check; its statement is the same.
 - `basalt-refcheck` lists the axioms a file declares, and `--strict` rejects a file with a non-standard one.
-- The extracted reference checker walks shared terms once: `nested_updates` takes 19 s instead of a minute, and it gets about twice as far through the export of `PtOs.Layout` in a minute, though it did not finish it in five.
+- `basalt-refcheck`, the extracted reference checker, accepts `PtOs.Life.ptos_v1_isolation` with everything it uses, in 57 minutes and 3.8 GB, and checks it nightly. Before, it gave no verdict on a smaller export.
+- The reference checker compares the arguments of equal heads before unfolding, to a limited depth, and unfolds projection functions first; `checkDecls_sound` is proved for it without axioms, and no typing rule changed.
+- `basalt-extract` walks shared terms once, and can replace a definition by a faster one when the kernel has checked a theorem that they are equal.
+- `PtOs.Mmu.pageFlags_val`, `PtOs.Boot.l1_data` and `PtOs.Boot.l2_data` have shorter proofs that check faster; their statements are the same.
 
 ## 1.0.0 — 2026-12-20
 
