@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The kernel's term equality remembers the pairs it has compared, so two large shared terms built apart no longer take exponential time.
 - `basalt-leanexport` (`leanexport/`) writes exports in Lean's format, and `tools/con-leche.sh` checks them with con-leche, a checker proved consistent relative to set theory. It accepts the Prelude and `PtOs.Life.ptos_v1_isolation`.
 - `PtOs.walk_eq` has a proof in two steps, which con-leche can check; its statement is the same.
 

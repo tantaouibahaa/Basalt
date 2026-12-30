@@ -105,6 +105,10 @@ and the `is_prop` flag.
   can't be affected, and `replace` memoizes on (node, depth) for shared
   nodes (`Arc` count > 1, as in Lean), so shared DAGs are processed once.
   **[perf]**
+- **`==` remembers the pairs it met**, once a comparison is long, so two
+  DAGs built apart are compared in the number of node pairs and not of
+  paths. The memo lasts for one comparison. A pair that differs ends the
+  comparison, so a pair met again never hides a difference. **[soundness]**
 - **Hash-consing.** Not global (`Arc` sharing, pointer then hash fast
   paths); an interner waits for benchmarks and a design for parallel
   checkers. **[perf]**

@@ -1037,3 +1037,25 @@ fn irrelevant_positions_are_still_checked() {
     // inside an inductive's index type / a constructor field that is a proof
     rejects_in(&env, ind(&[], 0, vec![ity("I", arr(eq_nat(app(c("Nat.succ"), &[tt()]), zero()), prop()), vec![])]), "AppTypeMismatch");
 }
+
+/// `x₀ = leaf`, `xₙ₊₁ = f xₙ xₙ`: `n` shared nodes, `2ⁿ` paths.
+fn doubled(leaf: &str, n: u32) -> Expr {
+    let f = Expr::cnst(Name::from("f"), Vec::<Level>::new());
+    let mut x = Expr::cnst(Name::from(leaf), Vec::<Level>::new());
+    for _ in 0..n {
+        x = Expr::app(Expr::app(f.clone(), x.clone()), x);
+    }
+    x
+}
+
+/// Two shared terms built apart have no node in common. Comparing them must
+/// not walk every path; 3,000 levels also take the explicit stack.
+#[test]
+fn equality_of_shared_terms_is_not_exponential() {
+    for n in [100, 3000] {
+        let (a, b) = (doubled("a", n), doubled("a", n));
+        assert!(!a.ptr_eq(&b));
+        assert!(a == b);
+        assert!(a != doubled("b", n));
+    }
+}

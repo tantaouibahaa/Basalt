@@ -15,7 +15,7 @@
 use crate::level::Level;
 use crate::name::Name;
 use num_bigint::BigUint;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -764,11 +764,42 @@ impl Eq for Expr {}
 /// Recursion depth after which `expr_eq` switches to an explicit stack.
 const EQ_RECURSION_LIMIT: u32 = 128;
 
-/// Recursive on shallow terms (fast, no allocation); below
-/// `EQ_RECURSION_LIMIT` nested calls the remaining comparison continues
-/// with an explicit stack, so deep terms cannot exhaust the native stack.
+/// Node comparisons before `expr_eq` starts to remember pairs: most
+/// comparisons end sooner, and need no allocation.
+const EQ_FREE_STEPS: u32 = 256;
+
+/// The state of one comparison. Two terms built apart share no nodes, so
+/// comparing them walks every path through them; with internal sharing there
+/// can be exponentially many. `seen` holds the pairs already met, by address
+/// (the terms are borrowed, so the addresses stay valid).
+///
+/// Skipping a met pair is sound: a pair that differs ends the whole
+/// comparison with `false`, so a met pair is equal or still being compared,
+/// and in the second case it decides the result there. **[soundness]**
+#[derive(Default)]
+struct EqState {
+    steps: u32,
+    seen: FxHashSet<(usize, usize)>,
+}
+
+impl EqState {
+    /// Was this pair met before? If not, remembers it once the comparison
+    /// is long. A pair of unshared nodes is met only through its parents'
+    /// pair, so it need not be stored.
+    fn met(&mut self, a: &Expr, b: &Expr) -> bool {
+        if self.steps < EQ_FREE_STEPS {
+            self.steps += 1;
+            return false;
+        }
+        (a.is_shared() || b.is_shared()) && !self.seen.insert((a.ptr_id(), b.ptr_id()))
+    }
+}
+
+/// Recursive on shallow terms (fast); below `EQ_RECURSION_LIMIT` nested
+/// calls the remaining comparison continues with an explicit stack, so deep
+/// terms cannot exhaust the native stack.
 fn expr_eq(a: &Expr, b: &Expr) -> bool {
-    expr_eq_rec(a, b, 0)
+    expr_eq_rec(a, b, 0, &mut EqState::default())
 }
 
 /// Compare the nodes themselves; `Some(children)` if the children still
@@ -808,22 +839,24 @@ fn eq_node<'a>(a: &'a Expr, b: &'a Expr) -> Result<Option<EqChildren<'a>>, ()> {
     }
 }
 
-fn expr_eq_rec(a: &Expr, b: &Expr, depth: u32) -> bool {
+fn expr_eq_rec(a: &Expr, b: &Expr, depth: u32, st: &mut EqState) -> bool {
     if depth >= EQ_RECURSION_LIMIT && a.depth() >= SHALLOW {
-        return expr_eq_iter(a, b);
+        return expr_eq_iter(a, b, st);
     }
     match eq_node(a, b) {
         Err(()) => false,
         Ok(None) => true,
-        Ok(Some(children)) => children.into_iter().flatten().all(|(x, y)| expr_eq_rec(x, y, depth + 1)),
+        Ok(Some(children)) => {
+            st.met(a, b) || children.into_iter().flatten().all(|(x, y)| expr_eq_rec(x, y, depth + 1, st))
+        }
     }
 }
 
-fn expr_eq_iter(a: &Expr, b: &Expr) -> bool {
+fn expr_eq_iter(a: &Expr, b: &Expr, st: &mut EqState) -> bool {
     let mut stack: Vec<(&Expr, &Expr)> = vec![(a, b)];
     while let Some((a, b)) = stack.pop() {
         if a.depth() < SHALLOW {
-            if !expr_eq_rec(a, b, 0) {
+            if !expr_eq_rec(a, b, 0, st) {
                 return false;
             }
             continue;
@@ -831,6 +864,7 @@ fn expr_eq_iter(a: &Expr, b: &Expr) -> bool {
         match eq_node(a, b) {
             Err(()) => return false,
             Ok(None) => {}
+            Ok(Some(_)) if st.met(a, b) => {}
             Ok(Some(children)) => {
                 for c in children.into_iter().rev().flatten() {
                     stack.push(c);
