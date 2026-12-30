@@ -582,6 +582,42 @@ def natStep (env : Env) (r : Fns) (Γ : Ctx) (e : Expr) : Option Expr :=
   | .const c .nil => natAccel env r Γ c (Expr.spine e).2
   | _ => .none
 
+/-- `f a₁ … aₙ` with the leading abstractions of `f` contracted against
+the arguments, as long as each argument has its binder's type (typed beta,
+`argOK`); a closed numeral is substituted by its value (`numArg`). -/
+def betaApps (env : Env) (r : Fns) (Γ : Ctx) : List Expr → Expr → Expr
+  | .cons a as, .lam A b =>
+    (match numArg env r Γ A a with
+     | .some n => betaApps env r Γ as (Expr.inst b (.lit n))
+     | .none =>
+       if argOK env r Γ a A then betaApps env r Γ as (Expr.inst b a) else Expr.apps (.lam A b) (.cons a as))
+  | as, f => Expr.apps f as
+
+/-- `h args` with the head `h` reduced once, if it is a definition, a
+projection of a constructor application or an abstraction. `whnf` reduces the result as a
+whole, so that acceleration sees an operation with all its arguments:
+`2 ^ 36 * 4096` is a projection of the `Mul Nat` instance applied to two
+numbers, and reducing its function part first would unfold `Nat.mul` into
+its recursion. -/
+def headStep (env : Env) (r : Fns) (Γ : Ctx) (h : Expr) (args : List Expr) : Option Expr :=
+  match h with
+  | .lam A b =>
+    (match args with
+     | .nil => .none
+     | .cons a as =>
+       (match numArg env r Γ A a with
+        | .some n => .some (betaApps env r Γ as (Expr.inst b (.lit n)))
+        | .none => if argOK env r Γ a A then .some (betaApps env r Γ as (Expr.inst b a)) else .none))
+  | .const c ls =>
+    (match Env.findC env c with
+     | .some ci =>
+       (match ci.value with
+        | .some v => if Nat.beq (List.length ls) ci.lparams then .some (betaApps env r Γ args (Expr.instL ls v)) else .none
+        | .none => .none)
+     | .none => .none)
+  | .proj s i e => obind (projStep env r Γ s i (strCtor env (r.whnf Γ e))) (fun a => .some (betaApps env r Γ args a))
+  | _ => .none
+
 /-- Weak head normalization: Nat acceleration, beta, zeta, zeta-delta,
 delta, iota, projections, quotients (DESIGN.md §7, §9a). -/
 def stepWhnf (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr
@@ -589,7 +625,10 @@ def stepWhnf (env : Env) (r : Fns) (Γ : Ctx) : Expr → Expr
   | .app f a =>
     (match natStep env r Γ (.app f a) with
      | .some v => v
-     | .none => whnfApp env r Γ (r.whnf Γ f) a)
+     | .none =>
+       (match headStep env r Γ (Expr.spine (.app f a)).1 (Expr.spine (.app f a)).2 with
+        | .some e => r.whnf Γ e
+        | .none => whnfApp env r Γ (r.whnf Γ f) a))
   | .letE _ v b => r.whnf Γ (Expr.inst b v)
   | .const c ls => whnfConst env r Γ c ls
   | .sort l => .sort l
@@ -666,13 +705,6 @@ def isDefn (env : Env) (c : Nat) : Bool :=
   match Env.findC env c with
   | .some ci => Option.isSome ci.value
   | .none => false
-
-/-- `f a₁ … aₙ` with the leading abstractions of `f` contracted against
-the arguments, as long as each argument has its binder's type (typed beta,
-`argOK`). -/
-def betaApps (env : Env) (r : Fns) (Γ : Ctx) : List Expr → Expr → Expr
-  | .cons a as, .lam A b => if argOK env r Γ a A then betaApps env r Γ as (Expr.inst b a) else Expr.apps (.lam A b) (.cons a as)
-  | as, f => Expr.apps f as
 
 /-- Unfold the head constant of an application once (delta), then contract
 the beta redexes that exposes. -/
@@ -753,12 +785,28 @@ same-head shortcut. -/
 def step (env : Env) (U : Nat) (sc r : Fns) : Fns :=
   Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r)
 
-/-- The checker for the same-head shortcut: `k` levels, whose own
-shortcut is the level below. It is the same term at every level of `fns`,
-so its results are shared between them. -/
+/-- The checker that infers and evaluates for the same-head shortcut: `k`
+levels, without a shortcut of its own. -/
+def evaluator (env : Env) (U : Nat) : Nat → Fns
+  | 0 => bot
+  | k + 1 => step env U bot (evaluator env U k)
+
+/-- The fuel of `evaluator`: enough to evaluate the arithmetic in an
+argument, such as `2 ^ 36` through its type class instances. An evaluation
+cut short leaves a unary number, which `litDefEq` would then compare with a
+literal one successor at a time. -/
+def EVALUATE : Nat := 100
+
+/-- The checker for the same-head shortcut: conversion goes `k` levels deep
+(its own shortcut is the level below), and inference and evaluation are
+`evaluator`'s. It is the same term at every level of `fns`, so its results
+are shared between them. -/
 def shortcut (env : Env) (U : Nat) : Nat → Fns
   | 0 => bot
-  | k + 1 => step env U (shortcut env U k) (shortcut env U k)
+  | k + 1 =>
+    let ev := evaluator env U EVALUATE
+    let sc := shortcut env U k
+    step env U sc (Fns.mk ev.infer ev.whnf sc.isDefEq)
 
 /-- The fuel of the same-head shortcut. -/
 def SHORTCUT : Nat := 20

@@ -1123,6 +1123,98 @@ theorem natStep_sound (hr : Sound env U r) {Γ : Ctx} {e v : Expr} (h : natStep 
     | cons _ _ => rw [hh] at h; cases h
   | _ => rw [hh] at h; cases h
 
+theorem apps_congr_refl {Γ : Ctx} : (xs : List Expr) → {f g : Expr} → IsDefEq env U Γ f g →
+    IsDefEq env U Γ (Expr.apps f xs) (Expr.apps g xs) := by
+  intro xs
+  induction xs with
+  | nil => intro f g h; exact h
+  | cons x xs ih => intro f g h; exact ih (IsDefEq.app h (IsDefEq.refl x))
+
+theorem betaApps_sound (hr : Sound env U r) {Γ : Ctx} : (as : List Expr) → (f : Expr) →
+    IsDefEq env U Γ (Expr.apps f as) (betaApps env r Γ as f) := by
+  intro as
+  induction as with
+  | nil =>
+    intro f
+    cases f <;> exact IsDefEq.refl _
+  | cons a as ih =>
+    intro f
+    cases f with
+    | lam A b =>
+      show IsDefEq env U Γ (Expr.apps (.app (.lam A b) a) as)
+        (match numArg env r Γ A a with
+         | .some n => betaApps env r Γ as (Expr.inst b (.lit n))
+         | .none =>
+           if argOK env r Γ a A then betaApps env r Γ as (Expr.inst b a) else Expr.apps (.lam A b) (.cons a as))
+      cases hn : numArg env r Γ A a with
+      | some n =>
+        obtain ⟨_, ht, hd⟩ := numArg_sound hr hn
+        exact IsDefEq.trans
+          (apps_congr_refl as (IsDefEq.trans (IsDefEq.app (IsDefEq.refl (.lam A b)) hd) (IsDefEq.beta ht)))
+          (ih (Expr.inst b (.lit n)))
+      | none =>
+        try dsimp only
+        cases hk : argOK env r Γ a A with
+        | true => exact IsDefEq.trans (apps_congr_refl as (IsDefEq.beta (argOK_sound hr hk))) (ih (Expr.inst b a))
+        | false => exact IsDefEq.refl _
+    | _ => exact IsDefEq.refl _
+
+theorem headStep_sound (hr : Sound env U r) {Γ : Ctx} {h e : Expr} {args : List Expr}
+    (hs : headStep env r Γ h args = .some e) : IsDefEq env U Γ (Expr.apps h args) e := by
+  unfold headStep at hs
+  cases h with
+  | const c ls =>
+    try dsimp only at hs
+    rw [Env.findC_eq] at hs
+    cases hf : Env.find env c with
+    | none => rw [hf] at hs; cases hs
+    | some ci =>
+      rw [hf] at hs
+      try dsimp only at hs
+      cases hv : ci.value with
+      | none => rw [hv] at hs; cases hs
+      | some v =>
+        rw [hv] at hs
+        try dsimp only at hs
+        by_cases hl : Nat.beq (List.length ls) ci.lparams = true
+        · rw [if_pos hl] at hs
+          cases hs
+          exact IsDefEq.trans (apps_congr_refl args (IsDefEq.delta hf hv (Nat.eq_of_beq_eq_true _ _ hl)))
+            (betaApps_sound hr args _)
+        · rw [if_neg hl] at hs
+          cases hs
+  | lam A b =>
+    cases args with
+    | nil => cases hs
+    | cons a as =>
+      try dsimp only at hs
+      cases hn : numArg env r Γ A a with
+      | some n =>
+        rw [hn] at hs
+        cases hs
+        obtain ⟨_, ht, hd⟩ := numArg_sound hr hn
+        exact IsDefEq.trans
+          (apps_congr_refl as (IsDefEq.trans (IsDefEq.app (IsDefEq.refl (.lam A b)) hd) (IsDefEq.beta ht)))
+          (betaApps_sound hr as _)
+      | none =>
+        rw [hn] at hs
+        try dsimp only at hs
+        cases hk : argOK env r Γ a A with
+        | true =>
+          rw [hk] at hs
+          cases hs
+          exact IsDefEq.trans (apps_congr_refl as (IsDefEq.beta (argOK_sound hr hk))) (betaApps_sound hr as _)
+        | false =>
+          rw [hk] at hs
+          cases hs
+  | proj s i x =>
+    obtain ⟨a, ha, hs⟩ := obind_some hs
+    cases hs
+    exact IsDefEq.trans (apps_congr_refl args
+      (IsDefEq.trans (IsDefEq.proj (IsDefEq.trans (hr.whnf Γ x) (strCtor_sound _))) (projStep_sound hr ha)))
+      (betaApps_sound hr args a)
+  | _ => cases hs
+
 theorem stepWhnf_sound (hr : Sound env U r) (Γ : Ctx) (e : Expr) :
     IsDefEq env U Γ e (stepWhnf env r Γ e) := by
   cases e with
@@ -1132,7 +1224,14 @@ theorem stepWhnf_sound (hr : Sound env U r) (Γ : Ctx) (e : Expr) :
     cases hn : natStep env r Γ (.app f a) with
     | some v => exact natStep_sound hr hn
     | none =>
-      exact IsDefEq.trans (IsDefEq.app (hr.whnf Γ f) (IsDefEq.refl a)) (whnfApp_sound hr Γ (r.whnf Γ f) a)
+      dsimp only
+      cases hh : headStep env r Γ (Expr.spine (.app f a)).1 (Expr.spine (.app f a)).2 with
+      | some e =>
+        have d := headStep_sound hr hh
+        rw [Expr.spine_eq (.app f a)] at d
+        exact IsDefEq.trans d (hr.whnf Γ e)
+      | none =>
+        exact IsDefEq.trans (IsDefEq.app (hr.whnf Γ f) (IsDefEq.refl a)) (whnfApp_sound hr Γ (r.whnf Γ f) a)
   | letE T v b => exact IsDefEq.trans IsDefEq.zeta (hr.whnf Γ (Expr.inst b v))
   | const c ls => exact whnfConst_sound hr Γ c ls
   | sort l => exact IsDefEq.refl _
@@ -1318,31 +1417,6 @@ theorem apps_congr {Γ : Ctx} : (xs ys : List Expr) → {f g : Expr} → IsDefEq
 
 /-! ### Lazy delta -/
 
-theorem apps_congr_refl {Γ : Ctx} : (xs : List Expr) → {f g : Expr} → IsDefEq env U Γ f g →
-    IsDefEq env U Γ (Expr.apps f xs) (Expr.apps g xs) := by
-  intro xs
-  induction xs with
-  | nil => intro f g h; exact h
-  | cons x xs ih => intro f g h; exact ih (IsDefEq.app h (IsDefEq.refl x))
-
-theorem betaApps_sound (hr : Sound env U r) {Γ : Ctx} : (as : List Expr) → (f : Expr) →
-    IsDefEq env U Γ (Expr.apps f as) (betaApps env r Γ as f) := by
-  intro as
-  induction as with
-  | nil =>
-    intro f
-    cases f <;> exact IsDefEq.refl _
-  | cons a as ih =>
-    intro f
-    cases f with
-    | lam A b =>
-      show IsDefEq env U Γ (Expr.apps (.app (.lam A b) a) as)
-        (if argOK env r Γ a A then betaApps env r Γ as (Expr.inst b a) else Expr.apps (.lam A b) (.cons a as))
-      cases hk : argOK env r Γ a A with
-      | true => exact IsDefEq.trans (apps_congr_refl as (IsDefEq.beta (argOK_sound hr hk))) (ih (Expr.inst b a))
-      | false => exact IsDefEq.refl _
-    | _ => exact IsDefEq.refl _
-
 theorem unfoldHead_sound (hr : Sound env U r) {Γ : Ctx} {e e' : Expr} (h : unfoldHead env r Γ e = .some e') :
     IsDefEq env U Γ e e' := by
   unfold unfoldHead at h
@@ -1514,12 +1588,21 @@ theorem step_sound (hsc : Sound env U sc) (hr : Sound env U r) : Sound env U (st
 
 end
 
+/-- The shortcut's evaluator is sound at every fuel. -/
+theorem evaluator_sound (env : Env) (U : Nat) : (k : Nat) → Sound env U (evaluator env U k) := by
+  intro k
+  induction k with
+  | zero => exact bot_sound env U
+  | succ k ih => exact step_sound (bot_sound env U) ih
+
 /-- The shortcut checker is sound at every fuel. -/
 theorem shortcut_sound (env : Env) (U : Nat) : (k : Nat) → Sound env U (shortcut env U k) := by
   intro k
   induction k with
   | zero => exact bot_sound env U
-  | succ k ih => exact step_sound ih ih
+  | succ k ih =>
+    have ev := evaluator_sound env U EVALUATE
+    exact step_sound ih (Sound.mk ev.infer ev.whnf ih.isDefEq)
 
 /-- The checker is sound at every fuel. -/
 theorem fns_sound (env : Env) (U : Nat) : (n : Nat) → Sound env U (fns env U n) := by

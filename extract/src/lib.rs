@@ -964,6 +964,10 @@ pub const MEMO: &[(&str, &[bool])] = &[
     // `infer env U r Γ e` and `isDefEq env sc r Γ a b`.
     ("Selfcheck.stepInfer", &[false, true, false, true, true]),
     ("Selfcheck.stepDefEq", &[false, false, false, true, true, true]),
+    // `shortcut env U k`: one checker for all levels of `fns`, so that they
+    // share its results.
+    ("Selfcheck.shortcut", &[false, true, true]),
+    ("Selfcheck.evaluator", &[false, true, true]),
 ];
 
 /// The roots of the reference checker.
