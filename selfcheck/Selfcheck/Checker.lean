@@ -878,7 +878,7 @@ decides what finishes. `decide` pays for every level it unfolds, so the
 corpus runs with 1000000 units, and 20 levels. The extracted checker
 remembers its results and runs with more: with 20 levels, `x + 4 ≡ x + 4` at
 64 bits is abandoned and unfolded into a loop of `2 ^ 64` steps, and one of
-pt-os's theorems needs more than 60. -/
+pt-os's theorems needs more than 80. -/
 def fns (env : Env) (U n : Nat) : Fns := fnsWith env U (Nat.div n 50000) n
 
 /-! ## Inductive blocks (DESIGN.md §10) -/

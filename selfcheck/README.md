@@ -353,8 +353,8 @@ so that shared subterms are walked once; the kernel checks that each case
 is definitionally equal to the original. CI regenerates `extracted.rs` and requires it
 byte-identical.
 
-A verdict is the value of `firstReject 4000000 .nil decls 0` (1000000 where
-it is compared with `decide`, which cannot afford a shortcut of 80 levels;
+A verdict is the value of `firstReject 6000000 .nil decls 0` (1000000 where
+it is compared with `decide`, which cannot afford a shortcut of 120 levels;
 the theorems hold for any fuel), so no
 rejection means the declarations replay validly (`firstReject_sound`);
 it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.

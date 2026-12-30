@@ -640,21 +640,10 @@ theorem pageFlags_val (w x : Bool) (hwx : (w && x) = false) :
       bitsVal (pageLo ⟨w, x⟩) + 2 ^ 12 * (2 ^ 36 * (16 * bitsVal (pageHi ⟨w, x⟩))) := by
   cases w <;> cases x
   · show 3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| (192 ||| 18014398509481984)))))) = _
-    rw [lit_bits 3 (by decide), lit_bits 4 (by decide), lit_bits 768 (by decide), lit_bits 1024 (by decide),
-      lit_bits 2048 (by decide), lit_bits 9007199254740992 (by decide), lit_bits 192 (by decide),
-      lit_bits 18014398509481984 (by decide), lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal,
-      lor_bitsVal]
     decide
   · show 3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| (192 ||| 0)))))) = _
-    rw [Nat.lor_zero, lit_bits 3 (by decide), lit_bits 4 (by decide), lit_bits 768 (by decide), lit_bits 1024 (by decide),
-      lit_bits 2048 (by decide), lit_bits 9007199254740992 (by decide), lit_bits 192 (by decide),
-      lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal]
     decide
   · show 3 ||| (4 ||| (768 ||| (1024 ||| (2048 ||| (9007199254740992 ||| (64 ||| 18014398509481984)))))) = _
-    rw [lit_bits 3 (by decide), lit_bits 4 (by decide), lit_bits 768 (by decide), lit_bits 1024 (by decide),
-      lit_bits 2048 (by decide), lit_bits 9007199254740992 (by decide), lit_bits 64 (by decide),
-      lit_bits 18014398509481984 (by decide), lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal, lor_bitsVal,
-      lor_bitsVal]
     decide
   · cases hwx
 

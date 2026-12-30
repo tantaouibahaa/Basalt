@@ -26,12 +26,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The default fuel. It bounds the recursion depth, and one level for every
-/// 50000 units goes to the shortcut of lazy delta (`Selfcheck.fns`): 80
-/// levels. Of pt-os's theorems, `InitRust.pl011_init_total` needs more than
-/// 60, or a loop of a million steps is unfolded, and `Mmu.pageFlags_val`
-/// takes 2 minutes with 80 but more than 15 with 200. The comparison with
-/// `decide` runs with 1000000.
-pub const FUEL: u64 = 4_000_000;
+/// 50000 units goes to the shortcut of lazy delta (`Selfcheck.fns`): 120
+/// levels. Of pt-os's theorems, `MmRust.setup_stack_reach` needs more than
+/// 80; with fewer, equal terms are unfolded into long loops. More levels
+/// make comparisons that fail slower. The comparison with `decide` runs with
+/// 1000000.
+pub const FUEL: u64 = 6_000_000;
 
 /// What the reference checker answers on an export.
 #[derive(Clone, Debug, PartialEq, Eq)]
