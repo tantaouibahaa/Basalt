@@ -117,8 +117,10 @@ slow for pt-os's export, which only the two Rust kernels check. Details in
   of mutated proofs.
 - **Or `basalt-refcheck`**, whose trusted base is the extractor and its
   runtime, `rustc`, the converter from exports, `num-bigint` and the kernel
-  that checked the soundness proof. It does not list axioms (it accepts
-  `axiom cheat : False`); `basalt-replay` does.
+  that checked the soundness proof. It accepts any well-typed axiom,
+  `axiom cheat : False` included; it lists them after the verdict, and
+  `--strict` rejects a file with a non-standard one. The listing is ordinary
+  Rust, not extracted code.
 - **Or con-leche**, a Lean checker with a machine-checked proof that what it
   accepts has a model in set theory. It accepts pt-os's headline theorem,
   translated by `basalt-leanexport`; `leanexport/README.md` says what that

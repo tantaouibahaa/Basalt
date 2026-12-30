@@ -420,7 +420,10 @@ This is the one list of what self-verification rests on.
    code correctly. Why: the translation is mechanical; CI regenerates
    `extracted.rs` and requires it byte-identical; the extracted checker
    gives the verdict `decide` proves on every corpus file. The elaborator
-   is not trusted: the extractor reads what the kernel accepted.
+   is not trusted: the extractor reads what the kernel accepted. The list
+   of axioms after the verdict, and `--strict`, come from
+   `refcheck/src/axioms.rs`: ordinary Rust, which uses `basalt-export` and
+   the Rust kernel to recognize the three standard axioms.
 6. **`num-bigint`** computes the accelerated operations correctly, as the
    kernels already trust it (DESIGN.md §1).
 

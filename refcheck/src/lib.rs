@@ -15,9 +15,11 @@
 
 #![forbid(unsafe_code)]
 
+mod axioms;
 pub mod extracted;
 pub mod rt;
 
+pub use axioms::{Axiom, axioms};
 use rt::Th;
 use selfcheck::Data;
 use std::collections::HashMap;
