@@ -128,6 +128,7 @@ dependencies = [
  "basalt-checker2",
  "basalt-elab",
  "basalt-export",
+ "basalt-kernel",
  "basalt-selfcheck",
  "basalt-syntax",
  "basalt-tactic",

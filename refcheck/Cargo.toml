@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 basalt-selfcheck = { path = "../selfcheck" }
+basalt-kernel.workspace = true
+basalt-export = { path = "../export" }
 num-bigint.workspace = true
 num-traits.workspace = true
 
@@ -23,5 +25,4 @@ num-traits.workspace = true
 basalt-syntax = { path = "../syntax" }
 basalt-elab = { path = "../elab" }
 basalt-tactic = { path = "../tactic" }
-basalt-export = { path = "../export" }
 basalt-checker2 = { path = "../checker2" }
