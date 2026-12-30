@@ -438,22 +438,57 @@ enum K {
     P(usize),
 }
 
-/// The distinct constructor values met so far: their numbers, and the
+/// The most entries in one generation of the table and of the memo.
+const LIMIT: usize = 1 << 20;
+
+/// A map that forgets what has not been used for a while: when the young
+/// generation is full it becomes the old one, and the old one is dropped. An
+/// entry found in the old generation moves back to the young one. Dropping
+/// everything at once would lose the shared results of the proof being
+/// checked, which can then take exponentially long.
+struct Recent<A, B> {
+    young: HashMap<A, B>,
+    old: HashMap<A, B>,
+    limit: usize,
+}
+
+impl<A: Eq + std::hash::Hash, B> Recent<A, B> {
+    fn new(limit: usize) -> Self {
+        Recent {
+            young: HashMap::new(),
+            old: HashMap::new(),
+            limit,
+        }
+    }
+
+    fn get(&mut self, k: &A) -> Option<&B> {
+        if let Some((k, v)) = self.old.remove_entry(k) {
+            self.insert(k, v);
+        }
+        self.young.get(k)
+    }
+
+    fn insert(&mut self, k: A, v: B) {
+        if self.young.len() >= self.limit {
+            self.old = std::mem::take(&mut self.young);
+        }
+        self.young.insert(k, v);
+    }
+}
+
+/// The distinct constructor values met lately: their numbers, and the
 /// functions among their fields, kept alive so that their identities
-/// (addresses) are not reused while they are in the table.
+/// (addresses) are not reused while they are in the table. Forgetting an
+/// entry only costs time: numbers are never reused, so a value met again
+/// afterwards gets a fresh number, never another value's.
 struct Table {
-    ids: HashMap<(u32, Vec<K>), (u64, Vec<V>)>,
+    ids: Recent<(u32, Vec<K>), (u64, Vec<V>)>,
     next: u64,
 }
 
 thread_local! {
-    static TABLE: RefCell<Table> = RefCell::new(Table { ids: HashMap::new(), next: 0 });
+    static TABLE: RefCell<Table> = RefCell::new(Table { ids: Recent::new(LIMIT), next: 0 });
 }
-
-/// The most entries kept in the table and in the memo at once. Forgetting
-/// entries only costs time: numbers are never reused, so a value met again
-/// after its entry is forgotten gets a fresh number, never another value's.
-const LIMIT: usize = 1 << 21;
 
 /// The key of a value, evaluating it in full (it is data).
 fn key_of(v: &V) -> K {
@@ -475,9 +510,6 @@ fn key_of(v: &V) -> K {
                 .collect();
             let id = TABLE.with(|t| {
                 let mut t = t.borrow_mut();
-                if t.ids.len() >= LIMIT {
-                    t.ids.clear();
-                }
                 let key = (c.tag, fields);
                 if let Some((id, _)) = t.ids.get(&key) {
                     return *id;
@@ -495,10 +527,10 @@ fn key_of(v: &V) -> K {
 
 /// The memo: a definition and its arguments' keys, to the arguments (kept
 /// alive) and the result.
-type Memo = HashMap<(usize, Vec<K>), (Vec<V>, V)>;
+type Memo = Recent<(usize, Vec<K>), (Vec<V>, V)>;
 
 thread_local! {
-    static MEMO: RefCell<Memo> = RefCell::new(HashMap::new());
+    static MEMO: RefCell<Memo> = RefCell::new(Recent::new(LIMIT));
 }
 
 /// `f()`, the body of definition `id` applied to `args`, computed once for
@@ -520,16 +552,27 @@ pub fn memo(id: usize, args: &[(&Th, bool)], f: impl FnOnce() -> V) -> V {
         })
         .collect::<Vec<K>>();
     let key = (id, keys);
-    if let Some(v) = MEMO.with(|m| m.borrow().get(&key).map(|e| e.1.clone())) {
+    if let Some(v) = MEMO.with(|m| m.borrow_mut().get(&key).map(|e| e.1.clone())) {
         return v;
     }
     let v = f();
-    MEMO.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() >= LIMIT {
-            m.clear();
-        }
-        m.insert(key, (vals, v.clone()));
-    });
+    MEMO.with(|m| m.borrow_mut().insert(key, (vals, v.clone())));
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Recent;
+
+    #[test]
+    fn recent_keeps_what_is_used() {
+        let mut m = Recent::new(2);
+        for i in 0..100 {
+            m.insert(i, i * i);
+            assert_eq!(m.get(&0), Some(&0), "used at every step");
+            assert_eq!(m.get(&i), Some(&(i * i)));
+            assert!(m.young.len() <= 2 && m.old.len() <= 2);
+        }
+        assert_eq!(m.get(&50), None);
+    }
 }
