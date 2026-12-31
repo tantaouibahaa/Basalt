@@ -1,6 +1,7 @@
-//! pt-os's `try_free_frame` on its bytes (`ptos-spec/PtOs/FrameBin.lean`:
-//! the 71 words extracted from the pinned ELF do what the `basalt-rust`
-//! translation of the function says): every module elaborates, every
+//! pt-os's `try_free_frame` and `AddressSpace::unmap` on their bytes
+//! (`ptos-spec/PtOs/FrameBin.lean`, `UnmapBin.lean`: the 71 and 61 words
+//! extracted from the pinned ELF do what the `basalt-rust` translations of
+//! the functions say): every module elaborates, every
 //! declaration is kernel-checked, and the export round trips through
 //! `export::replay` and `checker2` with the standard axioms only.
 
@@ -10,7 +11,7 @@ use common::{big_stack, render_errors, root, round_trip, with_stdlib};
 use elab::Frontend;
 
 /// In dependency order.
-const MODULES: [&str; 8] = [
+const MODULES: [&str; 14] = [
     "PtOs.FrameAlloc",
     "PtOs.InstrForms",
     "PtOs.Generated.TryFreeFrame",
@@ -19,9 +20,15 @@ const MODULES: [&str; 8] = [
     "PtOs.FrameBinMem",
     "PtOs.FrameBin",
     "PtOs.FrameBinCheck",
+    "PtOs.UnmapBinArith",
+    "PtOs.UnmapBinSym",
+    "PtOs.UnmapSplit",
+    "PtOs.Generated.SpaceUnmap",
+    "PtOs.UnmapBin",
+    "PtOs.UnmapBinCheck",
 ];
 
-const THEOREMS: [&str; 8] = [
+const THEOREMS: [&str; 12] = [
     "PtOs.FrameBin.tryFree_addr",
     "PtOs.FrameBin.tf_bad",
     "PtOs.FrameBin.tf_double",
@@ -30,6 +37,10 @@ const THEOREMS: [&str; 8] = [
     "PtOs.FrameBin.Check.exCodeOk",
     "PtOs.FrameBin.Check.exPre",
     "PtOs.FrameBin.Check.exRun",
+    "PtOs.FrameBin.unmapB_addr",
+    "PtOs.Mmu.unmap_split",
+    "PtOs.FrameBin.unmap_bin",
+    "PtOs.FrameBin.UmCheck.um_exists",
 ];
 
 fn load(fe: &mut Frontend, m: &str) {

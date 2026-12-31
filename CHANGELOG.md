@@ -12,6 +12,7 @@
 - `PtOs.Mmu.pageFlags_val`, `PtOs.Boot.l1_data` and `PtOs.Boot.l2_data` have shorter proofs that check faster; their statements are the same.
 - `rust/validate/` runs pt-os's frame allocator and page-table code, compiled by rustc, against their translations on random calls, and checks that 72 planted translator bugs are caught.
 - `PtOs.FrameBin.try_free_frame_bin`: the 71 instructions of pt-os's `try_free_frame` in the ELF do what the function's translation says, when its lock is free.
+- `PtOs.FrameBin.unmap_bin`: the 61 instructions of pt-os's `AddressSpace::unmap` do what its translation says, including the call of `try_free_frame`: the page's descriptor is cleared and the TLB flushed before the frame is freed.
 
 ## 1.0.0 — 2026-12-20
 

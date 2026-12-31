@@ -129,20 +129,27 @@ fn boot_reextracts_identically() {
 
 /// Compiled Rust functions the IRQ path calls (`ptos-spec/PtOs/RustCalls.lean`):
 /// mangled symbol, generated file, Lean base name, number of words.
-const RUST_CODE: [(&str, &str, &str, usize); 4] = [
+const RUST_CODE: [(&str, &str, &str, usize); 5] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu13irq_stack_top", "IrqStackTop.lean", "irqStackTop", 13),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel8irq_exit", "KernelIrqExit.lean", "kernelIrqExit", 6),
     // `ptos-spec/PtOs/El0IrqBin.lean`.
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads4arch4user13el0_irq_leave", "El0IrqLeave.lean", "el0IrqLeave", 22),
     // `ptos-spec/PtOs/FrameBin.lean`.
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads3mem5frame14try_free_frame", "TryFreeFrame.lean", "tryFreeFrame", 71),
+    // `ptos-spec/PtOs/UnmapBin.lean`.
+    (
+        "_RNvMs_NtNtCsqYqTX1usE1_18preemptive_threads4arch3mmuNtB4_12AddressSpace5unmap",
+        "SpaceUnmap.lean",
+        "addressSpaceUnmap",
+        61,
+    ),
 ];
 
 /// Symbols whose addresses the proofs about `RUST_CODE` name as numbers:
 /// `IRQ_STACKS` (what `adr` in `irq_stack_top` computes) and
 /// `schedule_impl` (the target of `irq_exit`'s tail call), and
 /// `irq_dispatch` (called by `__pt_el0_irq` and `__pt_irq_el1h`).
-const RUST_SYMBOLS: [(&str, u64); 15] = [
+const RUST_SYMBOLS: [(&str, u64); 16] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu10IRQ_STACKS", 0x40120030),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl", 0x40089220),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12irq_dispatch", 0x4008f330),
@@ -160,6 +167,8 @@ const RUST_SYMBOLS: [(&str, u64); 15] = [
     // `PtOs.FrameBin.poolAddr`, `tryFree`.
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads3mem5frame4POOL", 0x4011c000),
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads3mem5frame14try_free_frame", 0x4008be70),
+    // `PtOs.FrameBin.unmapB`.
+    ("_RNvMs_NtNtCsqYqTX1usE1_18preemptive_threads4arch3mmuNtB4_12AddressSpace5unmap", 0x4008bf90),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12boot_primary", 0x4008e890),
 ];
 

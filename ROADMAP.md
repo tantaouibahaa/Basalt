@@ -32,9 +32,9 @@ release contains.
   functions of pt-os against their translations on generated inputs, and
   check that planted translator bugs are caught (`rust/README.md`, "Tested
   against rustc").
-- Done for `try_free_frame`: a proof, on the ELF's bytes, that the compiled
-  function does what its translation says (`PtOs.FrameBin`).
-- Choose the next functions by cost.
+- Done for `try_free_frame` and `AddressSpace::unmap`: proofs, on the ELF's
+  bytes, that the compiled functions do what their translations say
+  (`PtOs.FrameBin`, `PtOs.UnmapBin`).
 
 ## 2.0: consistency, in stages
 

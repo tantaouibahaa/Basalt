@@ -129,12 +129,6 @@ theorem exInv : Frame.PoolInv bc exPool :=
       rw [exUsed a h hu]
       decide⟩
 
-theorem exHanded (a : Nat) (h : Frame.HandedOut exPool a) : a = 0x50000000 := by
-  have h1 : a % 4096 = 0 := h.1
-  have h2 : 0x50000000 ≤ a := h.2.1
-  have h3 : a < 0x50001000 := h.2.2
-  omega
-
 theorem exId (acc : AccType) (x : Nat) (hx : x < 2 ^ 32) : IdAt exState.core exW acc (BitVec.ofNat 64 x) :=
   idAt_mmu_off _ _ _ _ rfl (by rw [toNat_ofNat_lt (by omega)]; omega)
 
@@ -148,21 +142,17 @@ theorem exRam : RamAt (Own poolAddr exS) exState.core.mem exSt.mem := fun x _ _ 
   rw [UInt8.toNat_ofNat]
   exact (BitVec.toNat_mod _).symm
 
-theorem exFr (a : Nat) (h : Frame.HandedOut exSt.POOL a) (x : Nat) (hx : a ≤ x ∧ x < a + 8) :
-    exW x ∧ ¬Own poolAddr exS x := by
-  rw [exHanded a h] at hx
+theorem exFr (x : Nat) (hx : 0x50000000 ≤ x ∧ x < 0x50000000 + 8) : exW x ∧ ¬Own poolAddr exS x := by
   refine ⟨Or.inr hx, fun ho => ?_⟩
   have a1 : poolAddr + 0x4030 ≤ 0x50000000 := by decide
   have a2 : exS ≤ 0x50000000 := by decide
   rcases ho with h | h <;> omega
 
 /-- `FreePre` holds in `exState`, for an allocated frame. -/
-theorem exPre : FreePre exState.core exW exState exS exSt exPa :=
+theorem exPre : FreePre exState.core exW (Own poolAddr exS) exState exS exSt exPa :=
   ⟨⟨ctx_refl _ _, rfl, exCodeOk, rfl, rfl, rfl⟩, rfl, by decide, by decide, by decide, Or.inr (by decide),
     fun _ h => Or.inl h, fun x h => exId _ x (exOwn_lt x h), fun x h => exId _ x (exOwn_lt x h), rfl, exPoolAt,
-    exRam, exInv, exFr, fun a h => by
-      rw [exHanded a h]
-      exact exId _ _ (by decide)⟩
+    fun _ h => h, exRam, exInv, fun _ x hx => exFr x hx, fun _ => exId .WRITE 0x50000000 (by decide)⟩
 
 theorem exLive : Frame.Live bc exPool exPa.toNat := ⟨⟨by decide, by decide, by decide⟩, by decide⟩
 

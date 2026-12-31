@@ -28,7 +28,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xcb0d016e, -- 4008d0f8: sub x14, x11, x13
   0x8b0c01b0, -- 4008d0fc: add x16, x13, x12
   0xeb0e018f, -- 4008d100: subs x15, x12, x14
-  0xd37df1ef, -- 4008d104: .inst 0xd37df1ef
+  0xd37df1ef, -- 4008d104: lsl x15, x15, #3
   0x9a908170, -- 4008d108: csel x16, x11, x16, hi
   0x9a9f81eb, -- 4008d10c: csel x11, x15, xzr, hi
   0xeb1001bf, -- 4008d110: cmp x13, x16
@@ -46,7 +46,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xcb0d016e, -- 4008d140: sub x14, x11, x13
   0x8b0c01b0, -- 4008d144: add x16, x13, x12
   0xeb0e018f, -- 4008d148: subs x15, x12, x14
-  0xd37df1ef, -- 4008d14c: .inst 0xd37df1ef
+  0xd37df1ef, -- 4008d14c: lsl x15, x15, #3
   0x9a908170, -- 4008d150: csel x16, x11, x16, hi
   0x9a9f81eb, -- 4008d154: csel x11, x15, xzr, hi
   0xeb1001bf, -- 4008d158: cmp x13, x16
@@ -64,7 +64,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xcb0d016e, -- 4008d188: sub x14, x11, x13
   0x8b0c01b0, -- 4008d18c: add x16, x13, x12
   0xeb0e018f, -- 4008d190: subs x15, x12, x14
-  0xd37df1ef, -- 4008d194: .inst 0xd37df1ef
+  0xd37df1ef, -- 4008d194: lsl x15, x15, #3
   0x9a908170, -- 4008d198: csel x16, x11, x16, hi
   0x9a9f81eb, -- 4008d19c: csel x11, x15, xzr, hi
   0xeb1001bf, -- 4008d1a0: cmp x13, x16
@@ -81,7 +81,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xcb0c01cd, -- 4008d1cc: sub x13, x14, x12
   0x8b0b018f, -- 4008d1d0: add x15, x12, x11
   0xeb0d016a, -- 4008d1d4: subs x10, x11, x13
-  0xd37df14a, -- 4008d1d8: .inst 0xd37df14a
+  0xd37df14a, -- 4008d1d8: lsl x10, x10, #3
   0x9a8f81ce, -- 4008d1dc: csel x14, x14, x15, hi
   0x9a9f814a, -- 4008d1e0: csel x10, x10, xzr, hi
   0xeb0e019f, -- 4008d1e4: cmp x12, x14
@@ -157,7 +157,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xaa1f03e1, -- 4008d2fc: mov x1, xzr
   0x8b0d0d4d, -- 4008d300: add x13, x10, x13, lsl #3
   0x9a8e318c, -- 4008d304: csel x12, x12, x14, lo
-  0xd37df18c, -- 4008d308: .inst 0xd37df18c
+  0xd37df18c, -- 4008d308: lsl x12, x12, #3
   0x14000007, -- 4008d30c: b 0x4008d328
   0x910301ce, -- 4008d310: add x14, x14, #0xc0
   0x08dffdce, -- 4008d314: ldarb w14, [x14]
@@ -177,7 +177,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xaa1f03e1, -- 4008d34c: mov x1, xzr
   0x8b0d0d4d, -- 4008d350: add x13, x10, x13, lsl #3
   0x9a8e318c, -- 4008d354: csel x12, x12, x14, lo
-  0xd37df18c, -- 4008d358: .inst 0xd37df18c
+  0xd37df18c, -- 4008d358: lsl x12, x12, #3
   0x14000007, -- 4008d35c: b 0x4008d378
   0x910301ce, -- 4008d360: add x14, x14, #0xc0
   0x08dffdce, -- 4008d364: ldarb w14, [x14]
@@ -197,7 +197,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xaa1f03e1, -- 4008d39c: mov x1, xzr
   0x8b0d0d4d, -- 4008d3a0: add x13, x10, x13, lsl #3
   0x9a8e318c, -- 4008d3a4: csel x12, x12, x14, lo
-  0xd37df18c, -- 4008d3a8: .inst 0xd37df18c
+  0xd37df18c, -- 4008d3a8: lsl x12, x12, #3
   0x14000007, -- 4008d3ac: b 0x4008d3c8
   0x910301ce, -- 4008d3b0: add x14, x14, #0xc0
   0x08dffdce, -- 4008d3b4: ldarb w14, [x14]
@@ -217,7 +217,7 @@ def tryStealWorkCode : List (BitVec 32) := [
   0xaa1f03e1, -- 4008d3ec: mov x1, xzr
   0x8b0c0d2c, -- 4008d3f0: add x12, x9, x12, lsl #3
   0x9a8d316b, -- 4008d3f4: csel x11, x11, x13, lo
-  0xd37df16b, -- 4008d3f8: .inst 0xd37df16b
+  0xd37df16b, -- 4008d3f8: lsl x11, x11, #3
   0x14000007, -- 4008d3fc: b 0x4008d418
   0x910301ad, -- 4008d400: add x13, x13, #0xc0
   0x08dffdad, -- 4008d404: ldarb w13, [x13]

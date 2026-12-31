@@ -52,7 +52,7 @@ def memMemmoveCode : List (BitVec 32) := [
   0x39400a21, -- 400aa40c: ldrb w1, [x17, #0x2]
   0x394001a2, -- 400aa410: ldrb w2, [x13]
   0x39400da3, -- 400aa414: ldrb w3, [x13, #0x3]
-  0xd370be10, -- 400aa418: .inst 0xd370be10
+  0xd370be10, -- 400aa418: lsl x16, x16, #16
   0x394015a4, -- 400aa41c: ldrb w4, [x13, #0x5]
   0x39400e31, -- 400aa420: ldrb w17, [x17, #0x3]
   0x53103c21, -- 400aa424: .inst 0x53103c21
@@ -99,7 +99,7 @@ def memMemmoveCode : List (BitVec 32) := [
   0x39400a21, -- 400aa4c8: ldrb w1, [x17, #0x2]
   0x394001c2, -- 400aa4cc: ldrb w2, [x14]
   0x39400dc3, -- 400aa4d0: ldrb w3, [x14, #0x3]
-  0xd370be10, -- 400aa4d4: .inst 0xd370be10
+  0xd370be10, -- 400aa4d4: lsl x16, x16, #16
   0x394015c4, -- 400aa4d8: ldrb w4, [x14, #0x5]
   0x39400e31, -- 400aa4dc: ldrb w17, [x17, #0x3]
   0x53103c21, -- 400aa4e0: .inst 0x53103c21

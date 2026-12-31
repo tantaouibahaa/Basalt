@@ -24,7 +24,7 @@ def growOneCode : List (BitVec 32) := [
   0x910023e0, -- 4008e7e8: add x0, sp, #0x8
   0x52800204, -- 4008e7ec: mov w4, #0x10
   0xa9400a81, -- 4008e7f0: ldp x1, x2, [x20]
-  0xd37ff828, -- 4008e7f4: .inst 0xd37ff828
+  0xd37ff828, -- 4008e7f4: lsl x8, x1, #1
   0xf100111f, -- 4008e7f8: cmp x8, #0x4
   0x9a898113, -- 4008e7fc: csel x19, x8, x9, hi
   0xaa1303e3, -- 4008e800: mov x3, x19
