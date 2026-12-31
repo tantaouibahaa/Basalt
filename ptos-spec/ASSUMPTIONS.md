@@ -87,6 +87,11 @@ model, or the trusted base of a translation (`rust/README.md`).
 * `Frame.FreeList`, `alloc_frame_total`, `free_lt`, `free_frame_total`,
   `safeRuns_inv` (`FrameList.lean`): the free list is intact in every
   reachable state and the allocator never panics.
+* **`FrameBin.try_free_frame_bin`** (`FrameBin*.lean`): the 71 words of
+  `try_free_frame` in the ELF return within 47 steps, with the result, the
+  pool and the memory of the translation's `try_free_frame`, and the lock,
+  `DAIF`, `SP` and callee-saved registers restored. `FrameBin.Check.exPre`,
+  `exRun`: a concrete state meets the hypotheses, and the frame is freed.
 * `Mmu.map_refines`, `unmap_refines` (`MmuRefine.lean`), `new_refines`
   (`MmuNew.lean`), `drop_refines` (`MmuDrop.lean`): `AddressSpace::map`,
   `unmap`, `new` and `Drop` refine `allocL3`/`mapLeaf`, `unmap` (descriptor
@@ -297,9 +302,11 @@ them maps each hypothesis named in a theorem statement to its item.
 10. **The compiled code behaves as its translation.** Proved on the bytes of
     the pinned ELF: the boot path to `boot_primary`, `__pt_switch`, all 16
     exception vectors with the EL0 entry and exit, `irq_stack_top`,
-    `irq_exit`, `el0_irq_leave` and the glue words of `__pt_el0_irq`, and the
-    calling-convention discipline of `irq_dispatch`, `schedule_impl` and the
-    14 functions they call. That discipline rests on **A1** (`BodySafe`: each
+    `irq_exit`, `el0_irq_leave`, the glue words of `__pt_el0_irq`,
+    `mem::frame::try_free_frame` (called with its lock free; the path that
+    waits for the lock is not covered), and the calling-convention
+    discipline of `irq_dispatch`, `schedule_impl` and the 14 functions they
+    call. That discipline rests on **A1** (`BodySafe`: each
     of 210 listed stores through a pointer that is not into the function's
     own frame changes no protected byte: the function's stack, the trap frame
     and `KCTX` block, its callers' frames outside the out-parameter windows,
@@ -509,6 +516,7 @@ them maps each hypothesis named in a theorem statement to its item.
 | `Returns`, `Returns0` | `El1.lean`, `El0IrqBin.lean` | AAPCS64 return of a Rust call; derived for the runs that return in `el1_irq_round_trip_comp`, `el0_irq_round_trip_comp` | 10 |
 | `BodySafe` (A1, A2), `Kids`, `GC`, `Lay` | `Disc.lean`, `DiscCompose.lean`, `DiscEntry.lean` | the discipline's assumptions, remaining callee contracts, entry context and stack bounds; the out-parameter windows (`OUTS` in `tools/gen_disc.py`) | 10, 11 |
 | `El0Lay`, `El0Code`, `KxCode` | `El0IrqBin.lean`, `RustCalls.lean` | rustc's offsets (`PerCpu`: `id` 0, `current` 8, `need_resched` `0xf1`; `Tcb::user_interrupt` `0xc2`), a current thread, identity map | 11 |
+| `FreePre` | `FrameBin.lean`; `try_free_frame_bin` | `POOL` in memory is the translation's pool under rustc's layout (`Fields`) and satisfies `PoolInv`, its lock is free, the rest of RAM is the translation's memory; the code, `POOL`, the 16 bytes below `SP` and the frames handed out are disjoint where the function writes, and identity-mapped | 11 |
 | `TPIDR_EL1 % 8 = 0` (`hT`, `CtxOk.tp8`, `this_cpu_ok`'s `h8`) | `fatal_exception_stops`, `fatal_vector_stops`, `schedule_impl_total`, `irq_dispatch_total`, `El1Rust` | `TPIDR_EL1` 8-aligned (and nonzero where `this_cpu` is used) | 11 |
 | `TtbrArg`, `TcbTtbrOk` | `El1Rust.lean`; `set_address_space_ok` | callers pass a live address space's `TTBR0` and switch to 0 before dropping it | 13 |
 | `SchedOk`, `Kept`, `Accepted` | `El1Rust.lean`, `SchedRust.lean`, `IrqRust.lean` | a call is accepted: `InsOk` instructions, no protected byte, allocators alone (conclusions, and hypotheses where a callee is a parameter) | - |

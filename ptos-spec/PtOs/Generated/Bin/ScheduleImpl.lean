@@ -413,7 +413,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0xf9400268, -- 4008984c: ldr x8, [x19]
   0x9240090a, -- 40089850: and x10, x8, #0x7
   0x91030408, -- 40089854: add x8, x0, #0xc1
-  0x1aca2129, -- 40089858: .inst 0x1aca2129
+  0x1aca2129, -- 40089858: lsl w9, w9, w10
   0xd503201f, -- 4008985c: nop
   0x085f7d0a, -- 40089860: ldxrb w10, [x8]
   0x2a09014a, -- 40089864: .inst 0x2a09014a
@@ -586,7 +586,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0x08097ea8, -- 40089b00: stxrb w9, w8, [x21]
   0x34ffc349, -- 40089b04: cbz w9, 0x4008936c
   0x17fffff8, -- 40089b08: b 0x40089ae8
-  0xd5033f5f, -- 40089b0c: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089b0c: clrex
   0x52800028, -- 40089b10: mov w8, #0x1
   0x17fffff5, -- 40089b14: b 0x40089ae8
   0x39400309, -- 40089b18: ldrb w9, [x24]
@@ -598,7 +598,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0x08097f08, -- 40089b30: stxrb w9, w8, [x24]
   0x34ffdfe9, -- 40089b34: cbz w9, 0x40089730
   0x17fffff8, -- 40089b38: b 0x40089b18
-  0xd5033f5f, -- 40089b3c: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089b3c: clrex
   0x52800028, -- 40089b40: mov w8, #0x1
   0x17fffff5, -- 40089b44: b 0x40089b18
   0x39400309, -- 40089b48: ldrb w9, [x24]
@@ -610,7 +610,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0x08097f08, -- 40089b60: stxrb w9, w8, [x24]
   0x34ffe129, -- 40089b64: cbz w9, 0x40089788
   0x17fffff8, -- 40089b68: b 0x40089b48
-  0xd5033f5f, -- 40089b6c: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089b6c: clrex
   0x52800028, -- 40089b70: mov w8, #0x1
   0x17fffff5, -- 40089b74: b 0x40089b48
   0x39400309, -- 40089b78: ldrb w9, [x24]
@@ -622,7 +622,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0x08097f08, -- 40089b90: stxrb w9, w8, [x24]
   0x34ffda29, -- 40089b94: cbz w9, 0x400896d8
   0x17fffff8, -- 40089b98: b 0x40089b78
-  0xd5033f5f, -- 40089b9c: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089b9c: clrex
   0x52800028, -- 40089ba0: mov w8, #0x1
   0x17fffff5, -- 40089ba4: b 0x40089b78
   0x394002a9, -- 40089ba8: ldrb w9, [x21]
@@ -634,7 +634,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0x08097ea8, -- 40089bc0: stxrb w9, w8, [x21]
   0x34ffe0c9, -- 40089bc4: cbz w9, 0x400897dc
   0x17fffff8, -- 40089bc8: b 0x40089ba8
-  0xd5033f5f, -- 40089bcc: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089bcc: clrex
   0x52800028, -- 40089bd0: mov w8, #0x1
   0x17fffff5, -- 40089bd4: b 0x40089ba8
   0x39400309, -- 40089bd8: ldrb w9, [x24]
@@ -646,7 +646,7 @@ def scheduleImplCode : List (BitVec 32) := [
   0x08097f08, -- 40089bf0: stxrb w9, w8, [x24]
   0x34ffb5c9, -- 40089bf4: cbz w9, 0x400892ac
   0x17fffff8, -- 40089bf8: b 0x40089bd8
-  0xd5033f5f, -- 40089bfc: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089bfc: clrex
   0x52800028, -- 40089c00: mov w8, #0x1
   0x17fffff5  -- 40089c04: b 0x40089bd8
 ]

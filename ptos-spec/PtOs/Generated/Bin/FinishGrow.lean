@@ -24,7 +24,7 @@ def finishGrowCode : List (BitVec 32) := [
   0xaa0003f4, -- 4008e4a8: mov x20, x0
   0x9b037c93, -- 4008e4ac: .inst 0x9b037c93
   0xeb0803ff, -- 4008e4b0: cmp xzr, x8
-  0xb27defe8, -- 4008e4b4: orr x8, xzr, #0x7ffffffffffffff8
+  0xb27defe8, -- 4008e4b4: mov x8, #0x7ffffffffffffff8
   0xfa480262, -- 4008e4b8: .inst 0xfa480262
   0x540000a9, -- 4008e4bc: b.ls 0x4008e4d0
   0xaa1f03f3, -- 4008e4c0: mov x19, xzr
@@ -142,7 +142,7 @@ def finishGrowCode : List (BitVec 32) := [
   0x17fffff4, -- 4008e680: b 0x4008e650
   0xaa0103f7, -- 4008e684: mov x23, x1
   0xaa0403fa, -- 4008e688: mov x26, x4
-  0xd5033f5f, -- 4008e68c: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008e68c: clrex
   0xd0000508, -- 4008e690: adrp x8, 0x40130000
   0x52800029, -- 4008e694: mov w9, #0x1
   0x17ffffee, -- 4008e698: b 0x4008e650
@@ -155,7 +155,7 @@ def finishGrowCode : List (BitVec 32) := [
   0x080a7f09, -- 4008e6b4: stxrb w10, w9, [x24]
   0x34fff64a, -- 4008e6b8: cbz w10, 0x4008e580
   0x17fffff8, -- 4008e6bc: b 0x4008e69c
-  0xd5033f5f, -- 4008e6c0: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008e6c0: clrex
   0xd0000508, -- 4008e6c4: adrp x8, 0x40130000
   0x52800029, -- 4008e6c8: mov w9, #0x1
   0x17fffff4, -- 4008e6cc: b 0x4008e69c
@@ -168,7 +168,7 @@ def finishGrowCode : List (BitVec 32) := [
   0x080a7ee9, -- 4008e6e8: stxrb w10, w9, [x23]
   0x34fff6ea, -- 4008e6ec: cbz w10, 0x4008e5c8
   0x17fffff8, -- 4008e6f0: b 0x4008e6d0
-  0xd5033f5f, -- 4008e6f4: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008e6f4: clrex
   0xd0000508, -- 4008e6f8: adrp x8, 0x40130000
   0x52800029, -- 4008e6fc: mov w9, #0x1
   0x17fffff4  -- 4008e700: b 0x4008e6d0

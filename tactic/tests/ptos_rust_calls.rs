@@ -13,11 +13,12 @@ use elab::Frontend;
 
 /// In dependency order (the EL1 paths of `ptos_el1.rs` and the translated
 /// Rust of `ptos_kernel.rs` first).
-const MODULES: [&str; 5] = [
+const MODULES: [&str; 6] = [
     "PtOs.El1",
     "PtOs.El1Rust",
     "PtOs.Generated.IrqStackTop",
     "PtOs.Generated.KernelIrqExit",
+    "PtOs.InstrForms",
     "PtOs.RustCalls",
 ];
 

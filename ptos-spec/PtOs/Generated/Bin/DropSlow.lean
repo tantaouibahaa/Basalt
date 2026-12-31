@@ -116,7 +116,7 @@ def dropSlowCode : List (BitVec 32) := [
   0x080a7ea9, -- 4008dc48: stxrb w10, w9, [x21]
   0x34fff6ca, -- 4008dc4c: cbz w10, 0x4008db24
   0x17fffff8, -- 4008dc50: b 0x4008dc30
-  0xd5033f5f, -- 4008dc54: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008dc54: clrex
   0xf0000508, -- 4008dc58: adrp x8, 0x40130000
   0x52800029, -- 4008dc5c: mov w9, #0x1
   0x17fffff4, -- 4008dc60: b 0x4008dc30
@@ -129,7 +129,7 @@ def dropSlowCode : List (BitVec 32) := [
   0x080a7ec9, -- 4008dc7c: stxrb w10, w9, [x22]
   0x34fff8ca, -- 4008dc80: cbz w10, 0x4008db98
   0x17fffff8, -- 4008dc84: b 0x4008dc64
-  0xd5033f5f, -- 4008dc88: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008dc88: clrex
   0xf0000508, -- 4008dc8c: adrp x8, 0x40130000
   0x52800029, -- 4008dc90: mov w9, #0x1
   0x17fffff4, -- 4008dc94: b 0x4008dc64
@@ -142,7 +142,7 @@ def dropSlowCode : List (BitVec 32) := [
   0x080a7ea9, -- 4008dcb0: stxrb w10, w9, [x21]
   0x34fffaaa, -- 4008dcb4: cbz w10, 0x4008dc08
   0x17fffff8, -- 4008dcb8: b 0x4008dc98
-  0xd5033f5f, -- 4008dcbc: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008dcbc: clrex
   0xf0000508, -- 4008dcc0: adrp x8, 0x40130000
   0x52800029, -- 4008dcc4: mov w9, #0x1
   0x17fffff4  -- 4008dcc8: b 0x4008dc98

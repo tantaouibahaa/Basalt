@@ -185,7 +185,7 @@ def finishSwitchCode : List (BitVec 32) := [
   0x34000129, -- 4008900c: cbz w9, 0x40089030
   0x52a00029, -- 40089010: mov w9, #0x10000
   0xd5033b9f, -- 40089014: .inst 0xd5033b9f
-  0x1ac82128, -- 40089018: .inst 0x1ac82128
+  0x1ac82128, -- 40089018: lsl w8, w9, w8
   0x5281e009, -- 4008901c: mov w9, #0xf00
   0x32000108, -- 40089020: .inst 0x32000108
   0x72a10009, -- 40089024: .inst 0x72a10009
@@ -231,7 +231,7 @@ def finishSwitchCode : List (BitVec 32) := [
   0x080a7ea9, -- 400890c4: stxrb w10, w9, [x21]
   0x34ffe96a, -- 400890c8: cbz w10, 0x40088df4
   0x17fffff8, -- 400890cc: b 0x400890ac
-  0xd5033f5f, -- 400890d0: .inst 0xd5033f5f
+  0xd5033f5f, -- 400890d0: clrex
   0xd0000488, -- 400890d4: adrp x8, 0x4011b000
   0x52800029, -- 400890d8: mov w9, #0x1
   0x17fffff4, -- 400890dc: b 0x400890ac
@@ -247,7 +247,7 @@ def finishSwitchCode : List (BitVec 32) := [
   0x34ffefca, -- 40089104: cbz w10, 0x40088efc
   0x17fffff6, -- 40089108: b 0x400890e0
   0xaa0003f6, -- 4008910c: mov x22, x0
-  0xd5033f5f, -- 40089110: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089110: clrex
   0xf0000528, -- 40089114: adrp x8, 0x40130000
   0x52800029, -- 40089118: mov w9, #0x1
   0x17fffff1, -- 4008911c: b 0x400890e0
@@ -260,7 +260,7 @@ def finishSwitchCode : List (BitVec 32) := [
   0x080e7d6d, -- 40089138: stxrb w14, w13, [x11]
   0x34ffeaae, -- 4008913c: cbz w14, 0x40088e90
   0x17fffff8, -- 40089140: b 0x40089120
-  0xd5033f5f, -- 40089144: .inst 0xd5033f5f
+  0xd5033f5f, -- 40089144: clrex
   0x5280002d, -- 40089148: mov w13, #0x1
   0x17fffff5  -- 4008914c: b 0x40089120
 ]
