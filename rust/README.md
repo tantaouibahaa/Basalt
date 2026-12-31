@@ -311,28 +311,37 @@ defining `write_str` (for pt-os, the console's `PanicWriter`;
 ## Tested against rustc
 
 `rust/validate/` runs pt-os's code and its translation on the same calls and
-compares them. So far it covers the frame allocator (`src/mem/frame.rs`):
-`init`, `alloc_frame`, `try_free_frame`, `free_frame` and `frame_stats`, and
-the `Pool` methods they call.
+compares them. It covers two units:
 
-- The source is compiled unchanged by rustc, for the machine the test runs
-  on, next to stand-ins for the lock, the board's constants and the linker's
-  symbols (`rust/validate/harness/`). It is built twice: with overflow checks
-  and unoptimized, and without them and optimized.
-- A driver (`rust/validate/lean/frame.lean`) runs the same calls on the
-  translation. `basalt-eval` evaluates it, and the kernel evaluates a few
-  short sequences too.
-- After each call the results, the whole pool and three words of memory must
-  be equal; at the end of a sequence, the ends of the first frames too. A
-  panic must happen at the same call. A sequence stops there.
-- 30 translator bugs (`rust/validate/src/mutants.rs`) are planted in the
-  translation, and the test fails unless the comparison catches each one.
+| Unit | Functions |
+|---|---|
+| `ptos-frame` | all 9: the frame allocator and the `Pool` methods |
+| `ptos-mmu` | all 22 translated: address spaces (`new`, `map`, `unmap`, `translate`, `drop`, ...), ASIDs, TLB and cache maintenance, `unmap_boot_blocks`, descriptors |
+
+- rustc compiles the sources for the machine the test runs on, next to
+  stand-ins for the lock, the board's constants and the linker's symbols
+  (`rust/validate/harness/`). They are built twice: with overflow checks,
+  debug assertions and no optimization, and without checks and optimized.
+- `mem/frame.rs` is compiled unchanged. In `arch/mmu.rs` two lines are
+  replaced (`src/compiled.rs`): the import of `asm!`, by a recorder of the
+  instructions, and an ELF section name.
+- A driver (`rust/validate/lean/`) runs the same calls on the translation.
+  `basalt-eval` evaluates it, and the kernel evaluates a few short sequences
+  too. The copy it runs writes memory with a function that is faster to
+  evaluate, proved equal to `Rust.writeUsize` (`writeUsize_eq`).
+- After each call the result, the allocators' state, the address spaces, the
+  instructions executed and a few words of memory must be equal; at the end
+  of a sequence, words of each of the first frames too. A panic must happen
+  at the same call, and ends the sequence.
+- 72 translator bugs (`src/mutants.rs`) are planted in the translations, and
+  the test fails unless the comparison catches each one.
 
 It does not test the code rustc generates for pt-os's own target, the parts
-the stand-ins replace, or memory outside the compared words. Agreement on
-the generated calls is evidence, not a proof.
-`RUST_VALIDATE_SEQS=3000 cargo test --release -p basalt-rust-validate` runs
-ten times the default number of calls.
+the stand-ins replace, memory outside the compared words, or the order of an
+`asm!` block and the memory writes around it (the translation does not record
+it either). Agreement on the generated calls is evidence, not a proof.
+`RUST_VALIDATE_SCALE=10 cargo test --release -p basalt-rust-validate` compares
+ten times as many random sequences, as the nightly run does.
 
 ## Trusted base
 

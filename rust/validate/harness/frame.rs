@@ -1,109 +1,6 @@
-//! Runs calls read from stdin on pt-os's `src/mem/frame.rs`, compiled by
-//! rustc, and prints what `lean/frame.lean` prints for the translation.
-//! `src/frame.rs` of `rust/validate` compiles this file next to a copy of
-//! the source (`mem/frame.rs`) with `frame_probe.rs` appended, and replaces
-//! `@RAM_START@` and `@RAM_END@`.
 
-use std::io::{BufRead, Write};
-
-/// Stands in for pt-os's lock: one thread, and a second `lock` while the
-/// first is held (a deadlock on the kernel) panics.
-mod sync {
-    use std::cell::{Cell, UnsafeCell};
-    use std::ops::{Deref, DerefMut};
-    pub struct IrqSpinLock<T> {
-        held: Cell<bool>,
-        value: UnsafeCell<T>,
-    }
-    unsafe impl<T> Sync for IrqSpinLock<T> {}
-    pub struct Guard<'a, T>(&'a IrqSpinLock<T>);
-    impl<T> IrqSpinLock<T> {
-        pub const fn new(value: T) -> Self {
-            IrqSpinLock { held: Cell::new(false), value: UnsafeCell::new(value) }
-        }
-        pub fn lock(&self) -> Guard<'_, T> {
-            assert!(!self.held.replace(true), "deadlock");
-            Guard(self)
-        }
-    }
-    impl<T> Deref for Guard<'_, T> {
-        type Target = T;
-        fn deref(&self) -> &T {
-            unsafe { &*self.0.value.get() }
-        }
-    }
-    impl<T> DerefMut for Guard<'_, T> {
-        fn deref_mut(&mut self) -> &mut T {
-            unsafe { &mut *self.0.value.get() }
-        }
-    }
-    impl<T> Drop for Guard<'_, T> {
-        fn drop(&mut self) {
-            self.0.held.set(false);
-        }
-    }
-}
-
-mod inputs {
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-    pub static IN: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
-    pub fn get(i: usize) -> usize {
-        IN[i].load(Relaxed)
-    }
-    pub fn set(v: &[usize]) {
-        for (a, &x) in IN.iter().zip(v) {
-            a.store(x, Relaxed);
-        }
-    }
-}
-
-mod platform {
-    pub mod memory_map {
-        pub const RAM_START: usize = @RAM_START@;
-        pub const RAM_END: usize = @RAM_END@;
-    }
-    pub fn ram_end() -> usize {
-        crate::inputs::get(4)
-    }
-}
-
-mod arch {
-    pub mod boot {
-        pub fn kernel_region() -> (usize, usize) {
-            (crate::inputs::get(0), crate::inputs::get(1))
-        }
-        pub fn kernel_text() -> (usize, usize) {
-            (crate::inputs::get(2), crate::inputs::get(3))
-        }
-    }
-}
-
-mod mem {
-    pub mod frame;
-}
-
-use mem::frame;
-use platform::memory_map::RAM_START;
-
-unsafe extern "C" {
-    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-}
-
-/// The memory backing the frames the calls can reach: the pool starts 2 MiB
-/// or, if the code ends past that, 4 MiB after `RAM_START`.
-const MAPPED: usize = 8 << 20;
-/// The part that is compared: refilled before each sequence.
-const WINDOW: std::ops::Range<usize> = RAM_START + (2 << 20) - 4096..RAM_START + (2 << 20) + 80 * 4096;
-
-fn map_memory() {
-    let anon = if cfg!(target_os = "macos") { 0x1000 } else { 0x20 };
-    // No MAP_FIXED: the address is a hint, so nothing mapped is replaced.
-    let p = unsafe { mmap(RAM_START as *mut u8, MAPPED, 3, 2 | anon, -1, 0) };
-    if p as usize != RAM_START {
-        eprintln!("cannot map memory at {RAM_START:#x} (got {p:?})");
-        std::process::exit(3);
-    }
-}
+// Runs calls read from stdin on pt-os's `src/mem/frame.rs`, compiled by
+// rustc, and prints what `lean/frame.lean` prints for the translation.
 
 fn main() {
     map_memory();
@@ -124,9 +21,7 @@ fn main() {
         }
         if name == "sequence" {
             frame::probe_restore(&initial);
-            for x in WINDOW {
-                unsafe { (x as *mut u8).write(x.wrapping_mul(37).wrapping_add(x / 4096).wrapping_add(11) as u8) };
-            }
+            fill_memory();
             stopped = false;
             writeln!(out, "sequence").unwrap();
             continue;

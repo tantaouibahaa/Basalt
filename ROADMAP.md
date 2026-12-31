@@ -28,9 +28,10 @@ release contains.
 
 ## 1.3: evidence for the Rust translator
 
-- Run the compiled functions of pt-os against their translations on
-  generated inputs, starting with the frame allocator and the page tables,
-  and check that planted translator bugs are caught.
+- Done for the frame allocator and the page tables: run the compiled
+  functions of pt-os against their translations on generated inputs, and
+  check that planted translator bugs are caught (`rust/README.md`, "Tested
+  against rustc").
 - Prove, on the ELF's bytes, that one compiled function does what its
   translation says, then choose the next ones by cost.
 
