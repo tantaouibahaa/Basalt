@@ -6,8 +6,9 @@
 //! add/sub/orr and compares, `lsr`/`ubfx`, literal loads,
 //! register-offset stores, `b.cond`, barriers, `wfe`, `ic iallu`,
 //! `tlbi vmalle1`; for the compiled `irq_stack_top` and `irq_exit`
-//! pre/post-indexed loads/stores and shifted add immediates). Anything else prints as
-//! `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
+//! pre/post-indexed loads/stores and shifted add immediates; for
+//! `try_free_frame` the other logical operations, variable shifts and
+//! `clrex`). Anything else prints as `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
 //! immediates), which a test cross-checks when LLVM is installed. It is
 //! commentary only: the proofs use the instruction words.
 
@@ -90,7 +91,7 @@ pub fn sysreg_name(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> String {
 }
 
 fn imm(v: i64) -> String {
-    if v < 0 { format!("#-0x{:x}", -v) } else { format!("#0x{v:x}") }
+    if v < 0 { format!("#-0x{:x}", v.unsigned_abs()) } else { format!("#0x{v:x}") }
 }
 
 fn mem(base: u32, off: i64) -> String {
@@ -141,7 +142,7 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
     let bits = |lo: u32, len: u32| (w >> lo) & ((1u32 << len) - 1);
     let (rd, rn) = (bits(0, 5), bits(5, 5));
     let sf = bits(31, 1) == 1;
-    let named = [(0xd5033f9f, "dsb sy"), (0xd5033fdf, "isb"), (0xd503205f, "wfe"), (0xd508751f, "ic iallu"), (0xd508871f, "tlbi vmalle1")];
+    let named = [(0xd5033f9f, "dsb sy"), (0xd5033fdf, "isb"), (0xd503205f, "wfe"), (0xd5033f5f, "clrex"), (0xd508751f, "ic iallu"), (0xd508871f, "tlbi vmalle1")];
     if let Some((_, n)) = named.iter().find(|(x, _)| *x == w) {
         return Some((*n).to_string());
     }
@@ -157,9 +158,18 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
         let op = if page { "adrp" } else { "adr" };
         return Some(format!("{op} {}, 0x{target:x}", xreg(rd, true, false)));
     }
-    // Logical (immediate), 64-bit, AND/ORR/EOR.
-    if sf && bits(23, 6) == 0b100100 && bits(29, 2) != 3 {
+    // Logical (immediate), 64-bit: AND/ORR/EOR, ANDS (TST to XZR), and ORR
+    // from XZR as MOV unless a MOVZ or MOVN could load the value.
+    if sf && bits(23, 6) == 0b100100 {
         let (wm, _) = bit_masks(bits(22, 1), bits(10, 6), bits(16, 6))?;
+        if bits(29, 2) == 3 {
+            let n = xreg(rn, true, false);
+            return Some(if rd == 31 { format!("tst {n}, #0x{wm:x}") } else { format!("ands {}, {n}, #0x{wm:x}", xreg(rd, true, false)) });
+        }
+        let one_half = |v: u64| (0..4).any(|i| v & !(0xffffu64 << (16 * i)) == 0);
+        if bits(29, 2) == 1 && rn == 31 && !one_half(wm) && !one_half(!wm) {
+            return Some(format!("mov {}, {}", xreg(rd, true, true), imm(wm as i64)));
+        }
         let op = ["and", "orr", "eor"][bits(29, 2) as usize];
         return Some(format!("{op} {}, {}, #0x{wm:x}", xreg(rd, true, true), xreg(rn, true, false)));
     }
@@ -183,6 +193,9 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
         if sub && s && rd == 31 {
             return Some(format!("cmp {}, {tail}", xreg(rn, true, false)));
         }
+        if sub && !s && rn == 31 {
+            return Some(format!("neg {}, {tail}", xreg(rd, true, false)));
+        }
         let op = match (sub, s) {
             (false, false) => "add",
             (false, true) => "adds",
@@ -201,6 +214,23 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
             xreg(rm, true, false),
             shift_suffix(t, amt)
         ));
+    }
+    // The other logical operations (shifted register), 64-bit; ANDS to XZR
+    // is TST, ORN from XZR is MVN.
+    if sf && bits(24, 5) == 0b01010 && (bits(29, 2) != 0b01 || bits(21, 1) == 1) {
+        let (opc, n) = (bits(29, 2), bits(21, 1));
+        let (d, a) = (xreg(rd, true, false), xreg(rn, true, false));
+        let tail = format!("{}{}", xreg(bits(16, 5), true, false), shift_suffix(bits(22, 2), bits(10, 6)));
+        return Some(match (opc, n) {
+            (3, 0) if rd == 31 => format!("tst {a}, {tail}"),
+            (1, 1) if rn == 31 => format!("mvn {d}, {tail}"),
+            _ => format!("{} {d}, {a}, {tail}", [["and", "bic"], ["orr", "orn"], ["eor", "eon"], ["ands", "bics"]][opc as usize][n as usize]),
+        });
+    }
+    // Shifts by a register: LSL, LSR, ASR, ROR.
+    if w & 0x7fe0f000 == 0x1ac02000 {
+        let r = |i: u32| xreg(i, sf, false);
+        return Some(format!("{} {}, {}, {}", ["lsl", "lsr", "asr", "ror"][bits(10, 2) as usize], r(rd), r(rn), r(bits(16, 5))));
     }
     // SUBS (immediate) to XZR: CMP.
     if bits(23, 6) == 0b100010 && bits(29, 2) == 0b11 && rd == 31 {
@@ -312,7 +342,7 @@ pub fn disasm(w: u32, pc: u64) -> String {
     // MOVZ: MOV (wide immediate).
     if bits(23, 6) == 0b100101 && bits(29, 2) == 0b10 {
         let v = u64::from(bits(5, 16)) << (16 * bits(21, 2));
-        return format!("mov {}, #0x{v:x}", xreg(rd, sf, false));
+        return format!("mov {}, {}", xreg(rd, sf, false), imm(v as i64));
     }
     // Load/store pair, signed offset / pre-index / post-index.
     if bits(27, 3) == 0b101 && matches!(bits(23, 3), 1..=3) {
@@ -483,6 +513,22 @@ mod tests {
         ];
         for &(w, pc, t) in cases {
             assert_eq!(disasm(w, pc), t, "{w:08x}");
+        }
+    }
+
+    #[test]
+    fn try_free_frame_forms() {
+        for (w, text) in [
+            (0xf2402c1f, "tst x0, #0xfff"),
+            (0xb26287e8, "mov x8, #-0x40000000"),
+            (0x9acd210d, "lsl x13, x8, x13"),
+            (0xea0d019f, "tst x12, x13"),
+            (0x8a2d0188, "bic x8, x12, x13"),
+            (0xd5033f5f, "clrex"),
+            (0xcb0b03ec, "neg x12, x11"),
+            (0xd2f00009, "mov x9, #-0x8000000000000000"),
+        ] {
+            assert_eq!(disasm(w, 0), text);
         }
     }
 }

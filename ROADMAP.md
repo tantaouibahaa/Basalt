@@ -32,8 +32,9 @@ release contains.
   functions of pt-os against their translations on generated inputs, and
   check that planted translator bugs are caught (`rust/README.md`, "Tested
   against rustc").
-- Prove, on the ELF's bytes, that one compiled function does what its
-  translation says, then choose the next ones by cost.
+- Done for `try_free_frame`: a proof, on the ELF's bytes, that the compiled
+  function does what its translation says (`PtOs.FrameBin`).
+- Choose the next functions by cost.
 
 ## 2.0: consistency, in stages
 

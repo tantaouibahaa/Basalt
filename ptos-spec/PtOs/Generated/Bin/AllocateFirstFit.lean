@@ -19,12 +19,12 @@ def allocateFirstFitCode : List (BitVec 32) := [
   0x52800208, -- 400882b4: mov w8, #0x10
   0xf100403f, -- 400882b8: cmp x1, #0x10
   0x9a888028, -- 400882bc: csel x8, x1, x8, hi
-  0xd2f00009, -- 400882c0: mov x9, #0x8000000000000000
+  0xd2f00009, -- 400882c0: mov x9, #-0x8000000000000000
   0x91001d08, -- 400882c4: add x8, x8, #0x7
   0xd100040c, -- 400882c8: sub x12, x0, #0x1
   0x927df108, -- 400882cc: and x8, x8, #0xfffffffffffffff8
   0xcb000129, -- 400882d0: sub x9, x9, x0
-  0xea0c001f, -- 400882d4: .inst 0xea0c001f
+  0xea0c001f, -- 400882d4: tst x0, x12
   0xfa490102, -- 400882d8: .inst 0xfa490102
   0x1a9f97ea, -- 400882dc: cset w10, hi
   0x7100015f, -- 400882e0: cmp w10, #0x0
@@ -33,7 +33,7 @@ def allocateFirstFitCode : List (BitVec 32) := [
   0x9000054a, -- 400882ec: adrp x10, 0x40130000
   0xf940894e, -- 400882f0: ldr x14, [x10, #0x110]
   0xb400088e, -- 400882f4: cbz x14, 0x40088404
-  0xcb0003ed, -- 400882f8: sub x13, xzr, x0
+  0xcb0003ed, -- 400882f8: neg x13, x0
   0x9000054b, -- 400882fc: adrp x11, 0x40130000
   0x9104216b, -- 40088300: add x11, x11, #0x108
   0x14000005, -- 40088304: b 0x40088318
@@ -49,8 +49,8 @@ def allocateFirstFitCode : List (BitVec 32) := [
   0x8b0c016e, -- 4008832c: add x14, x11, x12
   0x8b0b018f, -- 40088330: add x15, x12, x11
   0x910041ce, -- 40088334: add x14, x14, #0x10
-  0x8a0d01ef, -- 40088338: .inst 0x8a0d01ef
-  0x8a0d01ce, -- 4008833c: .inst 0x8a0d01ce
+  0x8a0d01ef, -- 40088338: and x15, x15, x13
+  0x8a0d01ce, -- 4008833c: and x14, x14, x13
   0xeb0b01ff, -- 40088340: cmp x15, x11
   0xcb0b01d1, -- 40088344: sub x17, x14, x11
   0x9a8e0160, -- 40088348: csel x0, x11, x14, eq

@@ -20,11 +20,11 @@ def deallocateCode : List (BitVec 32) := [
   0xf100405f, -- 40087fa8: cmp x2, #0x10
   0xd1000428, -- 40087fac: sub x8, x1, #0x1
   0x52800209, -- 40087fb0: mov w9, #0x10
-  0x8a08002a, -- 40087fb4: .inst 0x8a08002a
+  0x8a08002a, -- 40087fb4: and x10, x1, x8
   0x9a898048, -- 40087fb8: csel x8, x2, x9, hi
   0xb50011aa, -- 40087fbc: cbnz x10, 0x400881f0
   0x91001d08, -- 40087fc0: add x8, x8, #0x7
-  0xd2f00009, -- 40087fc4: mov x9, #0x8000000000000000
+  0xd2f00009, -- 40087fc4: mov x9, #-0x8000000000000000
   0x927df108, -- 40087fc8: and x8, x8, #0xfffffffffffffff8
   0xcb010129, -- 40087fcc: sub x9, x9, x1
   0xeb09011f, -- 40087fd0: cmp x8, x9

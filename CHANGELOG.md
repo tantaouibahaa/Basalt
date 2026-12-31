@@ -11,6 +11,7 @@
 - `basalt-extract` walks shared terms once, and can replace a definition by a faster one when the kernel has checked a theorem that they are equal.
 - `PtOs.Mmu.pageFlags_val`, `PtOs.Boot.l1_data` and `PtOs.Boot.l2_data` have shorter proofs that check faster; their statements are the same.
 - `rust/validate/` runs pt-os's frame allocator and page-table code, compiled by rustc, against their translations on random calls, and checks that 72 planted translator bugs are caught.
+- `PtOs.FrameBin.try_free_frame_bin`: the 71 instructions of pt-os's `try_free_frame` in the ELF do what the function's translation says, when its lock is free.
 
 ## 1.0.0 — 2026-12-20
 

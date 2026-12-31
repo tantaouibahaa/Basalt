@@ -570,7 +570,7 @@ def makeReadyCode : List (BitVec 32) := [
   0x34000768, -- 4008ad50: cbz w8, 0x4008ae3c
   0x52a00028, -- 4008ad54: mov w8, #0x10000
   0x5281e009, -- 4008ad58: mov w9, #0xf00
-  0x1ad42108, -- 4008ad5c: .inst 0x1ad42108
+  0x1ad42108, -- 4008ad5c: lsl w8, w8, w20
   0x72a10009, -- 4008ad60: .inst 0x72a10009
   0x32000108, -- 4008ad64: .inst 0x32000108
   0xd5033b9f, -- 4008ad68: .inst 0xd5033b9f
@@ -656,7 +656,7 @@ def makeReadyCode : List (BitVec 32) := [
   0x08097f08, -- 4008aea8: stxrb w9, w8, [x24]
   0x34ffeec9, -- 4008aeac: cbz w9, 0x4008ac84
   0x17fffff5, -- 4008aeb0: b 0x4008ae84
-  0xd5033f5f, -- 4008aeb4: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008aeb4: clrex
   0x52800028, -- 4008aeb8: mov w8, #0x1
   0x17fffff2  -- 4008aebc: b 0x4008ae84
 ]

@@ -32,7 +32,7 @@ def memcpyCode : List (BitVec 32) := [
   0xcb08004b, -- 400aab74: sub x11, x2, x8
   0x8b08002a, -- 400aab78: add x10, x1, x8
   0x927df16c, -- 400aab7c: and x12, x11, #0xfffffffffffffff8
-  0xf240095f, -- 400aab80: .inst 0xf240095f
+  0xf240095f, -- 400aab80: tst x10, #0x7
   0x8b0c0128, -- 400aab84: add x8, x9, x12
   0x54000400, -- 400aab88: b.eq 0x400aac08
   0xeb08013f, -- 400aab8c: cmp x9, x8

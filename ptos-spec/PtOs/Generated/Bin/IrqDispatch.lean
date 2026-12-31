@@ -77,7 +77,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xd50342df, -- 4008f41c: msr DAIFSet, #0x2
   0x085fff09, -- 4008f420: ldaxrb w9, [x24]
   0x340036e9, -- 4008f424: cbz w9, 0x4008fb00
-  0xd5033f5f, -- 4008f428: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008f428: clrex
   0xb000050a, -- 4008f42c: adrp x10, 0x40130000
   0x39428149, -- 4008f430: ldrb w9, [x10, #0xa0]
   0x350038e9, -- 4008f434: cbnz w9, 0x4008fb50
@@ -280,7 +280,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xeb1a029f, -- 4008f748: cmp x20, x26
   0x54fffea1, -- 4008f74c: b.ne 0x4008f720
   0x14000022, -- 4008f750: b 0x4008f7d8
-  0xd5033f5f, -- 4008f754: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008f754: clrex
   0xc85f7c08, -- 4008f758: ldxr x8, [x0]
   0xf1000508, -- 4008f75c: .inst 0xf1000508
   0xc809fc08, -- 4008f760: stlxr w9, x8, [x0]
@@ -330,7 +330,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xf9000fe8, -- 4008f810: str x8, [sp, #0x18]
   0x085ffe88, -- 4008f814: ldaxrb w8, [x20]
   0x34000a28, -- 4008f818: cbz w8, 0x4008f95c
-  0xd5033f5f, -- 4008f81c: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008f81c: clrex
   0xb0000509, -- 4008f820: adrp x9, 0x40130000
   0x3943e128, -- 4008f824: ldrb w8, [x9, #0xf8]
   0x35001048, -- 4008f828: cbnz w8, 0x4008fa30
@@ -385,7 +385,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0x35000069, -- 4008f8ec: cbnz w9, 0x4008f8f8
   0x08097d6a, -- 4008f8f0: stxrb w9, w10, [x11]
   0x17fffefd, -- 4008f8f4: b 0x4008f4e8
-  0xd5033f5f, -- 4008f8f8: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008f8f8: clrex
   0x9000046a, -- 4008f8fc: adrp x10, 0x4011b000
   0x3940a149, -- 4008f900: ldrb w9, [x10, #0x28]
   0x34fffe89, -- 4008f904: cbz w9, 0x4008f8d4
@@ -408,7 +408,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0x08087d2e, -- 4008f948: stxrb w8, w14, [x9]
   0x34ffe3a8, -- 4008f94c: cbz w8, 0x4008f5c0
   0x17fffff5, -- 4008f950: b 0x4008f924
-  0xd5033f5f, -- 4008f954: .inst 0xd5033f5f
+  0xd5033f5f, -- 4008f954: clrex
   0x17fffff3, -- 4008f958: b 0x4008f924
   0x08087e9a, -- 4008f95c: stxrb w8, w26, [x20]
   0x350005e8, -- 4008f960: cbnz w8, 0x4008fa1c

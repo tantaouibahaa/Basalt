@@ -30,7 +30,7 @@ def removeCode : List (BitVec 32) := [
   0xeb16011f, -- 400887c0: cmp x8, x22
   0x9a9633e9, -- 400887c4: csel x9, xzr, x22, lo
   0xcb09010a, -- 400887c8: sub x10, x8, x9
-  0xaa2103e9, -- 400887cc: .inst 0xaa2103e9
+  0xaa2103e9, -- 400887cc: mvn x9, x1
   0x8b0902e9, -- 400887d0: add x9, x23, x9
   0x8b0a0e74, -- 400887d4: add x20, x19, x10, lsl #3
   0xeb01013f, -- 400887d8: cmp x9, x1

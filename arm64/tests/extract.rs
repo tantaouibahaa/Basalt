@@ -129,18 +129,20 @@ fn boot_reextracts_identically() {
 
 /// Compiled Rust functions the IRQ path calls (`ptos-spec/PtOs/RustCalls.lean`):
 /// mangled symbol, generated file, Lean base name, number of words.
-const RUST_CODE: [(&str, &str, &str, usize); 3] = [
+const RUST_CODE: [(&str, &str, &str, usize); 4] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu13irq_stack_top", "IrqStackTop.lean", "irqStackTop", 13),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel8irq_exit", "KernelIrqExit.lean", "kernelIrqExit", 6),
     // `ptos-spec/PtOs/El0IrqBin.lean`.
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads4arch4user13el0_irq_leave", "El0IrqLeave.lean", "el0IrqLeave", 22),
+    // `ptos-spec/PtOs/FrameBin.lean`.
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads3mem5frame14try_free_frame", "TryFreeFrame.lean", "tryFreeFrame", 71),
 ];
 
 /// Symbols whose addresses the proofs about `RUST_CODE` name as numbers:
 /// `IRQ_STACKS` (what `adr` in `irq_stack_top` computes) and
 /// `schedule_impl` (the target of `irq_exit`'s tail call), and
 /// `irq_dispatch` (called by `__pt_el0_irq` and `__pt_irq_el1h`).
-const RUST_SYMBOLS: [(&str, u64); 13] = [
+const RUST_SYMBOLS: [(&str, u64); 15] = [
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu10IRQ_STACKS", 0x40120030),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads5sched13schedule_impl", 0x40089220),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12irq_dispatch", 0x4008f330),
@@ -155,6 +157,9 @@ const RUST_SYMBOLS: [(&str, u64); 13] = [
     ("BOOT_L2", 0x40119000),
     ("BOOT_L3", 0x4011a000),
     ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads5sched6percpu6PERCPU", 0x4011b1b0),
+    // `PtOs.FrameBin.poolAddr`, `tryFree`.
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads3mem5frame4POOL", 0x4011c000),
+    ("_RNvNtNtCsqYqTX1usE1_18preemptive_threads3mem5frame14try_free_frame", 0x4008be70),
     ("_RNvNtCsqYqTX1usE1_18preemptive_threads6kernel12boot_primary", 0x4008e890),
 ];
 
@@ -213,7 +218,8 @@ fn closure_reextracts_identically() {
 }
 
 /// Our disassembly comments of `file` against `llvm-objdump` on `sym`
-/// (which prints runs of zero words as `...`, so zero words are skipped).
+/// (which prints runs of zero words as `...` and a lone one as `udf #0x0`,
+/// so zero words are skipped).
 fn objdump_matches(objdump: &std::path::Path, path: &str, sym: &str, file: &str) {
     objdump_matches_upto(objdump, path, sym, file, usize::MAX);
 }
@@ -233,6 +239,7 @@ fn objdump_matches_upto(objdump: &std::path::Path, path: &str, sym: &str, file: 
         .filter_map(|l| l.split_once(":\t").or_else(|| l.split_once(": ")))
         .filter(|(a, _)| a.trim().len() == 8 && u64::from_str_radix(a.trim(), 16).is_ok())
         .map(|(_, i)| norm(i.split("//").next().unwrap_or("").split(" <").next().unwrap_or("")))
+        .filter(|i| code != usize::MAX || i != "udf #0x0")
         .collect();
     let ours: Vec<String> = text
         .lines()

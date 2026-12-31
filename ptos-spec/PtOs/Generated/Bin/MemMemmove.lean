@@ -25,7 +25,7 @@ def memMemmoveCode : List (BitVec 32) := [
   0x927df10a, -- 400aa3a0: and x10, x8, #0xfffffffffffffff8
   0x9240090b, -- 400aa3a4: and x11, x8, #0x7
   0xeb08015f, -- 400aa3a8: cmp x10, x8
-  0xcb0b03ec, -- 400aa3ac: sub x12, xzr, x11
+  0xcb0b03ec, -- 400aa3ac: neg x12, x11
   0x540000e2, -- 400aa3b0: b.hs 0x400aa3cc
   0x8b01004d, -- 400aa3b4: add x13, x2, x1
   0xd10005ad, -- 400aa3b8: sub x13, x13, #0x1
@@ -37,7 +37,7 @@ def memMemmoveCode : List (BitVec 32) := [
   0x8b0c0129, -- 400aa3d0: add x9, x9, x12
   0x927df168, -- 400aa3d4: and x8, x11, #0xfffffffffffffff8
   0x9240092d, -- 400aa3d8: and x13, x9, #0x7
-  0xcb0803ec, -- 400aa3dc: sub x12, xzr, x8
+  0xcb0803ec, -- 400aa3dc: neg x12, x8
   0xcb080148, -- 400aa3e0: sub x8, x10, x8
   0xeb0a011f, -- 400aa3e4: cmp x8, x10
   0xb4000a0d, -- 400aa3e8: cbz x13, 0x400aa528
@@ -85,7 +85,7 @@ def memMemmoveCode : List (BitVec 32) := [
   0x8b0a0029, -- 400aa490: add x9, x1, x10
   0xcb0a004a, -- 400aa494: sub x10, x2, x10
   0x927df14b, -- 400aa498: and x11, x10, #0xfffffffffffffff8
-  0xf240093f, -- 400aa49c: .inst 0xf240093f
+  0xf240093f, -- 400aa49c: tst x9, #0x7
   0x8b0b010c, -- 400aa4a0: add x12, x8, x11
   0x54000ae0, -- 400aa4a4: b.eq 0x400aa600
   0xeb0c011f, -- 400aa4a8: cmp x8, x12
