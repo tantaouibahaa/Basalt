@@ -29,7 +29,7 @@ def allocateFirstFitCode : List (BitVec 32) := [
   0x1a9f97ea, -- 400882dc: cset w10, hi
   0x7100015f, -- 400882e0: cmp w10, #0x0
   0x9a8013e9, -- 400882e4: csel x9, xzr, x0, ne
-  0x370008ea, -- 400882e8: .inst 0x370008ea
+  0x370008ea, -- 400882e8: tbnz w10, #0x0, 0x40088404
   0x9000054a, -- 400882ec: adrp x10, 0x40130000
   0xf940894e, -- 400882f0: ldr x14, [x10, #0x110]
   0xb400088e, -- 400882f4: cbz x14, 0x40088404

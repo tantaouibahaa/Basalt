@@ -8,7 +8,8 @@
 //! `tlbi vmalle1`; for the compiled `irq_stack_top` and `irq_exit`
 //! pre/post-indexed loads/stores and shifted add immediates; for
 //! `try_free_frame` the other logical operations, variable shifts and
-//! `clrex`). Anything else prints as `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
+//! `clrex`; for `AddressSpace::unmap` test-and-branch, bit-field inserts,
+//! 32-bit logical immediates and `tlbi vae1is`). Anything else prints as `.inst 0x…`. The text follows `llvm-objdump` (aliases, hex
 //! immediates), which a test cross-checks when LLVM is installed. It is
 //! commentary only: the proofs use the instruction words.
 
@@ -142,9 +143,40 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
     let bits = |lo: u32, len: u32| (w >> lo) & ((1u32 << len) - 1);
     let (rd, rn) = (bits(0, 5), bits(5, 5));
     let sf = bits(31, 1) == 1;
-    let named = [(0xd5033f9f, "dsb sy"), (0xd5033fdf, "isb"), (0xd503205f, "wfe"), (0xd5033f5f, "clrex"), (0xd508751f, "ic iallu"), (0xd508871f, "tlbi vmalle1")];
+    let named = [(0xd5033f9f, "dsb sy"), (0xd5033b9f, "dsb ish"), (0xd5033a9f, "dsb ishst"), (0xd50339bf, "dmb ishld"), (0xd5033fdf, "isb"), (0xd503205f, "wfe"), (0xd5033f5f, "clrex"), (0xd508751f, "ic iallu"), (0xd508871f, "tlbi vmalle1")];
     if let Some((_, n)) = named.iter().find(|(x, _)| *x == w) {
         return Some((*n).to_string());
+    }
+    // TLBI VAE1IS, Xt.
+    if w & 0xffffffe0 == 0xd5088320 {
+        return Some(format!("tlbi vae1is, {}", xreg(rd, true, false)));
+    }
+    // TBZ / TBNZ: a W register for bits 0 to 31.
+    if bits(25, 6) == 0b011011 {
+        let target = pc.wrapping_add((sext(bits(5, 14), 14) << 2) as u64);
+        let bit = (bits(31, 1) << 5) | bits(19, 5);
+        let op = if bits(24, 1) == 1 { "tbnz" } else { "tbz" };
+        return Some(format!("{op} {}, #0x{bit:x}, 0x{target:x}", xreg(rd, sf, false)));
+    }
+    // Logical (immediate), 32-bit, but for the MOV alias.
+    if !sf && bits(22, 7) == 0b1001000 && rn != 31 {
+        let (wm, _) = bit_masks(0, bits(10, 6), bits(16, 6))?;
+        let (n, m) = (xreg(rn, false, false), wm as u32);
+        return Some(match bits(29, 2) {
+            3 if rd == 31 => format!("tst {n}, #0x{m:x}"),
+            3 => format!("ands {}, {n}, #0x{m:x}", xreg(rd, false, false)),
+            o => format!("{} {}, {n}, #0x{m:x}", ["and", "orr", "eor"][o as usize], xreg(rd, false, true)),
+        });
+    }
+    // BFM, 64-bit: BFI / BFXIL.
+    if sf && bits(22, 9) == 0b011001101 && rn != 31 {
+        let (immr, imms) = (bits(16, 6), bits(10, 6));
+        let (d, n) = (xreg(rd, true, false), xreg(rn, true, false));
+        return Some(if imms < immr {
+            format!("bfi {d}, {n}, #{}, #{}", 64 - immr, imms + 1)
+        } else {
+            format!("bfxil {d}, {n}, #{immr}, #{}", imms - immr + 1)
+        });
     }
     // ADR / ADRP.
     if bits(24, 5) == 0b10000 {
@@ -173,7 +205,7 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
         let op = ["and", "orr", "eor"][bits(29, 2) as usize];
         return Some(format!("{op} {}, {}, #0x{wm:x}", xreg(rd, true, true), xreg(rn, true, false)));
     }
-    // UBFM, 64-bit: LSR / UBFX.
+    // UBFM, 64-bit: LSR / UBFX / LSL / UBFIZ.
     if sf && bits(23, 8) == 0b10100110 && bits(22, 1) == 1 {
         let (immr, imms) = (bits(16, 6), bits(10, 6));
         let (d, n) = (xreg(rd, true, false), xreg(rn, true, false));
@@ -183,7 +215,10 @@ fn disasm_more(w: u32, pc: u64) -> Option<String> {
         if imms >= immr {
             return Some(format!("ubfx {d}, {n}, #{immr}, #{}", imms - immr + 1));
         }
-        return None;
+        if imms + 1 == immr {
+            return Some(format!("lsl {d}, {n}, #{}", 63 - imms));
+        }
+        return Some(format!("ubfiz {d}, {n}, #{}, #{}", 64 - immr, imms + 1));
     }
     // ADD/SUB (shifted register), 64-bit; SUBS to XZR is CMP.
     if sf && bits(24, 5) == 0b01011 && bits(21, 1) == 0 {
@@ -529,6 +564,21 @@ mod tests {
             (0xd2f00009, "mov x9, #-0x8000000000000000"),
         ] {
             assert_eq!(disasm(w, 0), text);
+        }
+    }
+
+    #[test]
+    fn unmap_forms() {
+        for (w, pc, text) in [
+            (0x36000328, 0x4008bfc0, "tbz w8, #0x0, 0x4008c024"),
+            (0xb37d2109, 0, "bfi x9, x8, #3, #9"),
+            (0xd5033a9f, 0, "dsb ishst"),
+            (0xd5088328, 0, "tlbi vae1is, x8"),
+            (0xd5033b9f, 0, "dsb ish"),
+            (0x12001c08, 0, "and w8, w0, #0xff"),
+            (0xd37df382, 0, "lsl x2, x28, #3"),
+        ] {
+            assert_eq!(disasm(w, pc), text);
         }
     }
 }

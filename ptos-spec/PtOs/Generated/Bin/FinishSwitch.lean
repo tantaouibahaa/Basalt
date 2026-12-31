@@ -184,10 +184,10 @@ def finishSwitchCode : List (BitVec 32) := [
   0x08dffd29, -- 40089008: ldarb w9, [x9]
   0x34000129, -- 4008900c: cbz w9, 0x40089030
   0x52a00029, -- 40089010: mov w9, #0x10000
-  0xd5033b9f, -- 40089014: .inst 0xd5033b9f
+  0xd5033b9f, -- 40089014: dsb ish
   0x1ac82128, -- 40089018: lsl w8, w9, w8
   0x5281e009, -- 4008901c: mov w9, #0xf00
-  0x32000108, -- 40089020: .inst 0x32000108
+  0x32000108, -- 40089020: orr w8, w8, #0x1
   0x72a10009, -- 40089024: .inst 0x72a10009
   0xb9000128, -- 40089028: str w8, [x9]
   0xd503201f, -- 4008902c: nop
@@ -196,7 +196,7 @@ def finishSwitchCode : List (BitVec 32) := [
   0xc809fc08, -- 40089038: stlxr w9, x8, [x0]
   0x35ffffa9, -- 4008903c: cbnz w9, 0x40089030
   0x54fff921, -- 40089040: b.ne 0x40088f64
-  0xd50339bf, -- 40089044: .inst 0xd50339bf
+  0xd50339bf, -- 40089044: dmb ishld
   0xa9434ff4, -- 40089048: ldp x20, x19, [sp, #0x30]
   0xa94257f6, -- 4008904c: ldp x22, x21, [sp, #0x20]
   0xa9415ff8, -- 40089050: ldp x24, x23, [sp, #0x10]

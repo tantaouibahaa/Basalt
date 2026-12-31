@@ -92,6 +92,16 @@ model, or the trusted base of a translation (`rust/README.md`).
   pool and the memory of the translation's `try_free_frame`, and the lock,
   `DAIF`, `SP` and callee-saved registers restored. `FrameBin.Check.exPre`,
   `exRun`: a concrete state meets the hypotheses, and the frame is freed.
+* **`FrameBin.unmap_bin`** (`UnmapBin*.lean`, `UnmapSplit.lean`): whenever
+  the translation's `AddressSpace::unmap` returns, the function's words in
+  the ELF return within 87 steps, with the `AddressSpace`, the pool, the
+  memory and the TLB of the translation, and `SP`, `DAIF`, the system and
+  the callee-saved registers restored. When `try_free_frame` is called, the
+  descriptor is cleared and the TLB flushed (`Flushed`). The `bool` that the
+  Rust function returns is not claimed: no caller uses it, and rustc dropped
+  it. `FrameBin.UmCheck.um_exists`: every state that refines the model
+  (`Mmu.Rel`), with the pool above `__heap_start`, meets the hypotheses for
+  some machine state.
 * `Mmu.map_refines`, `unmap_refines` (`MmuRefine.lean`), `new_refines`
   (`MmuNew.lean`), `drop_refines` (`MmuDrop.lean`): `AddressSpace::map`,
   `unmap`, `new` and `Drop` refine `allocL3`/`mapLeaf`, `unmap` (descriptor
@@ -303,11 +313,11 @@ them maps each hypothesis named in a theorem statement to its item.
     the pinned ELF: the boot path to `boot_primary`, `__pt_switch`, all 16
     exception vectors with the EL0 entry and exit, `irq_stack_top`,
     `irq_exit`, `el0_irq_leave`, the glue words of `__pt_el0_irq`,
-    `mem::frame::try_free_frame` (called with its lock free; the path that
-    waits for the lock is not covered), and the calling-convention
-    discipline of `irq_dispatch`, `schedule_impl` and the 14 functions they
-    call. That discipline rests on **A1** (`BodySafe`: each
-    of 210 listed stores through a pointer that is not into the function's
+    `mem::frame::try_free_frame` and `AddressSpace::unmap` (called with the
+    pool's lock free; the path that waits for the lock is not covered), and
+    the calling-convention discipline of `irq_dispatch`, `schedule_impl` and
+    the 14 functions they call. That discipline rests on **A1** (`BodySafe`:
+    each of 210 listed stores through a pointer that is not into the function's
     own frame changes no protected byte: the function's stack, the trap frame
     and `KCTX` block, its callers' frames outside the out-parameter windows,
     `PerCpu::current`, the code and the page tables; Rust's memory safety),
@@ -516,7 +526,8 @@ them maps each hypothesis named in a theorem statement to its item.
 | `Returns`, `Returns0` | `El1.lean`, `El0IrqBin.lean` | AAPCS64 return of a Rust call; derived for the runs that return in `el1_irq_round_trip_comp`, `el0_irq_round_trip_comp` | 10 |
 | `BodySafe` (A1, A2), `Kids`, `GC`, `Lay` | `Disc.lean`, `DiscCompose.lean`, `DiscEntry.lean` | the discipline's assumptions, remaining callee contracts, entry context and stack bounds; the out-parameter windows (`OUTS` in `tools/gen_disc.py`) | 10, 11 |
 | `El0Lay`, `El0Code`, `KxCode` | `El0IrqBin.lean`, `RustCalls.lean` | rustc's offsets (`PerCpu`: `id` 0, `current` 8, `need_resched` `0xf1`; `Tcb::user_interrupt` `0xc2`), a current thread, identity map | 11 |
-| `FreePre` | `FrameBin.lean`; `try_free_frame_bin` | `POOL` in memory is the translation's pool under rustc's layout (`Fields`) and satisfies `PoolInv`, its lock is free, the rest of RAM is the translation's memory; the code, `POOL`, the 16 bytes below `SP` and the frames handed out are disjoint where the function writes, and identity-mapped | 11 |
+| `FreePre` | `FrameBin.lean`; `try_free_frame_bin` | `POOL` in memory is the translation's pool under rustc's layout (`Fields`) and satisfies `PoolInv`, its lock is free, and memory outside a region with `POOL` and the stack is the translation's; the code, `POOL`, the 16 bytes below `SP` and the frame freed are disjoint where the function writes, and identity-mapped | 11 |
+| `UmPre` | `UnmapBin.lean`; `unmap_bin` | the same for `unmap`, with the 64 bytes below `SP` and the `AddressSpace` under rustc's layout (`SelfAt`: `l1` 0, `pages` 8, `asid` 16), disjoint from the frames of the address space; its page tables are identity-mapped; `Mmu.Rel` and `Handle`, as in `unmap_refines` | 11 |
 | `TPIDR_EL1 % 8 = 0` (`hT`, `CtxOk.tp8`, `this_cpu_ok`'s `h8`) | `fatal_exception_stops`, `fatal_vector_stops`, `schedule_impl_total`, `irq_dispatch_total`, `El1Rust` | `TPIDR_EL1` 8-aligned (and nonzero where `this_cpu` is used) | 11 |
 | `TtbrArg`, `TcbTtbrOk` | `El1Rust.lean`; `set_address_space_ok` | callers pass a live address space's `TTBR0` and switch to 0 before dropping it | 13 |
 | `SchedOk`, `Kept`, `Accepted` | `El1Rust.lean`, `SchedRust.lean`, `IrqRust.lean` | a call is accepted: `InsOk` instructions, no protected byte, allocators alone (conclusions, and hypotheses where a callee is a parameter) | - |

@@ -23,7 +23,7 @@ def tcbGrowOneCode : List (BitVec 32) := [
   0xaa0003f3, -- 4008e724: mov x19, x0
   0x910023e0, -- 4008e728: add x0, sp, #0x8
   0x52800104, -- 4008e72c: mov w4, #0x8
-  0xd37ff829, -- 4008e730: .inst 0xd37ff829
+  0xd37ff829, -- 4008e730: lsl x9, x1, #1
   0xf100113f, -- 4008e734: cmp x9, #0x4
   0x9a888134, -- 4008e738: csel x20, x9, x8, hi
   0xaa1403e3, -- 4008e73c: mov x3, x20

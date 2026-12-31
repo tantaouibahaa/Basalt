@@ -6,8 +6,9 @@ pinned ELF, `PtOs/Generated/TryFreeFrame.lean`) does what its translation
 (`PtOs.Frame.try_free_frame`, `PtOs/Generated/Frame.lean`) says.
 
 `try_free_frame_bin`: called with `x0 = pa`, the lock free, `POOL` in
-memory as the state `st` of the translation has it (`PoolAt`) and the rest
-of memory as `st.mem` (`RamAt`), under the allocator's invariant
+memory as the state `st` of the translation has it (`PoolAt`) and memory
+outside `X` as `st.mem` (`RamAt`; `X` contains `POOL` and the stack slot,
+and more if the caller has bytes the translation does not), under the allocator's invariant
 (`PoolInv`, which `init` establishes and every call keeps), the words run
 to a return to `x30` in at most 47 steps, with `w0` the encoding of the
 translation's result, `POOL` and the rest of memory as in its final state,
@@ -15,8 +16,9 @@ the lock free again, and `DAIF`, `SP` and every callee-saved register as at
 the call. `PtOs/FrameBinCheck.lean` has a state that meets the hypotheses.
 
 Hypotheses about the machine (`FreePre`): the code, `POOL`, the 16 bytes
-below `SP` and the frames handed out are mapped to themselves; `POOL`, the
-stack slot, the code and those frames are disjoint. The lock is free at the
+below `SP` and, if it was handed out, the frame `pa` are mapped to
+themselves; `POOL`, the stack slot, the code and the frame's first word are
+disjoint. The lock is free at the
 call: on one core with interrupts masked while it is held, no one can hold
 it. The path that waits for the lock is not covered.
 The 16 bytes below `SP` hold the saved `x29` and `x30`, so `RamAt` says
@@ -48,7 +50,7 @@ def code : Rust.Result Unit Frame.FreeError → Nat
   | .err .DoubleFree => 1
   | .ok _ => 2
 
-structure FreePre (r : State) (W : Nat → Prop) (y : XState) (S : Nat) (st : Frame.St) (pa : UInt64) : Prop where
+structure FreePre (r : State) (W X : Nat → Prop) (y : XState) (S : Nat) (st : Frame.St) (pa : UInt64) : Prop where
   at0 : AtPre r W y tryFree tryFreeFrameCode 0
   sp : y.core.SP_EL1 = BitVec.ofNat 64 S
   s_ge : 16 ≤ S
@@ -60,10 +62,11 @@ structure FreePre (r : State) (W : Nat → Prop) (y : XState) (S : Nat) (st : Fr
   own_wr : ∀ x, Own poolAddr S x → IdAt r W .WRITE (BitVec.ofNat 64 x)
   x0 : y.core.rX 0 = pa.toBitVec
   pool : PoolAt y.core.mem poolAddr st.POOL
-  ram : RamAt (Own poolAddr S) y.core.mem st.mem
+  own_x : ∀ x, Own poolAddr S x → X x
+  ram : RamAt X y.core.mem st.mem
   inv : Frame.PoolInv bc st.POOL
-  fr : ∀ a, Frame.HandedOut st.POOL a → ∀ x, a ≤ x ∧ x < a + 8 → W x ∧ ¬Own poolAddr S x
-  fr_wr : ∀ a, Frame.HandedOut st.POOL a → IdAt r W .WRITE (BitVec.ofNat 64 a)
+  fr : Frame.HandedOut st.POOL pa.toNat → ∀ x, pa.toNat ≤ x ∧ x < pa.toNat + 8 → W x ∧ ¬Own poolAddr S x
+  fr_wr : Frame.HandedOut st.POOL pa.toNat → IdAt r W .WRITE (BitVec.ofNat 64 pa.toNat)
 
 /-- The state `z` at the return of a call made in `y`: `w0 = c`, and
 only `x0`, `x8`–`x13`, the flags, the monitor and memory written. -/
@@ -240,7 +243,7 @@ theorem xrun_comp1 {n : Nat} {x y z : XState} (h1 : xrun n x = .normal y) (h2 : 
   exact (xrun_succ_of_step 0 h2).trans (xrun_zero _)
 
 section
-variable {r : State} {W : Nat → Prop} {y : XState} {S : Nat} {st : Frame.St} {pa : UInt64}
+variable {r : State} {W X : Nat → Prop} {y : XState} {S : Nat} {st : Frame.St} {pa : UInt64}
 
 /-- What is known at word `k` of `try_free_frame`. -/
 abbrev T (r : State) (W : Nat → Prop) (y : XState) (p : Pt) : XState → Prop := On r W y tryFree tryFreeFrameCode p
@@ -257,12 +260,12 @@ theorem pool_lt : poolAddr + 0x4030 ≤ 2 ^ 64 := by decide
 
 theorem own_pool (S x : Nat) (h1 : poolAddr ≤ x) (h2 : x < poolAddr + 0x4030) : Own poolAddr S x := Or.inl ⟨h1, h2⟩
 
-theorem on_start (h : FreePre r W y S st pa) :
+theorem on_start (h : FreePre r W X y S st pa) :
     T r W y ⟨0, y.core.mem, [], y.core.SP_EL1, y.core.nzcv, y.core.excl, false⟩ y :=
   ⟨h.at0.code, h.at0.ctx, h.at0.pc, rfl, fun _ => rfl, rfl, rfl, rfl, rfl, h.at0.el, h.at0.spsel, h.at0.il, rfl, rfl,
     rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
 
-theorem slot_eq (h : FreePre r W y S st pa) :
+theorem slot_eq (h : FreePre r W X y S st pa) :
     y.core.SP_EL1 + BitVec.ofNat 64 (2 ^ 64 - 16) = BitVec.ofNat 64 (S - 16) := by
   have h1 := h.s_ge
   have e : S + (2 ^ 64 - 16) = (S - 16) + 2 ^ 64 * 1 := by omega
@@ -271,7 +274,7 @@ theorem slot_eq (h : FreePre r W y S st pa) :
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.add_mul_mod_self_left]
 
 /-- Words 0-9: `x30` pushed, interrupts masked, the lock taken. -/
-theorem tf_head (h : FreePre r W y S st pa) :
+theorem tf_head (h : FreePre r W X y S st pa) :
     Rn 10 y (T r W y ⟨10, m2 y S, gL y, BitVec.ofNat 64 (S - 16), y.core.nzcv, .none, true⟩) := by
   have hge := h.s_ge
   have hal := h.s_al
@@ -326,7 +329,7 @@ theorem tf_head (h : FreePre r W y S st pa) :
         rfl)))
 
 /-- The epilogue (words 13-17 and 48-52): unlock, restore `DAIF`, return `w8`. -/
-theorem tf_tail (h : FreePre r W y S st pa) {n k0 : Nat} {m : Mm} {g : List (Nat × BitVec 64)} {f : BitVec.Nzcv} (c : Nat)
+theorem tf_tail (h : FreePre r W X y S st pa) {n k0 : Nat} {m : Mm} {g : List (Nat × BitVec 64)} {f : BitVec.Nzcv} (c : Nat)
     (hr : Rn n y (T r W y ⟨k0, m, g, BitVec.ofNat 64 (S - 16), f, .none, true⟩)) (hk : k0 + 5 ≤ tryFreeFrameCode.length)
     (w0 : wordAt tryFreeFrameCode k0 = 0x089ffd5f) (w1 : wordAt tryFreeFrameCode (k0 + 1) = 0xd51b4229)
     (w2 : wordAt tryFreeFrameCode (k0 + 2) = 0x2a0803e0) (w3 : wordAt tryFreeFrameCode (k0 + 3) = 0xf84107fe)
@@ -381,7 +384,7 @@ theorem tf_tail (h : FreePre r W y S st pa) {n k0 : Nat} {m : Mm} {g : List (Nat
 
 /-! ### Memory with the lock held -/
 
-theorem slot_m2 (h : FreePre r W y S st pa) :
+theorem slot_m2 (h : FreePre r W X y S st pa) :
     readLE (m2 y S) (BitVec.ofNat 64 (S - 16)) 8 = (y.core.rX 30).toNat := by
   have hge := h.s_ge
   have hlt := h.s_lt
@@ -391,44 +394,44 @@ theorem slot_m2 (h : FreePre r W y S st pa) :
   rw [readLE_writeLE_same _ _ _ _ (by decide)]
   exact Nat.mod_eq_of_lt (y.core.rX 30).isLt
 
-theorem fields_m2 (h : FreePre r W y S st pa) : Fields (m2 y S) poolAddr st.POOL := by
+theorem fields_m2 (h : FreePre r W X y S st pa) : Fields (m2 y S) poolAddr st.POOL := by
   have hge := h.s_ge
   have hlt := h.s_lt
   have hdj := h.dj
   exact fields_out (fields_out h.pool.fields pool_lt (S - 16) _ 8 (by omega) (by omega)) pool_lt poolAddr 1 1 (by decide)
     (Or.inl (by omega))
 
-theorem ram_m2 (h : FreePre r W y S st pa) : RamAt (Own poolAddr S) (m2 y S) st.mem := by
+theorem ram_m2 (h : FreePre r W X y S st pa) : RamAt X (m2 y S) st.mem := by
   have hge := h.s_ge
   have hlt := h.s_lt
-  exact ram_own (ram_own h.ram (S - 16) _ 8 (by omega) (fun x hx => Or.inr ⟨hx.1, by omega⟩)) poolAddr 1 1 (by decide)
-    (fun x hx => own_pool S x hx.1 (by omega))
+  exact ram_own (ram_own h.ram (S - 16) _ 8 (by omega) (fun x hx => h.own_x x (Or.inr ⟨hx.1, by omega⟩))) poolAddr 1 1 (by decide)
+    (fun x hx => h.own_x x (own_pool S x hx.1 (by omega)))
 
 /-- What the call leaves, tied to the translation. -/
-def Agrees (r : State) (W : Nat → Prop) (y : XState) (S : Nat) (st : Frame.St) (pa : UInt64) : Prop :=
+def Agrees (r : State) (W X : Nat → Prop) (y : XState) (S : Nat) (st : Frame.St) (pa : UInt64) : Prop :=
   ∃ n z res st', n ≤ 47 ∧ Frame.try_free_frame bc pa st = .ok (res, st') ∧ xrun n y = .normal z ∧
-    FreeOut y z (code res) ∧ PoolAt z.core.mem poolAddr st'.POOL ∧ RamAt (Own poolAddr S) z.core.mem st'.mem ∧
+    FreeOut y z (code res) ∧ PoolAt z.core.mem poolAddr st'.POOL ∧ RamAt X z.core.mem st'.mem ∧
     Ctx r W z.core
 
 /-- The end of the call, from word 13 or 48 with memory `m`. -/
-theorem tf_end (h : FreePre r W y S st pa) {n : Nat} {z : XState} {m : Mm} {res : Rust.Result Unit Frame.FreeError}
+theorem tf_end (h : FreePre r W X y S st pa) {n : Nat} {z : XState} {m : Mm} {res : Rust.Result Unit Frame.FreeError}
     {st' : Frame.St} (hn : n ≤ 47) (ht : Frame.try_free_frame bc pa st = .ok (res, st')) (hx : xrun n y = .normal z)
     (ho : FreeOut y z (code res)) (hm : z.core.mem = writeLE m (BitVec.ofNat 64 poolAddr) 0 1) (hc : Ctx r W z.core)
-    (hf : Fields m poolAddr st'.POOL) (hram : RamAt (Own poolAddr S) m st'.mem) : Agrees r W y S st pa := by
+    (hf : Fields m poolAddr st'.POOL) (hram : RamAt X m st'.mem) : Agrees r W X y S st pa := by
   refine ⟨n, z, res, st', hn, ht, hx, ho, ⟨?_, ?_⟩, ?_, hc⟩
   · rw [hm, readLE_writeLE_same _ _ _ _ (by decide)]
   · rw [hm]
     exact fields_out hf pool_lt poolAddr 0 1 (by decide) (Or.inl (by omega))
   · rw [hm]
-    exact ram_own hram poolAddr 0 1 (by decide) (fun x hx => own_pool S x hx.1 (by omega))
+    exact ram_own hram poolAddr 0 1 (by decide) (fun x hx => h.own_x x (own_pool S x hx.1 (by omega)))
 
 /-- An error: from word 13 with `w8 = c` and memory as when the lock was taken. -/
-theorem tf_err (h : FreePre r W y S st pa) {n : Nat} {g : List (Nat × BitVec 64)} {f : BitVec.Nzcv}
+theorem tf_err (h : FreePre r W X y S st pa) {n : Nat} {g : List (Nat × BitVec 64)} {f : BitVec.Nzcv}
     (res : Rust.Result Unit Frame.FreeError) (hn : n ≤ 42)
     (hr : Rn n y (T r W y ⟨13, m2 y S, g, BitVec.ofNat 64 (S - 16), f, .none, true⟩))
     (g10 : look y.core g 10 = BitVec.ofNat 64 poolAddr) (g9 : look y.core g 9 = daifV y.core)
     (g8 : look y.core g 8 = BitVec.ofNat 64 (code res)) (hg : small g = true)
-    (ht : Frame.try_free_frame bc pa st = .ok (res, st)) : Agrees r W y S st pa := by
+    (ht : Frame.try_free_frame bc pa st = .ok (res, st)) : Agrees r W X y S st pa := by
   obtain ⟨z, hz, ho, hm, hc⟩ := tf_tail h (code res) hr (by decide) rfl rfl rfl rfl rfl g10 g9 g8
     (by cases res with
         | ok u => rfl
@@ -446,7 +449,7 @@ def fC (pa v : UInt64) : BitVec.Nzcv := (BitVec.adc pa.toBitVec (~~~v.toBitVec) 
 theorem fA_z (pa : UInt64) : (fA pa).z = decide (pa.toNat % 4096 = 0) := tst_page pa.toBitVec
 theorem fC_c (pa v : UInt64) : (fC pa v).c = decide (v.toNat ≤ pa.toNat) := cmp_c pa.toBitVec v.toBitVec
 
-theorem tf_11 (h : FreePre r W y S st pa) :
+theorem tf_11 (h : FreePre r W X y S st pa) :
     Rn 11 y (T r W y ⟨11, m2 y S, gL y, BitVec.ofNat 64 (S - 16), fA pa, .none, true⟩) :=
   rn_step (tf_head h) (fun z hz => on_fl hz (by decide) 0xf2402c1f rfl
     (.LOGICAL_IMM true .AND true 31 0 (BitVec.ofNat 64 4095)) rfl rfl (fA pa) (fun s K => by
@@ -461,7 +464,7 @@ def g23 (y : XState) (st : Frame.St) : List (Nat × BitVec 64) :=
     (11, BitVec.ofNat 64 (poolAddr + 0x4000)) :: gL y
 
 /-- Words 11-22, for a multiple of 4096. -/
-theorem tf_23 (h : FreePre r W y S st pa) (ha : pa.toNat % 4096 = 0) :
+theorem tf_23 (h : FreePre r W X y S st pa) (ha : pa.toNat % 4096 = 0) :
     Rn 17 y (T r W y ⟨23, m2 y S, g23 y st, BitVec.ofNat 64 (S - 16), fC pa st.POOL.start, .none, true⟩) := by
   have s1 : Rn 12 y (T r W y ⟨18, m2 y S, gL y, BitVec.ofNat 64 (S - 16), fA pa, .none, true⟩) :=
     rn_step (tf_11 h) (fun z hz => on_bt hz (by decide) 0x540000e0 rfl 0 (BitVec.ofNat 64 28) rfl rfl 18 (by decide)
@@ -497,7 +500,7 @@ theorem tf_23 (h : FreePre r W y S st pa) (ha : pa.toNat % 4096 = 0) :
 def g26 (y : XState) (st : Frame.St) : List (Nat × BitVec 64) := (11, st.POOL.bump.toBitVec) :: g23 y st
 
 /-- Words 23-25, for a frame not below `start`. -/
-theorem tf_26 (h : FreePre r W y S st pa) (ha : pa.toNat % 4096 = 0) (h1 : st.POOL.start.toNat ≤ pa.toNat) :
+theorem tf_26 (h : FreePre r W X y S st pa) (ha : pa.toNat % 4096 = 0) (h1 : st.POOL.start.toNat ≤ pa.toNat) :
     Rn 20 y (T r W y ⟨26, m2 y S, g26 y st, BitVec.ofNat 64 (S - 16), fC pa st.POOL.bump, .none, true⟩) := by
   have s1 : Rn 18 y (T r W y ⟨24, m2 y S, g23 y st, BitVec.ofNat 64 (S - 16), fC pa st.POOL.start, .none, true⟩) :=
     rn_step (tf_23 h ha) (fun z hz => on_bn hz (by decide) 0x54fffec3 rfl 3 (BitVec.ofNat 64 (2 ^ 64 - 40)) rfl rfl
@@ -512,7 +515,7 @@ theorem tf_26 (h : FreePre r W y S st pa) (ha : pa.toNat % 4096 = 0) (h1 : st.PO
   exact rn_step s2 (fun z hz => on_cmp hz (by decide) 0xeb0b001f rfl 0 11 rfl rfl pa.toBitVec st.POOL.bump.toBitVec h.x0 rfl)
 
 /-- A frame not handed out: `w0 = 0` (`BadFrame`), nothing changed. -/
-theorem tf_bad (h : FreePre r W y S st pa) (hh : ¬Frame.HandedOut st.POOL pa.toNat) : Agrees r W y S st pa := by
+theorem tf_bad (h : FreePre r W X y S st pa) (hh : ¬Frame.HandedOut st.POOL pa.toNat) : Agrees r W X y S st pa := by
   have ht := Frame.try_free_frame_bad (c := bc) hh
   by_cases ha : pa.toNat % 4096 = 0
   · by_cases h1 : st.POOL.start.toNat ≤ pa.toNat
@@ -555,7 +558,7 @@ structure Ranges (pa : UInt64) : Prop where
   hi : pa.toNat < 0x60000000
   al : pa.toNat % 4096 = 0
 
-theorem ranges_of (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) : Ranges pa := by
+theorem ranges_of (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) : Ranges pa := by
   have hr := Frame.PoolInv.handed_inRam h.inv hh
   exact ⟨hr.2.1, hr.2.2, hr.1⟩
 
@@ -622,7 +625,7 @@ def g36 (y : XState) (st : Frame.St) (pa : UInt64) : List (Nat × BitVec 64) :=
 def g38 (y : XState) (st : Frame.St) (pa : UInt64) : List (Nat × BitVec 64) := (12, (uw st pa).toBitVec) :: g36 y st pa
 
 /-- Words 26-35: the word and mask of a frame handed out. -/
-theorem tf_36 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem tf_36 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     Rn 30 y (T r W y ⟨36, m2 y S, g36 y st pa, BitVec.ofNat 64 (S - 16), fC pa st.POOL.bump, .none, true⟩) := by
   have hr := ranges_of h hh
   have hlo := hr.lo
@@ -720,7 +723,7 @@ theorem word_al (w : Nat) : (poolAddr + 8 + 8 * w) % 8 = 0 := by
   omega
 
 /-- Words 36, 37: the word loaded and tested. -/
-theorem tf_38 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem tf_38 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     Rn 32 y (T r W y ⟨38, m2 y S, g38 y st pa, BitVec.ofNat 64 (S - 16), fT st pa, .none, true⟩) := by
   have hr := ranges_of h hh
   have hw := wi_lt hr
@@ -739,8 +742,8 @@ theorem tf_38 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat
       rfl))
 
 /-- A frame handed out but free: `w0 = 1` (`DoubleFree`), nothing changed. -/
-theorem tf_double (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
-    (hu : Frame.usedBit bc st.POOL pa.toNat = false) : Agrees r W y S st pa := by
+theorem tf_double (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
+    (hu : Frame.usedBit bc st.POOL pa.toNat = false) : Agrees r W X y S st pa := by
   have hr := ranges_of h hh
   have ht := Frame.try_free_frame_double (Frame.virt_ok .wrap) h.inv ⟨Frame.HandedOut.inPool h.inv hh, hu⟩ hh
   have s : Rn 33 y (T r W y ⟨13, m2 y S, g38 y st pa, BitVec.ofNat 64 (S - 16), fT st pa, .none, true⟩) :=
@@ -761,7 +764,7 @@ def newPool (st : Frame.St) (pa : UInt64) : Frame.Pool :=
   { st.POOL with used := (fun j => if j = wi pa then nw st pa else st.POOL.used j), free_list := pa, free := st.POOL.free + 1 }
 
 /-- What the translation returns for an allocated frame. -/
-theorem free_live (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
+theorem free_live (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
     (hu : Frame.usedBit bc st.POOL pa.toNat = true) {sm : Rust.Mem}
     (hm : Rust.writeUsize st.mem pa st.POOL.free_list = .ok sm) :
     Frame.try_free_frame bc pa st = .ok (.ok (), { st with POOL := newPool st pa, mem := sm }) := by
@@ -793,10 +796,10 @@ def m6 (y : XState) (S : Nat) (st : Frame.St) (pa : UInt64) : Mm :=
   writeLE (m5 y S st pa) (BitVec.ofNat 64 (poolAddr + 0x4028)) (st.POOL.free + 1).toNat 8
 
 /-- The first word of the frame is not among the function's bytes. -/
-theorem link_out (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem link_out (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     (pa.toNat + 8 ≤ poolAddr ∨ poolAddr + 0x4030 ≤ pa.toNat) ∧ (pa.toNat + 8 ≤ S - 16 ∨ S - 16 + 8 ≤ pa.toNat) := by
   have hge := h.s_ge
-  have hf := h.fr pa.toNat hh
+  have hf := h.fr hh
   have c1 : ¬(poolAddr ≤ pa.toNat ∧ pa.toNat < poolAddr + 0x4030) :=
     fun e => (hf pa.toNat ⟨Nat.le_refl _, by omega⟩).2 (Or.inl e)
   have c2 : ¬(pa.toNat ≤ poolAddr ∧ poolAddr < pa.toNat + 8) :=
@@ -807,33 +810,33 @@ theorem link_out (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.to
     fun e => (hf (S - 16) e).2 (Or.inr ⟨Nat.le_refl _, by omega⟩)
   exact ⟨by omega, by omega⟩
 
-theorem fields_m3 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem fields_m3 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     Fields (m3 y S st pa) poolAddr
       { st.POOL with used := (fun j => if j = wi pa then nw st pa else st.POOL.used j) } :=
   fields_used (fields_m2 h) pool_lt (wi pa) (wi_lt (ranges_of h hh)) (nw st pa)
 
-theorem fields_m4 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem fields_m4 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     Fields (m4 y S st pa) poolAddr
       { st.POOL with used := (fun j => if j = wi pa then nw st pa else st.POOL.used j) } := by
   have hd := (link_out h hh).1
   have hhi := (ranges_of h hh).hi
   exact fields_out (fields_m3 h hh) pool_lt pa.toNat _ 8 (by omega) (by omega)
 
-theorem fields_m6 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem fields_m6 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     Fields (m6 y S st pa) poolAddr (newPool st pa) :=
   fields_free (fields_fl (fields_m4 h hh) pool_lt pa) pool_lt (st.POOL.free + 1)
 
-theorem ram_m6 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) {sm : Rust.Mem}
-    (hm : Rust.writeUsize st.mem pa st.POOL.free_list = .ok sm) : RamAt (Own poolAddr S) (m6 y S st pa) sm := by
+theorem ram_m6 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) {sm : Rust.Mem}
+    (hm : Rust.writeUsize st.mem pa st.POOL.free_list = .ok sm) : RamAt X (m6 y S st pa) sm := by
   have hw := wi_lt (ranges_of h hh)
   have hhi := (ranges_of h hh).hi
-  have r3 : RamAt (Own poolAddr S) (m3 y S st pa) st.mem :=
-    ram_own (ram_m2 h) _ _ 8 (word_lt64 hw) (fun x hx => word_own S hw x hx.1 hx.2)
-  have r4 : RamAt (Own poolAddr S) (m4 y S st pa) sm := ram_link r3 pa st.POOL.free_list (by omega) hm
-  exact ram_own (ram_own r4 _ _ 8 (by decide) (fun x hx => own_pool S x (by omega) (by omega))) _ _ 8 (by decide)
-    (fun x hx => own_pool S x (by omega) (by omega))
+  have r3 : RamAt X (m3 y S st pa) st.mem :=
+    ram_own (ram_m2 h) _ _ 8 (word_lt64 hw) (fun x hx => h.own_x x (word_own S hw x hx.1 hx.2))
+  have r4 : RamAt X (m4 y S st pa) sm := ram_link r3 pa st.POOL.free_list (by omega) hm
+  exact ram_own (ram_own r4 _ _ 8 (by decide) (fun x hx => h.own_x x (own_pool S x (by omega) (by omega)))) _ _ 8 (by decide)
+    (fun x hx => h.own_x x (own_pool S x (by omega) (by omega)))
 
-theorem slot_m6 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
+theorem slot_m6 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat) :
     readLE (m6 y S st pa) (BitVec.ofNat 64 (S - 16)) 8 = (y.core.rX 30).toNat := by
   have hge := h.s_ge
   have hlt := h.s_lt
@@ -851,7 +854,7 @@ theorem slot_m6 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toN
   exact slot_out s5 (by omega) _ (st.POOL.free + 1).toNat 8 (by omega) (by omega)
 
 /-- Words 38-40: the bit cleared. -/
-theorem tf_41 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
+theorem tf_41 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
     (hu : Frame.usedBit bc st.POOL pa.toNat = true) :
     Rn 35 y (T r W y ⟨41, m3 y S st pa, (8, (nw st pa).toBitVec) :: g38 y st pa, BitVec.ofNat 64 (S - 16), fT st pa, .none,
       true⟩) := by
@@ -885,7 +888,7 @@ def g48 (y : XState) (st : Frame.St) (pa : UInt64) : List (Nat × BitVec 64) :=
     (8, st.POOL.free_list.toBitVec) :: (8, (nw st pa).toBitVec) :: g38 y st pa
 
 /-- Words 41-47: the frame linked in front of the free list, and counted. -/
-theorem tf_48 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
+theorem tf_48 (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
     (hu : Frame.usedBit bc st.POOL pa.toNat = true) :
     Rn 42 y (T r W y ⟨48, m6 y S st pa, g48 y st pa, BitVec.ofNat 64 (S - 16), fT st pa, .none, true⟩) := by
   have hr := ranges_of h hh
@@ -905,7 +908,7 @@ theorem tf_48 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat
         show y.core.rX 0 + BitVec.ofNat 64 0 = _
         rw [h.x0]
         exact (BitVec.add_zero _).trans (BitVec.ofNat_toNat pa.toBitVec).symm) (by omega)
-      (fun x hx => (h.fr _ hh x hx).1) (h.fr_wr _ hh) st.POOL.free_list rfl)
+      (fun x hx => (h.fr hh x hx).1) (h.fr_wr hh) st.POOL.free_list rfl)
   have s3 : Rn 38 y (T r W y ⟨44, m4 y S st pa, (8, st.POOL.free.toBitVec) :: (8, st.POOL.free_list.toBitVec) ::
       (8, (nw st pa).toBitVec) :: g38 y st pa, BitVec.ofNat 64 (S - 16), fT st pa, .none, true⟩) :=
     rn_step s2 (fun z hz => on_ldr hz (by decide) 0xf9601548 rfl 8 10 (by decide) (by decide)
@@ -933,8 +936,8 @@ theorem tf_48 (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat
   exact rn_step s6 (fun z hz => on_movz hz (by decide) 0x52800048 rfl 8 (by decide) 2 rfl rfl)
 
 /-- An allocated frame: `w0 = 2` (`Ok`), the frame freed. -/
-theorem tf_live (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
-    (hu : Frame.usedBit bc st.POOL pa.toNat = true) : Agrees r W y S st pa := by
+theorem tf_live (h : FreePre r W X y S st pa) (hh : Frame.HandedOut st.POOL pa.toNat)
+    (hu : Frame.usedBit bc st.POOL pa.toNat = true) : Agrees r W X y S st pa := by
   have ha := Frame.HandedOut.addr h.inv hh
   obtain ⟨sm, hm⟩ := Frame.writeUsize_some st.mem st.POOL.free_list ha.1 ha.2
   obtain ⟨z, hz, ho, hmem, hc⟩ := tf_tail h 2 (tf_48 h hh hu) (by decide) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -944,15 +947,14 @@ theorem tf_live (h : FreePre r W y S st pa) (hh : Frame.HandedOut st.POOL pa.toN
 /-- **`try_free_frame`: the binary agrees with its translation.** Called
 as `FreePre` says, the 71 words of the pinned ELF return to `x30` within
 47 steps; `w0` encodes the result the translation returns, `POOL` holds
-the pool it leaves (and is unlocked), every byte outside `POOL` and the 16
-bytes below `SP` is as in the memory it leaves, and `SP`, `DAIF`, the
+the pool it leaves (and is unlocked), every byte outside `X` is as in the memory it leaves, and `SP`, `DAIF`, the
 system registers and every general register but `x0`, `x8`–`x13` are as at
 the call. -/
-theorem try_free_frame_bin (h : FreePre r W y S st pa) :
+theorem try_free_frame_bin (h : FreePre r W X y S st pa) :
     ∃ n z res st', n ≤ 47 ∧ Frame.try_free_frame bc pa st = .ok (res, st') ∧ xrun n y = .normal z ∧
-      FreeOut y z (code res) ∧ PoolAt z.core.mem poolAddr st'.POOL ∧ RamAt (Own poolAddr S) z.core.mem st'.mem ∧
+      FreeOut y z (code res) ∧ PoolAt z.core.mem poolAddr st'.POOL ∧ RamAt X z.core.mem st'.mem ∧
       Ctx r W z.core := by
-  show Agrees r W y S st pa
+  show Agrees r W X y S st pa
   by_cases hh : Frame.HandedOut st.POOL pa.toNat
   · cases hu : Frame.usedBit bc st.POOL pa.toNat with
     | false => exact tf_double h hh hu

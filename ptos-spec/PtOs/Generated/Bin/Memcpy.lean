@@ -45,7 +45,7 @@ def memcpyCode : List (BitVec 32) := [
   0x39400a12, -- 400aaba8: ldrb w18, [x16, #0x2]
   0x394001a1, -- 400aabac: ldrb w1, [x13]
   0x39400da2, -- 400aabb0: ldrb w2, [x13, #0x3]
-  0xd370bdef, -- 400aabb4: .inst 0xd370bdef
+  0xd370bdef, -- 400aabb4: lsl x15, x15, #16
   0x394015a3, -- 400aabb8: ldrb w3, [x13, #0x5]
   0x39400e10, -- 400aabbc: ldrb w16, [x16, #0x3]
   0x53103e52, -- 400aabc0: .inst 0x53103e52

@@ -52,7 +52,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xd5033f9f, -- 4008f3b8: dsb sy
   0xb90006fb, -- 4008f3bc: str w27, [x23, #0x4]
   0xb94002fb, -- 4008f3c0: ldr w27, [x23]
-  0x12002768, -- 4008f3c4: .inst 0x12002768
+  0x12002768, -- 4008f3c4: and w8, w27, #0x3ff
   0x7100811f, -- 4008f3c8: cmp w8, #0x20
   0x5400022c, -- 4008f3cc: b.gt 0x4008f410
   0x7100051f, -- 4008f3d0: cmp w8, #0x1
@@ -154,14 +154,14 @@ def irqDispatchCode : List (BitVec 32) := [
   0xaa1103ea, -- 4008f550: mov x10, x17
   0xd341fd4b, -- 4008f554: lsr x11, x10, #1
   0x8b09016c, -- 4008f558: add x12, x11, x9
-  0xd37ced8d, -- 4008f55c: .inst 0xd37ced8d
+  0xd37ced8d, -- 4008f55c: lsl x13, x12, #4
   0xcb0b014a, -- 4008f560: sub x10, x10, x11
   0xf86d6b8d, -- 4008f564: ldr x13, [x28, x13]
   0xeb0801bf, -- 4008f568: cmp x13, x8
   0x9a8c8129, -- 4008f56c: csel x9, x9, x12, hi
   0xf100055f, -- 4008f570: cmp x10, #0x1
   0x54ffff08, -- 4008f574: b.hi 0x4008f554
-  0xd37ced2a, -- 4008f578: .inst 0xd37ced2a
+  0xd37ced2a, -- 4008f578: lsl x10, x9, #4
   0xf86a6b8a, -- 4008f57c: ldr x10, [x28, x10]
   0xeb08015f, -- 4008f580: cmp x10, x8
   0x90000468, -- 4008f584: adrp x8, 0x4011b000
@@ -179,7 +179,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0x35001d08, -- 4008f5b4: cbnz w8, 0x4008f954
   0x08087dee, -- 4008f5b8: stxrb w8, w14, [x15]
   0x35001b48, -- 4008f5bc: cbnz w8, 0x4008f924
-  0xd37cef54, -- 4008f5c0: .inst 0xd37cef54
+  0xd37cef54, -- 4008f5c0: lsl x20, x26, #4
   0x52800100, -- 4008f5c4: mov w0, #0x8
   0xaa1403e1, -- 4008f5c8: mov x1, x20
   0x97ffe339, -- 4008f5cc: bl 0x400882b0
@@ -237,7 +237,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xeb1c035f, -- 4008f69c: cmp x26, x28
   0x540001a0, -- 4008f6a0: b.eq 0x4008f6d4
   0x90000468, -- 4008f6a4: adrp x8, 0x4011b000
-  0xd37ced22, -- 4008f6a8: .inst 0xd37ced22
+  0xd37ced22, -- 4008f6a8: lsl x2, x9, #4
   0xaa0903f7, -- 4008f6ac: mov x23, x9
   0xf9401d08, -- 4008f6b0: ldr x8, [x8, #0x38]
   0x8b1a1101, -- 4008f6b4: add x1, x8, x26, lsl #4
@@ -290,7 +290,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0x9100439c, -- 4008f770: add x28, x28, #0x10
   0x72a10037, -- 4008f774: .inst 0x72a10037
   0x54fffe81, -- 4008f778: b.ne 0x4008f748
-  0xd50339bf, -- 4008f77c: .inst 0xd50339bf
+  0xd50339bf, -- 4008f77c: dmb ishld
   0x97fff8d0, -- 4008f780: bl 0x4008dac0
   0x17fffff1, -- 4008f784: b 0x4008f748
   0xeb130348, -- 4008f788: subs x8, x26, x19
@@ -309,7 +309,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xc80bfd2a, -- 4008f7bc: stlxr w11, x10, [x9]
   0x35ffffab, -- 4008f7c0: cbnz w11, 0x4008f7b4
   0x54fffee1, -- 4008f7c4: b.ne 0x4008f7a0
-  0xd50339bf, -- 4008f7c8: .inst 0xd50339bf
+  0xd50339bf, -- 4008f7c8: dmb ishld
   0xf9400500, -- 4008f7cc: ldr x0, [x8, #0x8]
   0x97fff8bc, -- 4008f7d0: bl 0x4008dac0
   0x17fffff3, -- 4008f7d4: b 0x4008f7a0
@@ -317,7 +317,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0x5280003a, -- 4008f7dc: mov w26, #0x1
   0xb0000514, -- 4008f7e0: adrp x20, 0x40130000
   0xb4000ce8, -- 4008f7e4: cbz x8, 0x4008f980
-  0xd37ced02, -- 4008f7e8: .inst 0xd37ced02
+  0xd37ced02, -- 4008f7e8: lsl x2, x8, #4
   0xd503201f, -- 4008f7ec: nop
   0xc85f7ea8, -- 4008f7f0: ldxr x8, [x21]
   0x91000508, -- 4008f7f4: add x8, x8, #0x1
@@ -422,7 +422,7 @@ def irqDispatchCode : List (BitVec 32) := [
   0xf9400708, -- 4008f980: ldr x8, [x24, #0x8]
   0xb4001228, -- 4008f984: cbz x8, 0x4008fbc8
   0x3942f109, -- 4008f988: ldrb w9, [x8, #0xbc]
-  0x36000269, -- 4008f98c: .inst 0x36000269
+  0x36000269, -- 4008f98c: tbz w9, #0x0, 0x4008f9d8
   0x91032308, -- 4008f990: add x8, x24, #0xc8
   0xc85f7d09, -- 4008f994: ldxr x9, [x8]
   0x91000529, -- 4008f998: add x9, x9, #0x1
@@ -521,16 +521,16 @@ def irqDispatchCode : List (BitVec 32) := [
   0x089fff1f, -- 4008fb0c: stlrb wzr, [x24]
   0xd51b4228, -- 4008fb10: msr DAIF, x8
   0xb94002c8, -- 4008fb14: ldr w8, [x22]
-  0x3727c4c8, -- 4008fb18: .inst 0x3727c4c8
+  0x3727c4c8, -- 4008fb18: tbnz w8, #0x4, 0x4008f3b0
   0xb40000d3, -- 4008fb1c: cbz x19, 0x4008fb34
   0xb94003a0, -- 4008fb20: ldr w0, [x29]
   0xd63f0260, -- 4008fb24: blr x19
   0xb94002c8, -- 4008fb28: ldr w8, [x22]
-  0x3627ffa8, -- 4008fb2c: .inst 0x3627ffa8
+  0x3627ffa8, -- 4008fb2c: tbz w8, #0x4, 0x4008fb20
   0x17fffe20, -- 4008fb30: b 0x4008f3b0
   0xb94003bf, -- 4008fb34: ldr wzr, [x29]
   0xb94002c8, -- 4008fb38: ldr w8, [x22]
-  0x3627ffc8, -- 4008fb3c: .inst 0x3627ffc8
+  0x3627ffc8, -- 4008fb3c: tbz w8, #0x4, 0x4008fb34
   0x17fffe1c, -- 4008fb40: b 0x4008f3b0
   0xb000050a, -- 4008fb44: adrp x10, 0x40130000
   0x39428149, -- 4008fb48: ldrb w9, [x10, #0xa0]

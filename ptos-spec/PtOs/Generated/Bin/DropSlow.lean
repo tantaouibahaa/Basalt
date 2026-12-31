@@ -83,7 +83,7 @@ def dropSlowCode : List (BitVec 32) := [
   0x540002e1, -- 4008dbc4: b.ne 0x4008dc20
   0xf0000508, -- 4008dbc8: adrp x8, 0x40130000
   0x9104e108, -- 4008dbcc: add x8, x8, #0x138
-  0xd50339bf, -- 4008dbd0: .inst 0xd50339bf
+  0xd50339bf, -- 4008dbd0: dmb ishld
   0xc85f7d09, -- 4008dbd4: ldxr x9, [x8]
   0x91000529, -- 4008dbd8: add x9, x9, #0x1
   0xc80a7d09, -- 4008dbdc: stxr w10, x9, [x8]

@@ -57,9 +57,9 @@ def removeCode : List (BitVec 32) := [
   0x540011a9, -- 4008882c: b.ls 0x40088a60
   0xcb19017d, -- 40088830: sub x29, x11, x25
   0xaa1303e1, -- 40088834: mov x1, x19
-  0xd37df3b5, -- 40088838: .inst 0xd37df3b5
+  0xd37df3b5, -- 40088838: lsl x21, x29, #3
   0x8b150260, -- 4008883c: add x0, x19, x21
-  0xd37df382, -- 40088840: .inst 0xd37df382
+  0xd37df382, -- 40088840: lsl x2, x28, #3
   0x940086cf, -- 40088844: bl 0x400aa380
   0xcb1d02c8, -- 40088848: sub x8, x22, x29
   0xaa1303e0, -- 4008884c: mov x0, x19
@@ -68,7 +68,7 @@ def removeCode : List (BitVec 32) := [
   0x940086ca, -- 40088858: bl 0x400aa380
   0x8b180e61, -- 4008885c: add x1, x19, x24, lsl #3
   0xaa1403e0, -- 40088860: mov x0, x20
-  0xd37df322, -- 40088864: .inst 0xd37df322
+  0xd37df322, -- 40088864: lsl x2, x25, #3
   0x140000ab, -- 40088868: b 0x40088b14
   0xaa1f03e8, -- 4008886c: mov x8, xzr
   0x140000b9, -- 40088870: b 0x40088b54
@@ -94,9 +94,9 @@ def removeCode : List (BitVec 32) := [
   0x54000e29, -- 400888c0: b.ls 0x40088a84
   0xcb1a0135, -- 400888c4: sub x21, x9, x26
   0xaa1303e1, -- 400888c8: mov x1, x19
-  0xd37df2b4, -- 400888cc: .inst 0xd37df2b4
+  0xd37df2b4, -- 400888cc: lsl x20, x21, #3
   0x8b140260, -- 400888d0: add x0, x19, x20
-  0xd37df3a2, -- 400888d4: .inst 0xd37df3a2
+  0xd37df3a2, -- 400888d4: lsl x2, x29, #3
   0x940086aa, -- 400888d8: bl 0x400aa380
   0xcb1502c8, -- 400888dc: sub x8, x22, x21
   0xaa1303e0, -- 400888e0: mov x0, x19
@@ -105,19 +105,19 @@ def removeCode : List (BitVec 32) := [
   0x940086a5, -- 400888ec: bl 0x400aa380
   0x8b180e61, -- 400888f0: add x1, x19, x24, lsl #3
   0x8b190e60, -- 400888f4: add x0, x19, x25, lsl #3
-  0xd37df342, -- 400888f8: .inst 0xd37df342
+  0xd37df342, -- 400888f8: lsl x2, x26, #3
   0x14000091, -- 400888fc: b 0x40088b40
   0xeb19013c, -- 40088900: subs x28, x9, x25
   0x54000869, -- 40088904: b.ls 0x40088a10
   0xaa0803fa, -- 40088908: mov x26, x8
   0xaa0003fb, -- 4008890c: mov x27, x0
   0x8b180e75, -- 40088910: add x21, x19, x24, lsl #3
-  0xd37df336, -- 40088914: .inst 0xd37df336
+  0xd37df336, -- 40088914: lsl x22, x25, #3
   0xeb09019f, -- 40088918: cmp x12, x9
   0x54000c82, -- 4008891c: b.hs 0x40088aac
   0x8b1602a1, -- 40088920: add x1, x21, x22
   0xaa1303e0, -- 40088924: mov x0, x19
-  0xd37df382, -- 40088928: .inst 0xd37df382
+  0xd37df382, -- 40088928: lsl x2, x28, #3
   0x94008695, -- 4008892c: bl 0x400aa380
   0xaa1403e0, -- 40088930: mov x0, x20
   0xaa1503e1, -- 40088934: mov x1, x21
@@ -130,10 +130,10 @@ def removeCode : List (BitVec 32) := [
   0x8b180e74, -- 40088950: add x20, x19, x24, lsl #3
   0xeb01015f, -- 40088954: cmp x10, x1
   0x54000ba2, -- 40088958: b.hs 0x40088acc
-  0xd37df355, -- 4008895c: .inst 0xd37df355
+  0xd37df355, -- 4008895c: lsl x21, x26, #3
   0x8b150281, -- 40088960: add x1, x20, x21
   0xaa1303e0, -- 40088964: mov x0, x19
-  0xd37df382, -- 40088968: .inst 0xd37df382
+  0xd37df382, -- 40088968: lsl x2, x28, #3
   0x94008685, -- 4008896c: bl 0x400aa380
   0x8b190e60, -- 40088970: add x0, x19, x25, lsl #3
   0xaa1403e1, -- 40088974: mov x1, x20
@@ -141,44 +141,44 @@ def removeCode : List (BitVec 32) := [
   0x1400005c, -- 4008897c: b 0x40088aec
   0x8b180e61, -- 40088980: add x1, x19, x24, lsl #3
   0xeb190138, -- 40088984: subs x24, x9, x25
-  0xd37df175, -- 40088988: .inst 0xd37df175
+  0xd37df175, -- 40088988: lsl x21, x11, #3
   0x54000b89, -- 4008898c: b.ls 0x40088afc
   0xaa1403e0, -- 40088990: mov x0, x20
   0xaa1503e2, -- 40088994: mov x2, x21
   0xcb0b0336, -- 40088998: sub x22, x25, x11
   0x94008679, -- 4008899c: bl 0x400aa380
-  0xd37df2d6, -- 400889a0: .inst 0xd37df2d6
+  0xd37df2d6, -- 400889a0: lsl x22, x22, #3
   0x8b150280, -- 400889a4: add x0, x20, x21
   0xaa1303e1, -- 400889a8: mov x1, x19
   0xaa1603e2, -- 400889ac: mov x2, x22
   0x94008674, -- 400889b0: bl 0x400aa380
-  0xd37df302, -- 400889b4: .inst 0xd37df302
+  0xd37df302, -- 400889b4: lsl x2, x24, #3
   0x8b160261, -- 400889b8: add x1, x19, x22
   0xaa1303e0, -- 400889bc: mov x0, x19
   0x14000055, -- 400889c0: b 0x40088b14
   0x8b180e68, -- 400889c4: add x8, x19, x24, lsl #3
   0x8b190e74, -- 400889c8: add x20, x19, x25, lsl #3
   0xeb1a0038, -- 400889cc: subs x24, x1, x26
-  0xd37df135, -- 400889d0: .inst 0xd37df135
+  0xd37df135, -- 400889d0: lsl x21, x9, #3
   0x54000a89, -- 400889d4: b.ls 0x40088b24
   0xaa1403e0, -- 400889d8: mov x0, x20
   0xaa0803e1, -- 400889dc: mov x1, x8
   0xaa1503e2, -- 400889e0: mov x2, x21
   0xcb090356, -- 400889e4: sub x22, x26, x9
   0x94008666, -- 400889e8: bl 0x400aa380
-  0xd37df2d6, -- 400889ec: .inst 0xd37df2d6
+  0xd37df2d6, -- 400889ec: lsl x22, x22, #3
   0x8b150280, -- 400889f0: add x0, x20, x21
   0xaa1303e1, -- 400889f4: mov x1, x19
   0xaa1603e2, -- 400889f8: mov x2, x22
   0x94008661, -- 400889fc: bl 0x400aa380
-  0xd37df302, -- 40088a00: .inst 0xd37df302
+  0xd37df302, -- 40088a00: lsl x2, x24, #3
   0x8b160261, -- 40088a04: add x1, x19, x22
   0xaa1303e0, -- 40088a08: mov x0, x19
   0x1400004d, -- 40088a0c: b 0x40088b40
   0x8b180e61, -- 40088a10: add x1, x19, x24, lsl #3
   0xaa0003f3, -- 40088a14: mov x19, x0
   0xaa1403e0, -- 40088a18: mov x0, x20
-  0xd37df122, -- 40088a1c: .inst 0xd37df122
+  0xd37df122, -- 40088a1c: lsl x2, x9, #3
   0xaa0803f5, -- 40088a20: mov x21, x8
   0x94008657, -- 40088a24: bl 0x400aa380
   0xaa1503e8, -- 40088a28: mov x8, x21
@@ -186,7 +186,7 @@ def removeCode : List (BitVec 32) := [
   0x14000047, -- 40088a30: b 0x40088b4c
   0x8b180e69, -- 40088a34: add x9, x19, x24, lsl #3
   0x8b190e6a, -- 40088a38: add x10, x19, x25, lsl #3
-  0xd37df022, -- 40088a3c: .inst 0xd37df022
+  0xd37df022, -- 40088a3c: lsl x2, x1, #3
   0xaa0003f3, -- 40088a40: mov x19, x0
   0xaa0a03e0, -- 40088a44: mov x0, x10
   0xaa0903e1, -- 40088a48: mov x1, x9
@@ -195,20 +195,20 @@ def removeCode : List (BitVec 32) := [
   0xaa1403e8, -- 40088a54: mov x8, x20
   0xaa1303e0, -- 40088a58: mov x0, x19
   0x1400003c, -- 40088a5c: b 0x40088b4c
-  0xd37df175, -- 40088a60: .inst 0xd37df175
+  0xd37df175, -- 40088a60: lsl x21, x11, #3
   0x8b150280, -- 40088a64: add x0, x20, x21
   0xaa1303e1, -- 40088a68: mov x1, x19
-  0xd37df382, -- 40088a6c: .inst 0xd37df382
+  0xd37df382, -- 40088a6c: lsl x2, x28, #3
   0x94008644, -- 40088a70: bl 0x400aa380
   0x8b180e61, -- 40088a74: add x1, x19, x24, lsl #3
   0xaa1403e0, -- 40088a78: mov x0, x20
   0xaa1503e2, -- 40088a7c: mov x2, x21
   0x14000025, -- 40088a80: b 0x40088b14
   0x8b190e74, -- 40088a84: add x20, x19, x25, lsl #3
-  0xd37df135, -- 40088a88: .inst 0xd37df135
+  0xd37df135, -- 40088a88: lsl x21, x9, #3
   0x8b150280, -- 40088a8c: add x0, x20, x21
   0xaa1303e1, -- 40088a90: mov x1, x19
-  0xd37df3a2, -- 40088a94: .inst 0xd37df3a2
+  0xd37df3a2, -- 40088a94: lsl x2, x29, #3
   0x9400863a, -- 40088a98: bl 0x400aa380
   0x8b180e61, -- 40088a9c: add x1, x19, x24, lsl #3
   0xaa1403e0, -- 40088aa0: mov x0, x20
@@ -218,18 +218,18 @@ def removeCode : List (BitVec 32) := [
   0xaa1503e1, -- 40088ab0: mov x1, x21
   0xaa1603e2, -- 40088ab4: mov x2, x22
   0x94008632, -- 40088ab8: bl 0x400aa380
-  0xd37df382, -- 40088abc: .inst 0xd37df382
+  0xd37df382, -- 40088abc: lsl x2, x28, #3
   0x8b1602a1, -- 40088ac0: add x1, x21, x22
   0xaa1303e0, -- 40088ac4: mov x0, x19
   0x14000013, -- 40088ac8: b 0x40088b14
   0x8b190e60, -- 40088acc: add x0, x19, x25, lsl #3
-  0xd37df355, -- 40088ad0: .inst 0xd37df355
+  0xd37df355, -- 40088ad0: lsl x21, x26, #3
   0xaa1403e1, -- 40088ad4: mov x1, x20
   0xaa1503e2, -- 40088ad8: mov x2, x21
   0x94008629, -- 40088adc: bl 0x400aa380
   0x8b150281, -- 40088ae0: add x1, x20, x21
   0xaa1303e0, -- 40088ae4: mov x0, x19
-  0xd37df382, -- 40088ae8: .inst 0xd37df382
+  0xd37df382, -- 40088ae8: lsl x2, x28, #3
   0x94008625, -- 40088aec: bl 0x400aa380
   0xaa1b03e0, -- 40088af0: mov x0, x27
   0xaa1603e8, -- 40088af4: mov x8, x22
@@ -237,7 +237,7 @@ def removeCode : List (BitVec 32) := [
   0xaa1403e0, -- 40088afc: mov x0, x20
   0xaa1503e2, -- 40088b00: mov x2, x21
   0x9400861f, -- 40088b04: bl 0x400aa380
-  0xd37df382, -- 40088b08: .inst 0xd37df382
+  0xd37df382, -- 40088b08: lsl x2, x28, #3
   0x8b150280, -- 40088b0c: add x0, x20, x21
   0xaa1303e1, -- 40088b10: mov x1, x19
   0x9400861b, -- 40088b14: bl 0x400aa380
@@ -250,7 +250,7 @@ def removeCode : List (BitVec 32) := [
   0x94008614, -- 40088b30: bl 0x400aa380
   0x8b150280, -- 40088b34: add x0, x20, x21
   0xaa1303e1, -- 40088b38: mov x1, x19
-  0xd37df3a2, -- 40088b3c: .inst 0xd37df3a2
+  0xd37df3a2, -- 40088b3c: lsl x2, x29, #3
   0x94008610, -- 40088b40: bl 0x400aa380
   0xaa1c03e0, -- 40088b44: mov x0, x28
   0xaa1b03e8, -- 40088b48: mov x8, x27
