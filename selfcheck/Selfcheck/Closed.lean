@@ -151,9 +151,9 @@ theorem HasType.closed {env : Env} {U : Nat} {Γ : Ctx} {e T : Expr} (h : HasTyp
     (fun _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial)
     (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ => trivial) trivial
     (fun _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
-    (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
-    (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ _ _ => trivial)
-    (fun _ _ _ => trivial) Γ e T h
+    (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
+    (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ _ _ _ _ => trivial)
+    (fun _ _ _ _ _ => trivial) Γ e T h
 
 theorem HasType.closed0 {env : Env} {U : Nat} {e T : Expr} (h : HasType env U .nil e T) :
     Expr.closedN 0 e = true := HasType.closed h/-! ## Closedness lemmas -/

@@ -484,6 +484,41 @@ theorem recT (hn : NatTy env) {Γ : Ctx} {T z s n : Expr} (hT : ∀ (Δ : Ctx), 
   rw [motInst hc, Expr.liftN_zero] at h4
   exact HasType.conv h4 (motBeta hc hnat)
 
+/-- The arguments of `Nat.rec.{1} (fun _ => T) z s n` have their declared
+types. -/
+theorem recA (hn : NatTy env) {Γ : Ctx} {T z s n : Expr} (hT : ∀ (Δ : Ctx), HasType env U Δ T (.sort NatRef.one))
+    (hc : Expr.closedN 0 T = true) (hz : HasType env U Γ z T)
+    (hs : HasType env U Γ s (.pi NatRef.nat (.pi T T))) (hnat : HasType env U Γ n NatRef.nat) :
+    ArgsTy env U Γ (Expr.instL (.cons NatRef.one .nil) NatRef.natRecType)
+      (.cons (.lam NatRef.nat T) (.cons z (.cons s (.cons n .nil)))) := by
+  have hmot : HasType env U Γ (.lam NatRef.nat T) (.pi NatRef.nat (.sort NatRef.one)) :=
+    HasType.lam (natT hn Γ) (hT _)
+  have hz' : HasType env U Γ z (.app (Expr.liftN 0 0 (.lam NatRef.nat T)) NatRef.zero) := by
+    rw [motLift hc 0]
+    exact HasType.conv hz (IsDefEq.symm (motBeta hc (zeroT hn Γ)))
+  have hs' : HasType env U Γ s (Expr.instN z 0 (.pi NatRef.nat (.pi (.app (Expr.liftN 2 0 (.lam NatRef.nat T)) (.bvar 0))
+      (.app (Expr.liftN 3 0 (.lam NatRef.nat T)) (NatRef.succ (.bvar 1)))))) := by
+    rw [motLift hc 2, motLift hc 3]
+    show HasType env U Γ s (Expr.instN z 0 (succMinorOf T))
+    rw [succMinorOf_inst hc]
+    exact HasType.conv hs (stepConv hn hc)
+  exact ArgsTy.cons hmot (ArgsTy.cons hz' (ArgsTy.cons hs' (ArgsTy.cons hnat ArgsTy.nil)))
+
+/-- A constructor without arguments. -/
+theorem nilA {c : Nat} {T : Expr} (h : ConstTy env c 0 T) : ∃ ts, declTypes env c .nil .nil = .some ts ∧
+    ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2 := by
+  obtain ⟨ci, hf, hl, _⟩ := h
+  exact ArgsTy.decl hf (by rw [hl]; rfl) ArgsTy.nil
+
+/-- The argument of `Nat.succ`. -/
+theorem succA (hn : NatTy env) {n : Expr} (h : HasType env U Γ n NatRef.nat) :
+    ∃ ts, declTypes env WK.natSucc .nil (.cons n .nil) = .some ts ∧
+      ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2 := by
+  obtain ⟨ci, hf, hl, ht⟩ := hn.succ
+  refine ArgsTy.decl hf (by rw [hl]; rfl) ?_
+  rw [ht]
+  exact ArgsTy.cons h ArgsTy.nil
+
 /-- `(fun _ : Bool => Nat) x ≡ Nat` for `x : Bool`. -/
 theorem boolMotBeta {Δ : Ctx} {x : Expr} (hx : HasType env U Δ x NatRef.bool) :
     IsDefEq env U Δ (.app (.lam NatRef.bool NatRef.nat) x) NatRef.nat := IsDefEq.beta hx
@@ -527,10 +562,12 @@ variable {env : Env} {U : Nat} {Γ : Ctx}
 /-- Iota for a recursor of `RecStd` shape. -/
 theorem iota_std {rc : Nat} {ty : Expr} {rules : List RecRule} {ci : ConstInfo} {ri : RecInfo}
     (hs : RecStd env rc ty rules ci ri) {k : Nat} {rule : RecRule}
-    (hk : findRule rules k = .some rule) (M z s : Expr) {cargs : List Expr} {T : Expr} (hnp : rule.nparams = 0)
+    (hk : findRule rules k = .some rule) (M z s : Expr) {cargs : List Expr} (hnp : rule.nparams = 0)
     (hc : List.length cargs = rule.nfields)
-    (ht : HasType env U Γ (.app (Expr.apps (.const rc (.cons NatRef.one .nil)) (.cons M (.cons z (.cons s .nil))))
-      (Expr.apps (.const k .nil) cargs)) T) :
+    (h1 : ArgsTy env U Γ (Expr.instL (.cons NatRef.one .nil) ty)
+      (.cons M (.cons z (.cons s (.cons (Expr.apps (.const k .nil) cargs) .nil)))))
+    (h2 : ∃ ts, declTypes env k .nil cargs = .some ts ∧
+      ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2) :
     IsDefEq env U Γ (.app (Expr.apps (.const rc (.cons NatRef.one .nil)) (.cons M (.cons z (.cons s .nil))))
         (Expr.apps (.const k .nil) cargs))
       (Expr.apps (Expr.instL (.cons NatRef.one .nil) rule.rhs) (.cons M (.cons z (.cons s cargs)))) := by
@@ -539,10 +576,13 @@ theorem iota_std {rc : Nat} {ty : Expr} {rules : List RecRule} {ci : ConstInfo} 
     unfold iotaArgs
     rw [hs.np, hs.nm, hs.nmin, hnp]
     rfl
+  rw [← hs.type] at h1
+  obtain ⟨ts, hts, ha⟩ := ArgsTy.decl hs.find (by rw [hs.lparams]; rfl) h1
+  obtain ⟨ts', hts', ha'⟩ := h2
   have := IsDefEq.iota (env := env) (U := U) (Γ := Γ) (ls := .cons NatRef.one .nil) (ls' := .nil)
     (args := .cons M (.cons z (.cons s .nil))) (cargs := cargs) hs.find hs.kind
     (by rw [hs.lparams]; rfl) (by rw [hs.np, hs.nm, hs.nmin, hs.ni]; rfl) hr
-    (by rw [hnp, hc, Nat.zero_add]) ht
+    (by rw [hnp, hc, Nat.zero_add]) hts hts' (all_append ha ha')
   rw [hargs] at this
   exact this
 
@@ -592,7 +632,7 @@ theorem natRec_zero (hn : NatTy env) {T z s : Expr} (hT : ∀ (Δ : Ctx), HasTyp
   have e1 : IsDefEq env U Γ (NatRef.rec T z s (.lit 0)) (NatRef.rec T z s NatRef.zero) :=
     defeq_arg _ (IsDefEq.litZero hn.std)
   have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.natZero) (rule := RecRule.mk WK.natZero 0 0 NatRef.natZeroRhs)
-    rfl (.lam NatRef.nat T) z s (cargs := .nil) rfl rfl (recT hn hT hc hz hs (zeroT hn Γ))
+    rfl (.lam NatRef.nat T) z s (cargs := .nil) rfl rfl (recA hn hT hc hz hs (zeroT hn Γ)) (nilA hn.zero)
   have e3 := natPrefix_beta (X := .bvar 1) hn hT hc hz hs
   have e4 : Expr.inst (Expr.instN z 1 (Expr.instN (.lam NatRef.nat T) 2 (Expr.instL (.cons NatRef.one .nil) (.bvar 1)))) s = z :=
     Expr.inst_lift s z
@@ -607,7 +647,8 @@ theorem natRec_succ (hn : NatTy env) {T z s : Expr} (hT : ∀ (Δ : Ctx), HasTyp
   have e1 : IsDefEq env U Γ (NatRef.rec T z s (.lit (n + 1))) (NatRef.rec T z s (NatRef.succ (.lit n))) :=
     defeq_arg _ (IsDefEq.litSucc hn.std)
   have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.natSucc) (rule := RecRule.mk WK.natSucc 0 1 NatRef.natSuccRhs)
-    rfl (.lam NatRef.nat T) z s (cargs := .cons (.lit n) .nil) rfl rfl (recT hn hT hc hz hs (succT hn (litT hn Γ n)))
+    rfl (.lam NatRef.nat T) z s (cargs := .cons (.lit n) .nil) rfl rfl
+    (recA hn hT hc hz hs (succT hn (litT hn Γ n))) (succA hn (litT hn Γ n))
   have e3 := defeq_fn (.lit n) (natPrefix_beta (X := .lam NatRef.nat NatRef.natSuccRuleBody) hn hT hc hz hs)
   have e4 : IsDefEq env U Γ
       (.app (.lam NatRef.nat (Expr.instN s 1 (Expr.instN z 2 (Expr.instN (.lam NatRef.nat T) 3
@@ -648,7 +689,8 @@ theorem boolRec_lit (hn : NatTy env) (hb : BoolTy env) {f t : Expr} (hf : HasTyp
   cases b with
   | false =>
     have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.boolFalse) (rule := RecRule.mk WK.boolFalse 0 0 NatRef.boolFalseRhs)
-      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl (iteT hn hb (ffT hb Γ) ht hf)
+      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl
+      (ArgsTy.cons hmot (ArgsTy.cons hf' (ArgsTy.cons ht' (ArgsTy.cons (ffT hb Γ) ArgsTy.nil)))) (nilA hb.ff)
     have e3 : IsDefEq env U Γ
         (Expr.apps (Expr.instL (.cons NatRef.one .nil) NatRef.boolFalseRhs) (.cons (.lam NatRef.bool NatRef.nat) (.cons f (.cons t .nil))))
         (Expr.inst (Expr.instN f 1 (Expr.instN (.lam NatRef.bool NatRef.nat) 2 (.bvar 1))) t) :=
@@ -659,7 +701,8 @@ theorem boolRec_lit (hn : NatTy env) (hb : BoolTy env) {f t : Expr} (hf : HasTyp
     exact IsDefEq.trans e2 e3
   | true =>
     have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.boolTrue) (rule := RecRule.mk WK.boolTrue 0 0 NatRef.boolTrueRhs)
-      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl (iteT hn hb (ttT hb Γ) ht hf)
+      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl
+      (ArgsTy.cons hmot (ArgsTy.cons hf' (ArgsTy.cons ht' (ArgsTy.cons (ttT hb Γ) ArgsTy.nil)))) (nilA hb.tt)
     have e3 : IsDefEq env U Γ
         (Expr.apps (Expr.instL (.cons NatRef.one .nil) NatRef.boolTrueRhs) (.cons (.lam NatRef.bool NatRef.nat) (.cons f (.cons t .nil))))
         (Expr.inst (Expr.instN f 1 (Expr.instN (.lam NatRef.bool NatRef.nat) 2 (.bvar 0))) t) :=

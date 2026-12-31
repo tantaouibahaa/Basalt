@@ -1,7 +1,7 @@
 /-!
 # The untyped iota of an auxiliary recursor, and why typing it stops the collapse
 
-`IsDefEq.iota` is typed only when the recursor's `RecInfo.prop` is set.
+`IsDefEq.iota` used to be typed only when the recursor's `RecInfo.prop` was set.
 An auxiliary recursor of a nested block used to keep the block's flag
 (`restoreKind`), but its rules fire on the constructors of the external
 inductive `J` it copies, and the iota rule does not look at the levels of
@@ -29,23 +29,21 @@ def MA : M2 (@Two.a T) := (p : Prop) → p → p
 def MB : M2 (@Two.b T) := (p : Prop) → p
 ```
 
-`restoreKind` now gives an auxiliary recursor the flag
-`ri.prop || J may be a proposition` (`auxProp`), so `T.rec_1`'s flag is
-set (`env_facts`, `recOK_sound`) and its iota is typed. This file is the
-regression record. Proof irrelevance still equates `Two.a.{0} P` and
+Iota now asks that the arguments of the recursor and of the constructor
+have the types their declarations give them (`IsDefEq.iota`). This file is
+the regression record. Proof irrelevance still equates `Two.a.{0} P` and
 `Two.b.{0} P` (`majA_majB`, `P := ∀ p : Prop, p`), congruence still puts
 them under `T.rec_1.{1} M1 M2 MK MA MB`, and the five beta steps of the
 right-hand sides are still typed (`rhsA_beta`, `rhsB_beta`); but iota
-now contracts each redex only given a type for it (`iota_rec1`), so the
-attack proves `MA ≡ MB` only from typings of both redexes
+contracts each redex only if its major premise has type `Two.{1} T`
+(`iota_rec1`), so the attack proves `MA ≡ MB` only from that
 (`minors_eq_typed`), and `bad` is a theorem of replay only under the same
 hypotheses (`replays_bad_typed`). Those hypotheses are false given
-injectivity: a typed major premise of `T.rec_1` has type `Two.{1} T`, and
-`Two.a.{0} P` has type `Two.{0} P`, so typing a redex needs
-`Two.{0} P ≡ Two.{1} T`, which spine injectivity refutes
-(`attack_blocked`, from `InjWF env 0`, open for the full judgment). The
+injectivity: `Two.a.{0} P` has type `Two.{0} P`, and `Two.{0} P ≡
+Two.{1} T` is refuted by spine injectivity (`attack_blocked`, from
+`InjWF env 0`, open for the full judgment). The
 statements `minors_eq`, `idProp_falseP`, `idProof_false`
-and `replays_bad` are gone: their proofs used iota on an untyped redex,
+and `replays_bad` are gone: their proofs used iota on an ill-typed redex,
 which is no longer a step of the judgment. The reference checker still
 rejects `bad` (`checker_rejects_bad`), and still accepts the
 declarations (`decls_ok`).
@@ -297,21 +295,44 @@ theorem majA_majB : IsDefEq env 0 .nil majA majB := IsDefEq.proofIrrel twoP_prop
 /-- `T.rec_1.{1} M1 M2 MK MA MB` applied to `Two.a`, `Two.b`. -/
 def redex (maj : Expr) : Expr := .app (Expr.apps (.const 77 [one]) args) maj
 
-/-- `T.rec_1`'s flag is set: its iota is typed. -/
+/-- `T.rec_1`'s flag is set. No rule reads it any more. -/
 theorem rec1_prop : ∃ ci ri, Env.find env 77 = .some ci ∧ ci.kind = .recursor ri ∧ ri.prop = true := by
   obtain ⟨hA, _⟩ := env_facts
   obtain ⟨ci, ri, _, hf, hk, _, _, _, _, _, hp, _⟩ := recOK_sound hA
   exact ⟨ci, ri, hf, hk, hp⟩
 
-/-- Iota for `T.rec_1`, now typed: the major premise is a constructor of
-`Two` with one argument, at any level, and the redex must have a type. -/
-theorem iota_rec1 {k : Nat} {body T : Expr} (h : recOK env 77 1 0 2 3 0 k 1 0 (rhsOf body) = true)
-    (ht : HasType env 0 .nil (redex (.app (.const k [.zero]) falseP)) T) :
+/-- `T.rec_1 : Π (m1 : T → Sort u) (m2 : Two.{1} T → Sort u) MK MA MB (t : Two.{1} T), m2 t`. -/
+def recType1 : Expr := .pi rb1 (.pi rb2 (.pi rb3 (.pi rb4 (.pi rb5 (.pi twoT (.app (.bvar 4) (.bvar 0)))))))
+
+theorem rec1_type : findTV env 77 1 recType1 = true := by decide
+
+/-- The arguments of `redex maj` have the types that `T.rec_1` declares. -/
+def RedexArgs (maj : Expr) : Prop := ArgsTy env 0 .nil (Expr.instL [one] recType1) (args ++ [maj])
+
+/-- `P`, the argument of `Two.a.{0}` and of `Two.b.{0}`, has its declared type. -/
+theorem ctorArgs {k : Nat} (h : findTV env k 1 twoCtorType = true) : ∃ ts, declTypes env k [.zero] [falseP] = .some ts ∧
+    ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env 0 .nil p.1 p.2 := by
+  obtain ⟨ci, hf, hl, ht⟩ := findTV_sound h
+  refine ArgsTy.decl hf (by rw [hl]; rfl) ?_
+  rw [ht]
+  exact ArgsTy.cons falseP_prop ArgsTy.nil
+
+/-- Iota for `T.rec_1`: the major premise is a constructor of `Two` with
+one argument, at any level, and the arguments of the recursor and of the
+constructor must have their declared types. -/
+theorem iota_rec1 {k : Nat} {body : Expr} (h : recOK env 77 1 0 2 3 0 k 1 0 (rhsOf body) = true)
+    (hk : findTV env k 1 twoCtorType = true) (ha : RedexArgs (.app (.const k [.zero]) falseP)) :
     IsDefEq env 0 .nil (redex (.app (.const k [.zero]) falseP)) (Expr.apps (Expr.instL [one] (rhsOf body)) args) := by
-  obtain ⟨ci, ri, rule, hf, hk, hl, h1, h2, h3, h4, _, hr, g1, g2, g3⟩ := recOK_sound h
+  obtain ⟨ci, ri, rule, hf, hkind, hl, h1, h2, h3, h4, _, hr, g1, g2, g3⟩ := recOK_sound h
+  obtain ⟨ci', hf', hl', ht'⟩ := findTV_sound rec1_type
+  have ha' := ha
+  unfold RedexArgs at ha'
+  rw [← ht'] at ha'
+  obtain ⟨ts, hts, hall⟩ := ArgsTy.decl hf' (by rw [hl']; rfl) ha'
+  obtain ⟨ts', hts', hall'⟩ := ctorArgs hk
   have hiota := IsDefEq.iota (env := env) (U := 0) (Γ := .nil) (ls := [one]) (ls' := [.zero]) (args := args)
-    (cargs := [falseP]) (T := T) hf hk (by rw [hl]; rfl) (by rw [h1, h2, h3, h4]; rfl) hr
-    (by rw [g1, g2]; rfl) ht
+    (cargs := [falseP]) hf hkind (by rw [hl]; rfl) (by rw [h1, h2, h3, h4]; rfl) hr
+    (by rw [g1, g2]; rfl) hts hts' (all_append hall hall')
   have ea : iotaArgs ri rule.nparams args [falseP] = args := by
     show ltake (ri.nparams + ri.nmotives + ri.nminors) args ++ ldrop rule.nparams [falseP] = args
     rw [h1, h2, h3, g1]
@@ -374,26 +395,21 @@ theorem rhsB_beta : IsDefEq env 0 .nil (Expr.apps (Expr.instL [one] (rhsOf (.bva
 
 /-- The attack with typed iota: proof irrelevance equates `Two.a.{0} P`
 and `Two.b.{0} P`, congruence puts them under `T.rec_1`, and iota and
-typed beta compute each side to its minor, but only for redexes that have
-types. -/
-theorem minors_eq_typed {TA TB : Expr} (hA : HasType env 0 .nil (redex majA) TA)
-    (hB : HasType env 0 .nil (redex majB) TB) : IsDefEq env 0 .nil cMA cMB := by
-  obtain ⟨eA, eB, _⟩ := env_facts
+typed beta compute each side to its minor, but only when the recursor's
+arguments have their declared types. -/
+theorem minors_eq_typed (hA : RedexArgs majA) (hB : RedexArgs majB) : IsDefEq env 0 .nil cMA cMB := by
+  obtain ⟨eA, eB, _, cA, cB, _⟩ := env_facts
   have c : IsDefEq env 0 .nil (redex majA) (redex majB) := IsDefEq.app (IsDefEq.refl _) majA_majB
-  exact IsDefEq.trans (IsDefEq.symm (IsDefEq.trans (iota_rec1 eA hA) rhsA_beta))
-    (IsDefEq.trans c (IsDefEq.trans (iota_rec1 eB hB) rhsB_beta))
+  exact IsDefEq.trans (IsDefEq.symm (IsDefEq.trans (iota_rec1 eA cA hA) rhsA_beta))
+    (IsDefEq.trans c (IsDefEq.trans (iota_rec1 eB cB hB) rhsB_beta))
 
-/-! ## The redexes have no type, given injectivity
+/-! ## The major premises do not have the declared type, given injectivity
 
-`T.rec_1`'s major premise has type `Two.{1} T`, and `Two.a.{0} P`,
-`Two.b.{0} P` have type `Two.{0} P`. Inverting a typing of either redex
-against `T.rec_1`'s telescope (Π-injectivity and uniqueness of types at
-each argument) gives `Two.{0} P ≡ Two.{1} T`, which spine injectivity
-refutes (`0 ≉ 1`). So, given `InjWF` (open for the full judgment), the
-hypotheses of `minors_eq_typed` and `replays_bad_typed` never hold. -/
-
-/-- `T.rec_1 : Π (m1 : T → Sort u) (m2 : Two.{1} T → Sort u) MK MA MB (t : Two.{1} T), m2 t`. -/
-def recType1 : Expr := .pi rb1 (.pi rb2 (.pi rb3 (.pi rb4 (.pi rb5 (.pi twoT (.app (.bvar 4) (.bvar 0)))))))
+`T.rec_1` declares its major premise in `Two.{1} T`, and `Two.a.{0} P`,
+`Two.b.{0} P` have type `Two.{0} P`. By uniqueness of types either would
+give `Two.{0} P ≡ Two.{1} T`, which spine injectivity refutes (`0 ≉ 1`).
+So, given `InjWF` (open for the full judgment), the hypotheses of
+`minors_eq_typed` and `replays_bad_typed` never hold. -/
 
 /-- An inductive type with no value. -/
 def indNoVal (e : Env) (c : Nat) : Bool :=
@@ -427,126 +443,29 @@ theorem indNoVal_sound {e : Env} {c : Nat} (hq : c ≠ WK.quotLift ∧ c ≠ WK.
         exact ⟨hv, fun ri e => by rw [hk] at e; cases e⟩
       | _ => rw [hk] at h; cases h
 
-theorem env_rec1 : (findTV env 77 1 recType1 && indNoVal env 40) = true := by decide
+theorem env_two : indNoVal env 40 = true := by decide
 
-/-- Inverting an application spine against a telescope that is a
-Π-type at each argument (`HasType.inv_spine_gen` without its condition on
-the telescope's end, which a recursor's type does not meet). -/
-theorem inv_spine_pis {e : Env} {U : Nat} (hc : Env.Closed e) (hI : InjWF e U) (hsh : Env.StructShape e)
-    {Γ : Ctx} (hΓ : CtxWF e U Γ) {Z : Expr} {ls : List Level} :
-    ∀ (rest pre : List Expr) (f T : Expr),
-    (∀ (n : Nat), n < List.length pre + List.length rest → Expr.isPi (Expr.telDrop n Z) = true) →
-    HasType e U Γ f (Expr.instSeqAt 0 pre (Expr.instL ls (Expr.telDrop (List.length pre) Z))) →
-    HasType e U Γ (Expr.apps f rest) T →
-    ∀ (k : Nat) (x : Expr), List.get? rest k = .some x → ∃ (A B : Expr),
-      Expr.telDrop (List.length pre + k) Z = .pi A B ∧
-      HasType e U Γ x (Expr.instSeqAt 0 (pre ++ ltake k rest) (Expr.instL ls A)) := by
-  intro rest
-  induction rest with
-  | nil => intro pre f T _ _ _ k x hk; cases hk
-  | cons x rest ih =>
-    intro pre f T hZ hf h
-    obtain ⟨T1, h1⟩ := HasType.inv_head rest (.app f x) T h
-    obtain ⟨A1, B1, hf1, hx1, _⟩ := HasType.inv_app h1
-    have u := HasType.unique hc hI hsh hΓ hf hf1
-    have hp := hZ (List.length pre) (by
-      show List.length pre < List.length pre + (List.length rest + 1)
-      omega)
-    cases hT : Expr.telDrop (List.length pre) Z with
-    | pi DA DB =>
-      rw [hT, pj_instSeqAt_pi0] at u
-      rw [hT, pj_instSeqAt_pi0] at hf
-      obtain ⟨hA, _⟩ := hI.pi Γ hΓ _ _ _ _ u
-      have hx : HasType e U Γ x (Expr.instSeqAt 0 pre (Expr.instL ls DA)) := HasType.conv hx1 (IsDefEq.symm hA)
-      have happ := HasType.app hf hx
-      have e1 : List.length (pre ++ .cons x .nil) = List.length pre + 1 := by rw [List.length_append]; rfl
-      have hf' : HasType e U Γ (.app f x)
-          (Expr.instSeqAt 0 (pre ++ .cons x .nil) (Expr.instL ls (Expr.telDrop (List.length (pre ++ .cons x .nil)) Z))) := by
-        rw [e1, pj_telDrop_succ hT, Expr.instSeqAt_append]
-        exact happ
-      have hZ' : ∀ (n : Nat), n < List.length (pre ++ .cons x .nil) + List.length rest →
-          Expr.isPi (Expr.telDrop n Z) = true := by
-        intro n hn
-        rw [e1] at hn
-        exact hZ n (by
-          show n < List.length pre + (List.length rest + 1)
-          omega)
-      have r2 := ih (pre ++ .cons x .nil) (.app f x) T hZ' hf' h
-      intro k y hk
-      cases k with
-      | zero =>
-        cases hk
-        refine ⟨DA, DB, by rw [Nat.add_zero]; exact hT, ?_⟩
-        show HasType e U Γ x (Expr.instSeqAt 0 (pre ++ List.nil) (Expr.instL ls DA))
-        rw [List.append_nil]
-        exact hx
-      | succ k =>
-        obtain ⟨A, B, hd, hy⟩ := r2 k y hk
-        have e2 : List.length (pre ++ .cons x .nil) + k = List.length pre + (k + 1) := by
-          rw [e1]
-          omega
-        rw [e2] at hd
-        rw [List.append_assoc] at hy
-        exact ⟨A, B, hd, hy⟩
-    | _ => rw [hT] at hp; cases hp
-
-/-- A proof of `Two.{0} P` is not a major premise of `T.rec_1`, given
-injectivity: the redex has no type. -/
-theorem redex_untyped (hI : InjWF env 0) {maj T : Expr} (hm : HasType env 0 .nil maj twoP)
-    (h : HasType env 0 .nil (redex maj) T) : False := by
-  obtain ⟨g1, g2⟩ := band_true env_rec1
-  obtain ⟨ci, hf, hl, ht⟩ := findTV_sound g1
-  have hq : 40 ≠ WK.quotLift ∧ 40 ≠ WK.quotInd := ⟨by decide, by decide⟩
-  obtain ⟨i40, d40⟩ := indNoVal_sound hq g2
+/-- A proof of `Two.{0} P` does not have the type `T.rec_1` declares for
+its major premise, given injectivity. -/
+theorem major_ill_typed (hI : InjWF env 0) {maj : Expr} (hm : HasType env 0 .nil maj twoP) (h : RedexArgs maj) : False := by
+  obtain ⟨i40, d40⟩ := indNoVal_sound ⟨by decide, by decide⟩ env_two
   have hc : Env.Closed env := Replays.closed_nil decls_replay
   have hsh : Env.StructShape env := Replays.structShape decls_replay
-  have h0 : HasType env 0 .nil (.const 77 [one])
-      (Expr.instSeqAt 0 .nil (Expr.instL [one] (Expr.telDrop (List.length (List.nil : List Expr)) recType1))) := by
-    have := HasType.const (env := env) (U := 0) (Γ := .nil) (ls := [one]) hf (by rw [hl]; rfl) rfl
-    rw [ht] at this
-    exact this
-  have hZ : ∀ (n : Nat), n < List.length (List.nil : List Expr) + List.length [cM1, cM2, cMK, cMA, cMB, maj] →
-      Expr.isPi (Expr.telDrop n recType1) = true := by
-    intro n hn
-    cases n with
-    | zero => rfl
-    | succ n =>
-      cases n with
-      | zero => rfl
-      | succ n =>
-        cases n with
-        | zero => rfl
-        | succ n =>
-          cases n with
-          | zero => rfl
-          | succ n =>
-            cases n with
-            | zero => rfl
-            | succ n =>
-              cases n with
-              | zero => rfl
-              | succ n =>
-                have hn' : n + 6 < 6 := hn
-                exact absurd hn' (by omega)
-  have h' : HasType env 0 .nil (Expr.apps (.const 77 [one]) [cM1, cM2, cMK, cMA, cMB, maj]) T := h
-  obtain ⟨A, B, hd, hx⟩ :=
-    inv_spine_pis hc hI hsh CtxWF.nil [cM1, cM2, cMK, cMA, cMB, maj] .nil (.const 77 [one]) T hZ h0 h' 5 maj rfl
-  have e5 : Expr.telDrop (List.length (List.nil : List Expr) + 5) recType1 = .pi twoT (.app (.bvar 4) (.bvar 0)) := rfl
-  rw [e5] at hd
-  cases hd
-  have hx' : HasType env 0 .nil maj twoT := hx
+  obtain ⟨ts, hts, hall⟩ := h
+  have hts' : Option.some _ = Option.some ts := hts
+  cases hts'
+  have hx : HasType env 0 .nil maj twoT := hall 5 (maj, twoT) rfl
   have u : IsDefEq env 0 .nil (Expr.apps (.const 40 [.zero]) [falseP]) (Expr.apps (.const 40 [one]) [tT]) :=
-    HasType.unique hc hI hsh CtxWF.nil hm hx'
+    HasType.unique hc hI hsh CtxWF.nil hm hx
   obtain ⟨_, hls, _⟩ := hI.spine .nil CtxWF.nil 40 40 [.zero] [one] [falseP] [tT] i40 i40 d40 d40 u
   cases hls with
   | cons hq0 _ =>
     have h01 : Level.eval (fun _ => 0) Level.zero = Level.eval (fun _ => 0) one := hq0 (fun _ => 0)
     cases h01
 
-/-- The attack is blocked, given injectivity: neither redex has a type. -/
-theorem attack_blocked (hI : InjWF env 0) {TA TB : Expr} :
-    ¬ HasType env 0 .nil (redex majA) TA ∧ ¬ HasType env 0 .nil (redex majB) TB :=
-  ⟨fun h => redex_untyped hI majA_ty h, fun h => redex_untyped hI majB_ty h⟩
+/-- The attack is blocked, given injectivity: iota contracts neither redex. -/
+theorem attack_blocked (hI : InjWF env 0) : ¬ RedexArgs majA ∧ ¬ RedexArgs majB :=
+  ⟨major_ill_typed hI majA_ty, major_ill_typed hI majB_ty⟩
 
 /-- `fun (p : Prop) (h : p) => h`. -/
 def idProof : Expr := .lam (.sort .zero) (.lam (.bvar 0) (.bvar 0))
@@ -564,11 +483,10 @@ theorem Replays.snoc {e e' e'' : Env} {d : Decl} : (ds : List Decl) → Replays 
 /-- The declarations, then `theorem bad : ∀ p : Prop, p := fun p h => h`. -/
 def badDecls : List Decl := decls ++ [.thm 116 0 falseP idProof]
 
-/-- Replay accepts `bad` only given types for the two redexes: delta
+/-- Replay accepts `bad` only if both major premises have the declared type: delta
 turns `MA ≡ MB` into `(∀ p : Prop, p → p) ≡ ∀ p : Prop, p`, and
 `fun p h => h` then proves `∀ p : Prop, p`. -/
-theorem replays_bad_typed {TA TB : Expr} (hA : HasType env 0 .nil (redex majA) TA)
-    (hB : HasType env 0 .nil (redex majB) TB) :
+theorem replays_bad_typed (hA : RedexArgs majA) (hB : RedexArgs majB) :
     Replays .nil badDecls ((116, ConstInfo.mk 0 falseP (.some idProof) .thm) :: env) := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, h114, h115, h116⟩ := env_facts
   obtain ⟨ca, fa, la, va⟩ := findVal_sound h114

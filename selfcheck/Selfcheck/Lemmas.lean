@@ -70,6 +70,13 @@ theorem some_inj {α : Type} {a b : α} (h : Option.some a = Option.some b) : a 
 
 /-! ## Lists -/
 
+/-- A property of the entries of two lists holds for their concatenation. -/
+theorem all_append {α : Type} {P : α → Prop} : {xs ys : List α} → (∀ (i : Nat) (p : α), List.get? xs i = .some p → P p) →
+    (∀ (i : Nat) (p : α), List.get? ys i = .some p → P p) → ∀ (i : Nat) (p : α), List.get? (xs ++ ys) i = .some p → P p
+  | .nil, _, _, h2, i, p, h => h2 i p h
+  | .cons _ _, _, h1, _, 0, p, h => h1 0 p h
+  | .cons _ xs, _, h1, h2, i + 1, p, h => all_append (xs := xs) (fun j q hq => h1 (j + 1) q hq) h2 i p h
+
 theorem lall_nth {α : Type} {p : α → Bool} : (l : List α) → lall p l = true →
     ∀ (k : Nat) (x : α), List.get? l k = .some x → p x = true := by
   intro l

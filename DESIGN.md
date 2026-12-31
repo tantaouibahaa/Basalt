@@ -693,7 +693,7 @@ the types of Lean 4's `quot.cpp`, except that `Quot.{u}` lives in
   translation, not in `basalt-rust`: the proofs see nothing else of the
   translator, and its code needs no hooks for tests.
 - The formalized rules reduce iota, projection and `Quot` redexes only when
-  they have a type, because the untyped equations can be false in a
+  each argument has the type its constant declares, because the untyped equations can be false in a
   set-theoretic model (`selfcheck/README.md`, "Typed reductions"). The
   kernel does not make this check: it is the reference checker, which is
   proved to follow the rules, that pays for it.

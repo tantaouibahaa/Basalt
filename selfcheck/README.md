@@ -66,7 +66,8 @@ Choices in the presentation:
 - **Conversion is untyped, as in MetaCoq**, except where a step needs
   types: function eta, proof irrelevance, structure eta; beta, whose
   argument must have the binder's type (`IsDefEq.beta`); and iota,
-  projection and quotient reduction, whose redex must have a type. For a
+  projection and quotient reduction, whose arguments must have the types
+  that the recursor, the constructor or `Quot`'s constants declare. For a
   proposition, `Or.inl h ≡ Or.inr h'` would otherwise give `0 ≡ 1` through
   an ill-typed `Or.rec`. For other types no contradiction is known, but a
   set-theoretic model does not satisfy the untyped rules ("Typed
@@ -279,11 +280,11 @@ block has level 1, so its auxiliary recursor `T.rec_1` kept the block's
 `Two.b.{0} P`, which are equal proofs; replay accepted a closed proof of
 `∀ p : Prop, p`. The fix: `restoreKind` sets an auxiliary recursor's flag
 to `ri.prop || J may be a proposition` (`auxProp`); `IsDefEq.iota` was
-unchanged. The attack now needs typed redexes (`minors_eq_typed`,
-`replays_bad_typed`), and given `InjWF` those have no type
-(`attack_blocked`). The reference checker already typed such redexes
-(`iotaStep` infers the redex). Iota has since become typed for every
-recursor ("Typed reductions"), so no rule depends on the flag any more.
+unchanged. Iota has since become typed for every recursor ("Typed
+reductions"), so no rule depends on the flag any more. The attack now
+needs both major premises to have the type that `T.rec_1` declares
+(`minors_eq_typed`, `replays_bad_typed`), and given `InjWF` they do not
+(`attack_blocked`).
 
 Whether the fixed judgment is consistent and satisfies `InjWF` is not
 proved (item 1 and "Not proved"), except for the fragment below.
@@ -291,18 +292,25 @@ proved (item 1 and "Not proved"), except for the fragment below.
 ## Typed reductions
 
 `IsDefEq.iota`, `IsDefEq.projIota`, `IsDefEq.quotLift` and
-`IsDefEq.quotInd` ask for the redex to have a type, for every type and not
-only for possible propositions. In the model a function applied outside
+`IsDefEq.quotInd` ask that each argument of the recursor (or of
+`Quot.lift` or `Quot.ind`) and of the constructor has the type that the
+constant's declaration gives it (`declTypes`), for every type and not only
+for possible propositions. In the model a function applied outside
 its domain is the empty set, so the untyped equations can be false there:
 `Nat.rec (fun _ => Nat) true s 0 ≡ true`, `(mk a b).1 ≡ a` when `a` does
 not have the field's type, and `Quot.lift f h (Quot.mk r a) ≡ f a` when `h`
 does not prove that `f` respects `r`. No proof of `False` through these
-equations was known. The reference checker infers the redex's type before
-it contracts it (`typed`), with one function for every level of fuel so
-that results are shared. No verdict changed. The extracted checker is not
-measurably slower (271 s of CPU time on a 16 MB pt-os export, 304 s
-before). Under `decide` most files cost 5% to 25% more, two cost
-twice as much, and two are now out of reach ("Corpus results"). The
+equations was known.
+
+"The redex has a type" would not be enough. A derivation of it may pass
+through equal function types, and to get the declared argument types back
+from it one needs injectivity (`InjWF`), which is not proved.
+
+The reference checker checks each argument before it contracts a redex
+(`argsOK`), first with functions that are the same at every level of fuel,
+so that results are shared. No verdict changed. The extracted checker
+takes 349 s of CPU time on a 16 MB pt-os export, and took 304 s before.
+Under `decide` two files are now out of reach ("Corpus results"). The
 kernels reduce without this check, as they do for beta.
 
 ## Consistency, first stage
@@ -366,7 +374,7 @@ kernel memory budget of 2^23 units (`BUDGETS`).
 - **`SELFCHECK_HEAVY=1`: 189 files agree**, 76 nested, including the
   Prelude (517 declarations, 177 s in 47 parts); 9.5 minutes in all.
 - **5 are out of reach** (`BLOCKED` in the test): `nested_updates` and
-  `nested_updates_wrong` (each projection step types its redex, and `decide`
+  `nested_updates_wrong` (each projection step checks the constructor's arguments, and `decide`
   does not share that work; the extracted checker decides both in under a
   second), `nat_accel_symbolic` (a
   chain of 60 symbolic additions; the kernel's caches compare re-reduced

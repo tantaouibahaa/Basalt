@@ -181,10 +181,10 @@ structure Fns where
   /-- A cheap type for an argument (`quickType`), if there is one. -/
   argType : Ctx → Expr → Option Expr
   /-- Inference for `typed`, the same function at every level of `fns`. -/
-  redexType : Ctx → Expr → Option Expr
+  redexArg : Ctx → Expr → Expr → Bool
 
 /-- The checker with no fuel left. -/
-def bot : Fns := Fns.mk (fun _ _ => .none) (fun _ e => e) (fun _ _ _ => false) (fun _ _ => .none) (fun _ _ => .none)
+def bot : Fns := Fns.mk (fun _ _ => .none) (fun _ e => e) (fun _ _ _ => false) (fun _ _ => .none) (fun _ _ _ => false)
 
 namespace Fns
 
@@ -332,11 +332,17 @@ def toCtor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Expr :=
   | .str t => if strOn env then strExpand t else m
   | _ => toCtor' env r Γ ri m
 
-/-- The redex `t` has a type, as the reduction rules ask. `r.redexType` comes
-first: it is the same function at every level of `fns`, so its results are
-shared between them, and `r.infer`'s are not. -/
-def typed (r : Fns) (Γ : Ctx) (t : Expr) : Bool :=
-  Option.isSome (r.redexType Γ t) || Option.isSome (r.infer Γ t)
+/-- The arguments of `c.{ls}` have the types that `c` declares, as the
+reduction rules ask. `r.redexArg` comes first: it is the same function at
+every level of `fns`, so its results are shared between them, and
+`r.check`'s are not. -/
+def argsOK (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (as : List Expr) : Bool :=
+  match declTypes env c ls as with
+  | .some ts =>
+    lall (fun (p : Prod Expr Expr) => (match r.argType Γ p.1 with
+      | .some T => Expr.beq T p.2 || r.isDefEq Γ T p.2
+      | .none => false) || r.redexArg Γ p.1 p.2 || r.check Γ p.1 p.2) ts
+  | .none => false
 
 /-- Iota (DESIGN.md §7) for `c.{ls} pre a`, where `c` may be a recursor
 and `a` its major premise. -/
@@ -352,7 +358,7 @@ def iotaStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (pre :
         obind (Expr.asConst (Expr.spine m).1) (fun h =>
           obind (findRule ri.rules h.1) (fun rule =>
             oguard (Nat.beq (List.length (Expr.spine m).2) (rule.nparams + rule.nfields) &&
-                typed r Γ (.app (Expr.apps (.const c ls) pre) m)) (
+                argsOK env r Γ c ls (pre ++ .cons m .nil) && argsOK env r Γ h.1 h.2 (Expr.spine m).2) (
               .some (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams pre (Expr.spine m).2))))))))
 
 /-- `[_, _, x]`. -/
@@ -370,21 +376,22 @@ def args6 : List Expr → Option (Prod Expr Expr)
   | .cons _ (.cons _ (.cons _ (.cons f (.cons _ (.cons q .nil))))) => .some (f, q)
   | _ => .none
 
-/-- The argument of `Quot.mk _ _ x`, after whnf. -/
-def quotMkArg (r : Fns) (Γ : Ctx) (q : Expr) : Option Expr :=
+/-- The argument of `Quot.mk _ _ x`, after whnf, when `Quot.mk`'s arguments
+have their declared types. -/
+def quotMkArg (env : Env) (r : Fns) (Γ : Ctx) (q : Expr) : Option Expr :=
   obind (Expr.asConst (Expr.spine (r.whnf Γ q)).1) (fun h =>
-    oguard (Nat.beq h.1 WK.quotMk) (args3 (Expr.spine (r.whnf Γ q)).2))
+    oguard (Nat.beq h.1 WK.quotMk && argsOK env r Γ h.1 h.2 (Expr.spine (r.whnf Γ q)).2) (args3 (Expr.spine (r.whnf Γ q)).2))
 
 /-- `Quot.lift` and `Quot.ind` on `Quot.mk` (DESIGN.md §10a), for
 `c.{ls} args`. -/
 def quotStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (args : List Expr) : Option Expr :=
   oguard (quotOn env) (
     if Nat.beq c WK.quotLift then
-      obind (args6 args) (fun p => obind (quotMkArg r Γ p.2) (fun x =>
-        oguard (typed r Γ (Expr.apps (.const c ls) (ltake 5 args ++ .cons (r.whnf Γ p.2) .nil))) (.some (.app p.1 x))))
+      obind (args6 args) (fun p => obind (quotMkArg env r Γ p.2) (fun x =>
+        oguard (argsOK env r Γ c ls (ltake 5 args ++ .cons (r.whnf Γ p.2) .nil)) (.some (.app p.1 x))))
     else if Nat.beq c WK.quotInd then
-      obind (args5 args) (fun p => obind (quotMkArg r Γ p.2) (fun x =>
-        oguard (typed r Γ (Expr.apps (.const c ls) (ltake 4 args ++ .cons (r.whnf Γ p.2) .nil))) (.some (.app p.1 x))))
+      obind (args5 args) (fun p => obind (quotMkArg env r Γ p.2) (fun x =>
+        oguard (argsOK env r Γ c ls (ltake 4 args ++ .cons (r.whnf Γ p.2) .nil)) (.some (.app p.1 x))))
     else .none)
 
 /-- Iota or quotient reduction of `f' a`, `f'` in whnf and not an
@@ -537,7 +544,7 @@ def projStep (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (w : Expr) : Option Ex
     obind (Env.ctorOf env h.1) (fun ci =>
       oguard (Nat.beq ci.1 s && Nat.beq (List.length (Expr.spine w).2) (ci.2.1 + ci.2.2)) (
         obind (List.get? (Expr.spine w).2 (ci.2.1 + i)) (fun a =>
-          oguard (typed r Γ (.proj s i w)) (.some a)))))
+          oguard (argsOK env r Γ h.1 h.2 (Expr.spine w).2) (.some a)))))
 
 /-- A string literal as a constructor application (DESIGN.md §9b), once
 string literals are available. -/
@@ -875,7 +882,7 @@ def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
 /-- One level of the checker, with `sc` for the arguments of lazy delta's
 same-head shortcut and for the quick types of arguments. -/
 def step (env : Env) (U : Nat) (sc r : Fns) : Fns :=
-  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r) (fun Γ a => quickType env sc a Γ) sc.infer
+  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r) (fun Γ a => quickType env sc a Γ) sc.check
 
 /-- The checker for the same-head shortcut: `k` levels, whose own
 shortcut is the level below. It is the same term at every level of `fns`,

@@ -710,6 +710,34 @@ theorem HasType.inv_spine {env : Env} {U : Nat} (hc : Env.Closed env) (hI : InjW
     exact hd
   exact ⟨A, B, hd', hx⟩
 
+/-- Arguments that have the domains of a telescope, instantiated by the
+arguments before them, have the types the telescope declares. -/
+theorem argsTy_of_tel {env : Env} {U : Nat} {Γ : Ctx} {Z : Expr} {ls : List Level} : (rest pre : List Expr) →
+    (∀ (k : Nat) (x : Expr), List.get? rest k = .some x → ∃ (A B : Expr),
+      Expr.telDrop (List.length pre + k) Z = .pi A B ∧
+      HasType env U Γ x (Expr.instSeqAt 0 (pre ++ ltake k rest) (Expr.instL ls A))) →
+    ArgsTy env U Γ (Expr.instSeqAt 0 pre (Expr.instL ls (Expr.telDrop (List.length pre) Z))) rest := by
+  intro rest
+  induction rest with
+  | nil => intro pre _; exact ArgsTy.nil
+  | cons x rest ih =>
+    intro pre h
+    obtain ⟨A, B, hd, hx⟩ := h 0 x rfl
+    rw [Nat.add_zero] at hd
+    have hx' : HasType env U Γ x (Expr.instSeqAt 0 (pre ++ List.nil) (Expr.instL ls A)) := hx
+    rw [List.append_nil] at hx'
+    have e1 : List.length (pre ++ .cons x .nil) = List.length pre + 1 := by rw [List.length_append]; rfl
+    have hr := ih (pre ++ .cons x .nil) (fun k y hk => by
+      obtain ⟨A', B', hd', hy⟩ := h (k + 1) y hk
+      refine ⟨A', B', ?_, ?_⟩
+      · rw [e1, show List.length pre + 1 + k = List.length pre + (k + 1) by omega]
+        exact hd'
+      · rw [List.append_assoc]
+        exact hy)
+    rw [e1, pj_telDrop_succ hd, Expr.instSeqAt_append] at hr
+    rw [hd, pj_instSeqAt_pi0]
+    exact ArgsTy.cons hx' hr
+
 /-! ## Subject reduction for projection reduction -/
 
 theorem pj_map_instL_vars (ls : List Level) : (n k : Nat) → List.map (Expr.instL ls) (Expr.vars n k) = Expr.vars n k := by
@@ -804,7 +832,10 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
   have hT0' : T0 = Expr.instSeqAt 0 (ps ++ pjMix (Expr.instL ls' Aa) (Expr.projs S (Expr.apps (.const c ls) args) 0 i)
       (ltake i (ldrop np args))) (Expr.instL ls' Aa) := by
     rw [hT0, List.nil_append, pj_instSeqAt_split, hmix, pj_instSeqAt_split, pj_length_mix _ _ _ hl']
-  -- the projections the field's type mentions are typed, so they reduce
+  -- the constructor's arguments have their declared types, so its projections reduce
+  obtain ⟨ts, hts, hall⟩ := ArgsTy.decl (c := c) (ls := ls) g3 hlen_ls (argsTy_of_tel (Z := ci.type) (ls := ls) args .nil (fun k x hk => by
+    obtain ⟨A', B', hd', hx⟩ := r2 k x hk
+    exact ⟨A', B', (congrArg (fun n => Expr.telDrop n ci.type) (Nat.zero_add k)).trans hd', hx⟩))
   have hfield : ∀ (k : Nat) (q f : Expr), List.get? (Expr.projs S (Expr.apps (.const c ls) args) 0 i) k = .some q →
       List.get? (ltake i (ldrop np args)) k = .some f →
       Expr.looseBVar (List.length (Expr.projs S (Expr.apps (.const c ls) args) 0 i) - 1 - k) (Expr.instL ls' Aa) = true →
@@ -814,17 +845,7 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
     rw [Nat.zero_add] at hq'
     rw [hq']
     have hf' := pj_get_ltake_ldrop np i k args f hf
-    rw [hqs, Expr.looseBVar_instL] at hk
-    obtain ⟨Tk, nk, hwk, hsub⟩ := projWalk_needs (ls := ls') S _ i 0 (.nil ++ ps) (Expr.telDrop np ci.type) T0 needs
-      hz' g6' Aa Ba hd1 k hki hk
-    have hwk' : projWalk S (Expr.apps (.const c ls) args) 0 k t = .some (Tk, nk) := by
-      rw [q1]
-      exact hwk
-    have htk : HasType env U Γ (.proj S k (Expr.apps (.const c ls) args)) Tk :=
-      HasType.proj g1 g2 g3 g4 g5 hwk' g7 (fun hz0 k' A' hA' => by
-        obtain ⟨k'', h''⟩ := hsub k' A' hA'
-        exact g8 hz0 k'' A' h'')
-    exact IsDefEq.projIota hco hlen hf' htk
+    exact IsDefEq.projIota hco hlen hf' hts hall
   have hcong := IsDefEq.instSeq_congr (U := U) hc (Level.equivs_symm hll)
     (IsDefEqs.append2 (IsDefEqs.symm hps) (pj_mix_defEqs (Expr.instL ls' Aa) _ _ hl' hfield)) Aa .nil
   have hD : IsDefEq env U Γ (Expr.instSeqAt 0 (ltake (np + i) args) (Expr.instL ls Aa)) T0 := by

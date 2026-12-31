@@ -199,22 +199,25 @@ theorem cv_proofIrrel {Γ : Ctx} {p h h' : Expr}
 theorem cv_dproj {Γ : Ctx} {s i : Nat} {e e' : Expr} (_ : IsDefEq env U Γ e e') (ih : CvD env U Γ e e') :
     CvD env U Γ (.proj s i e) (.proj s i e') := fun Δ hΔ => IsDefEq.proj (ih Δ hΔ)
 theorem cv_iota {Γ : Ctx} {c kc : Nat} {ls ls' : List Level} {ci : ConstInfo}
-    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {T : Expr}
+    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {ts ts' : List (Prod Expr Expr)}
     (h1 : Env.find env c = .some ci) (h2 : ci.kind = .recursor ri) (h3 : List.length ls = ci.lparams)
     (h4 : List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices)
     (h5 : findRule ri.rules kc = .some rule) (h6 : List.length cargs = rule.nparams + rule.nfields)
-    (_ : HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs)) T)
-    (ih : CvT env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs)) T) :
+    (hd : declTypes env c ls (args ++ .cons (Expr.apps (.const kc ls') cargs) .nil) = .some ts)
+    (hd' : declTypes env kc ls' cargs = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → CvT env U Γ p.1 p.2) :
     CvD env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs))
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) :=
-  fun Δ hΔ => IsDefEq.iota h1 h2 h3 h4 h5 h6 (ih Δ hΔ)
-theorem cv_projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr}
+  fun Δ hΔ => IsDefEq.iota h1 h2 h3 h4 h5 h6 hd hd' (fun i p hp => ih i p hp Δ hΔ)
+theorem cv_projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
-    (_ : HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T)
-    (ih : CvT env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) :
+    (hd : declTypes env c ls args = .some ts)
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → CvT env U Γ p.1 p.2) :
     CvD env U Γ (.proj S i (Expr.apps (.const c ls) args)) a :=
-  fun Δ hΔ => IsDefEq.projIota h1 h2 h3 (ih Δ hΔ)
+  fun Δ hΔ => IsDefEq.projIota h1 h2 h3 hd (fun i p hp => ih i p hp Δ hΔ)
 theorem cv_structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level} {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))
     (h2 : Env.structLike env S = .some (np, (c, nf))) (h3 : List.length ps = np)
@@ -226,36 +229,32 @@ theorem cv_litZero {Γ : Ctx} (h : natStd env = true) : CvD env U Γ (.lit 0) (.
 theorem cv_litSucc {Γ : Ctx} {m : Nat} (h : natStd env = true) :
     CvD env U Γ (.lit (m + 1)) (.app (.const WK.natSucc .nil) (.lit m)) := fun _ _ => IsDefEq.litSucc h
 theorem cv_strLit {Γ : Ctx} {s : List Nat} : CvD env U Γ (.str s) (strExpand s) := fun _ _ => IsDefEq.strLit
-theorem cv_quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a T : Expr} (hq : quotOn env = true)
-    (_ : HasType env U Γ
-      (Expr.apps (.const WK.quotLift ls)
-        (.cons α (.cons r (.cons β (.cons f (.cons h
-          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T)
-    (ih : CvT env U Γ
-      (Expr.apps (.const WK.quotLift ls)
-        (.cons α (.cons r (.cons β (.cons f (.cons h
-          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T) :
+theorem cv_quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)} (hq : quotOn env = true)
+    (hd : declTypes env WK.quotLift ls
+      (.cons α (.cons r (.cons β (.cons f (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) = .some ts)
+    (hd' : declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → CvT env U Γ p.1 p.2) :
     CvD env U Γ
       (Expr.apps (.const WK.quotLift ls)
         (.cons α (.cons r (.cons β (.cons f (.cons h
           (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
       (.app f a) :=
-  fun Δ hΔ => IsDefEq.quotLift hq (ih Δ hΔ)
-theorem cv_quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a T : Expr} (hq : quotOn env = true)
-    (_ : HasType env U Γ
-      (Expr.apps (.const WK.quotInd ls)
-        (.cons α (.cons r (.cons β (.cons h
-          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T)
-    (ih : CvT env U Γ
-      (Expr.apps (.const WK.quotInd ls)
-        (.cons α (.cons r (.cons β (.cons h
-          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T) :
+  fun Δ hΔ => IsDefEq.quotLift hq hd hd' (fun i p hp => ih i p hp Δ hΔ)
+theorem cv_quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)} (hq : quotOn env = true)
+    (hd : declTypes env WK.quotInd ls
+      (.cons α (.cons r (.cons β (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))) = .some ts)
+    (hd' : declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → CvT env U Γ p.1 p.2) :
     CvD env U Γ
       (Expr.apps (.const WK.quotInd ls)
         (.cons α (.cons r (.cons β (.cons h
           (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))
       (.app h a) :=
-  fun Δ hΔ => IsDefEq.quotInd hq (ih Δ hΔ)
+  fun Δ hΔ => IsDefEq.quotInd hq hd hd' (fun i p hp => ih i p hp Δ hΔ)
 
 end
 

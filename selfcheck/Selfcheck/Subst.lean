@@ -863,6 +863,131 @@ theorem projWalk_subst {F : Nat → Expr → Expr} {k : Nat} (hF : SubstOp F k) 
         cases Expr.looseBVar 0 b <;> rfl
     | _ => cases h
 
+/-- `f` on both components: an argument and its declared type. -/
+def onPair (f : Expr → Expr) (p : Prod Expr Expr) : Prod Expr Expr := (f p.1, f p.2)
+
+theorem argTypes_nil (T : Expr) : argTypes T .nil = .some .nil := by
+  cases T <;> rfl
+
+theorem argTypes_subst {F : Nat → Expr → Expr} {k : Nat} (hF : SubstOp F k) :
+    (as : List Expr) → (T : Expr) → (ts : List (Prod Expr Expr)) → argTypes T as = .some ts →
+    argTypes (F k T) (List.map (F k) as) = .some (List.map (onPair (F k)) ts) := by
+  intro as
+  induction as with
+  | nil =>
+    intro T ts h
+    rw [argTypes_nil] at h
+    cases h
+    exact argTypes_nil _
+  | cons a as ih =>
+    intro T ts h
+    cases T with
+    | pi A b =>
+      have h' : (match argTypes (Expr.inst b a) as with
+        | Option.some ts => Option.some (List.cons (a, A) ts)
+        | Option.none => Option.none) = Option.some ts := h
+      rw [hF.pi]
+      show (match argTypes (Expr.inst (F (k + 1) b) (F k a)) (List.map (F k) as) with
+        | Option.some ts => Option.some (List.cons (F k a, F k A) ts)
+        | Option.none => Option.none) = _
+      rw [← hF.inst]
+      cases hr : argTypes (Expr.inst b a) as with
+      | none => rw [hr] at h'; cases h'
+      | some us =>
+        rw [hr] at h'
+        cases h'
+        rw [ih _ us hr]
+        rfl
+    | _ => cases h
+
+theorem declTypes_some {env : Env} {c : Nat} {ls : List Level} {as : List Expr} {ts : List (Prod Expr Expr)}
+    (h : declTypes env c ls as = .some ts) :
+    ∃ ci, Env.find env c = .some ci ∧ List.length ls = ci.lparams ∧ argTypes (Expr.instL ls ci.type) as = .some ts := by
+  unfold declTypes at h
+  cases hc : Env.find env c with
+  | none => rw [hc] at h; cases h
+  | some ci =>
+    rw [hc] at h
+    cases hl : Nat.beq (List.length ls) ci.lparams with
+    | false =>
+      have h' : (if Nat.beq (List.length ls) ci.lparams then argTypes (Expr.instL ls ci.type) as else Option.none) = Option.some ts := h
+      rw [hl] at h'
+      cases h'
+    | true =>
+      have h' : (if Nat.beq (List.length ls) ci.lparams then argTypes (Expr.instL ls ci.type) as else Option.none) = Option.some ts := h
+      rw [hl] at h'
+      exact ⟨ci, rfl, Nat.eq_of_beq_eq_true _ _ hl, h'⟩
+
+theorem declTypes_intro {env : Env} {c : Nat} {ls : List Level} {as : List Expr} {ts : List (Prod Expr Expr)} {ci : ConstInfo}
+    (hc : Env.find env c = .some ci) (hl : List.length ls = ci.lparams)
+    (h : argTypes (Expr.instL ls ci.type) as = .some ts) : declTypes env c ls as = .some ts := by
+  unfold declTypes
+  rw [hc]
+  show (if Nat.beq (List.length ls) ci.lparams then argTypes (Expr.instL ls ci.type) as else Option.none) = Option.some ts
+  rw [hl, if_pos (Nat.beq_refl' ci.lparams)]
+  exact h
+
+/-- The declared types of arguments commute with an operation that leaves
+the constant's type alone. -/
+theorem declTypes_subst {env : Env} {F : Nat → Expr → Expr} {k : Nat} (hF : SubstOp F k) {c : Nat} {ls : List Level}
+    (hcl : ∀ ci, Env.find env c = .some ci → F k (Expr.instL ls ci.type) = Expr.instL ls ci.type)
+    {as : List Expr} {ts : List (Prod Expr Expr)} (h : declTypes env c ls as = .some ts) :
+    declTypes env c ls (List.map (F k) as) = .some (List.map (onPair (F k)) ts) := by
+  obtain ⟨ci, hc, hl, ha⟩ := declTypes_some h
+  have := argTypes_subst hF as _ ts ha
+  rw [hcl ci hc] at this
+  exact declTypes_intro hc hl this
+
+/-- The arguments `as` have the types that the telescope `F` declares. -/
+def ArgsTy (env : Env) (U : Nat) (Γ : Ctx) (F : Expr) (as : List Expr) : Prop :=
+  ∃ ts, argTypes F as = .some ts ∧ ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2
+
+theorem ArgsTy.nil {env : Env} {U : Nat} {Γ : Ctx} {F : Expr} : ArgsTy env U Γ F .nil :=
+  ⟨.nil, argTypes_nil F, fun _ _ h => by cases h⟩
+
+theorem ArgsTy.cons {env : Env} {U : Nat} {Γ : Ctx} {A B a : Expr} {as : List Expr} (ha : HasType env U Γ a A)
+    (h : ArgsTy env U Γ (Expr.inst B a) as) : ArgsTy env U Γ (.pi A B) (.cons a as) := by
+  obtain ⟨ts, hts, hall⟩ := h
+  refine ⟨.cons (a, A) ts, ?_, fun i p hp => ?_⟩
+  · show (match argTypes (Expr.inst B a) as with
+      | Option.some ts => Option.some (List.cons (a, A) ts)
+      | Option.none => Option.none) = _
+    rw [hts]
+  · cases i with
+    | zero => cases hp; exact ha
+    | succ i => exact hall i p hp
+
+/-- The arguments of `c.{ls}` have their declared types. -/
+theorem ArgsTy.decl {env : Env} {U : Nat} {Γ : Ctx} {c : Nat} {ls : List Level} {ci : ConstInfo} {as : List Expr}
+    (hc : Env.find env c = .some ci) (hl : List.length ls = ci.lparams) (h : ArgsTy env U Γ (Expr.instL ls ci.type) as) :
+    ∃ ts, declTypes env c ls as = .some ts ∧ ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2 := by
+  obtain ⟨ts, hts, hall⟩ := h
+  exact ⟨ts, declTypes_intro hc hl hts, hall⟩
+
+theorem all_onPair {P : Expr → Expr → Prop} {f : Expr → Expr} {ts ts' : List (Prod Expr Expr)}
+    (h : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → P (f p.1) (f p.2)) :
+    ∀ (i : Nat) (p : Prod Expr Expr), List.get? (List.map (onPair f) ts ++ List.map (onPair f) ts') i = .some p → P p.1 p.2 := by
+  intro i p hp
+  rw [← List.map_append, List.get?_map] at hp
+  cases hx : List.get? (ts ++ ts') i with
+  | none => rw [hx] at hp; cases hp
+  | some q =>
+    rw [hx] at hp
+    cases hp
+    exact h i q hx
+
+theorem all_onPair1 {P : Expr → Expr → Prop} {f : Expr → Expr} {ts : List (Prod Expr Expr)}
+    (h : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → P (f p.1) (f p.2)) :
+    ∀ (i : Nat) (p : Prod Expr Expr), List.get? (List.map (onPair f) ts) i = .some p → P p.1 p.2 := by
+  intro i p hp
+  rw [List.get?_map] at hp
+  cases hx : List.get? ts i with
+  | none => rw [hx] at hp; cases hp
+  | some q =>
+    rw [hx] at hp
+    cases hp
+    exact h i q hx
+
 theorem substOp_liftN (n k : Nat) : SubstOp (Expr.liftN n) k :=
   SubstOp.mk (fun _ _ => rfl) (fun b a => Expr.liftN_instN n a b 0 k) (fun _ _ _ => rfl)
     (fun b => Expr.looseBVar_liftN_lt n b 0 (k + 1) (by omega))
@@ -874,6 +999,15 @@ theorem substOp_instN (s : Expr) (k : Nat) : SubstOp (Expr.instN s) k :=
 theorem substOp_instL (ls : List Level) (k : Nat) : SubstOp (fun (_ : Nat) => Expr.instL ls) k :=
   SubstOp.mk (fun _ _ => rfl) (fun b a => Expr.instL_instN ls a b 0) (fun _ _ _ => rfl)
     (fun b => Expr.looseBVar_instL ls b 0)
+
+theorem declTypes_instL {env : Env} (us : List Level) {c : Nat} {ls : List Level} {as : List Expr} {ts : List (Prod Expr Expr)}
+    (h : declTypes env c ls as = .some ts) :
+    declTypes env c (List.map (Level.inst us) ls) (List.map (Expr.instL us) as) = .some (List.map (onPair (Expr.instL us)) ts) := by
+  obtain ⟨ci, hc, hl, ha⟩ := declTypes_some h
+  have : argTypes (Expr.instL us (Expr.instL ls ci.type)) (List.map (Expr.instL us) as) = .some (List.map (onPair (Expr.instL us)) ts) :=
+    argTypes_subst (substOp_instL us 0) as _ ts ha
+  rw [Expr.instL_instL] at this
+  exact declTypes_intro hc (by rw [List.length_map]; exact hl) this
 
 /-! ## String literals are closed and level-free -/
 

@@ -58,39 +58,44 @@ inductive DefEqP (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   | proj {Γ : Ctx} {s i : Nat} {e e' : Expr} :
       DefEqP env U Γ e e' → DefEqP env U Γ (.proj s i e) (.proj s i e')
   | iota {Γ : Ctx} {c k : Nat} {ls ls' : List Level} {ci : ConstInfo} {ri : RecInfo} {rule : RecRule}
-      {args cargs : List Expr} {T : Expr} :
+      {args cargs : List Expr} {ts ts' : List (Prod Expr Expr)} :
       Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
       List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
       findRule ri.rules k = .some rule → List.length cargs = rule.nparams + rule.nfields →
-      (HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
+      declTypes env c ls (args ++ .cons (Expr.apps (.const k ls') cargs) .nil) = .some ts →
+      declTypes env k ls' cargs = .some ts' →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       DefEqP env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
         (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
-  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr} :
+  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} :
       Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
       List.get? args (np + i) = .some a →
-      (HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
+      declTypes env c ls args = .some ts →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2) →
       DefEqP env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
   | litZero {Γ : Ctx} : natStd env = true → DefEqP env U Γ (.lit 0) (.const WK.natZero .nil)
   | litSucc {Γ : Ctx} {n : Nat} :
       natStd env = true → DefEqP env U Γ (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
   | strLit {Γ : Ctx} {s : List Nat} : DefEqP env U Γ (.str s) (strExpand s)
-  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a T : Expr} :
+  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)} :
       quotOn env = true →
-      HasType env U Γ
-        (Expr.apps (.const WK.quotLift ls)
+      declTypes env WK.quotLift ls
           (.cons α (.cons r (.cons β (.cons f (.cons h
-            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T →
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) = .some ts →
+      declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts' →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       DefEqP env U Γ
         (Expr.apps (.const WK.quotLift ls)
           (.cons α (.cons r (.cons β (.cons f (.cons h
             (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
         (.app f a)
-  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a T : Expr} :
+  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)} :
       quotOn env = true →
-      HasType env U Γ
-        (Expr.apps (.const WK.quotInd ls)
+      declTypes env WK.quotInd ls
           (.cons α (.cons r (.cons β (.cons h
-            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T →
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))) = .some ts →
+      declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts' →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       DefEqP env U Γ
         (Expr.apps (.const WK.quotInd ls)
           (.cons α (.cons r (.cons β (.cons h
@@ -117,13 +122,13 @@ theorem DefEqP.isDefEq {Γ : Ctx} {a b : Expr} (h : DefEqP env U Γ a b) : IsDef
   | delta h1 h2 h3 => exact IsDefEq.delta h1 h2 h3
   | proofIrrel h1 h2 h3 => exact IsDefEq.proofIrrel h1 h2 h3
   | proj _ ih => exact IsDefEq.proj ih
-  | iota h1 h2 h3 h4 h5 h6 h7 => exact IsDefEq.iota h1 h2 h3 h4 h5 h6 h7
-  | projIota h1 h2 h3 h4 => exact IsDefEq.projIota h1 h2 h3 h4
+  | iota h1 h2 h3 h4 h5 h6 h7 h8 h9 => exact IsDefEq.iota h1 h2 h3 h4 h5 h6 h7 h8 h9
+  | projIota h1 h2 h3 h4 h5 => exact IsDefEq.projIota h1 h2 h3 h4 h5
   | litZero h => exact IsDefEq.litZero h
   | litSucc h => exact IsDefEq.litSucc h
   | strLit => exact IsDefEq.strLit
-  | quotLift h h' => exact IsDefEq.quotLift h h'
-  | quotInd h h' => exact IsDefEq.quotInd h h'
+  | quotLift h h1 h2 h3 => exact IsDefEq.quotLift h h1 h2 h3
+  | quotInd h h1 h2 h3 => exact IsDefEq.quotInd h h1 h2 h3
 
 /-- The first fragment is contained in the second. -/
 theorem DefEqT.defEqP {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : DefEqP env U Γ a b := by
@@ -141,13 +146,13 @@ theorem DefEqT.defEqP {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : DefEqP
   | zetaDelta h => exact DefEqP.zetaDelta h
   | delta h1 h2 h3 => exact DefEqP.delta h1 h2 h3
   | proj _ ih => exact DefEqP.proj ih
-  | iota h1 h2 h3 h4 h5 h6 h7 => exact DefEqP.iota h1 h2 h3 h4 h5 h6 h7
-  | projIota h1 h2 h3 h4 => exact DefEqP.projIota h1 h2 h3 h4
+  | iota h1 h2 h3 h4 h5 h6 h7 h8 h9 => exact DefEqP.iota h1 h2 h3 h4 h5 h6 h7 h8 h9
+  | projIota h1 h2 h3 h4 h5 => exact DefEqP.projIota h1 h2 h3 h4 h5
   | litZero h => exact DefEqP.litZero h
   | litSucc h => exact DefEqP.litSucc h
   | strLit => exact DefEqP.strLit
-  | quotLift h h' => exact DefEqP.quotLift h h'
-  | quotInd h h' => exact DefEqP.quotInd h h'
+  | quotLift h h1 h2 h3 => exact DefEqP.quotLift h h1 h2 h3
+  | quotInd h h1 h2 h3 => exact DefEqP.quotInd h h1 h2 h3
 
 /-! ## Untyped beta and proof irrelevance -/
 
