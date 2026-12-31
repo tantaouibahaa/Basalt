@@ -66,14 +66,4 @@ def run (ov : Rust.Overflow) (ramStart ramEnd : UInt64) (words : List Nat) (step
   let c : Ctx := { ov := ov, RAM_START := ramStart, RAM_END := ramEnd }
   runFrom c words steps (St.init c mem0)
 
-def sameRow : List Nat → List Nat → Bool
-  | [], [] => true
-  | a :: s, b :: t => Nat.beq a b && sameRow s t
-  | _, _ => false
-
-def same : List (List Nat) → List (List Nat) → Bool
-  | [], [] => true
-  | a :: s, b :: t => sameRow a b && same s t
-  | _, _ => false
-
 end PtOs.Frame.Test

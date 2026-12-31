@@ -43,6 +43,10 @@ jobs:
             env: ARM64_VECTORS=all
             target: -p basalt-tactic --test arm64_model
             filter: vectors
+          - name: Compiled Rust against its translation (RUST_VALIDATE_SCALE=10)
+            env: RUST_VALIDATE_SCALE=10
+            target: -p basalt-rust-validate
+            filter: compiled_code
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
