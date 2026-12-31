@@ -1,0 +1,19 @@
+[package]
+name = "basalt-rust-validate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Runs pt-os's Rust sources, compiled by rustc, against their Basalt translations."
+publish = false
+
+[lib]
+name = "rust_validate"
+
+[dependencies]
+basalt-kernel.workspace = true
+basalt-elab = { path = "../../elab" }
+basalt-eval = { path = "../../eval" }
+basalt-arm64 = { path = "../../arm64" }
+basalt-arm64-validate = { path = "../../arm64/validate" }

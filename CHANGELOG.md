@@ -10,6 +10,7 @@
 - The reference checker compares the arguments of equal heads before unfolding, to a limited depth, and unfolds projection functions first; `checkDecls_sound` is proved for it without axioms, and no typing rule changed.
 - `basalt-extract` walks shared terms once, and can replace a definition by a faster one when the kernel has checked a theorem that they are equal.
 - `PtOs.Mmu.pageFlags_val`, `PtOs.Boot.l1_data` and `PtOs.Boot.l2_data` have shorter proofs that check faster; their statements are the same.
+- `rust/validate/` runs pt-os's frame allocator, compiled by rustc, against its translation on random calls, and checks that 30 planted translator bugs are caught.
 
 ## 1.0.0 — 2026-12-20
 

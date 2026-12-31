@@ -689,3 +689,6 @@ the types of Lean 4's `quot.cpp`, except that `Quot.{u}` lives in
   (`elab/tests/prelude.rs`).
 - The s-expression input format (`sexp/`) isn't trusted: it only builds
   `Declaration` values.
+- The test of the Rust translator (`rust/validate/`) plants its bugs in the
+  translation, not in `basalt-rust`: the proofs see nothing else of the
+  translator, and its code needs no hooks for tests.
