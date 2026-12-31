@@ -308,6 +308,32 @@ defining `write_str` (for pt-os, the console's `PanicWriter`;
   u64);` set by one `asm!` of several `mrs`; an object's address as `usize`;
   read-only integer-array fields; `#[cfg_attr(cond, allow(..))]`.
 
+## Tested against rustc
+
+`rust/validate/` runs pt-os's code and its translation on the same calls and
+compares them. So far it covers the frame allocator (`src/mem/frame.rs`):
+`init`, `alloc_frame`, `try_free_frame`, `free_frame` and `frame_stats`, and
+the `Pool` methods they call.
+
+- The source is compiled unchanged by rustc, for the machine the test runs
+  on, next to stand-ins for the lock, the board's constants and the linker's
+  symbols (`rust/validate/harness/`). It is built twice: with overflow checks
+  and unoptimized, and without them and optimized.
+- A driver (`rust/validate/lean/frame.lean`) runs the same calls on the
+  translation. `basalt-eval` evaluates it, and the kernel evaluates a few
+  short sequences too.
+- After each call the results, the whole pool and three words of memory must
+  be equal; at the end of a sequence, the ends of the first frames too. A
+  panic must happen at the same call. A sequence stops there.
+- 30 translator bugs (`rust/validate/src/mutants.rs`) are planted in the
+  translation, and the test fails unless the comparison catches each one.
+
+It does not test the code rustc generates for pt-os's own target, the parts
+the stand-ins replace, or memory outside the compared words. Agreement on
+the generated calls is evidence, not a proof.
+`RUST_VALIDATE_SEQS=3000 cargo test --release -p basalt-rust-validate` runs
+ten times the default number of calls.
+
 ## Trusted base
 
 A theorem about a translated function says something about the Rust function

@@ -19,6 +19,7 @@ members = [
     "leanexport",
     "eval",
     "arm64/validate",
+    "rust/validate",
 ]
 
 [workspace.package]

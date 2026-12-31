@@ -153,6 +153,7 @@ Details in
 | `arm64/` | The ARM64 test oracle (QEMU and native runners, recorded vectors, a reference simulator). |
 | `arm64/model/` | The ARM64 model, in Basalt. |
 | `arm64/validate/` | The model's validation against QEMU at scale. |
+| `rust/validate/` | pt-os's compiled Rust run against its translation. |
 | `rust/` | `basalt-rust`: translates a subset of safe Rust into Basalt (trusted). |
 | `ptos-spec/` | The pt-os specification and proofs. |
 | `tests/` | The kernel and language test corpora. |

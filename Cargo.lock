@@ -146,6 +146,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "basalt-rust-validate"
+version = "1.0.0"
+dependencies = [
+ "basalt-arm64",
+ "basalt-arm64-validate",
+ "basalt-elab",
+ "basalt-eval",
+ "basalt-kernel",
+]
+
+[[package]]
 name = "basalt-selfcheck"
 version = "1.0.0"
 dependencies = [

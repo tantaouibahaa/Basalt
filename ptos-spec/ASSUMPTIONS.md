@@ -289,7 +289,10 @@ them maps each hypothesis named in a theorem statement to its item.
    queue, `Arc` and drop glue. Why: the translator is a syntax-directed
    program (about 17,000 lines) over a subset of safe Rust, its output is
    SHA-256-pinned to the sources and evaluated on concrete calls as a sanity
-   check (`PtOs.Frame.Examples`), but it is not verified.
+   check (`PtOs.Frame.Examples`), but it is not verified. Tested on 5
+   functions, the frame allocator's: on random calls their translation
+   returns, panics and changes the state as the source compiled by rustc does
+   (`rust/README.md`, "Tested against rustc").
 10. **The compiled code behaves as its translation.** Proved on the bytes of
     the pinned ELF: the boot path to `boot_primary`, `__pt_switch`, all 16
     exception vectors with the EL0 entry and exit, `irq_stack_top`,
