@@ -27,11 +27,12 @@ results rest on is in "What is assumed, and what is not proved".
 - Confluence: `ParRed.lean` (parallel reduction), `Confluence.lean` (developments, triangle, Church–Rosser), `Injectivity.lean` (`DefEqU` is `PConv`; `PiInj` refuted), `Ortho.lean` (`Env.Ortho` for replayed environments).
 - Injectivity: `InstSeq.lean` (the hypothesis `InjWF`, `Env.StructShape`, `Env.StructCtor`), `Congr.lean` (`IsDefEq.instSeq_congr`), `Walk.lean`, `Unique.lean` (uniqueness of types), `ProjIota.lean` (spine inversion, projection reduction), `CtorShape.lean`, `InjReplay.lean` (the results in replayed environments), `Obstruction.lean` (`isDefEq_not_pconv`), `DefEqT.lean` (fragment F1), `DefEqP.lean` (fragment F2 and why its plan fails).
 - `Collapse.lean`: the record of the untyped-beta collapse and of why typed beta stops it.
+- Model: `Model/Sets.lean` (set theory as a hypothesis, functions as sets), `Model/Interp.lean` (terms as sets), `Model/Sound.lean` (the rules hold in the model), `Model/Defs.lean` (a model of every file of definitions).
 
 Elsewhere in `selfcheck/`:
 
 - `src/lib.rs`: the converter (`selfcheck::convert`, binary `selfcheck-convert`) from an export to Basalt source in the formal syntax; `selfcheck::Data` builds the same terms for `refcheck`.
-- `tests/selfcheck.rs`: round trips the formalization through both kernels and runs the corpus comparison; `tests/metatheory.rs` round trips the metatheory.
+- `tests/selfcheck.rs`: round trips the formalization through both kernels and runs the corpus comparison; `tests/metatheory.rs` round trips the metatheory, `tests/model.rs` the model.
 - `tests/NestedCollapse.lean`: the record of the auxiliary-recursor collapse. `tests/StringLiterals.lean`: string literals on formal-syntax declarations.
 - `corpus/`: Basalt corpus files (`Nested.lean` for nested blocks); `tests/nested/`: generated nested export cases.
 
@@ -283,7 +284,26 @@ unchanged. The attack now needs typed redexes (`minors_eq_typed`,
 (`iotaStep` infers the redex when the flag in `nestedEnv` is set).
 
 Whether the fixed judgment is consistent and satisfies `InjWF` is not
-proved (item 1 and "Not proved").
+proved (item 1 and "Not proved"), except for the fragment below.
+
+## Consistency, first stage
+
+`Model.defs_consistent`: let `T : SetTheory` and let a file of
+definitions, theorems and opaque constants replay to `env`. Then no closed
+term has type `∀ p : Prop, p` in `env`. The proof interprets each term as a
+set (`interp`) and shows that a term is an element of its type
+(`interp_sound`) and that equal terms are the same set (`interp_defEq`).
+
+- **Covered:** functions, universes, `let`, definitions, beta, eta and proof
+  irrelevance, as the rules of `Typing.lean` state them.
+- **Not covered:** axioms, inductive types, `Nat` and string literals, and
+  `Quot`. A file that declares one of them is outside the theorem, and pt-os
+  and the standard library are such files.
+- **Assumed:** `SetTheory` (`Model/Sets.lean`): ZF without infinity, with
+  separation and replacement for the functions of the logic, and an infinite
+  chain of Grothendieck universes. It is an argument of the theorem, not an
+  axiom, and the theorem uses no axiom but `Quot.sound`. By Gödel's second
+  theorem some such assumption is needed for the full logic.
 
 ## The reference checker
 
