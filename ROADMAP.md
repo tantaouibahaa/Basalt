@@ -41,7 +41,8 @@ release contains.
 A model of the typing rules in set theory, whose axioms are a hypothesis of
 the theorems and not axioms of Basalt. Each stage is a theorem of its own.
 
-1. Functions, universes, `let`, definitions, proof irrelevance.
+1. Done: functions, universes, `let`, definitions, proof irrelevance
+   (`Selfcheck.Model.defs_consistent`).
 2. `False`, `Eq`, `Nat` and literals: no accepted proof of `False` in this
    fragment. Version 2.0 is this stage.
 3. Structures, simple inductive types, `Quot` and the three standard axioms.

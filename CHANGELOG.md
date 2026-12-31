@@ -13,6 +13,7 @@
 - `rust/validate/` runs pt-os's frame allocator and page-table code, compiled by rustc, against their translations on random calls, and checks that 72 planted translator bugs are caught.
 - `PtOs.FrameBin.try_free_frame_bin`: the 71 instructions of pt-os's `try_free_frame` in the ELF do what the function's translation says, when its lock is free.
 - `PtOs.FrameBin.unmap_bin`: the 61 instructions of pt-os's `AddressSpace::unmap` do what its translation says, including the call of `try_free_frame`: the page's descriptor is cleared and the TLB flushed before the frame is freed.
+- `Selfcheck.Model.defs_consistent`: in a set-theoretic model, no file of definitions and theorems without axioms and inductive types proves `∀ p : Prop, p`. Set theory is a hypothesis of the theorem.
 
 ## 1.0.0 — 2026-12-20
 
