@@ -39,8 +39,11 @@ use elab::Frontend;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// Fuel for the reference checker (it only bounds recursion depth).
-const FUEL: u32 = 1_000_000;
+/// Fuel for the reference checker. It bounds the recursion depth and gives the
+/// shortcut of lazy delta 25 levels (`Selfcheck.fns`). With 20, the Prelude's
+/// `List.length_take` and `List.length_zipWith` fall back to unfolding
+/// `Nat.min`, and their `decide` proofs exceed the kernel's memory budget.
+const FUEL: u32 = 1_250_000;
 
 /// Cases whose verdict the reference checker cannot reach inside Basalt:
 /// counted, not compared.

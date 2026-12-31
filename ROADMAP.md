@@ -21,14 +21,10 @@ release contains.
 
 ## 1.2: the reference checker on pt-os
 
-- `basalt-refcheck` accepts the export of the headline theorem. On a
-  smaller export (about 310,000 lines, under a second for `checker2`) it
-  had no verdict after 13 minutes and 7.7 GB.
-- Done: substitution, comparison, inference and conversion share their
-  results. That is not enough: the export of `PtOs.Layout` (199,000 lines)
-  did not finish in 5 minutes. In the declaration measured, `whnf` and
-  `infer` answered the same question 3 and 5 times, once per fuel level.
-- Add caches to the reference checker and prove them sound.
+- Done: `basalt-refcheck` accepts the export of the headline theorem
+  (57 minutes and 3.8 GB on a laptop with 16 GB), and checks it nightly.
+  No typing rule changed; the reference checker unfolds in a better order,
+  and its soundness proof covers the change (`selfcheck/README.md`).
 
 ## 1.3: evidence for the Rust translator
 

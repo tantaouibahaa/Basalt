@@ -18,6 +18,7 @@ results rest on is in "What is assumed, and what is not proved".
 - `Nested.lean`: nested blocks: elimination (`elimNested`), restoration (`restore`, `nestedEnv`, `restoreKind`), admission (`NestedOK`), per-declaration replay (`DeclOK`) and `Replays`.
 - `Strings.lean`, `NatOps.lean`: the gates for string literals (DESIGN.md §9b) and for the sixteen accelerated Nat operations (DESIGN.md §9a), their reference bodies and `NatOp.eval`.
 - `Checker.lean`: the reference checker (inference, `whnf`, `isDefEq` with fuel; declarations, blocks, `QUOT`), and `accepts`/`firstReject`.
+- `Fast.lean`: `liftF` and `instF`, which skip closed subterms, and the proofs that they equal `liftN` and `instN`; only the extracted checker runs them.
 - `NatSound.lean`: acceleration is derivable (`NatOp.eval_sound`).
 - `Lemmas.lean`, `SoundCore.lean`, `Sound.lean`: soundness of the checker (`checkDecls_sound`).
 - `NestedSound.lean`: restoration preserves the iota rules (`restore_iota`).
@@ -289,11 +290,15 @@ proved (item 1 and "Not proved").
 `Checker.lean` follows the kernel (DESIGN.md §6–§8) in simplified form:
 checking-mode inference only; `whnf` with beta (after `argOK`), zeta,
 zeta-delta, eager delta (no hints, no caches), iota, projections and
-quotients, and closed numerals passed by value (`numArg`); acceleration
+quotients, and closed numerals passed by value (`numArg`); an application
+whose head is a definition or a projection is reduced as a whole
+(`headStep`), so that acceleration sees `2 ^ 36` with both its arguments
+and `Nat.pow` is not unfolded; acceleration
 under the kernel's gate (`accelOn`); a string literal typed `String` only
 under `strOn` and after checking its expansion; `isDefEq` by
-alpha-equality, lazy delta (acceleration, then the same head's arguments
-by a 20-level `shortcut` checker, else the later-declared head unfolded
+alpha-equality, one step at a time (beta, zeta, iota and projections before
+any delta, then lazy delta: acceleration, then the same head's arguments
+by a `shortcut` checker with one level for every 50000 units of fuel, else the later-declared head unfolded
 first), weak head normal forms, then function eta, proof irrelevance,
 structure eta and unit-like types. Level equivalence and `≤`
 (`Level.equiv`, `Level.geq`) are sound but incomplete simplifications,
@@ -320,7 +325,7 @@ kernel memory budget of 2^23 units (`BUDGETS`).
 
 - **Default: 108 files agree**, 9 of them nested.
 - **`SELFCHECK_HEAVY=1`: 191 files agree**, 76 nested, including the
-  Prelude (517 declarations, 206 s in 47 parts); 9.5 minutes in all.
+  Prelude (517 declarations, 177 s in 47 parts); 9.5 minutes in all.
 - **3 are out of reach** (`BLOCKED` in the test): `nat_accel_symbolic` (a
   chain of 60 symbolic additions; the kernel's caches compare re-reduced
   copies structurally, so the cost is exponential in the length),
@@ -346,30 +351,37 @@ string literals) is refused. Lookups, the functions that walk a term
 are memoized (`extract::MEMO`). For the functions that walk a term the
 extractor replaces each recursive result by a call of the function itself,
 so that shared subterms are walked once; the kernel checks that each case
-is definitionally equal to the original. CI regenerates `extracted.rs` and requires it
-byte-identical.
+is definitionally equal to the original. Two definitions are replaced by
+faster ones (`extract::FAST`: `liftN` and `instN` by `liftF` and `instF`),
+each with a theorem that they are equal for all arguments; the extractor
+checks the theorem's statement and that it uses no axiom. The memo keeps
+the results used recently and forgets older ones, which only costs time.
+CI regenerates `extracted.rs` and requires it byte-identical.
 
-A verdict is the value of `firstReject 1000000 .nil decls 0`, so no
+A verdict is the value of `firstReject 6000000 .nil decls 0` (1250000 where
+it is compared with `decide`, which cannot afford a shortcut of 120 levels;
+the theorems hold for any fuel), so no
 rejection means the declarations replay validly (`firstReject_sound`);
 it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
 
 - On every file `decide` checks it gives the verdict `decide` proves: 108
   by default (1.5 s against 42 s), 191 heavy (13 s against 427 s).
 - On real exports (`refcheck/tests/corpus.rs`) it agrees with `checker2`
-  and the kernel on 190 files, the Prelude included (3–4 s against 206 s
+  and the kernel on 190 files, the Prelude included (3–4 s against 177 s
   by `decide`); nightly (`REFCHECK_HEAVY=1`) on 194, adding
-  `nat_accel_symbolic` (8 s), `nested_updates` (19 s), `nested_updates_wrong`
+  `nat_accel_symbolic` (3 s), `nested_updates` (3 s), `nested_updates_wrong`
   and its own source (`Selfcheck.Checker` with the Prelude). `difftest`
   uses it as a third checker on mutants (`refcheck_agrees_on_mutants`).
 - It decides `nat_accel_user_add` and `nat_accel_symbolic`, out of
   `decide`'s reach, but not `nested_too_many_aux`.
-- **Not yet: pt-os's export.** The isolation proof (`PtOs.El0Step`,
-  `PtOs.Examples` and imports, 310,000 lines, 0.9 s for `checker2`) gave
-  no verdict after 13 minutes and 7.7 GB before shared terms were walked
-  once. Since then the smaller export of `PtOs.Layout` (199,000 lines) had
-  none after 5 minutes, with a peak of 2.2 GB. It is not run.
+- **pt-os.** It accepts the export of `PtOs.Life.ptos_v1_isolation` with
+  everything it uses (5,745 Basalt declarations, 4.7 million lines), and
+  the only axioms are `propext` and `Quot.sound`. This took 57 minutes and
+  3.8 GB on an Apple laptop with 16 GB; `checker2` takes 17 seconds. It runs
+  nightly (`refcheck-ptos` in `.github/workflows/nightly.yml`).
 - It is 30 to 60 times faster than `decide`, and one to two orders of
-  magnitude slower than `checker2`, which caches what it recomputes.
+  magnitude slower than `checker2` (200 times on pt-os), whose caches do
+  not depend on a fuel level.
 
 ## What is assumed, and what is not proved
 
@@ -455,7 +467,7 @@ This is the one list of what self-verification rests on.
   agrees with Basalt's `Nat` functions (the corpus compares them).
 - **Completeness** of the reference checker (incomplete level test; at
   most 32 auxiliary types per nested block, `AUX_RECS`), and the
-  extracted checker's reach (pt-os's export, "The extracted checker").
+  extracted checker's reach ("The extracted checker").
 
 ## Not formalized yet
 

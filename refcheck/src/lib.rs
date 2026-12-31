@@ -25,9 +25,13 @@ use selfcheck::Data;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The fuel the corpus test gives the reference checker (it only bounds the
-/// recursion depth).
-pub const FUEL: u64 = 1_000_000;
+/// The default fuel. It bounds the recursion depth, and one level for every
+/// 50000 units goes to the shortcut of lazy delta (`Selfcheck.fns`): 120
+/// levels. Of pt-os's theorems, `MmRust.setup_stack_reach` needs more than
+/// 80; with fewer, equal terms are unfolded into long loops. More levels
+/// make comparisons that fail slower. The comparison with `decide` runs with
+/// 1250000.
+pub const FUEL: u64 = 6_000_000;
 
 /// What the reference checker answers on an export.
 #[derive(Clone, Debug, PartialEq, Eq)]

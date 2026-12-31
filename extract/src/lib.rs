@@ -253,7 +253,14 @@ impl<'a> Extractor<'a> {
         if let Some(it) = self.items.get(n) {
             return Ok(it.clone());
         }
-        let it = self.classify(n)?;
+        let it = match FAST.iter().find(|(slow, ..)| *slow == name_str(n)) {
+            Some((_, fast, thm)) => {
+                let fast = Name::from_dotted(fast);
+                self.check_equal(n, &fast, &Name::from_dotted(thm))?;
+                self.item(&fast)?
+            }
+            None => self.classify(n)?,
+        };
         self.items.insert(n.clone(), it.clone());
         Ok(it)
     }
@@ -334,6 +341,31 @@ impl<'a> Extractor<'a> {
                 }
             }
         })
+    }
+
+    /// `thm` is a theorem of the environment that says
+    /// `slow x… = fast x…` for all arguments.
+    fn check_equal(&self, slow: &Name, fast: &Name, thm: &Name) -> R<()> {
+        let refuse = || self.refuse(format!("`{thm}` does not prove that `{slow}` and `{fast}` are equal"));
+        let (ConstantInfo::Definition { cval: s, value, .. }, ConstantInfo::Theorem { cval: t, .. }) =
+            (self.get(slow)?, self.get(thm)?)
+        else {
+            return refuse();
+        };
+        let k = lam_arity(value);
+        let mut ty = &t.ty;
+        for _ in 0..k {
+            let ExprKind::Pi(_, _, _, b) = ty.kind() else { return refuse() };
+            ty = b;
+        }
+        let xs = || (0..u32::try_from(k).expect("arity")).rev().map(Expr::bvar);
+        let side = |n: &Name| Expr::apps(Expr::cnst(n.clone(), vec![]), xs());
+        let args = ty.get_app_args();
+        let eq = matches!(ty.get_app_fn().kind(), ExprKind::Const(c, _) if *c == Name::from("Eq"));
+        if !s.lparams.is_empty() || !eq || args.len() != 3 || args[1] != side(slow) || args[2] != side(fast) {
+            return refuse();
+        }
+        Ok(())
     }
 
     /// `rt::bool` builds `Bool.false` and `Bool.true` with tags 0 and 1.
@@ -956,14 +988,27 @@ pub const MEMO: &[(&str, &[bool])] = &[
     ("Selfcheck.accelOn", &[false, false]),
     // `whnf env r Γ e`, keyed by the structure of `e`.
     ("Selfcheck.stepWhnf", &[false, false, true, true]),
-    ("Selfcheck.Expr.liftN", &[true, true, true]),
-    ("Selfcheck.Expr.instN", &[true, true, true]),
+    ("Selfcheck.Expr.liftF", &[true, true, true]),
+    ("Selfcheck.Expr.instF", &[true, true, true]),
+    ("Selfcheck.Expr.closedN", &[true, true]),
     ("Selfcheck.Expr.instL", &[true, true]),
     ("Selfcheck.Expr.beq", &[true, true]),
     ("Selfcheck.closedE", &[true, true]),
+    ("Selfcheck.quickType", &[false, false, true, true]),
     // `infer env U r Γ e` and `isDefEq env sc r Γ a b`.
     ("Selfcheck.stepInfer", &[false, true, false, true, true]),
     ("Selfcheck.stepDefEq", &[false, false, false, true, true, true]),
+    // `shortcut env U k`: one checker for all levels of `fns`, so that they
+    // share its results.
+    ("Selfcheck.shortcut", &[false, true, true]),
+];
+
+/// Definitions replaced by a faster one, with the theorem that says they are
+/// equal for all arguments (`Extractor::check_equal`). The kernel has checked
+/// the theorem, so this adds nothing to the trusted base.
+pub const FAST: &[(&str, &str, &str)] = &[
+    ("Selfcheck.Expr.liftN", "Selfcheck.Expr.liftF", "Selfcheck.Expr.liftN_eq"),
+    ("Selfcheck.Expr.instN", "Selfcheck.Expr.instF", "Selfcheck.Expr.instN_eq"),
 ];
 
 /// The roots of the reference checker.
@@ -981,7 +1026,7 @@ pub const DATA: &[&str] = &[
     "Selfcheck.Decl",
 ];
 
-/// Elaborate the Prelude and `Selfcheck.Checker` (from the repository at
+/// Elaborate the Prelude, `Selfcheck.Checker` and `Selfcheck.Fast` (from the repository at
 /// `root`) and extract the reference checker.
 pub fn extract_refcheck(root: &Path) -> Result<String, String> {
     let mut fe = tactic::frontend();
@@ -992,10 +1037,16 @@ pub fn extract_refcheck(root: &Path) -> Result<String, String> {
     }
     fe.search_path = vec![root.join("stdlib"), root.join("selfcheck")];
     fe.mark_loaded(&root.join("stdlib/Prelude.lean"));
-    let src = "import Selfcheck.Checker\n";
+    let src = "import Selfcheck.Checker\nimport Selfcheck.Fast\n";
     let msgs = fe.process_source(src);
     if let Some(m) = msgs.iter().find(|m| m.is_error()) {
         return Err(format!("Selfcheck.Checker does not elaborate: {}", m.render(&syntax::LineIndex::new(src))));
+    }
+    for (_, _, thm) in FAST {
+        let axioms = fe.axioms_of(&Name::from_dotted(thm));
+        if !axioms.is_empty() {
+            return Err(format!("`{thm}` depends on axioms: {axioms:?}"));
+        }
     }
     extract(&fe.env, ROOTS, DATA).map_err(|r| r.to_string())
 }

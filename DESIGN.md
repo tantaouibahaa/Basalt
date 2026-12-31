@@ -30,7 +30,9 @@ declarations that the kernel re-checks from scratch.
   trusts the proof plus the extractor and its runtime
   (`extract/src/lib.rs`, `refcheck/src/rt.rs`, the loader in
   `refcheck/src/lib.rs`), `rustc`, the converter (`selfcheck/src/lib.rs`)
-  and `num-bigint` (`selfcheck/README.md`, "The extracted checker").
+  and `num-bigint` (`selfcheck/README.md`, "The extracted checker"). The
+  extractor may use a faster definition only with a theorem, checked by the
+  kernel without axioms, that it equals the original (`extract::FAST`).
 - **A fourth checker, for Lean.** con-leche checks exports translated by
   `basalt-leanexport` (`leanexport/README.md`). It is not part of the
   kernel's TCB, and it says nothing about the consistency of Basalt's rules.
