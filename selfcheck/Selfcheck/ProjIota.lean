@@ -824,7 +824,7 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
       HasType.proj g1 g2 g3 g4 g5 hwk' g7 (fun hz0 k' A' hA' => by
         obtain ⟨k'', h''⟩ := hsub k' A' hA'
         exact g8 hz0 k'' A' h'')
-    exact IsDefEq.projIota hco hlen hf' (fun _ => htk)
+    exact IsDefEq.projIota hco hlen hf' htk
   have hcong := IsDefEq.instSeq_congr (U := U) hc (Level.equivs_symm hll)
     (IsDefEqs.append2 (IsDefEqs.symm hps) (pj_mix_defEqs (Expr.instL ls' Aa) _ _ hl' hfield)) Aa .nil
   have hD : IsDefEq env U Γ (Expr.instSeqAt 0 (ltake (np + i) args) (Expr.instL ls Aa)) T0 := by

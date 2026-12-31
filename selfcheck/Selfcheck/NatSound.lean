@@ -527,8 +527,10 @@ variable {env : Env} {U : Nat} {Γ : Ctx}
 /-- Iota for a recursor of `RecStd` shape. -/
 theorem iota_std {rc : Nat} {ty : Expr} {rules : List RecRule} {ci : ConstInfo} {ri : RecInfo}
     (hs : RecStd env rc ty rules ci ri) {k : Nat} {rule : RecRule}
-    (hk : findRule rules k = .some rule) (M z s : Expr) {cargs : List Expr} (hnp : rule.nparams = 0)
-    (hc : List.length cargs = rule.nfields) :
+    (hk : findRule rules k = .some rule) (M z s : Expr) {cargs : List Expr} {T : Expr} (hnp : rule.nparams = 0)
+    (hc : List.length cargs = rule.nfields)
+    (ht : HasType env U Γ (.app (Expr.apps (.const rc (.cons NatRef.one .nil)) (.cons M (.cons z (.cons s .nil))))
+      (Expr.apps (.const k .nil) cargs)) T) :
     IsDefEq env U Γ (.app (Expr.apps (.const rc (.cons NatRef.one .nil)) (.cons M (.cons z (.cons s .nil))))
         (Expr.apps (.const k .nil) cargs))
       (Expr.apps (Expr.instL (.cons NatRef.one .nil) rule.rhs) (.cons M (.cons z (.cons s cargs)))) := by
@@ -538,9 +540,9 @@ theorem iota_std {rc : Nat} {ty : Expr} {rules : List RecRule} {ci : ConstInfo} 
     rw [hs.np, hs.nm, hs.nmin, hnp]
     rfl
   have := IsDefEq.iota (env := env) (U := U) (Γ := Γ) (ls := .cons NatRef.one .nil) (ls' := .nil)
-    (args := .cons M (.cons z (.cons s .nil))) (cargs := cargs) (T := .sort .zero) hs.find hs.kind
+    (args := .cons M (.cons z (.cons s .nil))) (cargs := cargs) hs.find hs.kind
     (by rw [hs.lparams]; rfl) (by rw [hs.np, hs.nm, hs.nmin, hs.ni]; rfl) hr
-    (by rw [hnp, hc, Nat.zero_add]) (fun hp => by rw [hs.prop] at hp; cases hp)
+    (by rw [hnp, hc, Nat.zero_add]) ht
   rw [hargs] at this
   exact this
 
@@ -590,7 +592,7 @@ theorem natRec_zero (hn : NatTy env) {T z s : Expr} (hT : ∀ (Δ : Ctx), HasTyp
   have e1 : IsDefEq env U Γ (NatRef.rec T z s (.lit 0)) (NatRef.rec T z s NatRef.zero) :=
     defeq_arg _ (IsDefEq.litZero hn.std)
   have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.natZero) (rule := RecRule.mk WK.natZero 0 0 NatRef.natZeroRhs)
-    rfl (.lam NatRef.nat T) z s (cargs := .nil) rfl rfl
+    rfl (.lam NatRef.nat T) z s (cargs := .nil) rfl rfl (recT hn hT hc hz hs (zeroT hn Γ))
   have e3 := natPrefix_beta (X := .bvar 1) hn hT hc hz hs
   have e4 : Expr.inst (Expr.instN z 1 (Expr.instN (.lam NatRef.nat T) 2 (Expr.instL (.cons NatRef.one .nil) (.bvar 1)))) s = z :=
     Expr.inst_lift s z
@@ -605,7 +607,7 @@ theorem natRec_succ (hn : NatTy env) {T z s : Expr} (hT : ∀ (Δ : Ctx), HasTyp
   have e1 : IsDefEq env U Γ (NatRef.rec T z s (.lit (n + 1))) (NatRef.rec T z s (NatRef.succ (.lit n))) :=
     defeq_arg _ (IsDefEq.litSucc hn.std)
   have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.natSucc) (rule := RecRule.mk WK.natSucc 0 1 NatRef.natSuccRhs)
-    rfl (.lam NatRef.nat T) z s (cargs := .cons (.lit n) .nil) rfl rfl
+    rfl (.lam NatRef.nat T) z s (cargs := .cons (.lit n) .nil) rfl rfl (recT hn hT hc hz hs (succT hn (litT hn Γ n)))
   have e3 := defeq_fn (.lit n) (natPrefix_beta (X := .lam NatRef.nat NatRef.natSuccRuleBody) hn hT hc hz hs)
   have e4 : IsDefEq env U Γ
       (.app (.lam NatRef.nat (Expr.instN s 1 (Expr.instN z 2 (Expr.instN (.lam NatRef.nat T) 3
@@ -646,7 +648,7 @@ theorem boolRec_lit (hn : NatTy env) (hb : BoolTy env) {f t : Expr} (hf : HasTyp
   cases b with
   | false =>
     have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.boolFalse) (rule := RecRule.mk WK.boolFalse 0 0 NatRef.boolFalseRhs)
-      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl
+      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl (iteT hn hb (ffT hb Γ) ht hf)
     have e3 : IsDefEq env U Γ
         (Expr.apps (Expr.instL (.cons NatRef.one .nil) NatRef.boolFalseRhs) (.cons (.lam NatRef.bool NatRef.nat) (.cons f (.cons t .nil))))
         (Expr.inst (Expr.instN f 1 (Expr.instN (.lam NatRef.bool NatRef.nat) 2 (.bvar 1))) t) :=
@@ -657,7 +659,7 @@ theorem boolRec_lit (hn : NatTy env) (hb : BoolTy env) {f t : Expr} (hf : HasTyp
     exact IsDefEq.trans e2 e3
   | true =>
     have e2 := iota_std (U := U) (Γ := Γ) hst (k := WK.boolTrue) (rule := RecRule.mk WK.boolTrue 0 0 NatRef.boolTrueRhs)
-      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl
+      rfl (.lam NatRef.bool NatRef.nat) f t (cargs := .nil) rfl rfl (iteT hn hb (ttT hb Γ) ht hf)
     have e3 : IsDefEq env U Γ
         (Expr.apps (Expr.instL (.cons NatRef.one .nil) NatRef.boolTrueRhs) (.cons (.lam NatRef.bool NatRef.nat) (.cons f (.cons t .nil))))
         (Expr.inst (Expr.instN f 1 (Expr.instN (.lam NatRef.bool NatRef.nat) 2 (.bvar 0))) t) :=

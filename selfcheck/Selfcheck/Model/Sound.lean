@@ -229,15 +229,15 @@ theorem s_iota (ok : EnvOk M env) {Γ : Ctx} {c k : Nat} {ls ls' : List Level} {
     {args cargs : List Expr} {A : Expr} (h : Env.find env c = .some ci) (hk : ci.kind = .recursor ri)
     (_ : List.length ls = ci.lparams) (_ : List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices)
     (_ : findRule ri.rules k = .some rule) (_ : List.length cargs = rule.nparams + rule.nfields)
-    (_ : ri.prop = true → HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) A)
-    (_ : ri.prop = true → TyS M Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) A) :
+    (_ : HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) A)
+    (_ : TyS M Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) A) :
     EqS M Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) := (ok.noRec c ci ri h hk).elim
 
 theorem s_projIota (ok : EnvOk M env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a A : Expr}
     (h : Env.ctorOf env c = .some (S, (np, nf))) (_ : List.length args = np + nf) (_ : List.get? args (np + i) = .some a)
-    (_ : Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) A)
-    (_ : Env.indProp env S = true → TyS M Γ (.proj S i (Expr.apps (.const c ls) args)) A) :
+    (_ : HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) A)
+    (_ : TyS M Γ (.proj S i (Expr.apps (.const c ls) args)) A) :
     EqS M Γ (.proj S i (Expr.apps (.const c ls) args)) a := by
   rw [ok.noCtor] at h
   cases h
@@ -260,7 +260,15 @@ theorem s_litSucc (ok : EnvOk M env) {Γ : Ctx} {n : Nat} (h : natStd env = true
 
 theorem s_strLit (ok : EnvOk M env) {Γ : Ctx} {s : List Nat} : EqS M Γ (.str s) (strExpand s) := fun σ ρ _ => ok.str s σ ρ
 
-theorem s_quotLift (ok : EnvOk M env) {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} (hq : quotOn env = true) :
+theorem s_quotLift (ok : EnvOk M env) {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a T : Expr} (hq : quotOn env = true)
+    (_ : HasType env U Γ
+      (Expr.apps (.const WK.quotLift ls)
+        (.cons α (.cons r (.cons β (.cons f (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T)
+    (_ : TyS M Γ
+      (Expr.apps (.const WK.quotLift ls)
+        (.cons α (.cons r (.cons β (.cons f (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T) :
     EqS M Γ
       (Expr.apps (.const WK.quotLift ls)
         (.cons α (.cons r (.cons β (.cons f (.cons h
@@ -269,7 +277,15 @@ theorem s_quotLift (ok : EnvOk M env) {Γ : Ctx} {ls ls' : List Level} {α r β 
   rw [ok.noQuot] at hq
   cases hq
 
-theorem s_quotInd (ok : EnvOk M env) {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} (hq : quotOn env = true) :
+theorem s_quotInd (ok : EnvOk M env) {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a T : Expr} (hq : quotOn env = true)
+    (_ : HasType env U Γ
+      (Expr.apps (.const WK.quotInd ls)
+        (.cons α (.cons r (.cons β (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T)
+    (_ : TyS M Γ
+      (Expr.apps (.const WK.quotInd ls)
+        (.cons α (.cons r (.cons β (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T) :
     EqS M Γ
       (Expr.apps (.const WK.quotInd ls)
         (.cons α (.cons r (.cons β (.cons h

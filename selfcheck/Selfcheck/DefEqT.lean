@@ -4,9 +4,8 @@
 `DefEqT` is `IsDefEq` without its three rules that are not reductions:
 function eta, proof irrelevance and structure eta. Every other rule is
 kept as `IsDefEq` states it, typing premises included: beta asks for
-the argument to have the binder's type, and iota and projection
-reduction ask for the redex to be typed when the inductive type may be
-a proposition. So `DefEqT` is a fragment of `IsDefEq` (`DefEqT.isDefEq`),
+the argument to have the binder's type, and iota, projection and
+quotient reduction ask for the redex to be typed. So `DefEqT` is a fragment of `IsDefEq` (`DefEqT.isDefEq`),
 and it is the first fragment of the plan in `selfcheck/README.md`
 ("Injectivity fragment by fragment").
 
@@ -58,28 +57,35 @@ inductive DefEqT (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
       List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
       findRule ri.rules k = .some rule → List.length cargs = rule.nparams + rule.nfields →
-      (ri.prop = true →
-        HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
+      (HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
       DefEqT env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
         (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
   | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr} :
       Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
       List.get? args (np + i) = .some a →
-      (Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
+      (HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
       DefEqT env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
   | litZero {Γ : Ctx} : natStd env = true → DefEqT env U Γ (.lit 0) (.const WK.natZero .nil)
   | litSucc {Γ : Ctx} {n : Nat} :
       natStd env = true → DefEqT env U Γ (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
   | strLit {Γ : Ctx} {s : List Nat} : DefEqT env U Γ (.str s) (strExpand s)
-  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} :
+  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a T : Expr} :
       quotOn env = true →
+      HasType env U Γ
+        (Expr.apps (.const WK.quotLift ls)
+          (.cons α (.cons r (.cons β (.cons f (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T →
       DefEqT env U Γ
         (Expr.apps (.const WK.quotLift ls)
           (.cons α (.cons r (.cons β (.cons f (.cons h
             (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
         (.app f a)
-  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} :
+  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a T : Expr} :
       quotOn env = true →
+      HasType env U Γ
+        (Expr.apps (.const WK.quotInd ls)
+          (.cons α (.cons r (.cons β (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T →
       DefEqT env U Γ
         (Expr.apps (.const WK.quotInd ls)
           (.cons α (.cons r (.cons β (.cons h
@@ -110,8 +116,8 @@ theorem DefEqT.isDefEq {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : IsDef
   | litZero h => exact IsDefEq.litZero h
   | litSucc h => exact IsDefEq.litSucc h
   | strLit => exact IsDefEq.strLit
-  | quotLift h => exact IsDefEq.quotLift h
-  | quotInd h => exact IsDefEq.quotInd h
+  | quotLift h h' => exact IsDefEq.quotLift h h'
+  | quotInd h h' => exact IsDefEq.quotInd h h'
 
 /-- Forgetting the typing premises: `DefEqT` is contained in the untyped
 fragment, over the `let` values of the context. -/
@@ -135,8 +141,8 @@ theorem DefEqT.defEqU {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : DefEqU
   | litZero h => exact DefEqU.litZero h
   | litSucc h => exact DefEqU.litSucc h
   | strLit => exact DefEqU.strLit
-  | quotLift h => exact DefEqU.quotLift h
-  | quotInd h => exact DefEqU.quotInd h
+  | quotLift h _ => exact DefEqU.quotLift h
+  | quotInd h _ => exact DefEqU.quotInd h
 
 /-- `DefEqT` is contained in the convertibility of parallel reduction. -/
 theorem DefEqT.pconv {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : PConv env (lctx Γ) a b :=

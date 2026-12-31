@@ -437,9 +437,9 @@ def auxProp (R : Restorer) (c : Nat) : Bool :=
 only; an auxiliary recursor's inductive type is `J'`, and it may be a
 proposition when the block or `J'` may be one. Its rules fire on `J'`'s
 constructors at any levels, so when `J'` may be a proposition the major
-premise may be a proof even though the block is not, and iota must be
-typed (`IsDefEq.iota`); with the block's flag alone, proof irrelevance
-and untyped iota made the judgment inconsistent
+premise may be a proof even though the block is not. When iota was typed
+only for a recursor with this flag, the block's flag alone made the
+judgment inconsistent; iota is now typed for every recursor
 (`tests/NestedCollapse.lean`). -/
 def restoreKind (R : Restorer) (orig : List Nat) : ConstKind → ConstKind
   | .induct np ni _ cs r p => .induct np ni orig cs r p

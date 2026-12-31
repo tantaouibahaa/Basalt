@@ -54,8 +54,8 @@ theorem known_of {env : Env} {U : Nat} {Γ : Ctx} {e A : Expr} (h : HasType env 
     (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ => trivial) trivial
     (fun _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
     (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
-    (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ => trivial)
-    (fun _ => trivial) Γ e A h
+    (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ _ _ => trivial)
+    (fun _ _ _ => trivial) Γ e A h
 
 section
 variable {T : SetTheory.{u}}

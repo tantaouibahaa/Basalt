@@ -65,11 +65,12 @@ Choices in the presentation:
 
 - **Conversion is untyped, as in MetaCoq**, except where a step needs
   types: function eta, proof irrelevance, structure eta; beta, whose
-  argument must have the binder's type (`IsDefEq.beta`); and iota and
-  projection reduction when the inductive may be a proposition
-  (`RecInfo.prop`; for an auxiliary recursor also when the external `J`
-  may be one), since otherwise `Or.inl h ≡ Or.inr h'` gives `0 ≡ 1`
-  through an ill-typed `Or.rec`. Lean4lean uses a typed `IsDefEq Γ a b A`.
+  argument must have the binder's type (`IsDefEq.beta`); and iota,
+  projection and quotient reduction, whose redex must have a type. For a
+  proposition, `Or.inl h ≡ Or.inr h'` would otherwise give `0 ≡ 1` through
+  an ill-typed `Or.rec`. For other types no contradiction is known, but a
+  set-theoretic model does not satisfy the untyped rules ("Typed
+  reductions"). Lean4lean uses a typed `IsDefEq Γ a b A`.
 - **`conv` has no premise that the new type is a type**, matching the
   kernel's reliance on subject reduction.
 - **Universe parameters are positions and constants are numbers**; the
@@ -277,14 +278,32 @@ block has level 1, so its auxiliary recursor `T.rec_1` kept the block's
 `prop = false` and its iota fired untyped on `Two.a.{0} P` and
 `Two.b.{0} P`, which are equal proofs; replay accepted a closed proof of
 `∀ p : Prop, p`. The fix: `restoreKind` sets an auxiliary recursor's flag
-to `ri.prop || J may be a proposition` (`auxProp`); `IsDefEq.iota` is
+to `ri.prop || J may be a proposition` (`auxProp`); `IsDefEq.iota` was
 unchanged. The attack now needs typed redexes (`minors_eq_typed`,
 `replays_bad_typed`), and given `InjWF` those have no type
 (`attack_blocked`). The reference checker already typed such redexes
-(`iotaStep` infers the redex when the flag in `nestedEnv` is set).
+(`iotaStep` infers the redex). Iota has since become typed for every
+recursor ("Typed reductions"), so no rule depends on the flag any more.
 
 Whether the fixed judgment is consistent and satisfies `InjWF` is not
 proved (item 1 and "Not proved"), except for the fragment below.
+
+## Typed reductions
+
+`IsDefEq.iota`, `IsDefEq.projIota`, `IsDefEq.quotLift` and
+`IsDefEq.quotInd` ask for the redex to have a type, for every type and not
+only for possible propositions. In the model a function applied outside
+its domain is the empty set, so the untyped equations can be false there:
+`Nat.rec (fun _ => Nat) true s 0 ≡ true`, `(mk a b).1 ≡ a` when `a` does
+not have the field's type, and `Quot.lift f h (Quot.mk r a) ≡ f a` when `h`
+does not prove that `f` respects `r`. No proof of `False` through these
+equations was known. The reference checker infers the redex's type before
+it contracts it (`typed`), with one function for every level of fuel so
+that results are shared. No verdict changed. The extracted checker is not
+measurably slower (271 s of CPU time on a 16 MB pt-os export, 304 s
+before). Under `decide` most files cost 5% to 25% more, two cost
+twice as much, and two are now out of reach ("Corpus results"). The
+kernels reduce without this check, as they do for beta.
 
 ## Consistency, first stage
 
@@ -343,10 +362,13 @@ with `export::replay`. Long files are decided in parts of 10 or 20
 declarations joined by `accepts_append` (`PARTS`); the Prelude needs a
 kernel memory budget of 2^23 units (`BUDGETS`).
 
-- **Default: 108 files agree**, 9 of them nested.
-- **`SELFCHECK_HEAVY=1`: 191 files agree**, 76 nested, including the
+- **Default: 106 files agree**, 9 of them nested.
+- **`SELFCHECK_HEAVY=1`: 189 files agree**, 76 nested, including the
   Prelude (517 declarations, 177 s in 47 parts); 9.5 minutes in all.
-- **3 are out of reach** (`BLOCKED` in the test): `nat_accel_symbolic` (a
+- **5 are out of reach** (`BLOCKED` in the test): `nested_updates` and
+  `nested_updates_wrong` (each projection step types its redex, and `decide`
+  does not share that work; the extracted checker decides both in under a
+  second), `nat_accel_symbolic` (a
   chain of 60 symbolic additions; the kernel's caches compare re-reduced
   copies structurally, so the cost is exponential in the length),
   `nat_accel_user_add` (nested unary reductions beyond the kernel's
@@ -378,7 +400,7 @@ checks the theorem's statement and that it uses no axiom. The memo keeps
 the results used recently and forgets older ones, which only costs time.
 CI regenerates `extracted.rs` and requires it byte-identical.
 
-A verdict is the value of `firstReject 6000000 .nil decls 0` (1250000 where
+A verdict is the value of `firstReject 6000000 .nil decls 0` (1600000 where
 it is compared with `decide`, which cannot afford a shortcut of 120 levels;
 the theorems hold for any fuel), so no
 rejection means the declarations replay validly (`firstReject_sound`);

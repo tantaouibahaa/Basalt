@@ -10,8 +10,7 @@ fragment of `IsDefEq` (`DefEqP.isDefEq`) containing the first
 The plan for it was Church–Rosser modulo proof irrelevance: `a ≡ b` gives
 `a ⇛ₜ* a'`, `b ⇛ₜ* b'` with `a'`, `b'` equal up to proofs of common
 propositions, for a reduction `⇛ₜ` that keeps the typing premises of
-iota and projection reduction on possible propositions and is untyped
-otherwise. `Obstruction.lean` showed that iota must be typed there. This
+iota and projection reduction and is untyped otherwise. `Obstruction.lean` showed that iota must be typed there. This
 file shows that beta must be typed too, in every environment, with no
 constant at all: under `P : Prop`, the functions
 `fun x : (Type → P) => x Prop` and `fun x => x (Prop → Prop)` are equal
@@ -63,28 +62,35 @@ inductive DefEqP (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
       List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
       findRule ri.rules k = .some rule → List.length cargs = rule.nparams + rule.nfields →
-      (ri.prop = true →
-        HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
+      (HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
       DefEqP env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
         (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
   | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr} :
       Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
       List.get? args (np + i) = .some a →
-      (Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
+      (HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
       DefEqP env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
   | litZero {Γ : Ctx} : natStd env = true → DefEqP env U Γ (.lit 0) (.const WK.natZero .nil)
   | litSucc {Γ : Ctx} {n : Nat} :
       natStd env = true → DefEqP env U Γ (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
   | strLit {Γ : Ctx} {s : List Nat} : DefEqP env U Γ (.str s) (strExpand s)
-  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} :
+  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a T : Expr} :
       quotOn env = true →
+      HasType env U Γ
+        (Expr.apps (.const WK.quotLift ls)
+          (.cons α (.cons r (.cons β (.cons f (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))) T →
       DefEqP env U Γ
         (Expr.apps (.const WK.quotLift ls)
           (.cons α (.cons r (.cons β (.cons f (.cons h
             (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
         (.app f a)
-  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} :
+  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a T : Expr} :
       quotOn env = true →
+      HasType env U Γ
+        (Expr.apps (.const WK.quotInd ls)
+          (.cons α (.cons r (.cons β (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) T →
       DefEqP env U Γ
         (Expr.apps (.const WK.quotInd ls)
           (.cons α (.cons r (.cons β (.cons h
@@ -116,8 +122,8 @@ theorem DefEqP.isDefEq {Γ : Ctx} {a b : Expr} (h : DefEqP env U Γ a b) : IsDef
   | litZero h => exact IsDefEq.litZero h
   | litSucc h => exact IsDefEq.litSucc h
   | strLit => exact IsDefEq.strLit
-  | quotLift h => exact IsDefEq.quotLift h
-  | quotInd h => exact IsDefEq.quotInd h
+  | quotLift h h' => exact IsDefEq.quotLift h h'
+  | quotInd h h' => exact IsDefEq.quotInd h h'
 
 /-- The first fragment is contained in the second. -/
 theorem DefEqT.defEqP {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : DefEqP env U Γ a b := by
@@ -140,8 +146,8 @@ theorem DefEqT.defEqP {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : DefEqP
   | litZero h => exact DefEqP.litZero h
   | litSucc h => exact DefEqP.litSucc h
   | strLit => exact DefEqP.strLit
-  | quotLift h => exact DefEqP.quotLift h
-  | quotInd h => exact DefEqP.quotInd h
+  | quotLift h h' => exact DefEqP.quotLift h h'
+  | quotInd h h' => exact DefEqP.quotInd h h'
 
 /-! ## Untyped beta and proof irrelevance -/
 

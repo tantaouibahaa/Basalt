@@ -311,7 +311,7 @@ theorem iota_rec1 {k : Nat} {body T : Expr} (h : recOK env 77 1 0 2 3 0 k 1 0 (r
   obtain ⟨ci, ri, rule, hf, hk, hl, h1, h2, h3, h4, _, hr, g1, g2, g3⟩ := recOK_sound h
   have hiota := IsDefEq.iota (env := env) (U := 0) (Γ := .nil) (ls := [one]) (ls' := [.zero]) (args := args)
     (cargs := [falseP]) (T := T) hf hk (by rw [hl]; rfl) (by rw [h1, h2, h3, h4]; rfl) hr
-    (by rw [g1, g2]; rfl) (fun _ => ht)
+    (by rw [g1, g2]; rfl) ht
   have ea : iotaArgs ri rule.nparams args [falseP] = args := by
     show ltake (ri.nparams + ri.nmotives + ri.nminors) args ++ ldrop rule.nparams [falseP] = args
     rw [h1, h2, h3, g1]

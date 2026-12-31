@@ -40,14 +40,20 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Fuel for the reference checker. It bounds the recursion depth and gives the
-/// shortcut of lazy delta 25 levels (`Selfcheck.fns`). With 20, the Prelude's
+/// shortcut of lazy delta 32 levels (`Selfcheck.fns`). With 25, the Prelude's
 /// `List.length_take` and `List.length_zipWith` fall back to unfolding
 /// `Nat.min`, and their `decide` proofs exceed the kernel's memory budget.
-const FUEL: u32 = 1_250_000;
+const FUEL: u32 = 1_600_000;
 
 /// Cases whose verdict the reference checker cannot reach inside Basalt:
 /// counted, not compared.
 const BLOCKED: &[(&str, &str)] = &[
+    (
+        "nested_updates",
+        "seven nested structure updates, each using its source six times: every projection step types its \
+         redex, and evaluation by `decide` does not share that work between the copies (over 60 s of CPU \
+         time; the extracted checker takes under a second, refcheck/tests/corpus.rs)",
+    ),
     (
         "nested_too_many_aux",
         "2049 nested levels of `List`: rejected by both checkers before \

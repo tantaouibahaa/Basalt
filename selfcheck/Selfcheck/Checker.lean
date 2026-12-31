@@ -180,9 +180,11 @@ structure Fns where
   isDefEq : Ctx → Expr → Expr → Bool
   /-- A cheap type for an argument (`quickType`), if there is one. -/
   argType : Ctx → Expr → Option Expr
+  /-- Inference for `typed`, the same function at every level of `fns`. -/
+  redexType : Ctx → Expr → Option Expr
 
 /-- The checker with no fuel left. -/
-def bot : Fns := Fns.mk (fun _ _ => .none) (fun _ e => e) (fun _ _ _ => false) (fun _ _ => .none)
+def bot : Fns := Fns.mk (fun _ _ => .none) (fun _ e => e) (fun _ _ _ => false) (fun _ _ => .none) (fun _ _ => .none)
 
 namespace Fns
 
@@ -220,19 +222,22 @@ def inferConst (env : Env) (U : Nat) (c : Nat) (ls : List Level) : Option Expr :
     if Nat.beq (List.length ls) ci.lparams && Level.allWf U ls then .some (Expr.instL ls ci.type) else .none
   | .none => .none
 
-/-- Inference of a projection (DESIGN.md §6, `Proj`). -/
+/-- The type of `e.i` (DESIGN.md §6, `Proj`), given the type `E` of `e`. -/
+def projType (env : Env) (r : Fns) (Γ : Ctx) (S i : Nat) (e E : Expr) : Option Expr :=
+  let W := r.whnf Γ E
+  obind (Expr.asConst (Expr.spine W).1) (fun h =>
+    oguard (Nat.beq h.1 S) (
+      obind (Env.structInfo env S) (fun si =>
+        oguard (Nat.beq (List.length (Expr.spine W).2) si.1) (
+          obind (Env.findC env si.2.1) (fun ci =>
+            obind (instParams (Expr.instL h.2 ci.type) (Expr.spine W).2) (fun t =>
+              obind (projWalk S e 0 i t) (fun Tn =>
+                obind (r.inferSort Γ W) (fun l =>
+                  oguard (!Level.alwaysZero l || lall (r.isProp Γ) Tn.2) (.some Tn.1)))))))))
+
+/-- Inference of a projection. -/
 def inferProj (env : Env) (r : Fns) (Γ : Ctx) (S i : Nat) (e : Expr) : Option Expr :=
-  obind (r.infer Γ e) (fun E =>
-    let W := r.whnf Γ E
-    obind (Expr.asConst (Expr.spine W).1) (fun h =>
-      oguard (Nat.beq h.1 S) (
-        obind (Env.structInfo env S) (fun si =>
-          oguard (Nat.beq (List.length (Expr.spine W).2) si.1) (
-            obind (Env.findC env si.2.1) (fun ci =>
-              obind (instParams (Expr.instL h.2 ci.type) (Expr.spine W).2) (fun t =>
-                obind (projWalk S e 0 i t) (fun Tn =>
-                  obind (r.inferSort Γ W) (fun l =>
-                    oguard (!Level.alwaysZero l || lall (r.isProp Γ) Tn.2) (.some Tn.1))))))))))
+  obind (r.infer Γ e) (projType env r Γ S i e)
 
 /-- Type inference (DESIGN.md §6, checking mode). -/
 def stepInfer (env : Env) (U : Nat) (r : Fns) (Γ : Ctx) : Expr → Option Expr
@@ -327,6 +332,12 @@ def toCtor (env : Env) (r : Fns) (Γ : Ctx) (ri : RecInfo) (m : Expr) : Expr :=
   | .str t => if strOn env then strExpand t else m
   | _ => toCtor' env r Γ ri m
 
+/-- The redex `t` has a type, as the reduction rules ask. `r.redexType` comes
+first: it is the same function at every level of `fns`, so its results are
+shared between them, and `r.infer`'s are not. -/
+def typed (r : Fns) (Γ : Ctx) (t : Expr) : Bool :=
+  Option.isSome (r.redexType Γ t) || Option.isSome (r.infer Γ t)
+
 /-- Iota (DESIGN.md §7) for `c.{ls} pre a`, where `c` may be a recursor
 and `a` its major premise. -/
 def iotaStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (pre : List Expr) (a : Expr) :
@@ -341,7 +352,7 @@ def iotaStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (pre :
         obind (Expr.asConst (Expr.spine m).1) (fun h =>
           obind (findRule ri.rules h.1) (fun rule =>
             oguard (Nat.beq (List.length (Expr.spine m).2) (rule.nparams + rule.nfields) &&
-                (!ri.prop || Option.isSome (r.infer Γ (.app (Expr.apps (.const c ls) pre) m)))) (
+                typed r Γ (.app (Expr.apps (.const c ls) pre) m)) (
               .some (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams pre (Expr.spine m).2))))))))
 
 /-- `[_, _, x]`. -/
@@ -366,12 +377,14 @@ def quotMkArg (r : Fns) (Γ : Ctx) (q : Expr) : Option Expr :=
 
 /-- `Quot.lift` and `Quot.ind` on `Quot.mk` (DESIGN.md §10a), for
 `c.{ls} args`. -/
-def quotStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (args : List Expr) : Option Expr :=
+def quotStep (env : Env) (r : Fns) (Γ : Ctx) (c : Nat) (ls : List Level) (args : List Expr) : Option Expr :=
   oguard (quotOn env) (
     if Nat.beq c WK.quotLift then
-      obind (args6 args) (fun p => obind (quotMkArg r Γ p.2) (fun x => .some (.app p.1 x)))
+      obind (args6 args) (fun p => obind (quotMkArg r Γ p.2) (fun x =>
+        oguard (typed r Γ (Expr.apps (.const c ls) (ltake 5 args ++ .cons (r.whnf Γ p.2) .nil))) (.some (.app p.1 x))))
     else if Nat.beq c WK.quotInd then
-      obind (args5 args) (fun p => obind (quotMkArg r Γ p.2) (fun x => .some (.app p.1 x)))
+      obind (args5 args) (fun p => obind (quotMkArg r Γ p.2) (fun x =>
+        oguard (typed r Γ (Expr.apps (.const c ls) (ltake 4 args ++ .cons (r.whnf Γ p.2) .nil))) (.some (.app p.1 x))))
     else .none)
 
 /-- Iota or quotient reduction of `f' a`, `f'` in whnf and not an
@@ -380,7 +393,7 @@ def reduceApp (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Option Expr :=
   obind (Expr.asConst (Expr.spine f').1) (fun h =>
     match iotaStep env r Γ h.1 h.2 (Expr.spine f').2 a with
     | .some e => .some e
-    | .none => quotStep env r Γ h.1 ((Expr.spine f').2 ++ .cons a .nil))
+    | .none => quotStep env r Γ h.1 h.2 ((Expr.spine f').2 ++ .cons a .nil))
 
 /-- Iota or quotient reduction, then `whnf`. -/
 def whnfRed (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
@@ -407,8 +420,8 @@ def piOf (r : Fns) (Γ : Ctx) (F : Expr) : Option (Prod Expr Expr) :=
      | _ => .none)
 
 /-- A cheap type for the arguments beta usually meets (literals, locals,
-constants, sorts, applications, abstractions and function types built from
-those): inference by structure at this level, without re-inferring an
+constants, sorts, applications, abstractions, function types and
+projections built from those): inference by structure at this level, without re-inferring an
 argument whose type already matches syntactically, so it costs about one
 pass over the term. Leaves the checker handles in one step (constants with
 universe levels, sorts) and conversions of argument types go to `r`. -/
@@ -458,6 +471,10 @@ def quickType (env : Env) (r : Fns) : Expr → Ctx → Option Expr
               | .none => .none)
            | .none => .none)
         | .none => .none)
+     | .none => .none)
+  | .proj S i e, Γ =>
+    (match quickType env r e Γ with
+     | .some E => projType env r Γ S i e E
      | .none => .none)
   | _, _ => .none
 
@@ -520,7 +537,7 @@ def projStep (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (w : Expr) : Option Ex
     obind (Env.ctorOf env h.1) (fun ci =>
       oguard (Nat.beq ci.1 s && Nat.beq (List.length (Expr.spine w).2) (ci.2.1 + ci.2.2)) (
         obind (List.get? (Expr.spine w).2 (ci.2.1 + i)) (fun a =>
-          oguard (!Env.indProp env s || Option.isSome (r.infer Γ (.proj s i w))) (.some a)))))
+          oguard (typed r Γ (.proj s i w)) (.some a)))))
 
 /-- A string literal as a constructor application (DESIGN.md §9b), once
 string literals are available. -/
@@ -858,7 +875,7 @@ def stepDefEq (env : Env) (sc r : Fns) (Γ : Ctx) (a b : Expr) : Bool :=
 /-- One level of the checker, with `sc` for the arguments of lazy delta's
 same-head shortcut and for the quick types of arguments. -/
 def step (env : Env) (U : Nat) (sc r : Fns) : Fns :=
-  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r) (fun Γ a => quickType env sc a Γ)
+  Fns.mk (stepInfer env U r) (stepWhnf env r) (stepDefEq env sc r) (fun Γ a => quickType env sc a Γ) sc.infer
 
 /-- The checker for the same-head shortcut: `k` levels, whose own
 shortcut is the level below. It is the same term at every level of `fns`,
@@ -875,7 +892,7 @@ def fnsWith (env : Env) (U k : Nat) : Nat → Fns
 /-- The checker with `n` units of fuel. The same-head shortcut gets one unit
 for every 50000. Soundness holds for any share (`shortcut_sound`); the share
 decides what finishes. `decide` pays for every level it unfolds, so the
-corpus runs with 1250000 units, and 25 levels. The extracted checker
+corpus runs with 1600000 units, and 32 levels. The extracted checker
 remembers its results and runs with more: with 20 levels, `x + 4 ≡ x + 4` at
 64 bits is abandoned and unfolded into a loop of `2 ^ 64` steps, and one of
 pt-os's theorems needs more than 80. -/
