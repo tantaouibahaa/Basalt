@@ -67,9 +67,9 @@ jobs:
         run: cargo build --release --locked -p basalt-tactic -p basalt-refcheck
       - name: Export
         run: |
-          echo 'import PtOs.Lifecycle' > "$RUNNER_TEMP/headline.lean"
+          # `#check` makes this fail if the theorem is gone.
+          printf 'import PtOs.Lifecycle\n#check @PtOs.Life.ptos_v1_isolation\n' > "$RUNNER_TEMP/headline.lean"
           target/release/basalt -I rust -I arm64/model -I ptos-spec "$RUNNER_TEMP/headline.lean" --export "$RUNNER_TEMP/headline.export"
-          grep -q ptos_v1_isolation "$RUNNER_TEMP/headline.export"
       - name: Check
         run: time target/release/basalt-refcheck --strict "$RUNNER_TEMP/headline.export"
 

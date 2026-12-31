@@ -128,6 +128,16 @@ theorem Selfcheck.Expr.liftN_eq (n k e : Nat) :
 def user (n : Nat) : Nat := Selfcheck.Expr.liftN n n n
 ";
     refused(PARTIAL, "user", "does not prove");
+    // Only under a hypothesis.
+    const ASSUMING: &str = "\
+def Selfcheck.Expr.liftN (n k e : Nat) : Nat := n + k + e
+def Selfcheck.Expr.liftF (n k e : Nat) : Nat := k + e
+theorem Selfcheck.Expr.liftN_eq (n k e : Nat)
+    (h : Selfcheck.Expr.liftN n k e = Selfcheck.Expr.liftF n k e) :
+    Selfcheck.Expr.liftN n k e = Selfcheck.Expr.liftF n k e := h
+def user (n : Nat) : Nat := Selfcheck.Expr.liftN n n n
+";
+    refused(ASSUMING, "user", "does not prove");
     // An axiom, not a theorem.
     const ASSUMED: &str = "\
 def Selfcheck.Expr.liftN (n k e : Nat) : Nat := n + k + e

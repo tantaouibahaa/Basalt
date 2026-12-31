@@ -875,7 +875,7 @@ def fnsWith (env : Env) (U k : Nat) : Nat → Fns
 /-- The checker with `n` units of fuel. The same-head shortcut gets one unit
 for every 50000. Soundness holds for any share (`shortcut_sound`); the share
 decides what finishes. `decide` pays for every level it unfolds, so the
-corpus runs with 1000000 units, and 20 levels. The extracted checker
+corpus runs with 1250000 units, and 25 levels. The extracted checker
 remembers its results and runs with more: with 20 levels, `x + 4 ≡ x + 4` at
 64 bits is abandoned and unfolded into a loop of `2 ^ 64` steps, and one of
 pt-os's theorems needs more than 80. -/

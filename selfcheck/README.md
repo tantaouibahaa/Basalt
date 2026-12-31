@@ -325,7 +325,7 @@ kernel memory budget of 2^23 units (`BUDGETS`).
 
 - **Default: 108 files agree**, 9 of them nested.
 - **`SELFCHECK_HEAVY=1`: 191 files agree**, 76 nested, including the
-  Prelude (517 declarations, 206 s in 47 parts); 9.5 minutes in all.
+  Prelude (517 declarations, 177 s in 47 parts); 9.5 minutes in all.
 - **3 are out of reach** (`BLOCKED` in the test): `nat_accel_symbolic` (a
   chain of 60 symbolic additions; the kernel's caches compare re-reduced
   copies structurally, so the cost is exponential in the length),
@@ -358,7 +358,7 @@ checks the theorem's statement and that it uses no axiom. The memo keeps
 the results used recently and forgets older ones, which only costs time.
 CI regenerates `extracted.rs` and requires it byte-identical.
 
-A verdict is the value of `firstReject 6000000 .nil decls 0` (1000000 where
+A verdict is the value of `firstReject 6000000 .nil decls 0` (1250000 where
 it is compared with `decide`, which cannot afford a shortcut of 120 levels;
 the theorems hold for any fuel), so no
 rejection means the declarations replay validly (`firstReject_sound`);
@@ -367,7 +367,7 @@ it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
 - On every file `decide` checks it gives the verdict `decide` proves: 108
   by default (1.5 s against 42 s), 191 heavy (13 s against 427 s).
 - On real exports (`refcheck/tests/corpus.rs`) it agrees with `checker2`
-  and the kernel on 190 files, the Prelude included (3–4 s against 206 s
+  and the kernel on 190 files, the Prelude included (3–4 s against 177 s
   by `decide`); nightly (`REFCHECK_HEAVY=1`) on 194, adding
   `nat_accel_symbolic` (3 s), `nested_updates` (3 s), `nested_updates_wrong`
   and its own source (`Selfcheck.Checker` with the Prelude). `difftest`
