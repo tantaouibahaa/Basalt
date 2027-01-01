@@ -8,7 +8,7 @@ The computational rules of `IsDefEq` as a parallel reduction `PRed env L a b`
 * beta, zeta, zeta-delta (`L` lists the values of the `let`-bound locals,
   `L[i] = some v`; binders push `none`), delta, iota, projection reduction,
   Nat and string literals, `Quot.lift` and `Quot.ind`, all *untyped*: the
-  typed side conditions of iota and projection reduction for propositions
+  typing premises of beta, iota, projection and quotient reduction
   are dropped (the relation is larger than the rules of `IsDefEq`, which is
   the direction injectivity needs);
 * every rule reduces its subterms in parallel, and sorts and constants may

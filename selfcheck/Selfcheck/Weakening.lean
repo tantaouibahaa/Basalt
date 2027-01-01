@@ -379,14 +379,14 @@ theorem liftN_redex (n k c kc : Nat) (ls ls' : List Level) (args cargs : List Ex
   rfl
 
 theorem wk_iota (hc : Env.Closed env) {Γ : Ctx} {c kc : Nat} {ls ls' : List Level} {ci : ConstInfo}
-    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {T : Expr}
+    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {ts ts' : List (Prod Expr Expr)}
     (h1 : Env.find env c = .some ci) (h2 : ci.kind = .recursor ri) (h3 : List.length ls = ci.lparams)
     (h4 : List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices)
     (h5 : findRule ri.rules kc = .some rule) (h6 : List.length cargs = rule.nparams + rule.nfields)
-    (_ : ri.prop = true →
-      HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs)) T)
-    (ih : ∀ (_ : ri.prop = true),
-      WkT env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs)) T) :
+    (hd : declTypes env c ls (args ++ .cons (Expr.apps (.const kc ls') cargs) .nil) = .some ts)
+    (hd' : declTypes env kc ls' cargs = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → WkT env U Γ p.1 p.2) :
     WkD env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs))
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) := by
   intro n k Γ' hl
@@ -398,16 +398,26 @@ theorem wk_iota (hc : Env.Closed env) {Γ : Ctx} {c kc : Nat} {ls ls' : List Lev
     rw [List.length_map]; exact h4
   have h6' : List.length (List.map (Expr.liftN n k) cargs) = rule.nparams + rule.nfields := by
     rw [List.length_map]; exact h6
-  exact IsDefEq.iota h1 h2 h3 h4' h5 h6' (fun hp => by
-    have := ih hp n k Γ' hl
-    rw [liftN_redex] at this
-    exact this)
+  have e2 : List.map (Expr.liftN n k) (.cons (Expr.apps (.const kc ls') cargs) .nil) =
+      .cons (Expr.apps (.const kc ls') (List.map (Expr.liftN n k) cargs)) .nil := by
+    show List.cons (Expr.liftN n k (Expr.apps (.const kc ls') cargs)) .nil = _
+    rw [Expr.liftN_apps]
+    rfl
+  have d1 := (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd)
+  rw [List.map_append, e2] at d1
+  exact IsDefEq.iota h1 h2 h3 h4' h5 h6' d1 (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd')
+    (all_onPair (P := HasType env U Γ') (fun i p hp => ih i p hp n k Γ' hl))
 
-theorem wk_projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr}
+theorem wk_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
-    (_ : Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T)
-    (ih : ∀ (_ : Env.indProp env S = true), WkT env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) :
+    (hd : declTypes env c ls args = .some ts)
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → WkT env U Γ p.1 p.2)
+    (ihl : WkT env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), WkT env U Γ p.2 (.sort .zero)) :
     WkD env U Γ (.proj S i (Expr.apps (.const c ls) args)) a := by
   intro n k Γ' hl
   have e : Expr.liftN n k (.proj S i (Expr.apps (.const c ls) args)) =
@@ -417,10 +427,16 @@ theorem wk_projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : Lis
     rfl
   rw [e]
   have h2' : List.length (List.map (Expr.liftN n k) args) = np + nf := by rw [List.length_map]; exact h2
-  exact IsDefEq.projIota h1 h2' (get?_map_some _ h3) (fun hp => by
-    have := ih hp n k Γ' hl
-    rw [e] at this
-    exact this)
+  exact IsDefEq.projIota h1 h2' (get?_map_some _ h3) (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd)
+    (all_onPair1 (P := HasType env U Γ') (fun i p hp => ih i p hp n k Γ' hl))
+    (by
+      have := ihl n k Γ' hl
+      rw [Expr.liftN_apps, ← ltake_map] at this
+      exact this)
+    (fun hz p hp => by
+      obtain ⟨q, hq, hq'⟩ := get?_map_inv hp
+      rw [hq']
+      exact ihz hz q hq n k Γ' hl)
 
 theorem wk_structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level} {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))
@@ -446,21 +462,39 @@ theorem wk_strLit {Γ : Ctx} {s : List Nat} : WkD env U Γ (.str s) (strExpand s
   rw [Expr.liftN_closed n (strExpand s) 0 k (strExpand_closed s) (Nat.zero_le k)]
   exact IsDefEq.strLit
 
-theorem wk_quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} (hq : quotOn env = true) :
+theorem wk_quotLift (hc : Env.Closed env) {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)} (hq : quotOn env = true)
+    (hd : declTypes env WK.quotLift ls
+      (.cons α (.cons r (.cons β (.cons f (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) = .some ts)
+    (hd' : declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → WkT env U Γ p.1 p.2) :
     WkD env U Γ
       (Expr.apps (.const WK.quotLift ls)
         (.cons α (.cons r (.cons β (.cons f (.cons h
           (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
       (.app f a) :=
-  fun _ _ _ _ => IsDefEq.quotLift hq
+  fun n k Γ' hl => IsDefEq.quotLift hq
+    (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd)
+    (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd')
+    (all_onPair (P := HasType env U Γ') (fun i p hp => ih i p hp n k Γ' hl))
 
-theorem wk_quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} (hq : quotOn env = true) :
+theorem wk_quotInd (hc : Env.Closed env) {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)} (hq : quotOn env = true)
+    (hd : declTypes env WK.quotInd ls
+      (.cons α (.cons r (.cons β (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))) = .some ts)
+    (hd' : declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → WkT env U Γ p.1 p.2) :
     WkD env U Γ
       (Expr.apps (.const WK.quotInd ls)
         (.cons α (.cons r (.cons β (.cons h
           (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))
       (.app h a) :=
-  fun _ _ _ _ => IsDefEq.quotInd hq
+  fun n k Γ' hl => IsDefEq.quotInd hq
+    (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd)
+    (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd')
+    (all_onPair (P := HasType env U Γ') (fun i p hp => ih i p hp n k Γ' hl))
 
 end
 
@@ -477,8 +511,8 @@ theorem HasType.weaken {env : Env} {U : Nat} (hc : Env.Closed env) {Γ : Ctx} {e
     (@wk_refl env U) (@wk_symm env U) (@wk_trans env U) (@wk_dsort env U) (@wk_dconst env U)
     (@wk_dapp env U) (@wk_dlam env U) (@wk_dpi env U) (@wk_beta env U) (@wk_zeta env U)
     (@wk_zetaDelta env U) (@wk_delta env U hc) (@wk_eta env U) (@wk_proofIrrel env U) (@wk_dproj env U)
-    (@wk_iota env U hc) (@wk_projIota env U) (@wk_structEta env U) (@wk_litZero env U) (@wk_litSucc env U)
-    (@wk_strLit env U) (@wk_quotLift env U) (@wk_quotInd env U) Γ e T h
+    (@wk_iota env U hc) (@wk_projIota env U hc) (@wk_structEta env U) (@wk_litZero env U) (@wk_litSucc env U)
+    (@wk_strLit env U) (@wk_quotLift env U hc) (@wk_quotInd env U hc) Γ e T h
 
 /-- Context weakening for definitional equality. -/
 theorem IsDefEq.weaken {env : Env} {U : Nat} (hc : Env.Closed env) {Γ : Ctx} {a b : Expr}
@@ -490,8 +524,8 @@ theorem IsDefEq.weaken {env : Env} {U : Nat} (hc : Env.Closed env) {Γ : Ctx} {a
     (@wk_refl env U) (@wk_symm env U) (@wk_trans env U) (@wk_dsort env U) (@wk_dconst env U)
     (@wk_dapp env U) (@wk_dlam env U) (@wk_dpi env U) (@wk_beta env U) (@wk_zeta env U)
     (@wk_zetaDelta env U) (@wk_delta env U hc) (@wk_eta env U) (@wk_proofIrrel env U) (@wk_dproj env U)
-    (@wk_iota env U hc) (@wk_projIota env U) (@wk_structEta env U) (@wk_litZero env U) (@wk_litSucc env U)
-    (@wk_strLit env U) (@wk_quotLift env U) (@wk_quotInd env U) Γ a b h
+    (@wk_iota env U hc) (@wk_projIota env U hc) (@wk_structEta env U) (@wk_litZero env U) (@wk_litSucc env U)
+    (@wk_strLit env U) (@wk_quotLift env U hc) (@wk_quotInd env U hc) Γ a b h
 
 /-- Weakening under a context suffix: `Δ ++ Γ ⊢ e : T` gives
 `Δ↑ ++ Ξ ++ Γ ⊢ e↑ : T↑`, lifting by `|Ξ|` the variables that point into
@@ -603,16 +637,6 @@ theorem ext_structLike {S : Nat} {x : Prod Nat (Prod Nat Nat)} (h : Env.structLi
         rw [ext_ctorOf hx h2]
         exact h'
 
-theorem ext_indProp {S : Nat} (h : Env.indProp env' S = true) : Env.indProp env S = true := by
-  cases h1 : Env.find env S with
-  | none => unfold Env.indProp; rw [h1]
-  | some a =>
-    unfold Env.indProp at h
-    unfold Env.indProp
-    rw [hx _ _ h1] at h
-    rw [h1]
-    exact h
-
 end
 
 section
@@ -706,26 +730,35 @@ theorem ext_proofIrrel {Γ : Ctx} {p h h' : Expr}
     ExtD env' U Γ h h' := IsDefEq.proofIrrel ihp ih1 ih2
 theorem ext_dproj {Γ : Ctx} {s i : Nat} {e e' : Expr} (_ : IsDefEq env U Γ e e') (ih : ExtD env' U Γ e e') :
     ExtD env' U Γ (.proj s i e) (.proj s i e') := IsDefEq.proj ih
+theorem ext_declTypes (hx : Env.Extends env env') {c : Nat} {ls : List Level} {as : List Expr} {ts : List (Prod Expr Expr)}
+    (h : declTypes env c ls as = .some ts) : declTypes env' c ls as = .some ts := by
+  obtain ⟨ci, hf, hl, ha⟩ := declTypes_some h
+  exact declTypes_intro (hx c ci hf) hl ha
 theorem ext_iota (hx : Env.Extends env env') {Γ : Ctx} {c kc : Nat} {ls ls' : List Level} {ci : ConstInfo}
-    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {T : Expr}
+    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {ts ts' : List (Prod Expr Expr)}
     (h1 : Env.find env c = .some ci) (h2 : ci.kind = .recursor ri) (h3 : List.length ls = ci.lparams)
     (h4 : List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices)
     (h5 : findRule ri.rules kc = .some rule) (h6 : List.length cargs = rule.nparams + rule.nfields)
-    (_ : ri.prop = true →
-      HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs)) T)
-    (ih : ∀ (_ : ri.prop = true),
-      ExtT env' U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs)) T) :
+    (hd : declTypes env c ls (args ++ .cons (Expr.apps (.const kc ls') cargs) .nil) = .some ts)
+    (hd' : declTypes env kc ls' cargs = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → ExtT env' U Γ p.1 p.2) :
     ExtD env' U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs))
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) :=
-  IsDefEq.iota (hx c ci h1) h2 h3 h4 h5 h6 ih
+  IsDefEq.iota (hx c ci h1) h2 h3 h4 h5 h6 (ext_declTypes hx hd) (ext_declTypes hx hd') ih
 theorem ext_projIota (hx : Env.Extends env env') {Γ : Ctx} {S i c np nf : Nat} {ls : List Level}
-    {args : List Expr} {a T : Expr}
+    {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
-    (_ : Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T)
-    (ih : ∀ (_ : Env.indProp env S = true), ExtT env' U Γ (.proj S i (Expr.apps (.const c ls) args)) T) :
+    (hd : declTypes env c ls args = .some ts)
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → ExtT env' U Γ p.1 p.2)
+    (ihl : ExtT env' U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), ExtT env' U Γ p.2 (.sort .zero)) :
     ExtD env' U Γ (.proj S i (Expr.apps (.const c ls) args)) a :=
-  IsDefEq.projIota (ext_ctorOf hx h1) h2 h3 (fun hp => ih (ext_indProp hx hp))
+  IsDefEq.projIota (ext_ctorOf hx h1) h2 h3 (ext_declTypes hx hd) ih ihl ihz
 theorem ext_structEta (hx : Env.Extends env env') {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level}
     {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))
@@ -738,20 +771,34 @@ theorem ext_litZero (hx : Env.Extends env env') {Γ : Ctx} (h : natStd env = tru
 theorem ext_litSucc (hx : Env.Extends env env') {Γ : Ctx} {m : Nat} (h : natStd env = true) :
     ExtD env' U Γ (.lit (m + 1)) (.app (.const WK.natSucc .nil) (.lit m)) := IsDefEq.litSucc (ext_natStd hx h)
 theorem ext_strLit {Γ : Ctx} {s : List Nat} : ExtD env' U Γ (.str s) (strExpand s) := IsDefEq.strLit
-theorem ext_quotLift (hx : Env.Extends env env') {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr}
-    (hq : quotOn env = true) :
+theorem ext_quotLift (hx : Env.Extends env env') {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)}
+    (hq : quotOn env = true)
+    (hd : declTypes env WK.quotLift ls
+      (.cons α (.cons r (.cons β (.cons f (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) = .some ts)
+    (hd' : declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → ExtT env' U Γ p.1 p.2) :
     ExtD env' U Γ
       (Expr.apps (.const WK.quotLift ls)
         (.cons α (.cons r (.cons β (.cons f (.cons h
           (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
-      (.app f a) := IsDefEq.quotLift (ext_quotOn hx hq)
-theorem ext_quotInd (hx : Env.Extends env env') {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr}
-    (hq : quotOn env = true) :
+      (.app f a) :=
+  IsDefEq.quotLift (ext_quotOn hx hq) (ext_declTypes hx hd) (ext_declTypes hx hd') ih
+theorem ext_quotInd (hx : Env.Extends env env') {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} {ts ts' : List (Prod Expr Expr)}
+    (hq : quotOn env = true)
+    (hd : declTypes env WK.quotInd ls
+      (.cons α (.cons r (.cons β (.cons h
+          (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))) = .some ts)
+    (hd' : declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts')
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2)
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → ExtT env' U Γ p.1 p.2) :
     ExtD env' U Γ
       (Expr.apps (.const WK.quotInd ls)
         (.cons α (.cons r (.cons β (.cons h
           (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))))
-      (.app h a) := IsDefEq.quotInd (ext_quotOn hx hq)
+      (.app h a) :=
+  IsDefEq.quotInd (ext_quotOn hx hq) (ext_declTypes hx hd) (ext_declTypes hx hd') ih
 
 end
 

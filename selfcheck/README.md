@@ -33,7 +33,7 @@ Elsewhere in `selfcheck/`:
 
 - `src/lib.rs`: the converter (`selfcheck::convert`, binary `selfcheck-convert`) from an export to Basalt source in the formal syntax; `selfcheck::Data` builds the same terms for `refcheck`.
 - `tests/selfcheck.rs`: round trips the formalization through both kernels and runs the corpus comparison; `tests/metatheory.rs` round trips the metatheory, `tests/model.rs` the model.
-- `tests/NestedCollapse.lean`: the record of the auxiliary-recursor collapse. `tests/StringLiterals.lean`: string literals on formal-syntax declarations.
+- `tests/NestedCollapse.lean`: the record of the auxiliary-recursor collapse. `tests/ProjCollapse.lean`: the record of the collapse through projections out of proofs. `tests/StringLiterals.lean`: string literals on formal-syntax declarations.
 - `corpus/`: Basalt corpus files (`Nested.lean` for nested blocks); `tests/nested/`: generated nested export cases.
 
 ## Running it
@@ -65,11 +65,13 @@ Choices in the presentation:
 
 - **Conversion is untyped, as in MetaCoq**, except where a step needs
   types: function eta, proof irrelevance, structure eta; beta, whose
-  argument must have the binder's type (`IsDefEq.beta`); and iota and
-  projection reduction when the inductive may be a proposition
-  (`RecInfo.prop`; for an auxiliary recursor also when the external `J`
-  may be one), since otherwise `Or.inl h ≡ Or.inr h'` gives `0 ≡ 1`
-  through an ill-typed `Or.rec`. Lean4lean uses a typed `IsDefEq Γ a b A`.
+  argument must have the binder's type (`IsDefEq.beta`); and iota,
+  projection and quotient reduction, whose arguments must have the types
+  that the recursor, the constructor or `Quot`'s constants declare. For a
+  proposition, `Or.inl h ≡ Or.inr h'` would otherwise give `0 ≡ 1` through
+  an ill-typed `Or.rec`. For other types no contradiction is known, but a
+  set-theoretic model does not satisfy the untyped rules ("Typed
+  reductions"). Lean4lean uses a typed `IsDefEq Γ a b A`.
 - **`conv` has no premise that the new type is a type**, matching the
   kernel's reliance on subject reduction.
 - **Universe parameters are positions and constants are numbers**; the
@@ -125,8 +127,8 @@ Metatheory (every rule, `HasType` and `IsDefEq` together):
 | `Replays.ortho_nil`; `Replays.church_rosser`, `Replays.defEqU_pi_inj`, `Replays.defEqU_sort_inj` | `Ortho.lean`; `SubjectReduction.lean` | none (replayed environments) |
 | `piInj_sortInj_false` (`PiInj` in every context refutes sort injectivity) | `Injectivity.lean` | none |
 | `HasType.beta_sr_wf` | `Injectivity.lean` | `PiInjWF`, `CtxWF` |
-| `HasType.unique`, `HasType.beta_sr_inj`, `HasType.inv_spine`, `HasType.projIota_sr` | `Unique.lean`, `ProjIota.lean` | `Env.Closed`, `InjWF`, `CtxWF`; `Env.StructShape` (and `Env.StructCtor` for `projIota_sr`) except for beta |
-| `Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr` | `InjReplay.lean` | `InjWF`, `CtxWF` |
+| `HasType.unique`, `HasType.beta_sr_inj`, `HasType.inv_spine`, `HasType.projIota_sr` | `Unique.lean`, `ProjIota.lean` | `Env.Closed`, `InjWF`, `CtxWF`; `Env.StructShape` (and `Env.StructCtor` for `projIota_sr`) except for beta; `projIota_sr` also assumes the sort condition of `projIota` for the projected and the earlier fields |
+| `Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr` | `InjReplay.lean` | `InjWF`, `CtxWF`; `projIota_sr` as above |
 | `Replays.structShape`, `Replays.structCtor` | `CtorShape.lean` | none |
 | `isDefEq_not_pconv` (confluence of untyped reduction cannot give injectivity) | `Obstruction.lean` | none |
 | `DefEqT.pi_inj` … `DefEqT.spine_ne_pi`, `Replays.defEqT_pi_inj` … (F1) | `DefEqT.lean` | as `DefEqU` |
@@ -277,14 +279,49 @@ block has level 1, so its auxiliary recursor `T.rec_1` kept the block's
 `prop = false` and its iota fired untyped on `Two.a.{0} P` and
 `Two.b.{0} P`, which are equal proofs; replay accepted a closed proof of
 `∀ p : Prop, p`. The fix: `restoreKind` sets an auxiliary recursor's flag
-to `ri.prop || J may be a proposition` (`auxProp`); `IsDefEq.iota` is
-unchanged. The attack now needs typed redexes (`minors_eq_typed`,
-`replays_bad_typed`), and given `InjWF` those have no type
-(`attack_blocked`). The reference checker already typed such redexes
-(`iotaStep` infers the redex when the flag in `nestedEnv` is set).
+to `ri.prop || J may be a proposition` (`auxProp`); `IsDefEq.iota` was
+unchanged. Iota has since become typed for every recursor ("Typed
+reductions"), so no rule depends on the flag any more. The attack now
+needs both major premises to have the type that `T.rec_1` declares
+(`minors_eq_typed`, `replays_bad_typed`), and given `InjWF` they do not
+(`attack_blocked`).
 
 Whether the fixed judgment is consistent and satisfies `InjWF` is not
 proved (item 1 and "Not proved"), except for the fragment below.
+
+## Typed reductions
+
+`IsDefEq.iota`, `IsDefEq.projIota`, `IsDefEq.quotLift` and
+`IsDefEq.quotInd` ask that each argument of the recursor (or of
+`Quot.lift` or `Quot.ind`) and of the constructor has the type that the
+constant's declaration gives it (`declTypes`), for every type and not only
+for possible propositions. In the model a function applied outside
+its domain is the empty set, so the untyped equations can be false there:
+`Nat.rec (fun _ => Nat) true s 0 ≡ true`, `(mk a b).1 ≡ a` when `a` does
+not have the field's type, and `Quot.lift f h (Quot.mk r a) ≡ f a` when `h`
+does not prove that `f` respects `r`. No proof of `False` through these
+equations was known.
+
+"The redex has a type" would not be enough. A derivation of it may pass
+through equal function types, and to get the declared argument types back
+from it one needs injectivity (`InjWF`), which is not proved.
+
+**Projections out of proofs (`tests/ProjCollapse.lean`).** `projIota` also
+asks that the field's declared type is a proposition when the structure
+is one, as the typing rule of projections does. Without it the rules were
+inconsistent, a third time: for `inductive W : Prop | mk (p : Prop) : W`,
+`W.mk A ≡ W.mk B` by proof irrelevance, so their projections are equal, so
+`A ≡ B` for any two propositions. `Exists` has the same shape. The kernels
+reject a projection of data out of a proof, and the reference checker
+rejected the resulting proof of `∀ p : Prop, p`. It was found while
+building the model.
+
+The reference checker checks each argument before it contracts a redex
+(`argsOK`; and `projFieldOK` for a projection), first with functions that are the same at every level of fuel,
+so that results are shared. No verdict changed. The extracted checker
+takes 349 s of CPU time on a 16 MB pt-os export, and took 304 s before.
+Under `decide` two files are now out of reach ("Corpus results"). The
+kernels reduce without this check, as they do for beta.
 
 ## Consistency, first stage
 
@@ -343,10 +380,13 @@ with `export::replay`. Long files are decided in parts of 10 or 20
 declarations joined by `accepts_append` (`PARTS`); the Prelude needs a
 kernel memory budget of 2^23 units (`BUDGETS`).
 
-- **Default: 108 files agree**, 9 of them nested.
-- **`SELFCHECK_HEAVY=1`: 191 files agree**, 76 nested, including the
+- **Default: 106 files agree**, 9 of them nested.
+- **`SELFCHECK_HEAVY=1`: 189 files agree**, 76 nested, including the
   Prelude (517 declarations, 177 s in 47 parts); 9.5 minutes in all.
-- **3 are out of reach** (`BLOCKED` in the test): `nat_accel_symbolic` (a
+- **5 are out of reach** (`BLOCKED` in the test): `nested_updates` and
+  `nested_updates_wrong` (each projection step checks the constructor's arguments, and `decide`
+  does not share that work; the extracted checker decides both in under a
+  second), `nat_accel_symbolic` (a
   chain of 60 symbolic additions; the kernel's caches compare re-reduced
   copies structurally, so the cost is exponential in the length),
   `nat_accel_user_add` (nested unary reductions beyond the kernel's
@@ -378,7 +418,7 @@ checks the theorem's statement and that it uses no axiom. The memo keeps
 the results used recently and forgets older ones, which only costs time.
 CI regenerates `extracted.rs` and requires it byte-identical.
 
-A verdict is the value of `firstReject 6000000 .nil decls 0` (1250000 where
+A verdict is the value of `firstReject 6000000 .nil decls 0` (1600000 where
 it is compared with `decide`, which cannot afford a shortcut of 120 levels;
 the theorems hold for any fuel), so no
 rejection means the declarations replay validly (`firstReject_sound`);
@@ -398,7 +438,10 @@ it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
   everything it uses (5,745 Basalt declarations, 4.7 million lines), and
   the only axioms are `propext` and `Quot.sound`. This took 57 minutes and
   3.8 GB on an Apple laptop with 16 GB; `checker2` takes 17 seconds. It runs
-  nightly (`refcheck-ptos` in `.github/workflows/nightly.yml`).
+  nightly (`refcheck-ptos` in `.github/workflows/nightly.yml`), in four
+  parts on four machines (`--part=K/4`): each checks every fourth
+  definition and theorem and assumes the others, and if no part rejects,
+  the whole file is accepted (`firstRejectPart_all`, `Sound.lean`).
 - It is 30 to 60 times faster than `decide`, and one to two orders of
   magnitude slower than `checker2` (200 times on pt-os), whose caches do
   not depend on a fuel level.
@@ -431,7 +474,8 @@ This is the one list of what self-verification rests on.
    for each projection whose structure's sort is not `alwaysZero` but
    becomes so after instantiating the levels with `ls`, the field types
    the `proj` rule needs (`projWalk`'s `needs`) are propositions after
-   instantiation. It is a hypothesis of `HasType.instL` and of subject
+   instantiation, and likewise the declared field types that `projIota`
+   asks about. It is a hypothesis of `HasType.instL` and of subject
    reduction for delta (`HasType.delta_sr`). Why it is believed: in a
    replayed environment each field's sort is `≤` the structure's level
    (`FieldsOK`), so it should follow from sort injectivity in the contexts
@@ -466,9 +510,10 @@ This is the one list of what self-verification rests on.
 
 **Not proved**
 
-- **Consistency of the judgment.** It was inconsistent before each of the
-  two fixes ("The judgment collapses"); with both, consistency needs a
-  model, which is beyond version 1 (ROADMAP.md). The soundness theorem
+- **Consistency of the judgment.** It was inconsistent before each of
+  three fixes ("The judgment collapses", "Typed reductions"). Whether it is
+  consistent with all three needs a model, which so far covers files of
+  definitions ("Consistency, first stage"). The soundness theorem
   holds either way, which is why it cannot detect a too-permissive
   judgment.
 - **That the Rust kernel and `checker2` implement the reference

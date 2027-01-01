@@ -14,6 +14,9 @@
 - `PtOs.FrameBin.try_free_frame_bin`: the 71 instructions of pt-os's `try_free_frame` in the ELF do what the function's translation says, when its lock is free.
 - `PtOs.FrameBin.unmap_bin`: the 61 instructions of pt-os's `AddressSpace::unmap` do what its translation says, including the call of `try_free_frame`: the page's descriptor is cleared and the TLB flushed before the frame is freed.
 - `Selfcheck.Model.defs_consistent`: in a set-theoretic model, no file of definitions and theorems without axioms and inductive types proves `∀ p : Prop, p`. Set theory is a hypothesis of the theorem.
+- Iota, projection and quotient reduction in the formalized rules ask that every argument has its declared type, which a set-theoretic model needs; the reference checker checks it. No verdict on the corpus changes.
+- Fixed an inconsistency in the formalized rules: projection reduction could take data out of a proof, which made any two propositions equal. The field must now be a proof if the structure is a proposition, as the typing rule already asked. No checker accepted the resulting proof of `∀ p : Prop, p`.
+- `basalt-refcheck --part=K/M` checks part of a file, and a file is accepted if all its parts are (`Selfcheck.firstRejectPart_all`). The nightly check of pt-os's headline theorem runs in four parts.
 
 ## 1.0.0 — 2026-12-20
 

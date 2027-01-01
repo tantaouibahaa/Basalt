@@ -197,9 +197,10 @@ structure Sound (env : Env) (U : Nat) (r : Fns) : Prop where
   whnf : ∀ (Γ : Ctx) (e : Expr), IsDefEq env U Γ e (r.whnf Γ e)
   isDefEq : ∀ {Γ : Ctx} {a b : Expr}, r.isDefEq Γ a b = true → IsDefEq env U Γ a b
   argType : ∀ {Γ : Ctx} {a T : Expr}, r.argType Γ a = .some T → HasType env U Γ a T
+  redexArg : ∀ {Γ : Ctx} {a T : Expr}, r.redexArg Γ a T = true → HasType env U Γ a T
 
 theorem bot_sound (env : Env) (U : Nat) : Sound env U bot :=
-  Sound.mk (fun h => by cases h) (fun _ e => IsDefEq.refl e) (fun h => by cases h) (fun h => by cases h)
+  Sound.mk (fun h => by cases h) (fun _ e => IsDefEq.refl e) (fun h => by cases h) (fun h => by cases h) (fun h => by cases h)
 
 section
 variable {env : Env} {U : Nat} {r sc : Fns}
@@ -272,10 +273,9 @@ theorem inferConst_sound {Γ : Ctx} {c : Nat} {ls : List Level} {T : Expr}
     · rw [if_neg hc] at h
       cases h
 
-theorem inferProj_sound (hr : Sound env U r) {Γ : Ctx} {S i : Nat} {e T : Expr}
-    (h : inferProj env r Γ S i e = .some T) : HasType env U Γ (.proj S i e) T := by
-  unfold inferProj at h
-  obtain ⟨E, hE, h⟩ := obind_some h
+theorem projType_sound (hr : Sound env U r) {Γ : Ctx} {S i : Nat} {e E T : Expr} (hE : HasType env U Γ e E)
+    (h : projType env r Γ S i e E = .some T) : HasType env U Γ (.proj S i e) T := by
+  unfold projType at h
   obtain ⟨hd, hhd, h⟩ := obind_some h
   obtain ⟨g1, h⟩ := oguard_some h
   obtain ⟨si, hsi, h⟩ := obind_some h
@@ -290,7 +290,7 @@ theorem inferProj_sound (hr : Sound env U r) {Γ : Ctx} {S i : Nat} {e T : Expr}
   have hW := Expr.spine_const hhd
   have hS : hd.1 = S := Nat.eq_of_beq_eq_true _ _ g1
   have he : HasType env U Γ e (Expr.apps (.const S hd.2) (Expr.spine (r.whnf Γ E)).2) := by
-    have := HasType.conv (hr.infer hE) (hr.whnf Γ E)
+    have := HasType.conv hE (hr.whnf Γ E)
     rw [hW, hS] at this
     exact this
   have hl' : HasType env U Γ (Expr.apps (.const S hd.2) (Expr.spine (r.whnf Γ E)).2) (.sort l) := by
@@ -308,6 +308,37 @@ theorem inferProj_sound (hr : Sound env U r) {Γ : Ctx} {S i : Nat} {e T : Expr}
         cases bor_true g3 with
         | inl h1 => rw [bnot_true h1] at hz; cases hz
         | inr h2 => exact hr.isProp (lall_nth needs h2 k A hk)
+
+theorem inferProj_sound (hr : Sound env U r) {Γ : Ctx} {S i : Nat} {e T : Expr}
+    (h : inferProj env r Γ S i e = .some T) : HasType env U Γ (.proj S i e) T := by
+  unfold inferProj at h
+  obtain ⟨E, hE, h⟩ := obind_some h
+  exact projType_sound hr (hr.infer hE) h
+
+/-- Arguments that pass `argsOK` have their declared types. -/
+theorem argsOK_sound (hr : Sound env U r) {Γ : Ctx} {c : Nat} {ls : List Level} {as : List Expr}
+    (h : argsOK env r Γ c ls as = true) :
+    ∃ ts, declTypes env c ls as = .some ts ∧ ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2 := by
+  unfold argsOK at h
+  cases hd : declTypes env c ls as with
+  | none => rw [hd] at h; cases h
+  | some ts =>
+    rw [hd] at h
+    refine ⟨ts, rfl, fun i p hp => ?_⟩
+    cases bor_true (lall_nth ts h i p hp) with
+    | inr h3 => exact hr.check h3
+    | inl h12 =>
+      cases bor_true h12 with
+      | inr h2 => exact hr.redexArg h2
+      | inl h1 =>
+        cases ht : r.argType Γ p.1 with
+        | none => rw [ht] at h1; cases h1
+        | some T =>
+          rw [ht] at h1
+          refine HasType.conv (hr.argType ht) ?_
+          cases bor_true h1 with
+          | inl e => exact Expr.beq_eq _ _ e ▸ IsDefEq.refl _
+          | inr e => exact hr.isDefEq e
 
 theorem stepInfer_sound (hr : Sound env U r) {Γ : Ctx} {e T : Expr} (h : stepInfer env U r Γ e = .some T) :
     HasType env U Γ e T := by
@@ -570,37 +601,33 @@ theorem iotaStep_sound (hr : Sound env U r) {Γ : Ctx} {c : Nat} {ls : List Leve
   obtain ⟨rule, hrule, h⟩ := obind_some h
   obtain ⟨g', h⟩ := oguard_some h
   cases h
-  obtain ⟨g3, g4⟩ := band_true g'
+  obtain ⟨g34, g5⟩ := band_true g'
+  obtain ⟨g3, g4⟩ := band_true g34
   have hm := Expr.spine_const hhd
   have ha : IsDefEq env U Γ a (Expr.apps (.const hd.1 hd.2) (Expr.spine (toCtor env r Γ ri (r.whnf Γ a))).2) := by
     have := IsDefEq.trans (hr.whnf Γ a) (toCtor_sound hr (Γ := Γ) ri (r.whnf Γ a))
     rw [hm] at this
     exact this
-  have hty : ∃ T, ri.prop = true → HasType env U Γ (.app (Expr.apps (.const c ls) pre)
-      (Expr.apps (.const hd.1 hd.2) (Expr.spine (toCtor env r Γ ri (r.whnf Γ a))).2)) T := by
-    cases bor_true g4 with
-    | inl h5 => exact ⟨.sort .zero, fun hp => by rw [bnot_true h5] at hp; cases hp⟩
-    | inr h6 =>
-      obtain ⟨T, hT⟩ := isSome_eq h6
-      have := hr.infer hT
-      rw [hm] at this
-      exact ⟨T, fun _ => this⟩
-  obtain ⟨T, hT⟩ := hty
+  obtain ⟨ts, hts, h1⟩ := argsOK_sound hr g4
+  obtain ⟨ts', hts', h2⟩ := argsOK_sound hr g5
+  rw [hm] at hts
   exact IsDefEq.trans (IsDefEq.app (IsDefEq.refl _) ha)
     (IsDefEq.iota hci hk (Nat.eq_of_beq_eq_true _ _ g1) (Nat.eq_of_beq_eq_true _ _ g2) hrule
-      (Nat.eq_of_beq_eq_true _ _ g3) hT)
+      (Nat.eq_of_beq_eq_true _ _ g3) hts hts' (all_append h1 h2))
 
-theorem quotMkArg_sound (hr : Sound env U r) {Γ : Ctx} {q x : Expr} (h : quotMkArg r Γ q = .some x) :
-    ∃ ls' α' r', IsDefEq env U Γ q (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons x .nil)))) := by
+theorem quotMkArg_spec (hr : Sound env U r) {Γ : Ctx} {q x : Expr} (h : quotMkArg env r Γ q = .some x) :
+    ∃ ls' α' r', r.whnf Γ q = (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons x .nil)))) ∧
+      ∃ ts, declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons x .nil))) = .some ts ∧
+        ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2 := by
   unfold quotMkArg at h
   obtain ⟨hd, hhd, h⟩ := obind_some h
   obtain ⟨g, h⟩ := oguard_some h
+  obtain ⟨g1, g2⟩ := band_true g
   obtain ⟨α', r', hl⟩ := args3_some _ x h
   have hm := Expr.spine_const hhd
-  rw [hl, Nat.eq_of_beq_eq_true _ _ g] at hm
-  have := hr.whnf Γ q
-  rw [hm] at this
-  exact ⟨hd.2, α', r', this⟩
+  have ha := argsOK_sound hr g2
+  rw [hl, Nat.eq_of_beq_eq_true _ _ g1] at hm ha
+  exact ⟨hd.2, α', r', hm, ha⟩
 
 theorem apps_last {Γ : Ctx} (f : Expr) (xs : List Expr) {q q' : Expr} (h : IsDefEq env U Γ q q') :
     IsDefEq env U Γ (Expr.apps f (xs ++ .cons q .nil)) (Expr.apps f (xs ++ .cons q' .nil)) := by
@@ -608,30 +635,40 @@ theorem apps_last {Γ : Ctx} (f : Expr) (xs : List Expr) {q q' : Expr} (h : IsDe
   exact IsDefEq.app (IsDefEq.refl _) h
 
 theorem quotStep_sound (hr : Sound env U r) {Γ : Ctx} {c : Nat} {ls : List Level} {args : List Expr} {e : Expr}
-    (h : quotStep env r Γ c args = .some e) : IsDefEq env U Γ (Expr.apps (.const c ls) args) e := by
+    (h : quotStep env r Γ c ls args = .some e) : IsDefEq env U Γ (Expr.apps (.const c ls) args) e := by
   unfold quotStep at h
   obtain ⟨hq, h⟩ := oguard_some h
   by_cases h1 : Nat.beq c WK.quotLift = true
   · rw [if_pos h1] at h
     obtain ⟨p, hp, h⟩ := obind_some h
     obtain ⟨x, hx, h⟩ := obind_some h
+    obtain ⟨g, h⟩ := oguard_some h
     cases h
     obtain ⟨a1, a2, a3, a4, hl⟩ := args6_some args p hp
-    obtain ⟨ls', α', r', hqm⟩ := quotMkArg_sound hr hx
+    obtain ⟨ls', α', r', hqm, ts', hts', hall'⟩ := quotMkArg_spec hr hx
+    obtain ⟨ts, hts, hall⟩ := argsOK_sound hr g
+    rw [hl, Nat.eq_of_beq_eq_true _ _ h1, hqm] at hts
+    have hq' := hr.whnf Γ p.2
+    rw [hqm] at hq'
     rw [hl, Nat.eq_of_beq_eq_true _ _ h1]
-    exact IsDefEq.trans (apps_last (.const WK.quotLift ls) (.cons a1 (.cons a2 (.cons a3 (.cons p.1 (.cons a4 .nil))))) hqm)
-      (IsDefEq.quotLift hq)
+    exact IsDefEq.trans (apps_last (.const WK.quotLift ls) (.cons a1 (.cons a2 (.cons a3 (.cons p.1 (.cons a4 .nil))))) hq')
+      (IsDefEq.quotLift hq hts hts' (all_append hall hall'))
   · rw [if_neg h1] at h
     by_cases h2 : Nat.beq c WK.quotInd = true
     · rw [if_pos h2] at h
       obtain ⟨p, hp, h⟩ := obind_some h
       obtain ⟨x, hx, h⟩ := obind_some h
+      obtain ⟨g, h⟩ := oguard_some h
       cases h
       obtain ⟨a1, a2, a3, hl⟩ := args5_some args p hp
-      obtain ⟨ls', α', r', hqm⟩ := quotMkArg_sound hr hx
+      obtain ⟨ls', α', r', hqm, ts', hts', hall'⟩ := quotMkArg_spec hr hx
+      obtain ⟨ts, hts, hall⟩ := argsOK_sound hr g
+      rw [hl, Nat.eq_of_beq_eq_true _ _ h2, hqm] at hts
+      have hq' := hr.whnf Γ p.2
+      rw [hqm] at hq'
       rw [hl, Nat.eq_of_beq_eq_true _ _ h2]
-      exact IsDefEq.trans (apps_last (.const WK.quotInd ls) (.cons a1 (.cons a2 (.cons a3 (.cons p.1 .nil)))) hqm)
-        (IsDefEq.quotInd hq)
+      exact IsDefEq.trans (apps_last (.const WK.quotInd ls) (.cons a1 (.cons a2 (.cons a3 (.cons p.1 .nil)))) hq')
+        (IsDefEq.quotInd hq hts hts' (all_append hall hall'))
     · rw [if_neg h2] at h
       cases h
 
@@ -648,7 +685,7 @@ theorem reduceApp_sound (hr : Sound env U r) {Γ : Ctx} {f' a e : Expr} (h : red
     exact iotaStep_sound hr hi
   | none =>
     rw [hi] at h
-    have := quotStep_sound hr (ls := hd.2) h
+    have := quotStep_sound hr h
     rw [Expr.apps_append] at this
     rw [hf]
     exact this
@@ -742,6 +779,11 @@ theorem quickType_pi (A B : Expr) (Γ : Ctx) : quickType env r (.pi A B) Γ =
         | .none => .none)
      | .none => .none) := rfl
 
+theorem quickType_proj {S i : Nat} {e : Expr} {Γ : Ctx} : quickType env r (.proj S i e) Γ =
+    (match quickType env r e Γ with
+     | .some E => projType env r Γ S i e E
+     | .none => .none) := rfl
+
 theorem quickType_sound (hr : Sound env U r) : (e : Expr) → {Γ : Ctx} → {T : Expr} →
     quickType env r e Γ = .some T → HasType env U Γ e T := by
   intro e
@@ -794,6 +836,14 @@ theorem quickType_sound (hr : Sound env U r) : (e : Expr) → {Γ : Ctx} → {T 
     unfold quickType at h
     try dsimp only at h
     exact hr.infer h
+  | proj S i e ih =>
+    intro Γ T h
+    rw [quickType_proj] at h
+    cases he : quickType env r e Γ with
+    | none => rw [he] at h; cases h
+    | some E =>
+      rw [he] at h
+      exact projType_sound hr (ih he) h
   | app f a ihf iha =>
     intro Γ T h
     rw [quickType_app] at h
@@ -963,6 +1013,24 @@ theorem whnfApp_sound (hr : Sound env U r) (Γ : Ctx) (f' a : Expr) :
       | false => exact IsDefEq.refl _
   | _ => exact whnfRed_sound hr Γ _ a
 
+theorem projFieldOK_sound (hr : Sound env U r) {Γ : Ctx} {S c np i : Nat} {ls : List Level} {as : List Expr}
+    {ts : List (Prod Expr Expr)} (hts : declTypes env c ls as = .some ts) (h : projFieldOK env r Γ S c np i ls as = true) :
+    ∃ l, HasType env U Γ (Expr.apps (.const S ls) (ltake np as)) (.sort l) ∧
+      (Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero)) := by
+  unfold projFieldOK at h
+  cases hl : r.inferSort Γ (Expr.apps (.const S ls) (ltake np as)) with
+  | none => rw [hl] at h; cases h
+  | some l =>
+    rw [hl] at h
+    refine ⟨l, hr.inferSort hl, fun hz p hp => ?_⟩
+    cases bor_true h with
+    | inl h1 => rw [bnot_true h1] at hz; cases hz
+    | inr h2 =>
+      rw [hts] at h2
+      have h3 : obool (List.get? ts (np + i)) (fun (p : Prod Expr Expr) => r.isProp Γ p.2) = true := h2
+      rw [hp] at h3
+      exact hr.isProp h3
+
 theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}
     (h : projStep env r Γ s i w = .some a) : IsDefEq env U Γ (.proj s i w) a := by
   unfold projStep at h
@@ -981,18 +1049,11 @@ theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}
     | mk np nf =>
       have hS' : S = s := hS
       rw [hS'] at hci
-      have hty : ∃ T, Env.indProp env s = true →
-          HasType env U Γ (.proj s i (Expr.apps (.const hd.1 hd.2) (Expr.spine w).2)) T := by
-        cases bor_true g' with
-        | inl h5 => exact ⟨.sort .zero, fun hp => by rw [bnot_true h5] at hp; cases hp⟩
-        | inr h6 =>
-          obtain ⟨T, hT⟩ := isSome_eq h6
-          have := hr.infer hT
-          rw [hw] at this
-          exact ⟨T, fun _ => this⟩
-      obtain ⟨T, hT⟩ := hty
+      obtain ⟨g3, g4⟩ := band_true g'
+      obtain ⟨ts, hts, hall⟩ := argsOK_sound hr g3
+      obtain ⟨l, hl, hz⟩ := projFieldOK_sound hr hts g4
       have key := IsDefEq.projIota (env := env) (U := U) (Γ := Γ) (i := i) (ls := hd.2) hci
-        (Nat.eq_of_beq_eq_true _ _ g2) hb hT
+        (Nat.eq_of_beq_eq_true _ _ g2) hb hts hall hl hz
       rw [← hw] at key
       exact key
 
@@ -1629,7 +1690,7 @@ theorem stepDefEq_sound (hsc : Sound env U sc) (hr : Sound env U r) {Γ : Ctx} {
 
 theorem step_sound (hsc : Sound env U sc) (hr : Sound env U r) : Sound env U (step env U sc r) :=
   Sound.mk (fun h => stepInfer_sound hr h) (fun Γ e => stepWhnf_sound hr Γ e) (fun h => stepDefEq_sound hsc hr h)
-    (fun h => quickType_sound hsc _ h)
+    (fun h => quickType_sound hsc _ h) (fun h => hsc.check h)
 
 end
 

@@ -40,14 +40,20 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Fuel for the reference checker. It bounds the recursion depth and gives the
-/// shortcut of lazy delta 25 levels (`Selfcheck.fns`). With 20, the Prelude's
+/// shortcut of lazy delta 32 levels (`Selfcheck.fns`). With 25, the Prelude's
 /// `List.length_take` and `List.length_zipWith` fall back to unfolding
 /// `Nat.min`, and their `decide` proofs exceed the kernel's memory budget.
-const FUEL: u32 = 1_250_000;
+const FUEL: u32 = 1_600_000;
 
 /// Cases whose verdict the reference checker cannot reach inside Basalt:
 /// counted, not compared.
 const BLOCKED: &[(&str, &str)] = &[
+    (
+        "nested_updates",
+        "seven nested structure updates, each using its source six times: every projection step types its \
+         redex, and evaluation by `decide` does not share that work between the copies (over 60 s of CPU \
+         time; the extracted checker takes under a second, refcheck/tests/corpus.rs)",
+    ),
     (
         "nested_too_many_aux",
         "2049 nested levels of `List`: rejected by both checkers before \
@@ -356,6 +362,7 @@ fn formalization_round_trip() {
             "Selfcheck.natStep_sound",
             "Selfcheck.strCtor_sound",
             "Selfcheck.checkDecls_sound",
+            "Selfcheck.firstRejectPart_sound",
             "Selfcheck.checkDecls_valid",
             "Selfcheck.NestedOK",
             "Selfcheck.checkNested_sound",
@@ -692,6 +699,30 @@ fn reference_checker_rejects_bad() {
         let errs = errors(&src, &fe.process_source(&src));
         assert!(errs.is_empty(), "{}", errs.join("\n"));
         round_trip(&fe, "bad rejected");
+    });
+}
+
+/// The judgment was inconsistent through projections of data out of a proof
+/// (`ProjCollapse.lean`): the rule now asks for the sort condition of the
+/// typing rule, so the attack needs `Prop : Prop`, which injectivity
+/// refutes, and the reference checker rejects the proof.
+#[test]
+fn proj_out_of_proof_collapse() {
+    big_stack(|| {
+        let mut fe = frontend_importing("import Selfcheck.Sound\nimport Selfcheck.InjReplay\n");
+        let src = include_str!("ProjCollapse.lean");
+        let errs = errors(src, &fe.process_source(src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        for n in [
+            "ProjCollapse.props_eq_typed",
+            "ProjCollapse.attack_blocked",
+            "ProjCollapse.checker_rejects_bad",
+            "ProjCollapse.checker_projects",
+            "ProjCollapse.checker_keeps",
+        ] {
+            assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
+        }
+        round_trip(&fe, "projection collapse");
     });
 }
 

@@ -4,7 +4,7 @@
 Parallel reduction (`PRed`, `ParRed.lean`) contracts iota redexes
 without looking at types, including those of recursors whose inductive
 type may be a proposition. The full judgment does not (`IsDefEq.iota` is
-typed for them), but it has proof irrelevance and untyped congruence. So
+typed), but it has proof irrelevance and untyped congruence. So
 two proofs `k1`, `k2` of a proposition `P` with two constructors (the
 shape of `Or`) are equal, and congruence makes `P.rec M Prop Type k1` and
 `P.rec M Prop Type k2` equal for *any* motive and minors, although their

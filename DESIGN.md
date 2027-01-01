@@ -692,3 +692,10 @@ the types of Lean 4's `quot.cpp`, except that `Quot.{u}` lives in
 - The test of the Rust translator (`rust/validate/`) plants its bugs in the
   translation, not in `basalt-rust`: the proofs see nothing else of the
   translator, and its code needs no hooks for tests.
+- The formalized rules reduce iota, projection and `Quot` redexes only when
+  each argument has the type its constant declares, because the untyped equations can be false in a
+  set-theoretic model (`selfcheck/README.md`, "Typed reductions"). A
+  projection also reduces only if the field is a proof when the structure is
+  a proposition; without that the rules were inconsistent. The
+  kernel does not make these checks when it reduces: it is the reference checker, which is
+  proved to follow the rules, that pays for it.

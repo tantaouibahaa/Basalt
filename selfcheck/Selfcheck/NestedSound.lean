@@ -290,10 +290,10 @@ translated recursor (`renameRec c`, with `restoreRecInfo R ri`), whose
 rule for the translated constructor is `restoreRule R rule` (the rules of
 one recursor are keyed by distinct constructors). Then the translated
 redex and the translated reduct are related by the final environment's
-iota rule (for a recursor that may be a proposition, given that the
-translated redex is typed, as the rule requires). -/
+iota rule, given that the arguments of the translated recursor and
+constructor have their declared types, as the rule requires. -/
 theorem restore_iota {env' : Env} {U : Nat} {Γ : Ctx} (R : Restorer) {c k : Nat} {ls ls' : List Level}
-    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {ci' : ConstInfo} {T : Expr}
+    {ri : RecInfo} {rule : RecRule} {args cargs : List Expr} {ci' : ConstInfo}
     (hc : lookupAux c R.table = .none)
     (hk : lookupAux k R.table = .none → renameRec k R.recs = k)
     (htab : ∀ x, lookupAux k R.table = .some x →
@@ -305,8 +305,11 @@ theorem restore_iota {env' : Env} {U : Nat} {Γ : Ctx} (R : Restorer) {c k : Nat
     (hls : List.length ls = ci'.lparams)
     (hrule : ∀ k', (restoreRule R rule).ctor = k' →
       findRule (restoreRecInfo R ri).rules k' = .some (restoreRule R rule))
-    (htyped : (restoreRecInfo R ri).prop = true →
-      HasType env' U Γ (restore R (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))) T) :
+    (htyped : ∀ (k' : Nat) (ls'' : List Level) (cargs' : List Expr),
+      restore R (Expr.apps (.const k ls') cargs) = Expr.apps (.const k' ls'') cargs' →
+      ∃ ts ts', declTypes env' (renameRec c R.recs) ls (List.map (restore R) args ++ .cons (Expr.apps (.const k' ls'') cargs') .nil) =
+          .some ts ∧ declTypes env' k' ls'' cargs' = .some ts' ∧
+        ∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env' U Γ p.1 p.2) :
     IsDefEq env' U Γ (restore R (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)))
       (restore R (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))) := by
   cases rule with
@@ -383,12 +386,9 @@ theorem restore_iota {env' : Env} {U : Nat} {Γ : Ctx} (R : Restorer) {c k : Nat
       cases lookupAux rc R.table with
       | none => rfl
       | some _ => rfl
-    refine IsDefEq.iota (T := T) hfind hkind hls ?_ (hrule k' hctor') hlen'' ?_
-    · show List.length (List.map (restore R) args) = ri.nparams + ri.nmotives + ri.nminors + ri.nindices
-      rw [List.length_map, hargs]
-    · intro hp
-      have := htyped hp
-      rw [elhs] at this
-      exact this
+    obtain ⟨ts, ts', hts, hts', hall⟩ := htyped k' ls'' cargs' hmaj
+    refine IsDefEq.iota hfind hkind hls ?_ (hrule k' hctor') hlen'' hts hts' hall
+    show List.length (List.map (restore R) args) = ri.nparams + ri.nmotives + ri.nminors + ri.nindices
+    rw [List.length_map, hargs]
 
 end Selfcheck

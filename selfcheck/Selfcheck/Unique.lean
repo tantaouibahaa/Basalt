@@ -207,9 +207,9 @@ theorem HasType.unique {env : Env} {U : Nat} (hc : Env.Closed env) (hI : InjWF e
     (fun _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial)
     (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ => trivial) trivial
     (fun _ => trivial) (fun _ _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ _ _ => trivial)
-    (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
-    (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ => trivial)
-    (fun _ => trivial) Γ e T h hΓ T' h'
+    (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ => trivial)
+    (fun _ _ _ _ => trivial) (fun _ => trivial) (fun _ => trivial) trivial (fun _ _ _ _ _ => trivial)
+    (fun _ _ _ _ _ => trivial) Γ e T h hΓ T' h'
 
 /-- Beta subject reduction in a well-formed context, given `InjWF`. -/
 theorem HasType.beta_sr_inj {env : Env} {U : Nat} (hc : Env.Closed env) (hI : InjWF env U) {Γ : Ctx}

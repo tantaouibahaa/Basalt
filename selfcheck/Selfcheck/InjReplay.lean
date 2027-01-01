@@ -49,8 +49,12 @@ theorem Replays.projIota_sr (hr : Replays .nil ds env) (hI : InjWF env U) {Γ : 
     {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr}
     (hco : Env.ctorOf env c = .some (S, (np, nf))) (hlen : List.length args = np + nf)
     (ha : List.get? args (np + i) = .some a)
+    (hpr : ∀ ts, declTypes env c ls args = .some ts → ∃ l,
+      HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l) ∧
+        (Level.alwaysZero l = true → ∀ (k : Nat) (p : Prod Expr Expr), List.get? ts (np + k) = .some p →
+          HasType env U Γ p.2 (.sort .zero)))
     (h : HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) : HasType env U Γ a T :=
-  HasType.projIota_sr (Replays.closed_nil hr) hI (Replays.structShape hr) (Replays.structCtor hr) hΓ hco hlen ha h
+  HasType.projIota_sr (Replays.closed_nil hr) hI (Replays.structShape hr) (Replays.structCtor hr) hΓ hco hlen ha hpr h
 
 end
 

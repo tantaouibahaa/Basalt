@@ -15,8 +15,8 @@ to Lean's and MetaCoq's presentations; the main choices are:
 
 * **Conversion is untyped, as in MetaCoq**, except for the rules that need
   types in the kernel too (function eta, proof irrelevance, structure
-  eta), for iota and projection reduction on types that may be
-  propositions, and for beta, whose argument must have the binder's type:
+  eta), for iota, projection and quotient reduction, whose arguments must
+  have their declared types, and for beta, whose argument must have the binder's type:
   `IsDefEq` relates terms, not terms at a type. Zeta and delta are stated
   for any terms. Beta cannot be: with proof irrelevance and congruence,
   untyped beta equates every two terms (`Collapse.lean`).
@@ -58,7 +58,8 @@ structure RecRule where
 
 /-- What iota reduction needs to know about a recursor (DESIGN.md §7).
 `prop` is set when the inductive type may be a proposition (its level is
-not provably `≥ 1`); iota for such a recursor is typed, see `IsDefEq.iota`. -/
+not provably `≥ 1`). No rule reads it: iota is typed for every recursor
+(`IsDefEq.iota`). -/
 structure RecInfo where
   induct : Nat
   nparams : Nat
@@ -197,6 +198,27 @@ def quotOn (env : Env) : Bool :=
      | .quot .mk => true
      | _ => false)
   | .none => false
+
+/-- The arguments `as` of a term of type `F`, each with the type that `F`
+declares for it, when `F` is syntactically a function type of enough
+arguments (the types of recursors, constructors and `Quot`'s constants
+are). -/
+def argTypes : Expr → List Expr → Option (List (Prod Expr Expr))
+  | _, .nil => .some .nil
+  | F, .cons a as =>
+    (match F with
+     | .pi A B =>
+       (match argTypes (Expr.inst B a) as with
+        | .some ts => .some (.cons (a, A) ts)
+        | .none => .none)
+     | _ => .none)
+
+/-- The arguments of `c.{ls}`, each with the type that `c`'s declaration
+gives it. -/
+def declTypes (env : Env) (c : Nat) (ls : List Level) (as : List Expr) : Option (List (Prod Expr Expr)) :=
+  match Env.find env c with
+  | .some ci => if Nat.beq (List.length ls) ci.lparams then argTypes (Expr.instL ls ci.type) as else .none
+  | .none => .none
 
 /-- Instantiate the first binders of a constructor type with the
 parameters. -/
@@ -369,28 +391,42 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
   parameters, motives and minors and to the constructor's fields. The
   level count must match, as for delta.
 
-  When the inductive type may be a proposition, the redex must be well
-  typed. Untyped iota would be inconsistent with proof irrelevance and the
-  congruence rules: `Or.inl h ≡ Or.inr h'` (two proofs of `a ∨ b`), so
+  Each argument of the recursor and of the constructor must have the type
+  that its declaration gives it (`declTypes`). In a set-theoretic model a recursor is a
+  function on the elements of its arguments' types, so the equation can be
+  false for other arguments (`Nat.rec (fun _ => Nat) true s 0 ≡ true`). For
+  a type that may be a proposition, untyped iota would even be inconsistent
+  with proof irrelevance and the congruence rules: `Or.inl h ≡ Or.inr h'` (two proofs of `a ∨ b`), so
   `Or.rec (fun _ => Nat) (fun _ => 0) (fun _ => 1)` applied to either
   would make `0 ≡ 1`. Typing forbids that motive (`Or` eliminates only
-  into `Prop`). A K-like major premise (DESIGN.md §7) needs no rule of its
+  into `Prop`). That the redex has some type would not do: the declared
+  types of the arguments follow from it only with injectivity (`InjWF`),
+  which is not proved. A K-like major premise (DESIGN.md §7) needs no rule of its
   own: it is a proof, equal by proof irrelevance to the constructor. -/
   | iota {Γ : Ctx} {c k : Nat} {ls ls' : List Level} {ci : ConstInfo} {ri : RecInfo} {rule : RecRule}
-      {args cargs : List Expr} {T : Expr} :
+      {args cargs : List Expr} {ts ts' : List (Prod Expr Expr)} :
       Env.find env c = .some ci → ci.kind = .recursor ri → List.length ls = ci.lparams →
       List.length args = ri.nparams + ri.nmotives + ri.nminors + ri.nindices →
       findRule ri.rules k = .some rule → List.length cargs = rule.nparams + rule.nfields →
-      (ri.prop = true →
-        HasType env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs)) T) →
+      declTypes env c ls (args ++ .cons (Expr.apps (.const k ls') cargs) .nil) = .some ts →
+      declTypes env k ls' cargs = .some ts' →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       IsDefEq env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
         (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
-  /-- Projection of a constructor application (DESIGN.md §7). Typed when
-  the structure may be a proposition, for the reason given at `iota`. -/
-  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr} :
+  /-- Projection of a constructor application (DESIGN.md §7). Typed, for
+  the reasons given at `iota`. As in `HasType.proj`, if the structure
+  `S params` is a proposition then so is the field's type. Without this,
+  two proofs `W.mk A ≡ W.mk B` of `inductive W : Prop | mk (p : Prop)`
+  would make any two propositions `A` and `B` equal
+  (`tests/ProjCollapse.lean`). -/
+  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr}
+      {ts : List (Prod Expr Expr)} {l : Level} :
       Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
       List.get? args (np + i) = .some a →
-      (Env.indProp env S = true → HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) →
+      declTypes env c ls args = .some ts →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2) →
+      HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l) →
+      (Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero)) →
       IsDefEq env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
   /-- Structure eta (DESIGN.md §8 step 9): a value of a structure-like
   type is the constructor applied to its projections. Unit-like types
@@ -406,17 +442,32 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       natStd env = true → IsDefEq env U Γ (.lit (n + 1)) (.app (.const WK.natSucc .nil) (.lit n))
   /-- A string literal is its expansion (DESIGN.md §9b). -/
   | strLit {Γ : Ctx} {s : List Nat} : IsDefEq env U Γ (.str s) (strExpand s)
-  /-- `Quot.lift f h (Quot.mk r a) ≡ f a` (DESIGN.md §10a). -/
-  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr} :
+  /-- `Quot.lift f h (Quot.mk r a) ≡ f a` (DESIGN.md §10a). Typed: when `h`
+  does not prove that `f` respects `r`, no function on the quotient
+  satisfies it. -/
+  | quotLift {Γ : Ctx} {ls ls' : List Level} {α r β f h α' r' a : Expr}
+      {ts ts' : List (Prod Expr Expr)} :
       quotOn env = true →
+      declTypes env WK.quotLift ls
+          (.cons α (.cons r (.cons β (.cons f (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))) = .some ts →
+      declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts' →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       IsDefEq env U Γ
         (Expr.apps (.const WK.quotLift ls)
           (.cons α (.cons r (.cons β (.cons f (.cons h
             (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil)))))))
         (.app f a)
-  /-- `Quot.ind h (Quot.mk r a) ≡ h a` (DESIGN.md §10a). -/
-  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr} :
+  /-- `Quot.ind h (Quot.mk r a) ≡ h a` (DESIGN.md §10a), typed like
+  `quotLift`. -/
+  | quotInd {Γ : Ctx} {ls ls' : List Level} {α r β h α' r' a : Expr}
+      {ts ts' : List (Prod Expr Expr)} :
       quotOn env = true →
+      declTypes env WK.quotInd ls
+          (.cons α (.cons r (.cons β (.cons h
+            (.cons (Expr.apps (.const WK.quotMk ls') (.cons α' (.cons r' (.cons a .nil)))) .nil))))) = .some ts →
+      declTypes env WK.quotMk ls' (.cons α' (.cons r' (.cons a .nil))) = .some ts' →
+      (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       IsDefEq env U Γ
         (Expr.apps (.const WK.quotInd ls)
           (.cons α (.cons r (.cons β (.cons h

@@ -30,7 +30,7 @@ use std::rc::Rc;
 /// levels. Of pt-os's theorems, `MmRust.setup_stack_reach` needs more than
 /// 80; with fewer, equal terms are unfolded into long loops. More levels
 /// make comparisons that fail slower. The comparison with `decide` runs with
-/// 1250000.
+/// 1600000.
 pub const FUEL: u64 = 6_000_000;
 
 /// What the reference checker answers on an export.
@@ -108,9 +108,25 @@ pub fn load(d: &Rc<Data>) -> Th {
 /// `Selfcheck.firstReject fuel .nil decls 0`: the position of the first
 /// declaration the reference checker rejects.
 pub fn first_reject(decls: &Rc<Data>, fuel: u64) -> Option<usize> {
-    let f = extracted::root("Selfcheck.firstReject").expect("root");
+    position("Selfcheck.firstReject", &[fuel], decls)
+}
+
+/// `Selfcheck.firstRejectPart fuel m k .nil decls 0`: the same for part `k`
+/// of `m`, which only assumes some definitions and theorems. If no part
+/// rejects, [`first_reject`] does not either
+/// (`Selfcheck.firstRejectPart_all`).
+pub fn first_reject_part(decls: &Rc<Data>, fuel: u64, (k, m): (u64, u64)) -> Option<usize> {
+    position("Selfcheck.firstRejectPart", &[fuel, m, k], decls)
+}
+
+/// Run a root that takes numbers, an environment, the declarations and the
+/// first position, and returns a position.
+fn position(root: &str, nums: &[u64], decls: &Rc<Data>) -> Option<usize> {
+    let f = extracted::root(root).expect("root");
     let nil = rt::val(rt::ctor(ctor_table()["List.nil"].0, vec![]));
-    let r = rt::apply(f, vec![rt::val(rt::nat(fuel)), nil, load(decls), rt::val(rt::nat(0))]);
+    let mut args: Vec<Th> = nums.iter().map(|n| rt::val(rt::nat(*n))).collect();
+    args.extend([nil, load(decls), rt::val(rt::nat(0))]);
+    let r = rt::apply(f, args);
     let some = ctor_table()["Option.some"].0;
     let c = rt::as_ctor(&r);
     if c.tag == some {
@@ -124,8 +140,18 @@ pub fn first_reject(decls: &Rc<Data>, fuel: u64) -> Option<usize> {
 /// Check an export: convert it, then run the reference checker on the
 /// declarations the converter reads.
 pub fn check(text: &str, fuel: u64) -> Verdict {
+    check_part(text, fuel, None)
+}
+
+/// [`check`], or with `Some((k, m))` only part `k` of `m`: the file is
+/// accepted if all `m` parts are.
+pub fn check_part(text: &str, fuel: u64, part: Option<(u64, u64)>) -> Verdict {
     let conv = selfcheck::convert(text, "Refcheck");
-    if let Some(k) = first_reject(&conv.data, fuel) {
+    let rejected = match part {
+        None => first_reject(&conv.data, fuel),
+        Some(p) => first_reject_part(&conv.data, fuel, p),
+    };
+    if let Some(k) = rejected {
         return Verdict::Reject {
             line: conv.decl_lines[k],
             by_converter: false,
