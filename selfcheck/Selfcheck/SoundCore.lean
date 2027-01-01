@@ -1013,6 +1013,24 @@ theorem whnfApp_sound (hr : Sound env U r) (Γ : Ctx) (f' a : Expr) :
       | false => exact IsDefEq.refl _
   | _ => exact whnfRed_sound hr Γ _ a
 
+theorem projFieldOK_sound (hr : Sound env U r) {Γ : Ctx} {S c np i : Nat} {ls : List Level} {as : List Expr}
+    {ts : List (Prod Expr Expr)} (hts : declTypes env c ls as = .some ts) (h : projFieldOK env r Γ S c np i ls as = true) :
+    ∃ l, HasType env U Γ (Expr.apps (.const S ls) (ltake np as)) (.sort l) ∧
+      (Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero)) := by
+  unfold projFieldOK at h
+  cases hl : r.inferSort Γ (Expr.apps (.const S ls) (ltake np as)) with
+  | none => rw [hl] at h; cases h
+  | some l =>
+    rw [hl] at h
+    refine ⟨l, hr.inferSort hl, fun hz p hp => ?_⟩
+    cases bor_true h with
+    | inl h1 => rw [bnot_true h1] at hz; cases hz
+    | inr h2 =>
+      rw [hts] at h2
+      have h3 : obool (List.get? ts (np + i)) (fun (p : Prod Expr Expr) => r.isProp Γ p.2) = true := h2
+      rw [hp] at h3
+      exact hr.isProp h3
+
 theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}
     (h : projStep env r Γ s i w = .some a) : IsDefEq env U Γ (.proj s i w) a := by
   unfold projStep at h
@@ -1031,9 +1049,11 @@ theorem projStep_sound (hr : Sound env U r) {Γ : Ctx} {s i : Nat} {w a : Expr}
     | mk np nf =>
       have hS' : S = s := hS
       rw [hS'] at hci
-      obtain ⟨ts, hts, hall⟩ := argsOK_sound hr g'
+      obtain ⟨g3, g4⟩ := band_true g'
+      obtain ⟨ts, hts, hall⟩ := argsOK_sound hr g3
+      obtain ⟨l, hl, hz⟩ := projFieldOK_sound hr hts g4
       have key := IsDefEq.projIota (env := env) (U := U) (Γ := Γ) (i := i) (ls := hd.2) hci
-        (Nat.eq_of_beq_eq_true _ _ g2) hb hts hall
+        (Nat.eq_of_beq_eq_true _ _ g2) hb hts hall hl hz
       rw [← hw] at key
       exact key
 

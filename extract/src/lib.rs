@@ -1012,7 +1012,7 @@ pub const FAST: &[(&str, &str, &str)] = &[
 ];
 
 /// The roots of the reference checker.
-pub const ROOTS: &[&str] = &["Selfcheck.checkDecls", "Selfcheck.accepts", "Selfcheck.firstReject"];
+pub const ROOTS: &[&str] = &["Selfcheck.checkDecls", "Selfcheck.accepts", "Selfcheck.firstReject", "Selfcheck.firstRejectPart"];
 
 /// The inductive types the input and output values are built from.
 pub const DATA: &[&str] = &[

@@ -60,10 +60,17 @@ jobs:
       - name: Run with ${{ matrix.env }}
         run: env ${{ matrix.env }} cargo test --release --locked ${{ matrix.target }} -- ${{ matrix.filter }} --nocapture
 
+  # In four parts, each checking a quarter of the theorems and assuming the
+  # rest: together they check the file (`Selfcheck.firstRejectPart_all`).
+  # One job would need about six hours, GitHub's limit.
   refcheck-ptos:
-    name: Extracted checker on pt-os's headline theorem
+    name: Extracted checker on pt-os's headline theorem (part ${{ matrix.part }} of 0-3)
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -75,7 +82,7 @@ jobs:
           printf 'import PtOs.Lifecycle\n#check @PtOs.Life.ptos_v1_isolation\n' > "$RUNNER_TEMP/headline.lean"
           target/release/basalt -I rust -I arm64/model -I ptos-spec "$RUNNER_TEMP/headline.lean" --export "$RUNNER_TEMP/headline.export"
       - name: Check
-        run: time target/release/basalt-refcheck --strict "$RUNNER_TEMP/headline.export"
+        run: time target/release/basalt-refcheck --strict --part=${{ matrix.part }}/4 "$RUNNER_TEMP/headline.export"
 
   con-leche:
     name: con-leche on pt-os's headline theorem

@@ -538,13 +538,22 @@ def whnfApp (env : Env) (r : Fns) (Γ : Ctx) (f' a : Expr) : Expr :=
      | .none => if argOK env r Γ a A then r.whnf Γ (Expr.inst b a) else .app f' a)
   | _ => whnfRed env r Γ f' a
 
+/-- Field `i` of `c.{ls} as`, a constructor of `S` with `np` parameters,
+may be projected out: `S params` is not a proposition, or the field's
+declared type is one too (`IsDefEq.projIota`). -/
+def projFieldOK (env : Env) (r : Fns) (Γ : Ctx) (S c np i : Nat) (ls : List Level) (as : List Expr) : Bool :=
+  obool (r.inferSort Γ (Expr.apps (.const S ls) (ltake np as))) (fun l =>
+    !Level.alwaysZero l ||
+      obool (declTypes env c ls as) (fun ts =>
+        obool (List.get? ts (np + i)) (fun (p : Prod Expr Expr) => r.isProp Γ p.2)))
+
 /-- Projection of a constructor application (DESIGN.md §7). -/
 def projStep (env : Env) (r : Fns) (Γ : Ctx) (s i : Nat) (w : Expr) : Option Expr :=
   obind (Expr.asConst (Expr.spine w).1) (fun h =>
     obind (Env.ctorOf env h.1) (fun ci =>
       oguard (Nat.beq ci.1 s && Nat.beq (List.length (Expr.spine w).2) (ci.2.1 + ci.2.2)) (
         obind (List.get? (Expr.spine w).2 (ci.2.1 + i)) (fun a =>
-          oguard (argsOK env r Γ h.1 h.2 (Expr.spine w).2) (.some a)))))
+          oguard (argsOK env r Γ h.1 h.2 (Expr.spine w).2 && projFieldOK env r Γ s h.1 ci.2.1 i h.2 (Expr.spine w).2) (.some a)))))
 
 /-- A string literal as a constructor application (DESIGN.md §9b), once
 string literals are available. -/
@@ -1144,6 +1153,33 @@ def firstReject (n : Nat) : Env → List Decl → Nat → Option Nat
   | env, .cons d ds, i =>
     (match checkDecl n env d with
      | .some env' => firstReject n env' ds (i + 1)
+     | .none => .some i)
+
+/-- The environment after a definition, theorem or opaque constant, without
+checking it. -/
+def assumeDecl (env : Env) : Decl → Option Env
+  | .defn c U T v => .some (.cons (c, ConstInfo.mk U T (.some v) .defn) env)
+  | .thm c U T v => .some (.cons (c, ConstInfo.mk U T (.some v) .thm) env)
+  | .opq c U T _ => .some (.cons (c, ConstInfo.mk U T .none .opq) env)
+  | _ => .none
+
+/-- Check the declaration, or only assume it where that is possible. -/
+def checkOrAssume (b : Bool) (n : Nat) (env : Env) (d : Decl) : Option Env :=
+  if b then checkDecl n env d
+  else
+    (match assumeDecl env d with
+     | .some env' => .some env'
+     | .none => checkDecl n env d)
+
+/-- Part `k` of `m` of `firstReject`: the definitions, theorems and opaque
+constants whose position is not `k` modulo `m` are assumed. If no part
+rejects, nor does `firstReject` (`firstRejectPart_all`), so the parts can
+run on different machines. -/
+def firstRejectPart (n m k : Nat) : Env → List Decl → Nat → Option Nat
+  | _, .nil, _ => .none
+  | env, .cons d ds, i =>
+    (match checkOrAssume (Nat.beq (Nat.mod i m) k) n env d with
+     | .some env' => firstRejectPart n m k env' ds (i + 1)
      | .none => .some i)
 
 end Selfcheck

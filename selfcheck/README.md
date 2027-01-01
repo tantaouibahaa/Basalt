@@ -33,7 +33,7 @@ Elsewhere in `selfcheck/`:
 
 - `src/lib.rs`: the converter (`selfcheck::convert`, binary `selfcheck-convert`) from an export to Basalt source in the formal syntax; `selfcheck::Data` builds the same terms for `refcheck`.
 - `tests/selfcheck.rs`: round trips the formalization through both kernels and runs the corpus comparison; `tests/metatheory.rs` round trips the metatheory, `tests/model.rs` the model.
-- `tests/NestedCollapse.lean`: the record of the auxiliary-recursor collapse. `tests/StringLiterals.lean`: string literals on formal-syntax declarations.
+- `tests/NestedCollapse.lean`: the record of the auxiliary-recursor collapse. `tests/ProjCollapse.lean`: the record of the collapse through projections out of proofs. `tests/StringLiterals.lean`: string literals on formal-syntax declarations.
 - `corpus/`: Basalt corpus files (`Nested.lean` for nested blocks); `tests/nested/`: generated nested export cases.
 
 ## Running it
@@ -127,8 +127,8 @@ Metatheory (every rule, `HasType` and `IsDefEq` together):
 | `Replays.ortho_nil`; `Replays.church_rosser`, `Replays.defEqU_pi_inj`, `Replays.defEqU_sort_inj` | `Ortho.lean`; `SubjectReduction.lean` | none (replayed environments) |
 | `piInj_sortInj_false` (`PiInj` in every context refutes sort injectivity) | `Injectivity.lean` | none |
 | `HasType.beta_sr_wf` | `Injectivity.lean` | `PiInjWF`, `CtxWF` |
-| `HasType.unique`, `HasType.beta_sr_inj`, `HasType.inv_spine`, `HasType.projIota_sr` | `Unique.lean`, `ProjIota.lean` | `Env.Closed`, `InjWF`, `CtxWF`; `Env.StructShape` (and `Env.StructCtor` for `projIota_sr`) except for beta |
-| `Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr` | `InjReplay.lean` | `InjWF`, `CtxWF` |
+| `HasType.unique`, `HasType.beta_sr_inj`, `HasType.inv_spine`, `HasType.projIota_sr` | `Unique.lean`, `ProjIota.lean` | `Env.Closed`, `InjWF`, `CtxWF`; `Env.StructShape` (and `Env.StructCtor` for `projIota_sr`) except for beta; `projIota_sr` also assumes the sort condition of `projIota` for the projected and the earlier fields |
+| `Replays.unique`, `Replays.beta_sr`, `Replays.projIota_sr` | `InjReplay.lean` | `InjWF`, `CtxWF`; `projIota_sr` as above |
 | `Replays.structShape`, `Replays.structCtor` | `CtorShape.lean` | none |
 | `isDefEq_not_pconv` (confluence of untyped reduction cannot give injectivity) | `Obstruction.lean` | none |
 | `DefEqT.pi_inj` … `DefEqT.spine_ne_pi`, `Replays.defEqT_pi_inj` … (F1) | `DefEqT.lean` | as `DefEqU` |
@@ -306,8 +306,18 @@ equations was known.
 through equal function types, and to get the declared argument types back
 from it one needs injectivity (`InjWF`), which is not proved.
 
+**Projections out of proofs (`tests/ProjCollapse.lean`).** `projIota` also
+asks that the field's declared type is a proposition when the structure
+is one, as the typing rule of projections does. Without it the rules were
+inconsistent, a third time: for `inductive W : Prop | mk (p : Prop) : W`,
+`W.mk A ≡ W.mk B` by proof irrelevance, so their projections are equal, so
+`A ≡ B` for any two propositions. `Exists` has the same shape. The kernels
+reject a projection of data out of a proof, and the reference checker
+rejected the resulting proof of `∀ p : Prop, p`. It was found while
+building the model.
+
 The reference checker checks each argument before it contracts a redex
-(`argsOK`), first with functions that are the same at every level of fuel,
+(`argsOK`; and `projFieldOK` for a projection), first with functions that are the same at every level of fuel,
 so that results are shared. No verdict changed. The extracted checker
 takes 349 s of CPU time on a 16 MB pt-os export, and took 304 s before.
 Under `decide` two files are now out of reach ("Corpus results"). The
@@ -428,7 +438,10 @@ it does not depend on `InjWF`. Its trusted base is items 3 to 6 below.
   everything it uses (5,745 Basalt declarations, 4.7 million lines), and
   the only axioms are `propext` and `Quot.sound`. This took 57 minutes and
   3.8 GB on an Apple laptop with 16 GB; `checker2` takes 17 seconds. It runs
-  nightly (`refcheck-ptos` in `.github/workflows/nightly.yml`).
+  nightly (`refcheck-ptos` in `.github/workflows/nightly.yml`), in four
+  parts on four machines (`--part=K/4`): each checks every fourth
+  definition and theorem and assumes the others, and if no part rejects,
+  the whole file is accepted (`firstRejectPart_all`, `Sound.lean`).
 - It is 30 to 60 times faster than `decide`, and one to two orders of
   magnitude slower than `checker2` (200 times on pt-os), whose caches do
   not depend on a fuel level.
@@ -461,7 +474,8 @@ This is the one list of what self-verification rests on.
    for each projection whose structure's sort is not `alwaysZero` but
    becomes so after instantiating the levels with `ls`, the field types
    the `proj` rule needs (`projWalk`'s `needs`) are propositions after
-   instantiation. It is a hypothesis of `HasType.instL` and of subject
+   instantiation, and likewise the declared field types that `projIota`
+   asks about. It is a hypothesis of `HasType.instL` and of subject
    reduction for delta (`HasType.delta_sr`). Why it is believed: in a
    replayed environment each field's sort is `≤` the structure's level
    (`FieldsOK`), so it should follow from sort injectivity in the contexts
@@ -496,9 +510,10 @@ This is the one list of what self-verification rests on.
 
 **Not proved**
 
-- **Consistency of the judgment.** It was inconsistent before each of the
-  two fixes ("The judgment collapses"); with both, consistency needs a
-  model, which is beyond version 1 (ROADMAP.md). The soundness theorem
+- **Consistency of the judgment.** It was inconsistent before each of
+  three fixes ("The judgment collapses", "Typed reductions"). Whether it is
+  consistent with all three needs a model, which so far covers files of
+  definitions ("Consistency, first stage"). The soundness theorem
   holds either way, which is why it cannot detect a too-permissive
   judgment.
 - **That the Rust kernel and `checker2` implement the reference

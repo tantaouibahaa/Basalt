@@ -655,4 +655,63 @@ theorem firstReject_sound {n : Nat} {env : Env} {ds : List Decl} {i : Nat}
   obtain ⟨env', he⟩ := firstReject_none n env ds i h
   exact ⟨env', checkDecls_sound n env ds env' he⟩
 
+/-- A declaration that checks adds what `assumeDecl` adds. -/
+theorem assumeDecl_eq {n : Nat} {env env1 env2 : Env} {d : Decl} (h : checkDecl n env d = .some env1)
+    (ha : assumeDecl env d = .some env2) : env2 = env1 := by
+  cases d with
+  | defn c U T v => obtain ⟨_, h⟩ := oguard_some h; cases h; cases ha; rfl
+  | thm c U T v => obtain ⟨_, h⟩ := oguard_some h; cases h; cases ha; rfl
+  | opq c U T v => obtain ⟨_, h⟩ := oguard_some h; cases h; cases ha; rfl
+  | _ => cases ha
+
+theorem checkOrAssume_eq {b : Bool} {n : Nat} {env env1 : Env} {d : Decl} (h : checkDecl n env d = .some env1) :
+    checkOrAssume b n env d = .some env1 := by
+  unfold checkOrAssume
+  cases b with
+  | true => exact h
+  | false =>
+    show (match assumeDecl env d with
+      | Option.some env' => Option.some env'
+      | Option.none => checkDecl n env d) = _
+    cases ha : assumeDecl env d with
+    | none => exact h
+    | some e => exact congrArg Option.some (assumeDecl_eq h ha)
+
+theorem firstRejectPart_cons {n m k : Nat} {env : Env} {d : Decl} {ds : List Decl} {i : Nat} :
+    (o : Option Env) → checkOrAssume (Nat.beq (Nat.mod i m) k) n env d = o → firstRejectPart n m k env (.cons d ds) i = .none →
+    ∃ env1, o = .some env1 ∧ firstRejectPart n m k env1 ds (i + 1) = .none := by
+  intro o hd h
+  unfold firstRejectPart at h
+  rw [hd] at h
+  cases o with
+  | none => cases h
+  | some e => exact ⟨e, rfl, h⟩
+
+/-- If none of the `m` parts rejects, the whole file is accepted. -/
+theorem firstRejectPart_all {n m : Nat} (hm : 0 < m) : (env : Env) → (ds : List Decl) → (i : Nat) →
+    (∀ k, k < m → firstRejectPart n m k env ds i = .none) → ∃ env', checkDecls n env ds = .some env' := by
+  intro env ds
+  induction ds generalizing env with
+  | nil => intro i _; exact ⟨env, rfl⟩
+  | cons d ds ih =>
+    intro i h
+    obtain ⟨env1, h1, _⟩ := firstRejectPart_cons _ rfl (h (Nat.mod i m) (Nat.mod_lt i hm))
+    have hc : checkDecl n env d = .some env1 := by
+      rw [Nat.beq_refl' (Nat.mod i m)] at h1
+      exact h1
+    obtain ⟨env', he⟩ := ih env1 (i + 1) (fun k hk => by
+      obtain ⟨env2, h2, h3⟩ := firstRejectPart_cons _ rfl (h k hk)
+      rw [checkOrAssume_eq hc] at h2
+      cases h2
+      exact h3)
+    unfold checkDecls
+    rw [hc]
+    exact ⟨env', he⟩
+
+/-- What the nightly check of a large export relies on. -/
+theorem firstRejectPart_sound {n m : Nat} (hm : 0 < m) {env : Env} {ds : List Decl} {i : Nat}
+    (h : ∀ k, k < m → firstRejectPart n m k env ds i = .none) : ∃ env', Replays env ds env' := by
+  obtain ⟨env', he⟩ := firstRejectPart_all hm env ds i h
+  exact ⟨env', checkDecls_sound n env ds env' he⟩
+
 end Selfcheck

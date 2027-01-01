@@ -424,12 +424,16 @@ theorem sb_iota (hc : Env.Closed env) {Γ : Ctx} {c kc : Nat} {ls ls' : List Lev
   exact IsDefEq.iota h1 h2 h3 h4' h5 h6' d1 (declTypes_subst (F := Expr.instN a) (k := k) (substOp_instN a k) (fun ci h => Expr.instN_closed a _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd')
     (all_onPair (P := HasType env U Γ') (fun i p hp => ih i p hp k Γ' hs))
 
-theorem sb_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {x : Expr} {ts : List (Prod Expr Expr)}
+theorem sb_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {x : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some x)
     (hd : declTypes env c ls args = .some ts)
     (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
-    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → SbT env U a A Γ0 Γ p.1 p.2) :
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → SbT env U a A Γ0 Γ p.1 p.2)
+    (ihl : SbT env U a A Γ0 Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), SbT env U a A Γ0 Γ p.2 (.sort .zero)) :
     SbD env U a A Γ0 Γ (.proj S i (Expr.apps (.const c ls) args)) x := by
   intro k Γ' hs
   have e : Expr.instN a k (.proj S i (Expr.apps (.const c ls) args)) =
@@ -441,6 +445,14 @@ theorem sb_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : L
   have h2' : List.length (List.map (Expr.instN a k) args) = np + nf := by rw [List.length_map]; exact h2
   exact IsDefEq.projIota h1 h2' (get?_map_some _ h3) (declTypes_subst (F := Expr.instN a) (k := k) (substOp_instN a k) (fun ci h => Expr.instN_closed a _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd)
     (all_onPair1 (P := HasType env U Γ') (fun i p hp => ih i p hp k Γ' hs))
+    (by
+      have := ihl k Γ' hs
+      rw [Expr.instN_apps, ← ltake_map] at this
+      exact this)
+    (fun hz p hp => by
+      obtain ⟨q, hq, hq'⟩ := get?_map_inv hp
+      rw [hq']
+      exact ihz hz q hq k Γ' hs)
 
 theorem sb_structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level} {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))
@@ -573,7 +585,7 @@ instantiating the universe parameters by `ls` but is one after, the field
 types the `proj` rule then checks are propositions in the instantiated
 context. Everything else about universe instantiation holds
 unconditionally. -/
-def ProjInstOK (env : Env) (U U' : Nat) (ls : List Level) : Prop :=
+def ProjTyInstOK (env : Env) (U U' : Nat) (ls : List Level) : Prop :=
   ∀ (Γ : Ctx) (e : Expr) (S i np c : Nat) (r : Bool) (us : List Level) (ps : List Expr) (ci : ConstInfo)
     (l : Level) (t T : Expr) (needs : List Expr),
     HasType env U Γ e (Expr.apps (.const S us) ps) →
@@ -583,6 +595,22 @@ def ProjInstOK (env : Env) (U U' : Nat) (ls : List Level) : Prop :=
     Level.alwaysZero l = false → Level.alwaysZero (Level.inst ls l) = true →
     ∀ (k : Nat) (A : Expr), List.get? needs k = .some A →
       HasType env U' (instCtx ls Γ) (Expr.instL ls A) (.sort .zero)
+
+/-- The same for the redexes of `IsDefEq.projIota`: when the structure is
+a proposition only after instantiation, so is the projected field's
+declared type. -/
+def ProjRedInstOK (env : Env) (U U' : Nat) (ls : List Level) : Prop :=
+  ∀ (Γ : Ctx) (S i c np nf : Nat) (us : List Level) (args : List Expr) (ts : List (Prod Expr Expr)) (l : Level),
+    Env.ctorOf env c = .some (S, (np, nf)) → declTypes env c us args = .some ts →
+    (∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2) →
+    HasType env U Γ (Expr.apps (.const S us) (ltake np args)) (.sort l) →
+    Level.alwaysZero l = false → Level.alwaysZero (Level.inst ls l) = true →
+    ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p →
+      HasType env U' (instCtx ls Γ) (Expr.instL ls p.2) (.sort .zero)
+
+/-- Both hypotheses on projections. -/
+def ProjInstOK (env : Env) (U U' : Nat) (ls : List Level) : Prop :=
+  ProjTyInstOK env U U' ls ∧ ProjRedInstOK env U U' ls
 
 section
 variable {env : Env} {U U' : Nat} {ls : List Level}
@@ -688,7 +716,7 @@ theorem il_proj (hP : ProjInstOK env U U' ls) {Γ : Ctx} {e : Expr} {S i np c : 
     rw [hA']
     cases hl : Level.alwaysZero l with
     | true => exact ihn hl k' A hA
-    | false => exact hP Γ e S i np c r us ps ci l t T needs he hS hci hlen hip hpw hty hl hz k' A hA)
+    | false => exact hP.1 Γ e S i np c r us ps ci l t T needs he hS hci hlen hip hpw hty hl hz k' A hA)
 
 theorem il_str {Γ : Ctx} {s : List Nat} {T : Expr}
     (_ : HasType env U Γ (strExpand s) T) (ih : IlT env U' ls Γ (strExpand s) T) : IlT env U' ls Γ (.str s) T := by
@@ -793,12 +821,16 @@ theorem il_iota {Γ : Ctx} {c kc : Nat} {us us' : List Level} {ci : ConstInfo}
   exact IsDefEq.iota h1 h2 h3' h4' h5 h6' d1 (declTypes_instL ls hd')
     (all_onPair (fun i p hp => ih i p hp))
 
-theorem il_projIota {Γ : Ctx} {S i c np nf : Nat} {us : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)}
+theorem il_projIota (hP : ProjInstOK env U U' ls) {Γ : Ctx} {S i c np nf : Nat} {us : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
     (hd : declTypes env c us args = .some ts)
-    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
-    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → IlT env U' ls Γ p.1 p.2) :
+    (hall : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
+    (hlt : HasType env U Γ (Expr.apps (.const S us) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → IlT env U' ls Γ p.1 p.2)
+    (ihl : IlT env U' ls Γ (Expr.apps (.const S us) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), IlT env U' ls Γ p.2 (.sort .zero)) :
     IlD env U' ls Γ (.proj S i (Expr.apps (.const c us) args)) a := by
   have e : Expr.instL ls (.proj S i (Expr.apps (.const c us) args)) =
       .proj S i (Expr.apps (.const c (List.map (Level.inst ls) us)) (List.map (Expr.instL ls) args)) := by
@@ -808,7 +840,19 @@ theorem il_projIota {Γ : Ctx} {S i c np nf : Nat} {us : List Level} {args : Lis
   unfold IlD
   rw [e]
   have h2' : List.length (List.map (Expr.instL ls) args) = np + nf := by rw [List.length_map]; exact h2
-  exact IsDefEq.projIota h1 h2' (get?_map_some _ h3) (declTypes_instL ls hd) (all_onPair1 (fun i p hp => ih i p hp))
+  exact IsDefEq.projIota h1 h2' (get?_map_some _ h3) (declTypes_instL ls hd) (all_onPair1 (P := HasType env U' (instCtx ls Γ)) (fun i p hp => ih i p hp))
+    (l := Level.inst ls l)
+    (by
+      have := ihl
+      unfold IlT at this
+      rw [Expr.instL_apps, ← ltake_map] at this
+      exact this)
+    (fun hz p hp => by
+      obtain ⟨q, hq, hq'⟩ := get?_map_inv hp
+      rw [hq']
+      cases hl : Level.alwaysZero l with
+      | true => exact ihz hl q hq
+      | false => exact hP.2 Γ S i c np nf us args ts l h1 hd hall hlt hl hz q hq)
 
 theorem il_structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {us : List Level} {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S us) ps))
@@ -875,7 +919,7 @@ theorem HasType.instL {env : Env} {U U' : Nat} {ls : List Level} (hls : Level.al
     (@il_dconst env U' ls) (@il_dapp env U U' ls) (@il_dlam env U U' ls) (@il_dpi env U U' ls)
     (@il_beta env U U' ls) (@il_zeta env U' ls) (@il_zetaDelta env U' ls) (@il_delta env U' ls)
     (@il_eta env U U' ls) (@il_proofIrrel env U U' ls) (@il_dproj env U U' ls) (@il_iota env U U' ls)
-    (@il_projIota env U U' ls) (@il_structEta env U U' ls) (@il_litZero env U' ls) (@il_litSucc env U' ls)
+    (@il_projIota env U U' ls hP) (@il_structEta env U U' ls) (@il_litZero env U' ls) (@il_litSucc env U' ls)
     (@il_strLit env U' ls) (@il_quotLift env U U' ls) (@il_quotInd env U U' ls) Γ e T h
 
 /-- Universe instantiation for definitional equality. -/
@@ -890,7 +934,7 @@ theorem IsDefEq.instL {env : Env} {U U' : Nat} {ls : List Level} (hls : Level.al
     (@il_dconst env U' ls) (@il_dapp env U U' ls) (@il_dlam env U U' ls) (@il_dpi env U U' ls)
     (@il_beta env U U' ls) (@il_zeta env U' ls) (@il_zetaDelta env U' ls) (@il_delta env U' ls)
     (@il_eta env U U' ls) (@il_proofIrrel env U U' ls) (@il_dproj env U U' ls) (@il_iota env U U' ls)
-    (@il_projIota env U U' ls) (@il_structEta env U U' ls) (@il_litZero env U' ls) (@il_litSucc env U' ls)
+    (@il_projIota env U U' ls hP) (@il_structEta env U U' ls) (@il_litZero env U' ls) (@il_litSucc env U' ls)
     (@il_strLit env U' ls) (@il_quotLift env U U' ls) (@il_quotInd env U U' ls) Γ a b h
 
 end Selfcheck

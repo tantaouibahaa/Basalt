@@ -1,14 +1,23 @@
-//! `basalt-refcheck [--strict] FILE.export [FUEL]`: check an export with the
+//! `basalt-refcheck [--strict] [--part=K/M] FILE.export [FUEL]`: check an export with the
 //! extracted reference checker. Prints `ACCEPT`, `REJECT line N` or
 //! `UNSUPPORTED line N: …`, then the axioms the file declares; exits with 0,
 //! 1 and 3 respectively (2 for usage errors). With `--strict` a file that
-//! declares a non-standard axiom is rejected.
+//! declares a non-standard axiom is rejected. With `--part=K/M` (`K` from 0)
+//! only part `K` of `M` is checked, and the verdict is `PART K/M ACCEPT`: the
+//! file is accepted if all `M` parts are (`Selfcheck.firstRejectPart_all`).
 
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: basalt-refcheck [--strict] FILE.export [FUEL]");
+    eprintln!("usage: basalt-refcheck [--strict] [--part=K/M] FILE.export [FUEL]");
     ExitCode::from(2)
+}
+
+/// `K/M` with `K < M`.
+fn parse_part(s: &str) -> Option<(u64, u64)> {
+    let (k, m) = s.split_once('/')?;
+    let (k, m) = (k.parse().ok()?, m.parse().ok()?);
+    (k < m).then_some((k, m))
 }
 
 fn main() -> ExitCode {
@@ -16,6 +25,14 @@ fn main() -> ExitCode {
     let n = args.len();
     args.retain(|a| a != "--strict");
     let strict = args.len() < n;
+    let mut part = None;
+    if let Some(i) = args.iter().position(|a| a.starts_with("--part=")) {
+        part = parse_part(&args.remove(i)["--part=".len()..]);
+        if part.is_none() {
+            eprintln!("basalt-refcheck: --part=K/M needs numbers with K < M");
+            return ExitCode::from(2);
+        }
+    }
     let (path, fuel) = match &args[..] {
         [p] if !p.starts_with('-') => (p.clone(), refcheck::FUEL),
         [p, f] if !p.starts_with('-') => match f.parse() {
@@ -46,8 +63,11 @@ fn main() -> ExitCode {
         println!("REJECT (non-standard axioms, strict mode)");
         None
     } else {
-        let v = refcheck::with_stack(move || refcheck::check(&text, fuel));
-        println!("{v}");
+        let v = refcheck::with_stack(move || refcheck::check_part(&text, fuel, part));
+        match part {
+            Some((k, m)) => println!("PART {k}/{m} {v}"),
+            None => println!("{v}"),
+        }
         Some(v)
     };
     match &axioms {

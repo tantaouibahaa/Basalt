@@ -408,12 +408,16 @@ theorem wk_iota (hc : Env.Closed env) {Γ : Ctx} {c kc : Nat} {ls ls' : List Lev
   exact IsDefEq.iota h1 h2 h3 h4' h5 h6' d1 (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd')
     (all_onPair (P := HasType env U Γ') (fun i p hp => ih i p hp n k Γ' hl))
 
-theorem wk_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)}
+theorem wk_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
     (hd : declTypes env c ls args = .some ts)
     (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
-    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → WkT env U Γ p.1 p.2) :
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → WkT env U Γ p.1 p.2)
+    (ihl : WkT env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), WkT env U Γ p.2 (.sort .zero)) :
     WkD env U Γ (.proj S i (Expr.apps (.const c ls) args)) a := by
   intro n k Γ' hl
   have e : Expr.liftN n k (.proj S i (Expr.apps (.const c ls) args)) =
@@ -425,6 +429,14 @@ theorem wk_projIota (hc : Env.Closed env) {Γ : Ctx} {S i c np nf : Nat} {ls : L
   have h2' : List.length (List.map (Expr.liftN n k) args) = np + nf := by rw [List.length_map]; exact h2
   exact IsDefEq.projIota h1 h2' (get?_map_some _ h3) (declTypes_subst (F := Expr.liftN n) (k := k) (substOp_liftN n k) (fun ci h => Expr.liftN_closed n _ 0 k (closed_instL_type hc h _) (Nat.zero_le k)) hd)
     (all_onPair1 (P := HasType env U Γ') (fun i p hp => ih i p hp n k Γ' hl))
+    (by
+      have := ihl n k Γ' hl
+      rw [Expr.liftN_apps, ← ltake_map] at this
+      exact this)
+    (fun hz p hp => by
+      obtain ⟨q, hq, hq'⟩ := get?_map_inv hp
+      rw [hq']
+      exact ihz hz q hq n k Γ' hl)
 
 theorem wk_structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level} {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))
@@ -735,14 +747,18 @@ theorem ext_iota (hx : Env.Extends env env') {Γ : Ctx} {c kc : Nat} {ls ls' : L
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) :=
   IsDefEq.iota (hx c ci h1) h2 h3 h4 h5 h6 (ext_declTypes hx hd) (ext_declTypes hx hd') ih
 theorem ext_projIota (hx : Env.Extends env env') {Γ : Ctx} {S i c np nf : Nat} {ls : List Level}
-    {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)}
+    {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
     (hd : declTypes env c ls args = .some ts)
     (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
-    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → ExtT env' U Γ p.1 p.2) :
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → ExtT env' U Γ p.1 p.2)
+    (ihl : ExtT env' U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), ExtT env' U Γ p.2 (.sort .zero)) :
     ExtD env' U Γ (.proj S i (Expr.apps (.const c ls) args)) a :=
-  IsDefEq.projIota (ext_ctorOf hx h1) h2 h3 (ext_declTypes hx hd) ih
+  IsDefEq.projIota (ext_ctorOf hx h1) h2 h3 (ext_declTypes hx hd) ih ihl ihz
 theorem ext_structEta (hx : Env.Extends env env') {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level}
     {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))

@@ -362,6 +362,7 @@ fn formalization_round_trip() {
             "Selfcheck.natStep_sound",
             "Selfcheck.strCtor_sound",
             "Selfcheck.checkDecls_sound",
+            "Selfcheck.firstRejectPart_sound",
             "Selfcheck.checkDecls_valid",
             "Selfcheck.NestedOK",
             "Selfcheck.checkNested_sound",
@@ -698,6 +699,30 @@ fn reference_checker_rejects_bad() {
         let errs = errors(&src, &fe.process_source(&src));
         assert!(errs.is_empty(), "{}", errs.join("\n"));
         round_trip(&fe, "bad rejected");
+    });
+}
+
+/// The judgment was inconsistent through projections of data out of a proof
+/// (`ProjCollapse.lean`): the rule now asks for the sort condition of the
+/// typing rule, so the attack needs `Prop : Prop`, which injectivity
+/// refutes, and the reference checker rejects the proof.
+#[test]
+fn proj_out_of_proof_collapse() {
+    big_stack(|| {
+        let mut fe = frontend_importing("import Selfcheck.Sound\nimport Selfcheck.InjReplay\n");
+        let src = include_str!("ProjCollapse.lean");
+        let errs = errors(src, &fe.process_source(src));
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        for n in [
+            "ProjCollapse.props_eq_typed",
+            "ProjCollapse.attack_blocked",
+            "ProjCollapse.checker_rejects_bad",
+            "ProjCollapse.checker_projects",
+            "ProjCollapse.checker_keeps",
+        ] {
+            assert!(fe.env.get(&kernel::Name::from(n)).is_some(), "{n} missing");
+        }
+        round_trip(&fe, "projection collapse");
     });
 }
 

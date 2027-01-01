@@ -210,14 +210,18 @@ theorem cv_iota {Γ : Ctx} {c kc : Nat} {ls ls' : List Level} {ci : ConstInfo}
     CvD env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const kc ls') cargs))
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) :=
   fun Δ hΔ => IsDefEq.iota h1 h2 h3 h4 h5 h6 hd hd' (fun i p hp => ih i p hp Δ hΔ)
-theorem cv_projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)}
+theorem cv_projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h1 : Env.ctorOf env c = .some (S, (np, nf))) (h2 : List.length args = np + nf)
     (h3 : List.get? args (np + i) = .some a)
     (hd : declTypes env c ls args = .some ts)
     (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
-    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → CvT env U Γ p.1 p.2) :
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (ih : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → CvT env U Γ p.1 p.2)
+    (ihl : CvT env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), CvT env U Γ p.2 (.sort .zero)) :
     CvD env U Γ (.proj S i (Expr.apps (.const c ls) args)) a :=
-  fun Δ hΔ => IsDefEq.projIota h1 h2 h3 hd (fun i p hp => ih i p hp Δ hΔ)
+  fun Δ hΔ => IsDefEq.projIota h1 h2 h3 hd (fun i p hp => ih i p hp Δ hΔ) (ihl Δ hΔ) (fun hz p hp => ihz hz p hp Δ hΔ)
 theorem cv_structEta {Γ : Ctx} {t : Expr} {S np c nf : Nat} {ls : List Level} {ps : List Expr}
     (_ : HasType env U Γ t (Expr.apps (.const S ls) ps))
     (h2 : Env.structLike env S = .some (np, (c, nf))) (h3 : List.length ps = np)

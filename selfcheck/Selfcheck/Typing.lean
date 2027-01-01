@@ -414,13 +414,19 @@ inductive IsDefEq (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       IsDefEq env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
         (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
   /-- Projection of a constructor application (DESIGN.md §7). Typed, for
-  the reasons given at `iota`. -/
+  the reasons given at `iota`. As in `HasType.proj`, if the structure
+  `S params` is a proposition then so is the field's type. Without this,
+  two proofs `W.mk A ≡ W.mk B` of `inductive W : Prop | mk (p : Prop)`
+  would make any two propositions `A` and `B` equal
+  (`tests/ProjCollapse.lean`). -/
   | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr}
-      {ts : List (Prod Expr Expr)} :
+      {ts : List (Prod Expr Expr)} {l : Level} :
       Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
       List.get? args (np + i) = .some a →
       declTypes env c ls args = .some ts →
       (∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2) →
+      HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l) →
+      (Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero)) →
       IsDefEq env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
   /-- Structure eta (DESIGN.md §8 step 9): a value of a structure-like
   type is the constructor applied to its projections. Unit-like types

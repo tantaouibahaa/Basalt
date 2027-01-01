@@ -4,7 +4,9 @@
 `proj S i (c params fields) : T` gives `fields[i] : T`
 (`HasType.projIota_sr`), in a well-formed context, given `InjWF` and the
 shape of structures in replayed environments (`Env.StructShape`,
-`Env.StructCtor`).
+`Env.StructCtor`), and given the sort condition of `IsDefEq.projIota` for
+every field (`hpr`): `S params` has a sort, and if it is a proposition then
+so are the fields' declared types.
 
 * `HasType.inv_spine`: a constant applied to arguments, whose type is a
   telescope ending in a spine of an inductive type: each argument has the telescope's
@@ -780,6 +782,10 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
     {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a T : Expr}
     (hco : Env.ctorOf env c = .some (S, (np, nf))) (hlen : List.length args = np + nf)
     (ha : List.get? args (np + i) = .some a)
+    (hpr : ∀ ts, declTypes env c ls args = .some ts → ∃ l,
+      HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l) ∧
+        (Level.alwaysZero l = true → ∀ (k : Nat) (p : Prod Expr Expr), List.get? ts (np + k) = .some p →
+          HasType env U Γ p.2 (.sort .zero)))
     (h : HasType env U Γ (.proj S i (Expr.apps (.const c ls) args)) T) : HasType env U Γ a T := by
   obtain ⟨np', c', r, ls', ps, ci, l, t, T0, needs, g1, g2, g3, g4, g5, g6, g7, g8, g9⟩ :=
     (HasType.gen h : Gen env U Γ (.proj S i (Expr.apps (.const c ls) args)) T)
@@ -836,6 +842,7 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
   obtain ⟨ts, hts, hall⟩ := ArgsTy.decl (c := c) (ls := ls) g3 hlen_ls (argsTy_of_tel (Z := ci.type) (ls := ls) args .nil (fun k x hk => by
     obtain ⟨A', B', hd', hx⟩ := r2 k x hk
     exact ⟨A', B', (congrArg (fun n => Expr.telDrop n ci.type) (Nat.zero_add k)).trans hd', hx⟩))
+  obtain ⟨l', hl1, hl2⟩ := hpr ts hts
   have hfield : ∀ (k : Nat) (q f : Expr), List.get? (Expr.projs S (Expr.apps (.const c ls) args) 0 i) k = .some q →
       List.get? (ltake i (ldrop np args)) k = .some f →
       Expr.looseBVar (List.length (Expr.projs S (Expr.apps (.const c ls) args) 0 i) - 1 - k) (Expr.instL ls' Aa) = true →
@@ -845,7 +852,7 @@ theorem HasType.projIota_sr {env : Env} {U : Nat} (hc : Env.Closed env) (hI : In
     rw [Nat.zero_add] at hq'
     rw [hq']
     have hf' := pj_get_ltake_ldrop np i k args f hf
-    exact IsDefEq.projIota hco hlen hf' hts hall
+    exact IsDefEq.projIota hco hlen hf' hts hall hl1 (fun hz p hp => hl2 hz k p hp)
   have hcong := IsDefEq.instSeq_congr (U := U) hc (Level.equivs_symm hll)
     (IsDefEqs.append2 (IsDefEqs.symm hps) (pj_mix_defEqs (Expr.instL ls' Aa) _ _ hl' hfield)) Aa .nil
   have hD : IsDefEq env U Γ (Expr.instSeqAt 0 (ltake (np + i) args) (Expr.instL ls Aa)) T0 := by

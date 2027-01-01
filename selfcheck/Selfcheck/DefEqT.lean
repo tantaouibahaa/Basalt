@@ -63,11 +63,13 @@ inductive DefEqT (env : Env) (U : Nat) : Ctx → Expr → Expr → Prop where
       (∀ (i : Nat) (p : Prod Expr Expr), List.get? (ts ++ ts') i = .some p → HasType env U Γ p.1 p.2) →
       DefEqT env U Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
         (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs))
-  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} :
+  | projIota {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level} :
       Env.ctorOf env c = .some (S, (np, nf)) → List.length args = np + nf →
       List.get? args (np + i) = .some a →
       declTypes env c ls args = .some ts →
       (∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2) →
+      HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l) →
+      (Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero)) →
       DefEqT env U Γ (.proj S i (Expr.apps (.const c ls) args)) a
   | litZero {Γ : Ctx} : natStd env = true → DefEqT env U Γ (.lit 0) (.const WK.natZero .nil)
   | litSucc {Γ : Ctx} {n : Nat} :
@@ -118,7 +120,7 @@ theorem DefEqT.isDefEq {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : IsDef
   | delta h1 h2 h3 => exact IsDefEq.delta h1 h2 h3
   | proj _ ih => exact IsDefEq.proj ih
   | iota h1 h2 h3 h4 h5 h6 h7 h8 h9 => exact IsDefEq.iota h1 h2 h3 h4 h5 h6 h7 h8 h9
-  | projIota h1 h2 h3 h4 h5 => exact IsDefEq.projIota h1 h2 h3 h4 h5
+  | projIota h1 h2 h3 h4 h5 h6 h7 => exact IsDefEq.projIota h1 h2 h3 h4 h5 h6 h7
   | litZero h => exact IsDefEq.litZero h
   | litSucc h => exact IsDefEq.litSucc h
   | strLit => exact IsDefEq.strLit
@@ -143,7 +145,7 @@ theorem DefEqT.defEqU {Γ : Ctx} {a b : Expr} (h : DefEqT env U Γ a b) : DefEqU
   | delta h1 h2 h3 => exact DefEqU.delta h1 h2 h3
   | proj _ ih => exact DefEqU.proj ih
   | iota h1 h2 h3 h4 h5 h6 _ _ _ => exact DefEqU.iota h1 h2 h3 h4 h5 h6
-  | projIota h1 h2 h3 _ _ => exact DefEqU.projIota h1 h2 h3
+  | projIota h1 h2 h3 _ _ _ _ => exact DefEqU.projIota h1 h2 h3
   | litZero h => exact DefEqU.litZero h
   | litSucc h => exact DefEqU.litSucc h
   | strLit => exact DefEqU.strLit

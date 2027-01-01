@@ -236,11 +236,15 @@ theorem s_iota (ok : EnvOk M env) {Γ : Ctx} {c k : Nat} {ls ls' : List Level} {
     EqS M Γ (.app (Expr.apps (.const c ls) args) (Expr.apps (.const k ls') cargs))
       (Expr.apps (Expr.instL ls rule.rhs) (iotaArgs ri rule.nparams args cargs)) := (ok.noRec c ci ri h hk).elim
 
-theorem s_projIota (ok : EnvOk M env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)}
+theorem s_projIota (ok : EnvOk M env) {Γ : Ctx} {S i c np nf : Nat} {ls : List Level} {args : List Expr} {a : Expr} {ts : List (Prod Expr Expr)} {l : Level}
     (h : Env.ctorOf env c = .some (S, (np, nf))) (_ : List.length args = np + nf) (_ : List.get? args (np + i) = .some a)
     (_ : declTypes env c ls args = .some ts)
     (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → HasType env U Γ p.1 p.2)
-    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → TyS M Γ p.1 p.2) :
+    (_ : HasType env U Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (_ : Level.alwaysZero l = true → ∀ (p : Prod Expr Expr), List.get? ts (np + i) = .some p → HasType env U Γ p.2 (.sort .zero))
+    (_ : ∀ (i : Nat) (p : Prod Expr Expr), List.get? ts i = .some p → TyS M Γ p.1 p.2)
+    (ihl : TyS M Γ (Expr.apps (.const S ls) (ltake np args)) (.sort l))
+    (ihz : ∀ (_ : Level.alwaysZero l = true) (p : Prod Expr Expr) (_ : List.get? ts (np + i) = .some p), TyS M Γ p.2 (.sort .zero)) :
     EqS M Γ (.proj S i (Expr.apps (.const c ls) args)) a := by
   rw [ok.noCtor] at h
   cases h
